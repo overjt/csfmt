@@ -667,9 +667,9 @@ fn apply_require_accessibility_modifiers(source: &str, options: &FormatOptions) 
         let mut has_access = false;
         let mut has_static = false;
         let mut has_partial = false;
-        for tok_idx in cst.nodes[node_id].first_tok..cst.nodes[node_id].last_tok {
-            if cst.tokens[tok_idx].parent == node_id {
-                let tok = cst.tokens[tok_idx].token;
+        for tok_info in &cst.tokens[cst.nodes[node_id].first_tok..cst.nodes[node_id].last_tok] {
+            if tok_info.parent == node_id {
+                let tok = tok_info.token;
                 if tok.kind.is_keyword() {
                     match tok.text.as_str() {
                         "public" | "private" | "protected" | "internal" | "file" => {
@@ -1101,8 +1101,8 @@ fn try_inline_out_var(
         }
         // Ensure `var_name` is not referenced earlier in `next_id` before this `out` argument.
         let arg_first_tok = cst.nodes[id].first_tok;
-        for ti in next_first..arg_first_tok {
-            let t = cst.tokens[ti].token;
+        for tok_info in &cst.tokens[next_first..arg_first_tok] {
+            let t = tok_info.token;
             if is_ident_like(t) && t.text == var_name {
                 return None;
             }
@@ -1562,8 +1562,8 @@ fn apply_var_preferences(source: &str, options: &FormatOptions) -> String {
 
     let mut edits = Vec::new();
 
-    for node_id in 0..cst.nodes.len() {
-        let node = cst.nodes[node_id].node;
+    for node_info in &cst.nodes {
+        let node = node_info.node;
         if node.kind() != SyntaxKind::LocalDeclarationStatement {
             continue;
         }
@@ -2149,18 +2149,16 @@ fn convert_property_or_indexer_expression_body(
                 .find(|&cid| cst.nodes[cid].kind == SyntaxKind::Block)
             {
                 extract_single_stmt_arrow_expr(source, cst, block_id, false, single_line_only)?
-            } else if let Some(arrow_id) = cst
-                .direct_child_nodes(acc_id)
-                .into_iter()
-                .find(|&cid| cst.nodes[cid].kind == SyntaxKind::ArrowExpressionClause)
-            {
+            } else {
+                let arrow_id = cst
+                    .direct_child_nodes(acc_id)
+                    .into_iter()
+                    .find(|&cid| cst.nodes[cid].kind == SyntaxKind::ArrowExpressionClause)?;
                 let e = extract_arrow_expr_text(source, cst.nodes[arrow_id].node)?;
                 if single_line_only && (e.contains('\n') || e.contains('\r')) {
                     return None;
                 }
                 e
-            } else {
-                return None;
             };
 
             let replace_start = preceding_token_end(cst, cst.nodes[acc_list_id].first_tok)?;
@@ -4894,12 +4892,12 @@ fn is_shadowed_in_enclosing_scope(cst: &CstIndex<'_>, ma_id: usize, name: &str) 
     // inside the enclosing member body.
     if let Some(member_id) = enclosing_member_id {
         let end_tok = cst.nodes[member_id].last_tok;
-        for id in member_id + 1..cst.nodes.len() {
-            if cst.nodes[id].first_tok >= end_tok {
+        for node_info in &cst.nodes[member_id + 1..] {
+            if node_info.first_tok >= end_tok {
                 break;
             }
-            let node = cst.nodes[id].node;
-            match cst.nodes[id].kind {
+            let node = node_info.node;
+            match node_info.kind {
                 SyntaxKind::LocalDeclarationStatement
                     if field_or_event_declares_name(node, name) =>
                 {
