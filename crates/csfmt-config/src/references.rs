@@ -350,14 +350,13 @@ fn parse_tfm_version(tfm: &str) -> Option<(u32, u32)> {
     let base = lower.split('-').next().unwrap_or(&lower);
     let rest = if let Some(r) = base.strip_prefix("netcoreapp") {
         r
-    } else if let Some(r) = base.strip_prefix("net") {
+    } else {
+        let r = base.strip_prefix("net")?;
         // Only modern `net5.0`+ has a dot; legacy `net472`/`net48` does not.
         if !r.contains('.') {
             return None;
         }
         r
-    } else {
-        return None;
     };
     let (maj_s, min_s) = rest.split_once('.')?;
     let major = maj_s.parse::<u32>().ok()?;
