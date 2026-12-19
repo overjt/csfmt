@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-latest
+          - windows-latest
+
+    steps:
+      - name: Preserve LF line endings on Windows checkout
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+      - name: Run Clippy lints
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build release binary
+        run: cargo build --release --bin csfmt
+
+      - name: Smoke test release binary on fixtures/csharp_corpus
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="target/release/csfmt"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            BIN="target/release/csfmt.exe"
+          fi
+
+          "$BIN" --version
+          "$BIN" parse-check fixtures/csharp_corpus/
+          "$BIN" whitespace --verify-no-changes fixtures/csharp_corpus/
+          "$BIN" style --verify-no-changes fixtures/csharp_corpus/
+          "$BIN" lint --check fixtures/csharp_corpus/

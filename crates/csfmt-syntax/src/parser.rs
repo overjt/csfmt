@@ -1,0 +1,4282 @@
+use std::collections::VecDeque;
+
+use crate::{SyntaxElement, SyntaxError, SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
+
+const MAX_RECURSION_DEPTH: usize = 96;
+
+/// Parses a token stream into a lossless C# `CompilationUnit` CST and any syntax errors.
+pub(crate) fn parse_compilation_unit(tokens: Vec<SyntaxToken>) -> (SyntaxNode, Vec<SyntaxError>) {
+    let mut parser = Parser::new(tokens);
+    let root = parser.parse_compilation_unit_node();
+    (root, parser.errors)
+}
+
+struct Parser {
+    tokens: VecDeque<SyntaxToken>,
+    errors: Vec<SyntaxError>,
+    steps: usize,
+    depth: usize,
+    in_query: usize,
+    in_switch_arm_when: bool,
+}
+
+impl Parser {
+    fn new(tokens: Vec<SyntaxToken>) -> Self {
+        Self {
+            tokens: VecDeque::from(tokens),
+            errors: Vec::new(),
+            steps: 0,
+            depth: 0,
+            in_query: 0,
+            in_switch_arm_when: false,
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Core token inspection & lossless consumption primitives
+    // -------------------------------------------------------------------------
+
+    fn peek(&self, n: usize) -> Option<&SyntaxToken> {
+        self.tokens.get(n)
+    }
+
+    fn current(&self) -> SyntaxKind {
+        self.peek(0).map_or(SyntaxKind::Eof, |t| t.kind)
+    }
+
+    fn current_text(&self) -> &str {
+        self.peek(0).map_or("", |t| t.text.as_str())
+    }
+
+    fn current_range(&self) -> TextRange {
+        self.peek(0)
+            .map_or(TextRange::new(0, 0), |t| t.range)
+    }
+
+    fn at_eof(&self) -> bool {
+        self.current() == SyntaxKind::Eof
+    }
+
+    fn at(&self, kind: SyntaxKind) -> bool {
+        self.current() == kind
+    }
+
+    fn at_n(&self, n: usize, kind: SyntaxKind) -> bool {
+        self.peek(n).is_some_and(|t| t.kind == kind)
+    }
+
+    fn at_text(&self, text: &str) -> bool {
+        self.peek(0).is_some_and(|t| t.text == text)
+    }
+
+    fn at_n_text(&self, n: usize, text: &str) -> bool {
+        self.peek(n).is_some_and(|t| t.text == text)
+    }
+
+    fn at_kw(&self, kw: &str) -> bool {
+        self.peek(0).is_some_and(|t| t.is_keyword(kw))
+    }
+
+    fn at_n_kw(&self, n: usize, kw: &str) -> bool {
+        self.peek(n).is_some_and(|t| t.is_keyword(kw))
+    }
+
+    fn at_ident_like(&self) -> bool {
+        matches!(
+            self.current(),
+            SyntaxKind::Identifier | SyntaxKind::ContextualKeyword
+        )
+    }
+
+    fn at_n_ident_like(&self, n: usize) -> bool {
+        self.peek(n).is_some_and(|t| {
+            matches!(
+                t.kind,
+                SyntaxKind::Identifier | SyntaxKind::ContextualKeyword
+            )
+        })
+    }
+
+    fn at_gt_split(&self) -> bool {
+        self.at(SyntaxKind::Operator)
+            && matches!(self.current_text(), ">" | ">>" | ">>>" | ">>=" | ">>>=")
+    }
+
+    fn bump(&mut self) -> Option<SyntaxToken> {
+        if self.at_eof() {
+            return None;
+        }
+        let tok = self.tokens.pop_front()?;
+        self.steps += 1;
+        Some(tok)
+    }
+
+    fn bump_into(&mut self, children: &mut Vec<SyntaxElement>) -> bool {
+        if let Some(tok) = self.bump() {
+            children.push(SyntaxElement::Token(tok));
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Consumes a single `>` token, splitting `>>`, `>>>`, `>>=`, or `>>>=` losslessly
+    /// when closing generic type parameter/argument lists.
+    fn bump_gt_into(&mut self, children: &mut Vec<SyntaxElement>) -> bool {
+        if !self.at_gt_split() {
+            return false;
+        }
+        let tok = self.tokens.pop_front().expect("checked at_gt_split");
+        self.steps += 1;
+
+        if tok.text == ">" {
+            children.push(SyntaxElement::Token(tok));
+            return true;
+        }
+
+        let first_end = tok.range.start + 1;
+        let first = SyntaxToken {
+            kind: SyntaxKind::Operator,
+            text: ">".to_string(),
+            range: TextRange::new(tok.range.start, first_end),
+            leading_trivia: tok.leading_trivia,
+            trailing_trivia: Vec::new(),
+        };
+        let remainder = SyntaxToken {
+            kind: SyntaxKind::Operator,
+            text: tok.text[1..].to_string(),
+            range: TextRange::new(first_end, tok.range.end),
+            leading_trivia: Vec::new(),
+            trailing_trivia: tok.trailing_trivia,
+        };
+        self.tokens.push_front(remainder);
+        children.push(SyntaxElement::Token(first));
+        true
+    }
+
+    /// Consumes a single `?` token, splitting `?[ ` losslessly into `?` + `[` when
+    /// parsing nullable array types (`object?[]`, `new object?[n]`).
+    fn bump_question_split_into(&mut self, children: &mut Vec<SyntaxElement>) -> bool {
+        if self.at_text("?") {
+            return self.bump_into(children);
+        }
+        if !self.at_text("?[") {
+            return false;
+        }
+        let tok = self.tokens.pop_front().expect("checked at_text ?[");
+        self.steps += 1;
+
+        let first_end = tok.range.start + 1;
+        let first = SyntaxToken {
+            kind: SyntaxKind::Operator,
+            text: "?".to_string(),
+            range: TextRange::new(tok.range.start, first_end),
+            leading_trivia: tok.leading_trivia,
+            trailing_trivia: Vec::new(),
+        };
+        let remainder = SyntaxToken {
+            kind: SyntaxKind::OpenBracket,
+            text: "[".to_string(),
+            range: TextRange::new(first_end, tok.range.end),
+            leading_trivia: Vec::new(),
+            trailing_trivia: tok.trailing_trivia,
+        };
+        self.tokens.push_front(remainder);
+        children.push(SyntaxElement::Token(first));
+        true
+    }
+
+    fn expect_kind(
+        &mut self,
+        kind: SyntaxKind,
+        msg: &str,
+        children: &mut Vec<SyntaxElement>,
+    ) -> bool {
+        if self.at(kind) {
+            self.bump_into(children)
+        } else {
+            self.error(msg);
+            false
+        }
+    }
+
+    fn expect_text(
+        &mut self,
+        text: &str,
+        msg: &str,
+        children: &mut Vec<SyntaxElement>,
+    ) -> bool {
+        if self.at_text(text) {
+            self.bump_into(children)
+        } else {
+            self.error(msg);
+            false
+        }
+    }
+
+    fn error(&mut self, msg: impl Into<String>) {
+        self.errors.push(SyntaxError {
+            message: msg.into(),
+            range: self.current_range(),
+        });
+    }
+
+    fn too_deep(&self) -> bool {
+        self.depth >= MAX_RECURSION_DEPTH
+    }
+
+    // -------------------------------------------------------------------------
+    // Compilation unit, using directives, namespaces
+    // -------------------------------------------------------------------------
+
+    fn parse_compilation_unit_node(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+
+        while !self.at_eof() {
+            let before = self.steps;
+            self.parse_top_level_item(&mut children);
+            if self.steps == before {
+                self.error("unexpected token in compilation unit");
+                self.bump_into(&mut children);
+            }
+        }
+
+        // Preserve terminal Eof token (with any trailing file trivia) and any leftover tokens.
+        while let Some(tok) = self.tokens.pop_front() {
+            children.push(SyntaxElement::Token(tok));
+        }
+
+        SyntaxNode::new(SyntaxKind::CompilationUnit, children)
+    }
+
+    fn parse_top_level_item(&mut self, out: &mut Vec<SyntaxElement>) {
+        if self.is_using_directive() {
+            out.push(SyntaxElement::Node(self.parse_using_directive()));
+        } else if self.at_kw("namespace") {
+            out.push(SyntaxElement::Node(self.parse_namespace_declaration()));
+        } else if self.is_global_attribute_list() {
+            out.push(SyntaxElement::Node(self.parse_attribute_list()));
+        } else if self.looks_like_type_declaration() {
+            out.push(SyntaxElement::Node(self.parse_type_declaration(Vec::new())));
+        } else {
+            out.push(SyntaxElement::Node(self.parse_statement()));
+        }
+    }
+
+    fn is_global_attribute_list(&self) -> bool {
+        self.at(SyntaxKind::OpenBracket)
+            && (self.at_n_text(1, "assembly") || self.at_n_text(1, "module"))
+            && self.at_n(2, SyntaxKind::Colon)
+    }
+
+    /// Distinguishes `using Directive;` / `global using ...;` / `using Alias = Type;`
+    /// from `using var x = ...;` and `using (expr) stmt`.
+    fn is_using_directive(&self) -> bool {
+        let mut idx = 0;
+        if self.at_n_kw(idx, "global") {
+            idx += 1;
+            return self.at_n_kw(idx, "using");
+        }
+        if !self.at_n_kw(idx, "using") {
+            return false;
+        }
+        idx += 1;
+        if self.at_n(idx, SyntaxKind::OpenParen) {
+            return false;
+        }
+        if self.at_n_kw(idx, "static") || self.at_n_kw(idx, "unsafe") {
+            return true;
+        }
+        // `using Alias = Type;` has exactly one identifier before `=`.
+        if self.at_n_ident_like(idx) && self.at_n_text(idx + 1, "=") {
+            return true;
+        }
+        // `using var x = ...;` or `using Foo x = ...;` is a local using declaration statement.
+        if self.at_n_kw(idx, "var") && self.at_n_ident_like(idx + 1) {
+            return false;
+        }
+        // Scan qualified name: if followed by `;`, it is a using directive.
+        if let Some(after_name) = self.scan_qualified_name(idx) {
+            return self.at_n(after_name, SyntaxKind::Semicolon);
+        }
+        false
+    }
+
+    fn parse_using_directive(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        if self.at_kw("global") {
+            self.bump_into(&mut children);
+        }
+        self.expect_text("using", "expected 'using'", &mut children);
+        if self.at_kw("unsafe") {
+            self.bump_into(&mut children);
+        }
+        if self.at_kw("static") {
+            self.bump_into(&mut children);
+            if !self.at(SyntaxKind::Semicolon) && !self.at_eof() {
+                let ty = self.parse_type();
+                children.push(ty);
+            }
+        } else if self.at_ident_like() && self.at_n_text(1, "=") {
+            // Alias directive: `using Alias = Type;`
+            self.bump_into(&mut children); // Alias
+            self.bump_into(&mut children); // =
+            if !self.at(SyntaxKind::Semicolon) && !self.at_eof() {
+                let ty = self.parse_type();
+                children.push(ty);
+            }
+        } else if !self.at(SyntaxKind::Semicolon) && !self.at_eof() {
+            let name = self.parse_name();
+            children.push(name);
+        }
+        self.expect_kind(
+            SyntaxKind::Semicolon,
+            "expected ';' after using directive",
+            &mut children,
+        );
+        SyntaxNode::new(SyntaxKind::UsingDirective, children)
+    }
+
+    fn parse_namespace_declaration(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("namespace", "expected 'namespace'", &mut children);
+        if !self.at(SyntaxKind::OpenBrace) && !self.at(SyntaxKind::Semicolon) && !self.at_eof() {
+            let name = self.parse_name();
+            children.push(name);
+        }
+
+        // File-scoped namespace: `namespace Foo.Bar;`
+        if self.at(SyntaxKind::Semicolon) {
+            self.bump_into(&mut children);
+            while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
+                let before = self.steps;
+                self.parse_namespace_member(&mut children);
+                if self.steps == before {
+                    self.error("unexpected token in file-scoped namespace");
+                    self.bump_into(&mut children);
+                }
+            }
+            return SyntaxNode::new(SyntaxKind::FileScopedNamespaceDeclaration, children);
+        }
+
+        // Block-scoped namespace: `namespace Foo.Bar { ... }`
+        if self.expect_kind(
+            SyntaxKind::OpenBrace,
+            "expected '{' or ';' in namespace declaration",
+            &mut children,
+        ) {
+            while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
+                let before = self.steps;
+                self.parse_namespace_member(&mut children);
+                if self.steps == before {
+                    self.error("unexpected token in namespace body");
+                    self.bump_into(&mut children);
+                }
+            }
+            self.expect_kind(
+                SyntaxKind::CloseBrace,
+                "expected '}' to close namespace",
+                &mut children,
+            );
+            if self.at(SyntaxKind::Semicolon) {
+                self.bump_into(&mut children);
+            }
+        }
+
+        SyntaxNode::new(SyntaxKind::NamespaceDeclaration, children)
+    }
+
+    fn parse_namespace_member(&mut self, out: &mut Vec<SyntaxElement>) {
+        if self.is_using_directive() {
+            out.push(SyntaxElement::Node(self.parse_using_directive()));
+        } else if self.at_kw("namespace") {
+            out.push(SyntaxElement::Node(self.parse_namespace_declaration()));
+        } else if self.looks_like_type_declaration() {
+            out.push(SyntaxElement::Node(self.parse_type_declaration(Vec::new())));
+        } else if self.at(SyntaxKind::Semicolon) {
+            out.push(SyntaxElement::Node(self.parse_empty_statement()));
+        } else {
+            self.error("unexpected token in namespace");
+            self.bump_into(out);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Attributes
+    // -------------------------------------------------------------------------
+
+    fn parse_attribute_lists(&mut self, out: &mut Vec<SyntaxElement>) {
+        while self.at(SyntaxKind::OpenBracket) {
+            out.push(SyntaxElement::Node(self.parse_attribute_list()));
+        }
+    }
+
+    fn parse_attribute_list(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_kind(SyntaxKind::OpenBracket, "expected '['", &mut children);
+
+        // Optional attribute target specifier: `assembly:`, `return:`, `field:`, etc.
+        if (self.at_ident_like() || self.at(SyntaxKind::Keyword)) && self.at_n(1, SyntaxKind::Colon)
+        {
+            self.bump_into(&mut children);
+            self.bump_into(&mut children);
+        }
+
+        while !self.at_eof() && !self.at(SyntaxKind::CloseBracket) {
+            let before = self.steps;
+            children.push(SyntaxElement::Node(self.parse_attribute()));
+            if self.at(SyntaxKind::Comma) {
+                self.bump_into(&mut children);
+            } else if !self.at(SyntaxKind::CloseBracket) {
+                if self.steps == before {
+                    self.error("expected ',' or ']' in attribute list");
+                    self.bump_into(&mut children);
+                } else {
+                    break;
+                }
+            }
+        }
+
+        self.expect_kind(
+            SyntaxKind::CloseBracket,
+            "expected ']' to close attribute list",
+            &mut children,
+        );
+        SyntaxNode::new(SyntaxKind::AttributeList, children)
+    }
+
+    fn parse_attribute(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        if !self.at(SyntaxKind::CloseBracket) && !self.at(SyntaxKind::Comma) && !self.at_eof() {
+            let name = self.parse_name();
+            children.push(name);
+            if self.at(SyntaxKind::OpenParen) {
+                children.push(SyntaxElement::Node(self.parse_argument_list()));
+            }
+        }
+        SyntaxNode::new(SyntaxKind::Attribute, children)
+    }
+
+    // -------------------------------------------------------------------------
+    // Type Declarations
+    // -------------------------------------------------------------------------
+
+    fn looks_like_type_declaration(&self) -> bool {
+        let mut idx = self.skip_attributes_lookahead(0);
+        while self.is_type_modifier_at(idx) {
+            idx += 1;
+        }
+        self.is_type_decl_keyword_at(idx)
+    }
+
+    fn is_type_modifier_at(&self, idx: usize) -> bool {
+        self.peek(idx).is_some_and(|t| {
+            t.kind.is_keyword()
+                && matches!(
+                    t.text.as_str(),
+                    "public"
+                        | "private"
+                        | "protected"
+                        | "internal"
+                        | "static"
+                        | "abstract"
+                        | "sealed"
+                        | "partial"
+                        | "unsafe"
+                        | "new"
+                        | "readonly"
+                        | "ref"
+                        | "file"
+                        | "extern"
+                )
+        })
+    }
+
+    fn is_member_modifier_at(&self, idx: usize) -> bool {
+        self.is_type_modifier_at(idx)
+            || self.peek(idx).is_some_and(|t| {
+                t.kind.is_keyword()
+                    && matches!(
+                        t.text.as_str(),
+                        "virtual"
+                            | "override"
+                            | "volatile"
+                            | "async"
+                            | "const"
+                            | "required"
+                            | "scoped"
+                            | "fixed"
+                    )
+            })
+    }
+
+    fn is_type_decl_keyword_at(&self, idx: usize) -> bool {
+        self.peek(idx).is_some_and(|t| {
+            t.kind.is_keyword()
+                && match t.text.as_str() {
+                    "class" | "struct" | "record" | "interface" | "enum" => true,
+                    // `delegate*<...>` is a C# 9 function pointer type, not a delegate declaration.
+                    "delegate" => !self.at_n_text(idx + 1, "*"),
+                    _ => false,
+                }
+        })
+    }
+
+    fn parse_type_declaration(&mut self, mut children: Vec<SyntaxElement>) -> SyntaxNode {
+        if children.is_empty() {
+            self.parse_attribute_lists(&mut children);
+            while self.is_type_modifier_at(0) {
+                self.bump_into(&mut children);
+            }
+        }
+
+        if self.at_kw("delegate") {
+            return self.parse_delegate_declaration(children);
+        }
+        if self.at_kw("enum") {
+            return self.parse_enum_declaration(children);
+        }
+
+        let kind = if self.at_kw("class") {
+            self.bump_into(&mut children);
+            SyntaxKind::ClassDeclaration
+        } else if self.at_kw("struct") {
+            self.bump_into(&mut children);
+            SyntaxKind::StructDeclaration
+        } else if self.at_kw("record") {
+            self.bump_into(&mut children);
+            if self.at_kw("class") || self.at_kw("struct") {
+                self.bump_into(&mut children);
+            }
+            SyntaxKind::RecordDeclaration
+        } else if self.at_kw("interface") {
+            self.bump_into(&mut children);
+            SyntaxKind::InterfaceDeclaration
+        } else {
+            self.error("expected type declaration keyword");
+            if !self.at_eof() {
+                self.bump_into(&mut children);
+            }
+            return SyntaxNode::new(SyntaxKind::Error, children);
+        };
+
+        // Type name
+        if self.at_ident_like() {
+            self.bump_into(&mut children);
+        } else {
+            self.error("expected type name");
+        }
+
+        // Generic type parameters `<T, U>`
+        if self.at_text("<") {
+            children.push(SyntaxElement::Node(self.parse_type_parameter_list()));
+        }
+
+        // Primary constructor parameter list `(string name)` (C# 9 records, C# 12 classes/structs)
+        if self.at(SyntaxKind::OpenParen) {
+            children.push(SyntaxElement::Node(self.parse_parameter_list()));
+        }
+
+        // Base list `: Base(args), IInterface`
+        if self.at(SyntaxKind::Colon) {
+            children.push(SyntaxElement::Node(self.parse_base_list()));
+        }
+
+        // Generic constraint clauses `where T : class, new()`
+        while self.at_kw("where") {
+            children.push(SyntaxElement::Node(
+                self.parse_type_parameter_constraint_clause(),
+            ));
+        }
+
+        // Body `{ ... }` or `;`
+        if self.at(SyntaxKind::Semicolon) {
+            self.bump_into(&mut children);
+        } else if self.expect_kind(
+            SyntaxKind::OpenBrace,
+            "expected '{' or ';' in type declaration",
+            &mut children,
+        ) {
+            while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
+                let before = self.steps;
+                let member = self.parse_member_declaration();
+                children.push(member);
+                if self.steps == before {
+                    self.error("unexpected token in type body");
+                    self.bump_into(&mut children);
+                }
+            }
+            self.expect_kind(
+                SyntaxKind::CloseBrace,
+                "expected '}' to close type body",
+                &mut children,
+            );
+            if self.at(SyntaxKind::Semicolon) {
+                self.bump_into(&mut children);
+            }
+        }
+
+        SyntaxNode::new(kind, children)
+    }
+
+    fn parse_delegate_declaration(&mut self, mut children: Vec<SyntaxElement>) -> SyntaxNode {
+        self.expect_text("delegate", "expected 'delegate'", &mut children);
+        if self.at_kw("ref") {
+            self.bump_into(&mut children);
+            if self.at_kw("readonly") {
+                self.bump_into(&mut children);
+            }
+        }
+        let ret_ty = self.parse_type();
+        children.push(ret_ty);
+        if self.at_ident_like() {
+            self.bump_into(&mut children);
+        } else {
+            self.error("expected delegate name");
+        }
+        if self.at_text("<") {
+            children.push(SyntaxElement::Node(self.parse_type_parameter_list()));
+        }
+        if self.at(SyntaxKind::OpenParen) {
+            children.push(SyntaxElement::Node(self.parse_parameter_list()));
+        }
+        while self.at_kw("where") {
+            children.push(SyntaxElement::Node(
+                self.parse_type_parameter_constraint_clause(),
+            ));
+        }
+        self.expect_kind(
+            SyntaxKind::Semicolon,
+            "expected ';' after delegate declaration",
+            &mut children,
+        );
+        SyntaxNode::new(SyntaxKind::DelegateDeclaration, children)
+    }
+
+    fn parse_enum_declaration(&mut self, mut children: Vec<SyntaxElement>) -> SyntaxNode {
+        self.expect_text("enum", "expected 'enum'", &mut children);
+        if self.at_ident_like() {
+            self.bump_into(&mut children);
+        } else {
+            self.error("expected enum name");
+        }
+        if self.at(SyntaxKind::Colon) {
+            children.push(SyntaxElement::Node(self.parse_base_list()));
+        }
+        if self.expect_kind(
+            SyntaxKind::OpenBrace,
+            "expected '{' in enum declaration",
+            &mut children,
+        ) {
+            while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
+                let before = self.steps;
+                children.push(SyntaxElement::Node(self.parse_enum_member_declaration()));
+                if self.at(SyntaxKind::Comma) {
+                    self.bump_into(&mut children);
+                } else if !self.at(SyntaxKind::CloseBrace) {
+                    if self.steps == before {
+                        self.error("unexpected token in enum body");
+                        self.bump_into(&mut children);
+                    } else {
+                        break;
+                    }
+                }
+            }
+            self.expect_kind(
+                SyntaxKind::CloseBrace,
+                "expected '}' to close enum",
+                &mut children,
+            );
+            if self.at(SyntaxKind::Semicolon) {
+                self.bump_into(&mut children);
+            }
+        }
+        SyntaxNode::new(SyntaxKind::EnumDeclaration, children)
+    }
+
+    fn parse_enum_member_declaration(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.parse_attribute_lists(&mut children);
+        if self.at_ident_like() {
+            self.bump_into(&mut children);
+        } else {
+            self.error("expected enum member name");
+        }
+        if self.at_text("=") {
+            self.bump_into(&mut children);
+            let expr = self.parse_expression();
+            children.push(expr);
+        }
+        SyntaxNode::new(SyntaxKind::EnumMemberDeclaration, children)
+    }
+
+    fn parse_base_list(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_kind(SyntaxKind::Colon, "expected ':'", &mut children);
+        while !self.at_eof()
+            && !self.at(SyntaxKind::OpenBrace)
+            && !self.at(SyntaxKind::Semicolon)
+            && !self.at_kw("where")
+        {
+            let before = self.steps;
+            let ty = self.parse_type();
+            children.push(ty);
+            // Primary constructor base call: `record Derived(int X) : Base(X), IFoo`
+            if self.at(SyntaxKind::OpenParen) {
+                children.push(SyntaxElement::Node(self.parse_argument_list()));
+            }
+            if self.at(SyntaxKind::Comma) {
+                self.bump_into(&mut children);
+            } else {
+                if self.steps == before {
+                    self.error("unexpected token in base list");
+                    self.bump_into(&mut children);
+                }
+                break;
+            }
+        }
+        SyntaxNode::new(SyntaxKind::BaseList, children)
+    }
+
+    fn parse_type_parameter_list(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("<", "expected '<'", &mut children);
+        while !self.at_eof() && !self.at_gt_split() {
+            let before = self.steps;
+            self.parse_attribute_lists(&mut children);
+            if self.at_kw("in") || self.at_kw("out") {
+                self.bump_into(&mut children);
+            }
+            if self.at_ident_like() {
+                self.bump_into(&mut children);
+            }
+            if self.at(SyntaxKind::Comma) {
+                self.bump_into(&mut children);
+            } else if !self.at_gt_split() {
+                if self.steps == before {
+                    self.error("unexpected token in type parameter list");
+                    self.bump_into(&mut children);
+                } else {
+                    break;
+                }
+            }
+        }
+        if !self.bump_gt_into(&mut children) {
+            self.error("expected '>' to close type parameter list");
+        }
+        SyntaxNode::new(SyntaxKind::TypeParameterList, children)
+    }
+
+    fn parse_type_parameter_constraint_clause(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("where", "expected 'where'", &mut children);
+        if self.at_ident_like() {
+            self.bump_into(&mut children);
+        }
+        self.expect_kind(
+            SyntaxKind::Colon,
+            "expected ':' in generic constraint clause",
+            &mut children,
+        );
+
+        while !self.at_eof()
+            && !self.at(SyntaxKind::OpenBrace)
+            && !self.at(SyntaxKind::Semicolon)
+            && !self.at_text("=>")
+            && !self.at_kw("where")
+        {
+            let before = self.steps;
+            if self.at_kw("class") || self.at_kw("struct") || self.at_kw("notnull") || self.at_kw("unmanaged") || self.at_kw("default") {
+                self.bump_into(&mut children);
+                if self.at_text("?") {
+                    self.bump_into(&mut children);
+                }
+            } else if self.at_kw("new") {
+                self.bump_into(&mut children);
+                if self.at(SyntaxKind::OpenParen) {
+                    self.bump_into(&mut children);
+                    self.expect_kind(SyntaxKind::CloseParen, "expected ')' after 'new('", &mut children);
+                }
+            } else if self.at_kw("allows") {
+                // C# 13 anti-constraint: `allows ref struct`
+                self.bump_into(&mut children);
+                if self.at_kw("ref") {
+                    self.bump_into(&mut children);
+                }
+                if self.at_kw("struct") {
+                    self.bump_into(&mut children);
+                }
+            } else {
+                let ty = self.parse_type();
+                children.push(ty);
+            }
+
+            if self.at(SyntaxKind::Comma) {
+                self.bump_into(&mut children);
+            } else {
+                if self.steps == before {
+                    self.error("unexpected token in generic constraint");
+                    self.bump_into(&mut children);
+                }
+                break;
+            }
+        }
+
+        SyntaxNode::new(SyntaxKind::TypeParameterConstraintClause, children)
+    }
+
+    // -------------------------------------------------------------------------
+    // Member Declarations
+    // -------------------------------------------------------------------------
+
+    fn parse_member_declaration(&mut self) -> SyntaxElement {
+        if self.at(SyntaxKind::Semicolon) {
+            return SyntaxElement::Node(self.parse_empty_statement());
+        }
+
+        let mut children = Vec::new();
+        self.parse_attribute_lists(&mut children);
+        let mod_start = children.len();
+        while self.is_member_modifier_at(0) {
+            self.bump_into(&mut children);
+        }
+        let has_modifiers = children.len() > mod_start;
+
+        // 1. Nested type declaration
+        if self.is_type_decl_keyword_at(0) {
+            return SyntaxElement::Node(self.parse_type_declaration(children));
+        }
+
+        // 1b. C# 14 extension block: `extension<T>(Type param) where T : ... { ... }`
+        if !has_modifiers && self.looks_like_extension_declaration_at(0) {
+            return SyntaxElement::Node(self.parse_extension_declaration(children));
+        }
+
+        // 2. Destructor: `~ClassName() { ... }`
+        if self.at_text("~") {
+            self.bump_into(&mut children);
+            if self.at_ident_like() {
+                self.bump_into(&mut children);
+            }
+            if self.at(SyntaxKind::OpenParen) {
+                children.push(SyntaxElement::Node(self.parse_parameter_list()));
+            }
+            self.parse_method_or_accessor_body(&mut children);
+            return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::DestructorDeclaration, children));
+        }
+
+        // 3. Event declaration: `event Handler OnChanged;` or `event Handler OnChanged { add ... remove ... }`
+        if self.at_kw("event") {
+            self.bump_into(&mut children);
+            let ty = self.parse_type();
+            children.push(ty);
+            self.parse_member_name(&mut children);
+            if self.at(SyntaxKind::OpenBrace) {
+                children.push(SyntaxElement::Node(self.parse_accessor_list()));
+            } else {
+                self.parse_field_declarator_tail(&mut children);
+            }
+            return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::EventDeclaration, children));
+        }
+
+        // 4. Conversion operator: `implicit operator int(Foo x) => ...;`
+        if (self.at_kw("implicit") || self.at_kw("explicit")) && self.at_n_kw(1, "operator") {
+            self.bump_into(&mut children); // implicit / explicit
+            self.bump_into(&mut children); // operator
+            if self.at_kw("checked") {
+                self.bump_into(&mut children);
+            }
+            let target_ty = self.parse_type();
+            children.push(target_ty);
+            if self.at(SyntaxKind::OpenParen) {
+                children.push(SyntaxElement::Node(self.parse_parameter_list()));
+            }
+            self.parse_method_or_accessor_body(&mut children);
+            return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::OperatorDeclaration, children));
+        }
+
+        // 5. Constructor: `Ident(...) [: base(...)] { ... }`
+        if self.at_ident_like() && self.at_n(1, SyntaxKind::OpenParen) {
+            self.bump_into(&mut children); // ctor name
+            children.push(SyntaxElement::Node(self.parse_parameter_list()));
+            if self.at(SyntaxKind::Colon) {
+                children.push(SyntaxElement::Node(self.parse_constructor_initializer()));
+            }
+            self.parse_method_or_accessor_body(&mut children);
+            return SyntaxElement::Node(SyntaxNode::new(
+                SyntaxKind::ConstructorDeclaration,
+                children,
+            ));
+        }
+
+        // 6. Member starting with a type (field, property, method, indexer, operator)
+        let member_ty = self.parse_type();
+        children.push(member_ty);
+
+        // 6a. Overloadable operator: `public static Foo operator +(Foo a, Foo b) => ...;`
+        if self.at_kw("operator") || (self.at_kw("checked") && self.at_n_kw(1, "operator")) {
+            if self.at_kw("checked") {
+                self.bump_into(&mut children);
+            }
+            self.bump_into(&mut children); // operator
+            if self.at_kw("checked") {
+                self.bump_into(&mut children);
+            }
+            // Operator token (`+`, `==`, `true`, `false`, `>>`, `>>>`, etc.)
+            if !self.at(SyntaxKind::OpenParen) && !self.at_eof() {
+                self.bump_into(&mut children);
+            }
+            if self.at(SyntaxKind::OpenParen) {
+                children.push(SyntaxElement::Node(self.parse_parameter_list()));
+            }
+            self.parse_method_or_accessor_body(&mut children);
+            return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::OperatorDeclaration, children));
+        }
+
+        // 6b. Indexer: `public T this[int index] { get; set; }`
+        if self.at_kw("this") && self.at_n(1, SyntaxKind::OpenBracket) {
+            self.bump_into(&mut children); // this
+            children.push(SyntaxElement::Node(self.parse_bracketed_parameter_list()));
+            self.parse_property_or_indexer_body(&mut children);
+            return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::IndexerDeclaration, children));
+        }
+
+        // 6c. Parse member name (supports explicit interface prefix `IFoo<T>.Bar` or `IFoo.this`)
+        let is_explicit_indexer = self.parse_member_name(&mut children);
+        if is_explicit_indexer && self.at(SyntaxKind::OpenBracket) {
+            children.push(SyntaxElement::Node(self.parse_bracketed_parameter_list()));
+            self.parse_property_or_indexer_body(&mut children);
+            return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::IndexerDeclaration, children));
+        }
+
+        // 6d. Method declaration
+        if self.at(SyntaxKind::OpenParen)
+            || (self.at_text("<") && self.looks_like_type_param_list_before_paren())
+        {
+            if self.at_text("<") {
+                children.push(SyntaxElement::Node(self.parse_type_parameter_list()));
+            }
+            if self.at(SyntaxKind::OpenParen) {
+                children.push(SyntaxElement::Node(self.parse_parameter_list()));
+            }
+            while self.at_kw("where") {
+                children.push(SyntaxElement::Node(
+                    self.parse_type_parameter_constraint_clause(),
+                ));
+            }
+            self.parse_method_or_accessor_body(&mut children);
+            return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::MethodDeclaration, children));
+        }
+
+        // 6e. Property declaration
+        if self.at(SyntaxKind::OpenBrace) || self.at_text("=>") {
+            self.parse_property_or_indexer_body(&mut children);
+            return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::PropertyDeclaration, children));
+        }
+
+        // 6f. Field declaration
+        self.parse_field_declarator_tail(&mut children);
+        SyntaxElement::Node(SyntaxNode::new(SyntaxKind::FieldDeclaration, children))
+    }
+
+    /// Returns `true` if the tokens starting at `idx` form a C# 14 `extension` block header:
+    /// `extension[<T>](<non-empty receiver>) [where ...] { ... }`.
+    fn looks_like_extension_declaration_at(&self, idx: usize) -> bool {
+        if !self.at_n_kw(idx, "extension") {
+            return false;
+        }
+        let mut cur = idx + 1;
+        if self.at_n_text(cur, "<") {
+            let Some(after_tp) = self.scan_angle_brackets(cur) else {
+                return false;
+            };
+            cur = after_tp;
+        }
+        if !self.at_n(cur, SyntaxKind::OpenParen) || self.at_n(cur + 1, SyntaxKind::CloseParen) {
+            return false;
+        }
+        let Some(after_paren) =
+            self.scan_balanced_delim(cur, SyntaxKind::OpenParen, SyntaxKind::CloseParen)
+        else {
+            return false;
+        };
+        self.at_n(after_paren, SyntaxKind::OpenBrace) || self.at_n_kw(after_paren, "where")
+    }
+
+    fn parse_extension_declaration(&mut self, mut children: Vec<SyntaxElement>) -> SyntaxNode {
+        self.expect_text("extension", "expected 'extension'", &mut children);
+        if self.at_text("<") {
+            children.push(SyntaxElement::Node(self.parse_type_parameter_list()));
+        }
+        if self.at(SyntaxKind::OpenParen) {
+            children.push(SyntaxElement::Node(self.parse_parameter_list()));
+        }
+        while self.at_kw("where") {
+            children.push(SyntaxElement::Node(
+                self.parse_type_parameter_constraint_clause(),
+            ));
+        }
+        if self.expect_kind(
+            SyntaxKind::OpenBrace,
+            "expected '{' in extension declaration",
+            &mut children,
+        ) {
+            while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
+                let before = self.steps;
+                let member = self.parse_member_declaration();
+                children.push(member);
+                if self.steps == before {
+                    self.error("unexpected token in extension body");
+                    self.bump_into(&mut children);
+                }
+            }
+            self.expect_kind(
+                SyntaxKind::CloseBrace,
+                "expected '}' to close extension body",
+                &mut children,
+            );
+            if self.at(SyntaxKind::Semicolon) {
+                self.bump_into(&mut children);
+            }
+        }
+        SyntaxNode::new(SyntaxKind::ExtensionDeclaration, children)
+    }
+
+    /// Parses a member name (simple identifier or explicit interface `IFoo<T>.Bar` / `IFoo.this`).
+    /// Returns `true` if the final segment is `this` (explicit interface indexer).
+    fn parse_member_name(&mut self, children: &mut Vec<SyntaxElement>) -> bool {
+        if self.at_kw("this") {
+            self.bump_into(children);
+            return true;
+        }
+        if !self.at_ident_like() {
+            return false;
+        }
+        let mut node = SyntaxElement::Token(self.bump().unwrap());
+        loop {
+            if self.at_text("::") {
+                let mut q = vec![node];
+                self.bump_into(&mut q);
+                if self.at_ident_like() {
+                    self.bump_into(&mut q);
+                }
+                node = SyntaxElement::Node(SyntaxNode::new(SyntaxKind::QualifiedName, q));
+                continue;
+            }
+            if self.at_text("<") && self.looks_like_explicit_interface_type_args() {
+                let mut g = vec![node];
+                g.push(SyntaxElement::Node(self.parse_type_argument_list()));
+                node = SyntaxElement::Node(SyntaxNode::new(SyntaxKind::GenericName, g));
+            }
+            if self.at(SyntaxKind::Dot) {
+                let mut q = vec![node];
+                self.bump_into(&mut q); // .
+                if self.at_kw("this") {
+                    self.bump_into(&mut q);
+                    children.push(SyntaxElement::Node(SyntaxNode::new(
+                        SyntaxKind::QualifiedName,
+                        q,
+                    )));
+                    return true;
+                }
+                if self.at_ident_like() {
+                    self.bump_into(&mut q);
+                }
+                node = SyntaxElement::Node(SyntaxNode::new(SyntaxKind::QualifiedName, q));
+            } else {
+                break;
+            }
+        }
+        children.push(node);
+        false
+    }
+
+    /// Checks if `<...>` is followed by `.` (meaning explicit interface like `IFoo<int>.Bar`),
+    /// rather than a method's own generic parameter list `Bar<T>(...)`.
+    fn looks_like_explicit_interface_type_args(&self) -> bool {
+        if let Some(after) = self.scan_angle_brackets(0) {
+            self.at_n(after, SyntaxKind::Dot)
+        } else {
+            false
+        }
+    }
+
+    fn looks_like_type_param_list_before_paren(&self) -> bool {
+        if let Some(after) = self.scan_angle_brackets(0) {
+            self.at_n(after, SyntaxKind::OpenParen)
+        } else {
+            false
+        }
+    }
+
+    fn parse_constructor_initializer(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_kind(SyntaxKind::Colon, "expected ':'", &mut children);
+        if self.at_kw("base") || self.at_kw("this") {
+            self.bump_into(&mut children);
+        } else {
+            self.error("expected 'base' or 'this'");
+        }
+        if self.at(SyntaxKind::OpenParen) {
+            children.push(SyntaxElement::Node(self.parse_argument_list()));
+        }
+        SyntaxNode::new(SyntaxKind::ConstructorInitializer, children)
+    }
+
+    fn parse_method_or_accessor_body(&mut self, children: &mut Vec<SyntaxElement>) {
+        if !self.at(SyntaxKind::OpenBrace)
+            && !self.at_text("=>")
+            && !self.at(SyntaxKind::Semicolon)
+            && self.token_starts_else_or_elif_branch(0)
+        {
+            self.consume_preprocessor_alt_branch(children);
+        }
+        if self.at(SyntaxKind::OpenBrace) {
+            children.push(SyntaxElement::Node(self.parse_block()));
+        } else if self.at_text("=>") {
+            children.push(SyntaxElement::Node(self.parse_arrow_expression_clause()));
+            self.expect_kind(
+                SyntaxKind::Semicolon,
+                "expected ';' after expression body",
+                children,
+            );
+            if self.token_starts_else_or_elif_branch(0) && !self.looks_like_type_member_start() {
+                self.consume_preprocessor_alt_branch(children);
+            }
+        } else {
+            self.expect_kind(
+                SyntaxKind::Semicolon,
+                "expected '{', '=>', or ';'",
+                children,
+            );
+        }
+    }
+
+    fn parse_property_or_indexer_body(&mut self, children: &mut Vec<SyntaxElement>) {
+        if !self.at(SyntaxKind::OpenBrace)
+            && !self.at_text("=>")
+            && self.token_starts_else_or_elif_branch(0)
+        {
+            self.consume_preprocessor_alt_branch(children);
+        }
+        if self.at(SyntaxKind::OpenBrace) {
+            children.push(SyntaxElement::Node(self.parse_accessor_list()));
+            if self.at_text("=") {
+                self.bump_into(children);
+                let expr = self.parse_expression();
+                children.push(expr);
+                self.expect_kind(
+                    SyntaxKind::Semicolon,
+                    "expected ';' after property initializer",
+                    children,
+                );
+            }
+        } else if self.at_text("=>") {
+            children.push(SyntaxElement::Node(self.parse_arrow_expression_clause()));
+            self.expect_kind(
+                SyntaxKind::Semicolon,
+                "expected ';' after expression-bodied property",
+                children,
+            );
+            if self.token_starts_else_or_elif_branch(0) && !self.looks_like_type_member_start() {
+                self.consume_preprocessor_alt_branch(children);
+            }
+        }
+    }
+
+    fn parse_accessor_list(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_kind(SyntaxKind::OpenBrace, "expected '{'", &mut children);
+        while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
+            let before = self.steps;
+            children.push(SyntaxElement::Node(self.parse_accessor_declaration()));
+            if self.steps == before {
+                self.error("unexpected token in accessor list");
+                self.bump_into(&mut children);
+            }
+        }
+        self.expect_kind(
+            SyntaxKind::CloseBrace,
+            "expected '}' to close accessor list",
+            &mut children,
+        );
+        SyntaxNode::new(SyntaxKind::AccessorList, children)
+    }
+
+    fn parse_accessor_declaration(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.parse_attribute_lists(&mut children);
+        while self.peek(0).is_some_and(|t| {
+            t.kind.is_keyword()
+                && matches!(
+                    t.text.as_str(),
+                    "private" | "protected" | "internal" | "readonly"
+                )
+        }) {
+            self.bump_into(&mut children);
+        }
+        if self.at_kw("get")
+            || self.at_kw("set")
+            || self.at_kw("init")
+            || self.at_kw("add")
+            || self.at_kw("remove")
+        {
+            self.bump_into(&mut children);
+            self.parse_method_or_accessor_body(&mut children);
+        } else if !self.at(SyntaxKind::CloseBrace) && !self.at_eof() {
+            self.error("expected accessor ('get', 'set', 'init', 'add', 'remove')");
+            self.bump_into(&mut children);
+        }
+        SyntaxNode::new(SyntaxKind::AccessorDeclaration, children)
+    }
+
+    fn parse_arrow_expression_clause(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("=>", "expected '=>'", &mut children);
+        if !self.at(SyntaxKind::Semicolon) && !self.at_eof() {
+            let expr = self.parse_expression();
+            children.push(expr);
+        }
+        SyntaxNode::new(SyntaxKind::ArrowExpressionClause, children)
+    }
+
+    fn parse_field_declarator_tail(&mut self, children: &mut Vec<SyntaxElement>) {
+        // Optional fixed buffer size: `fixed byte buf[16];`
+        if self.at(SyntaxKind::OpenBracket) {
+            children.push(SyntaxElement::Node(self.parse_bracketed_argument_list()));
+        }
+        if self.at_text("=") {
+            self.bump_into(children);
+            let expr = self.parse_variable_initializer();
+            children.push(expr);
+        }
+        while self.at(SyntaxKind::Comma) {
+            self.bump_into(children);
+            if self.at_ident_like() {
+                self.bump_into(children);
+            }
+            if self.at(SyntaxKind::OpenBracket) {
+                children.push(SyntaxElement::Node(self.parse_bracketed_argument_list()));
+            }
+            if self.at_text("=") {
+                self.bump_into(children);
+                let expr = self.parse_variable_initializer();
+                children.push(expr);
+            }
+        }
+        self.expect_kind(
+            SyntaxKind::Semicolon,
+            "expected ';' after field declaration",
+            children,
+        );
+    }
+
+    fn parse_variable_initializer(&mut self) -> SyntaxElement {
+        if self.at(SyntaxKind::OpenBrace) {
+            SyntaxElement::Node(self.parse_initializer_expression())
+        } else {
+            self.parse_expression()
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Parameters & Arguments
+    // -------------------------------------------------------------------------
+
+    fn parse_parameter_list(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_kind(SyntaxKind::OpenParen, "expected '('", &mut children);
+        while !self.at_eof() && !self.at(SyntaxKind::CloseParen) {
+            let before = self.steps;
+            children.push(SyntaxElement::Node(self.parse_parameter()));
+            if self.at(SyntaxKind::Comma) {
+                self.bump_into(&mut children);
+            } else if !self.at(SyntaxKind::CloseParen) {
+                if self.steps == before {
+                    self.error("unexpected token in parameter list");
+                    self.bump_into(&mut children);
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect_kind(
+            SyntaxKind::CloseParen,
+            "expected ')' to close parameter list",
+            &mut children,
+        );
+        SyntaxNode::new(SyntaxKind::ParameterList, children)
+    }
+
+    fn parse_bracketed_parameter_list(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_kind(SyntaxKind::OpenBracket, "expected '['", &mut children);
+        while !self.at_eof() && !self.at(SyntaxKind::CloseBracket) {
+            let before = self.steps;
+            children.push(SyntaxElement::Node(self.parse_parameter()));
+            if self.at(SyntaxKind::Comma) {
+                self.bump_into(&mut children);
+            } else if !self.at(SyntaxKind::CloseBracket) {
+                if self.steps == before {
+                    self.error("unexpected token in indexer parameter list");
+                    self.bump_into(&mut children);
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect_kind(
+            SyntaxKind::CloseBracket,
+            "expected ']' to close indexer parameter list",
+            &mut children,
+        );
+        SyntaxNode::new(SyntaxKind::BracketedParameterList, children)
+    }
+
+    fn parse_parameter(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.parse_attribute_lists(&mut children);
+        while self.peek(0).is_some_and(|t| {
+            t.kind.is_keyword()
+                && matches!(
+                    t.text.as_str(),
+                    "this" | "params" | "ref" | "out" | "in" | "scoped" | "readonly"
+                )
+        }) {
+            self.bump_into(&mut children);
+        }
+
+        // Untyped lambda parameter `(x, y) => ...` or typed parameter `(int x = 0)`
+        if self.at_ident_like()
+            && matches!(
+                self.peek(1).map(|t| t.kind),
+                Some(SyntaxKind::Comma | SyntaxKind::CloseParen | SyntaxKind::CloseBracket)
+            )
+        {
+            self.bump_into(&mut children);
+        } else if !self.at(SyntaxKind::CloseParen)
+            && !self.at(SyntaxKind::CloseBracket)
+            && !self.at(SyntaxKind::Comma)
+            && !self.at_eof()
+        {
+            let ty = self.parse_type();
+            children.push(ty);
+            if self.at_ident_like() {
+                self.bump_into(&mut children);
+            }
+        }
+
+        if self.at_text("=") {
+            self.bump_into(&mut children);
+            let default_expr = self.parse_expression();
+            children.push(default_expr);
+        }
+        SyntaxNode::new(SyntaxKind::Parameter, children)
+    }
+
+    fn parse_argument_list(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        let prev_when = self.in_switch_arm_when;
+        self.in_switch_arm_when = false;
+        self.expect_kind(SyntaxKind::OpenParen, "expected '('", &mut children);
+        while !self.at_eof() && !self.at(SyntaxKind::CloseParen) {
+            let before = self.steps;
+            children.push(SyntaxElement::Node(self.parse_argument()));
+            if self.at(SyntaxKind::Comma) {
+                self.bump_into(&mut children);
+            } else if !self.at(SyntaxKind::CloseParen) {
+                if self.steps == before {
+                    self.error("unexpected token in argument list");
+                    self.bump_into(&mut children);
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect_kind(
+            SyntaxKind::CloseParen,
+            "expected ')' to close argument list",
+            &mut children,
+        );
+        self.in_switch_arm_when = prev_when;
+        SyntaxNode::new(SyntaxKind::ArgumentList, children)
+    }
+
+    fn parse_bracketed_argument_list(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        let prev_when = self.in_switch_arm_when;
+        self.in_switch_arm_when = false;
+        if self.at_text("?[") || self.at(SyntaxKind::OpenBracket) {
+            self.bump_into(&mut children);
+        } else {
+            self.error("expected '['");
+        }
+        while !self.at_eof() && !self.at(SyntaxKind::CloseBracket) {
+            let before = self.steps;
+            children.push(SyntaxElement::Node(self.parse_argument()));
+            if self.at(SyntaxKind::Comma) {
+                self.bump_into(&mut children);
+            } else if !self.at(SyntaxKind::CloseBracket) {
+                if self.steps == before {
+                    self.error("unexpected token in bracketed argument list");
+                    self.bump_into(&mut children);
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect_kind(
+            SyntaxKind::CloseBracket,
+            "expected ']' to close bracketed argument list",
+            &mut children,
+        );
+        self.in_switch_arm_when = prev_when;
+        SyntaxNode::new(SyntaxKind::BracketedArgumentList, children)
+    }
+
+    fn parse_argument(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        // Named argument: `name: expr`
+        if self.at_ident_like() && self.at_n(1, SyntaxKind::Colon) {
+            self.bump_into(&mut children);
+            self.bump_into(&mut children);
+        }
+        // Argument modifier: `ref`, `out`, `in`, `ref readonly`
+        if self.at_kw("ref") || self.at_kw("out") || self.at_kw("in") {
+            self.bump_into(&mut children);
+            if self.at_kw("readonly") {
+                self.bump_into(&mut children);
+            }
+            // Out-var / inline out declaration: `out int x` or `out var x`
+            if self.looks_like_inline_out_decl() {
+                let ty = self.parse_type();
+                children.push(ty);
+                if self.at_ident_like() {
+                    self.bump_into(&mut children);
+                }
+                return SyntaxNode::new(SyntaxKind::Argument, children);
+            }
+        }
+        if !self.at(SyntaxKind::CloseParen)
+            && !self.at(SyntaxKind::CloseBracket)
+            && !self.at(SyntaxKind::Comma)
+            && !self.at_eof()
+        {
+            let expr = self.parse_expression();
+            children.push(expr);
+        }
+        SyntaxNode::new(SyntaxKind::Argument, children)
+    }
+
+    fn looks_like_inline_out_decl(&self) -> bool {
+        if let Some(after_ty) = self.scan_type_lookahead(0) {
+            return self.at_n_ident_like(after_ty)
+                && matches!(
+                    self.peek(after_ty + 1).map(|t| t.kind),
+                    Some(SyntaxKind::Comma | SyntaxKind::CloseParen | SyntaxKind::CloseBracket)
+                );
+        }
+        false
+    }
+
+    // -------------------------------------------------------------------------
+    // Types & Names
+    // -------------------------------------------------------------------------
+
+    fn parse_name(&mut self) -> SyntaxElement {
+        if self.too_deep() {
+            if let Some(tok) = self.bump() {
+                return SyntaxElement::Token(tok);
+            }
+            return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::Error, Vec::new()));
+        }
+        self.depth += 1;
+        let res = self.parse_name_inner();
+        self.depth -= 1;
+        res
+    }
+
+    fn parse_name_inner(&mut self) -> SyntaxElement {
+        let mut node = self.parse_simple_name();
+        loop {
+            if self.at_text("::") || self.at(SyntaxKind::Dot) {
+                let mut children = vec![node];
+                self.bump_into(&mut children);
+                children.push(self.parse_simple_name());
+                node = SyntaxElement::Node(SyntaxNode::new(SyntaxKind::QualifiedName, children));
+            } else {
+                break;
+            }
+        }
+        node
+    }
+
+    fn parse_simple_name(&mut self) -> SyntaxElement {
+        if !self.at_ident_like() && !self.is_predefined_type_at(0) {
+            self.error("expected identifier");
+            return if let Some(tok) = self.bump() {
+                SyntaxElement::Token(tok)
+            } else {
+                SyntaxElement::Node(SyntaxNode::new(SyntaxKind::Error, Vec::new()))
+            };
+        }
+        let ident = SyntaxElement::Token(self.bump().unwrap());
+        if self.at_text("<") {
+            let mut children = vec![ident];
+            children.push(SyntaxElement::Node(self.parse_type_argument_list()));
+            SyntaxElement::Node(SyntaxNode::new(SyntaxKind::GenericName, children))
+        } else {
+            ident
+        }
+    }
+
+    fn parse_type(&mut self) -> SyntaxElement {
+        self.parse_type_ex(false)
+    }
+
+    fn parse_type_in_expr(&mut self) -> SyntaxElement {
+        self.parse_type_ex(true)
+    }
+
+    fn parse_type_ex(&mut self, stop_at_ternary: bool) -> SyntaxElement {
+        if self.too_deep() {
+            if let Some(tok) = self.bump() {
+                return SyntaxElement::Token(tok);
+            }
+            return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::Error, Vec::new()));
+        }
+        self.depth += 1;
+        let res = self.parse_type_inner(stop_at_ternary);
+        self.depth -= 1;
+        res
+    }
+
+    fn parse_type_inner(&mut self, stop_at_ternary: bool) -> SyntaxElement {
+        // Function pointer type (C# 9): `delegate*<int, void>` or `delegate* unmanaged[Cdecl]<int, void>`
+        let mut ty = if self.at_kw("delegate") && self.at_n_text(1, "*") {
+            let mut children = Vec::new();
+            self.bump_into(&mut children); // delegate
+            self.bump_into(&mut children); // *
+            if self.at_kw("managed") || self.at_kw("unmanaged") {
+                self.bump_into(&mut children);
+                if self.at(SyntaxKind::OpenBracket) {
+                    children.push(SyntaxElement::Node(self.parse_bracketed_argument_list()));
+                }
+            }
+            if self.at_text("<") {
+                children.push(SyntaxElement::Node(self.parse_type_argument_list()));
+            }
+            SyntaxElement::Node(SyntaxNode::new(SyntaxKind::GenericName, children))
+        } else if self.at(SyntaxKind::OpenParen) {
+            SyntaxElement::Node(self.parse_tuple_type())
+        } else if self.is_predefined_type_at(0) {
+            SyntaxElement::Token(self.bump().unwrap())
+        } else {
+            self.parse_name()
+        };
+
+        // Postfix type modifiers: `?`, `[]`, `[,]`, `*`
+        loop {
+            if self.at_text("?") && !(stop_at_ternary && self.question_starts_ternary(0)) {
+                let mut children = vec![ty];
+                self.bump_into(&mut children);
+                ty = SyntaxElement::Node(SyntaxNode::new(SyntaxKind::NullableType, children));
+            } else if self.looks_like_nullable_array_rank_specifier(0) {
+                let mut children = vec![ty];
+                self.bump_question_split_into(&mut children);
+                ty = SyntaxElement::Node(SyntaxNode::new(SyntaxKind::NullableType, children));
+            } else if self.at(SyntaxKind::OpenBracket) && self.looks_like_array_rank_specifier(0) {
+                let mut children = vec![ty];
+                self.bump_into(&mut children); // [
+                while self.at(SyntaxKind::Comma) {
+                    self.bump_into(&mut children);
+                }
+                self.expect_kind(SyntaxKind::CloseBracket, "expected ']'", &mut children);
+                ty = SyntaxElement::Node(SyntaxNode::new(SyntaxKind::ArrayType, children));
+            } else if self.at_text("*") {
+                let mut children = vec![ty];
+                self.bump_into(&mut children);
+                ty = SyntaxElement::Node(SyntaxNode::new(SyntaxKind::TokenTree, children));
+            } else {
+                break;
+            }
+        }
+
+        ty
+    }
+
+    fn looks_like_array_rank_specifier(&self, idx: usize) -> bool {
+        if !self.at_n(idx, SyntaxKind::OpenBracket) {
+            return false;
+        }
+        let mut i = idx + 1;
+        while self.at_n(i, SyntaxKind::Comma) {
+            i += 1;
+        }
+        self.at_n(i, SyntaxKind::CloseBracket)
+    }
+
+    fn looks_like_nullable_array_rank_specifier(&self, idx: usize) -> bool {
+        if !self.at_n_text(idx, "?[") {
+            return false;
+        }
+        let mut i = idx + 1;
+        while self.at_n(i, SyntaxKind::Comma) {
+            i += 1;
+        }
+        self.at_n(i, SyntaxKind::CloseBracket)
+    }
+
+    fn parse_tuple_type(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_kind(SyntaxKind::OpenParen, "expected '('", &mut children);
+        while !self.at_eof() && !self.at(SyntaxKind::CloseParen) {
+            let before = self.steps;
+            let elem_ty = self.parse_type();
+            children.push(elem_ty);
+            if self.at_ident_like() {
+                self.bump_into(&mut children);
+            }
+            if self.at(SyntaxKind::Comma) {
+                self.bump_into(&mut children);
+            } else if !self.at(SyntaxKind::CloseParen) {
+                if self.steps == before {
+                    self.error("unexpected token in tuple type");
+                    self.bump_into(&mut children);
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect_kind(
+            SyntaxKind::CloseParen,
+            "expected ')' to close tuple type",
+            &mut children,
+        );
+        SyntaxNode::new(SyntaxKind::TupleType, children)
+    }
+
+    fn parse_type_argument_list(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("<", "expected '<'", &mut children);
+        while !self.at_eof() && !self.at_gt_split() {
+            let before = self.steps;
+            // Support unbound generic types like `Dictionary<,>`
+            if self.at(SyntaxKind::Comma) {
+                self.bump_into(&mut children);
+                continue;
+            }
+            let ty = self.parse_type();
+            children.push(ty);
+            if self.at(SyntaxKind::Comma) {
+                self.bump_into(&mut children);
+            } else if !self.at_gt_split() {
+                if self.steps == before {
+                    self.error("unexpected token in type argument list");
+                    self.bump_into(&mut children);
+                } else {
+                    break;
+                }
+            }
+        }
+        if !self.bump_gt_into(&mut children) {
+            self.error("expected '>' to close type argument list");
+        }
+        SyntaxNode::new(SyntaxKind::TypeArgumentList, children)
+    }
+
+    fn is_predefined_type_at(&self, idx: usize) -> bool {
+        self.peek(idx).is_some_and(|t| {
+            t.kind.is_keyword()
+                && matches!(
+                    t.text.as_str(),
+                    "bool"
+                        | "byte"
+                        | "sbyte"
+                        | "short"
+                        | "ushort"
+                        | "int"
+                        | "uint"
+                        | "long"
+                        | "ulong"
+                        | "float"
+                        | "double"
+                        | "decimal"
+                        | "char"
+                        | "string"
+                        | "object"
+                        | "void"
+                        | "nint"
+                        | "nuint"
+                        | "dynamic"
+                        | "var"
+                )
+        })
+    }
+
+    // -------------------------------------------------------------------------
+    // Statements
+    // -------------------------------------------------------------------------
+
+    fn parse_block(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        let prev_when = self.in_switch_arm_when;
+        self.in_switch_arm_when = false;
+        let open_range = self.current_range();
+        let opened = self.expect_kind(SyntaxKind::OpenBrace, "expected '{'", &mut children);
+
+        if opened {
+            if self.too_deep() {
+                while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
+                    self.bump_into(&mut children);
+                }
+            } else {
+                self.depth += 1;
+                while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
+                    let before = self.steps;
+                    children.push(SyntaxElement::Node(self.parse_statement()));
+                    if self.steps == before {
+                        self.error("unexpected token in block");
+                        self.bump_into(&mut children);
+                    }
+                }
+                self.depth -= 1;
+            }
+        }
+
+        if self.at(SyntaxKind::CloseBrace) {
+            self.bump_into(&mut children);
+        } else {
+            self.errors.push(SyntaxError {
+                message: "unclosed '{' block".to_string(),
+                range: open_range,
+            });
+        }
+        self.in_switch_arm_when = prev_when;
+
+        SyntaxNode::new(SyntaxKind::Block, children)
+    }
+
+    fn parse_statement(&mut self) -> SyntaxNode {
+        if self.too_deep() {
+            let mut children = Vec::new();
+            self.bump_into(&mut children);
+            return SyntaxNode::new(SyntaxKind::Error, children);
+        }
+        self.depth += 1;
+        let stmt = self.parse_statement_inner();
+        self.depth -= 1;
+        stmt
+    }
+
+    fn parse_statement_inner(&mut self) -> SyntaxNode {
+        match self.current() {
+            SyntaxKind::OpenBrace => return self.parse_block(),
+            SyntaxKind::Semicolon => return self.parse_empty_statement(),
+            _ => {}
+        }
+
+        if self.at_kw("if") {
+            return self.parse_if_statement();
+        }
+        if self.at_kw("switch") && self.at_n(1, SyntaxKind::OpenParen) {
+            return self.parse_switch_statement();
+        }
+        if self.at_kw("for") {
+            return self.parse_for_statement();
+        }
+        if self.at_kw("foreach") || (self.at_kw("await") && self.at_n_kw(1, "foreach")) {
+            return self.parse_foreach_statement();
+        }
+        if self.at_kw("while") {
+            return self.parse_while_statement();
+        }
+        if self.at_kw("do") {
+            return self.parse_do_statement();
+        }
+        if self.at_kw("try") {
+            return self.parse_try_statement();
+        }
+        if self.at_kw("using") || (self.at_kw("await") && self.at_n_kw(1, "using")) {
+            return self.parse_using_statement();
+        }
+        if self.at_kw("lock") {
+            return self.parse_lock_statement();
+        }
+        if self.at_kw("fixed") {
+            return self.parse_fixed_statement();
+        }
+        if (self.at_kw("checked") || self.at_kw("unchecked"))
+            && self.at_n(1, SyntaxKind::OpenBrace)
+        {
+            return self.parse_checked_statement();
+        }
+        if self.at_kw("unsafe") && self.at_n(1, SyntaxKind::OpenBrace) {
+            return self.parse_unsafe_statement();
+        }
+        if self.at_kw("return") {
+            return self.parse_return_statement();
+        }
+        if self.at_kw("throw") {
+            return self.parse_throw_statement();
+        }
+        if self.at_kw("yield") && (self.at_n_kw(1, "return") || self.at_n_kw(1, "break")) {
+            return self.parse_yield_statement();
+        }
+        if self.at_kw("break") {
+            return self.parse_break_statement();
+        }
+        if self.at_kw("continue") {
+            return self.parse_continue_statement();
+        }
+        if self.at_kw("goto") {
+            return self.parse_goto_statement();
+        }
+        if self.at_ident_like() && self.at_n(1, SyntaxKind::Colon) {
+            return self.parse_labeled_statement();
+        }
+        if self.looks_like_local_function() {
+            return self.parse_local_function_statement();
+        }
+        if self.looks_like_local_declaration() {
+            return self.parse_local_declaration_statement();
+        }
+        if self.token_starts_else_or_elif_branch(0) && !self.can_start_expression() {
+            return self.consume_preprocessor_alt_branch_node();
+        }
+
+        self.parse_expression_statement()
+    }
+
+    fn parse_empty_statement(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_kind(SyntaxKind::Semicolon, "expected ';'", &mut children);
+        SyntaxNode::new(SyntaxKind::EmptyStatement, children)
+    }
+
+    fn parse_if_statement(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("if", "expected 'if'", &mut children);
+        self.parse_parenthesized_condition(&mut children);
+        children.push(SyntaxElement::Node(self.parse_statement()));
+        if self.at_kw("else") {
+            children.push(SyntaxElement::Node(self.parse_else_clause()));
+        }
+        SyntaxNode::new(SyntaxKind::IfStatement, children)
+    }
+
+    fn parse_else_clause(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("else", "expected 'else'", &mut children);
+        children.push(SyntaxElement::Node(self.parse_statement()));
+        SyntaxNode::new(SyntaxKind::ElseClause, children)
+    }
+
+    fn parse_parenthesized_condition(&mut self, children: &mut Vec<SyntaxElement>) {
+        self.expect_kind(SyntaxKind::OpenParen, "expected '('", children);
+        if !self.at(SyntaxKind::CloseParen) && !self.at_eof() {
+            let expr = self.parse_expression();
+            children.push(expr);
+        }
+        if !self.at(SyntaxKind::CloseParen) && self.token_starts_else_or_elif_branch(0) {
+            self.consume_preprocessor_alt_branch(children);
+        }
+        self.expect_kind(SyntaxKind::CloseParen, "expected ')'", children);
+    }
+
+    fn parse_switch_statement(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("switch", "expected 'switch'", &mut children);
+        self.parse_parenthesized_condition(&mut children);
+        if self.expect_kind(
+            SyntaxKind::OpenBrace,
+            "expected '{' in switch statement",
+            &mut children,
+        ) {
+            while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
+                let before = self.steps;
+                if self.at_kw("case") || self.at_kw("default") {
+                    children.push(SyntaxElement::Node(self.parse_switch_section()));
+                } else {
+                    self.error("expected 'case' or 'default' in switch statement");
+                    self.bump_into(&mut children);
+                }
+                if self.steps == before {
+                    self.bump_into(&mut children);
+                }
+            }
+            self.expect_kind(
+                SyntaxKind::CloseBrace,
+                "expected '}' to close switch statement",
+                &mut children,
+            );
+        }
+        SyntaxNode::new(SyntaxKind::SwitchStatement, children)
+    }
+
+    fn parse_switch_section(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        while self.at_kw("case") || self.at_kw("default") {
+            children.push(SyntaxElement::Node(self.parse_switch_label()));
+        }
+        while !self.at_eof()
+            && !self.at(SyntaxKind::CloseBrace)
+            && !self.at_kw("case")
+            && !self.at_kw("default")
+        {
+            let before = self.steps;
+            children.push(SyntaxElement::Node(self.parse_statement()));
+            if self.steps == before {
+                self.error("unexpected token in switch section");
+                self.bump_into(&mut children);
+            }
+        }
+        SyntaxNode::new(SyntaxKind::SwitchSection, children)
+    }
+
+    fn parse_switch_label(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        if self.at_kw("case") {
+            self.bump_into(&mut children);
+            self.parse_pattern(&mut children);
+            if self.at_kw("when") {
+                self.bump_into(&mut children);
+                let cond = self.parse_expression();
+                children.push(cond);
+            }
+        } else {
+            self.expect_text("default", "expected 'default'", &mut children);
+        }
+        self.expect_kind(SyntaxKind::Colon, "expected ':' after switch label", &mut children);
+        SyntaxNode::new(SyntaxKind::SwitchLabel, children)
+    }
+
+    fn parse_for_statement(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("for", "expected 'for'", &mut children);
+        self.expect_kind(SyntaxKind::OpenParen, "expected '('", &mut children);
+
+        // Initializer
+        if !self.at(SyntaxKind::Semicolon) && !self.at(SyntaxKind::CloseParen) && !self.at_eof() {
+            if self.looks_like_local_declaration() {
+                self.parse_local_declaration_body(&mut children);
+            } else {
+                self.parse_comma_separated_expressions(&mut children, SyntaxKind::Semicolon);
+            }
+        }
+        self.expect_kind(SyntaxKind::Semicolon, "expected ';' in for header", &mut children);
+
+        // Condition
+        if !self.at(SyntaxKind::Semicolon) && !self.at(SyntaxKind::CloseParen) && !self.at_eof() {
+            let cond = self.parse_expression();
+            children.push(cond);
+        }
+        self.expect_kind(SyntaxKind::Semicolon, "expected ';' in for header", &mut children);
+
+        // Incrementors
+        if !self.at(SyntaxKind::CloseParen) && !self.at_eof() {
+            self.parse_comma_separated_expressions(&mut children, SyntaxKind::CloseParen);
+        }
+        self.expect_kind(SyntaxKind::CloseParen, "expected ')'", &mut children);
+        children.push(SyntaxElement::Node(self.parse_statement()));
+        SyntaxNode::new(SyntaxKind::ForStatement, children)
+    }
+
+    fn parse_comma_separated_expressions(
+        &mut self,
+        children: &mut Vec<SyntaxElement>,
+        stop: SyntaxKind,
+    ) {
+        while !self.at_eof() && !self.at(stop) {
+            let before = self.steps;
+            let expr = self.parse_expression();
+            children.push(expr);
+            if self.at(SyntaxKind::Comma) {
+                self.bump_into(children);
+            } else {
+                if self.steps == before {
+                    self.bump_into(children);
+                }
+                break;
+            }
+        }
+    }
+
+    fn parse_foreach_statement(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        if self.at_kw("await") {
+            self.bump_into(&mut children);
+        }
+        self.expect_text("foreach", "expected 'foreach'", &mut children);
+        self.expect_kind(SyntaxKind::OpenParen, "expected '('", &mut children);
+        if self.at_kw("ref") {
+            self.bump_into(&mut children);
+            if self.at_kw("readonly") {
+                self.bump_into(&mut children);
+            }
+        }
+        // `foreach (var (a, b) in items)` or `foreach ((int a, int b) in items)` or `foreach (var x in items)`
+        if self.at_kw("var") && self.at_n(1, SyntaxKind::OpenParen) {
+            self.bump_into(&mut children);
+            children.push(SyntaxElement::Node(self.parse_tuple_or_paren_expr()));
+        } else if !self.at_kw("in") && !self.at(SyntaxKind::CloseParen) && !self.at_eof() {
+            let ty = self.parse_type();
+            children.push(ty);
+            if self.at_ident_like() && !self.at_kw("in") {
+                self.bump_into(&mut children);
+            }
+        }
+        self.expect_text("in", "expected 'in' in foreach", &mut children);
+        if !self.at(SyntaxKind::CloseParen) && !self.at_eof() {
+            let expr = self.parse_expression();
+            children.push(expr);
+        }
+        self.expect_kind(SyntaxKind::CloseParen, "expected ')'", &mut children);
+        children.push(SyntaxElement::Node(self.parse_statement()));
+        SyntaxNode::new(SyntaxKind::ForEachStatement, children)
+    }
+
+    fn parse_while_statement(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("while", "expected 'while'", &mut children);
+        self.parse_parenthesized_condition(&mut children);
+        children.push(SyntaxElement::Node(self.parse_statement()));
+        SyntaxNode::new(SyntaxKind::WhileStatement, children)
+    }
+
+    fn parse_do_statement(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("do", "expected 'do'", &mut children);
+        children.push(SyntaxElement::Node(self.parse_statement()));
+        self.expect_text("while", "expected 'while' after do body", &mut children);
+        self.parse_parenthesized_condition(&mut children);
+        self.expect_kind(SyntaxKind::Semicolon, "expected ';' after do-while", &mut children);
+        SyntaxNode::new(SyntaxKind::DoStatement, children)
+    }
+
+    fn parse_try_statement(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("try", "expected 'try'", &mut children);
+        children.push(SyntaxElement::Node(self.parse_block()));
+        while self.at_kw("catch") {
+            children.push(SyntaxElement::Node(self.parse_catch_clause()));
+        }
+        if self.at_kw("finally") {
+            children.push(SyntaxElement::Node(self.parse_finally_clause()));
+        }
+        SyntaxNode::new(SyntaxKind::TryStatement, children)
+    }
+
+    fn parse_catch_clause(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("catch", "expected 'catch'", &mut children);
+        if self.at(SyntaxKind::OpenParen) {
+            self.bump_into(&mut children);
+            if !self.at(SyntaxKind::CloseParen) && !self.at_eof() {
+                let ty = self.parse_type();
+                children.push(ty);
+                if self.at_ident_like() {
+                    self.bump_into(&mut children);
+                }
+            }
+            self.expect_kind(SyntaxKind::CloseParen, "expected ')'", &mut children);
+        }
+        if self.at_kw("when") {
+            self.bump_into(&mut children);
+            self.parse_parenthesized_condition(&mut children);
+        }
+        children.push(SyntaxElement::Node(self.parse_block()));
+        SyntaxNode::new(SyntaxKind::CatchClause, children)
+    }
+
+    fn parse_finally_clause(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("finally", "expected 'finally'", &mut children);
+        children.push(SyntaxElement::Node(self.parse_block()));
+        SyntaxNode::new(SyntaxKind::FinallyClause, children)
+    }
+
+    fn parse_using_statement(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        if self.at_kw("await") {
+            self.bump_into(&mut children);
+        }
+        self.expect_text("using", "expected 'using'", &mut children);
+        if self.at(SyntaxKind::OpenParen) {
+            self.bump_into(&mut children);
+            if !self.at(SyntaxKind::CloseParen) && !self.at_eof() {
+                if self.looks_like_local_declaration() {
+                    self.parse_local_declaration_body(&mut children);
+                } else {
+                    let expr = self.parse_expression();
+                    children.push(expr);
+                }
+            }
+            self.expect_kind(SyntaxKind::CloseParen, "expected ')'", &mut children);
+            children.push(SyntaxElement::Node(self.parse_statement()));
+        } else {
+            // C# 8 using declaration: `using var stream = File.OpenRead(path);`
+            self.parse_local_declaration_body(&mut children);
+            self.expect_kind(SyntaxKind::Semicolon, "expected ';' after using declaration", &mut children);
+        }
+        SyntaxNode::new(SyntaxKind::UsingStatement, children)
+    }
+
+    fn parse_lock_statement(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("lock", "expected 'lock'", &mut children);
+        self.parse_parenthesized_condition(&mut children);
+        children.push(SyntaxElement::Node(self.parse_statement()));
+        SyntaxNode::new(SyntaxKind::LockStatement, children)
+    }
+
+    fn parse_fixed_statement(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("fixed", "expected 'fixed'", &mut children);
+        self.expect_kind(SyntaxKind::OpenParen, "expected '('", &mut children);
+        if !self.at(SyntaxKind::CloseParen) && !self.at_eof() {
+            self.parse_local_declaration_body(&mut children);
+        }
+        self.expect_kind(SyntaxKind::CloseParen, "expected ')'", &mut children);
+        children.push(SyntaxElement::Node(self.parse_statement()));
+        SyntaxNode::new(SyntaxKind::FixedStatement, children)
+    }
+
+    fn parse_checked_statement(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.bump_into(&mut children); // checked / unchecked
+        children.push(SyntaxElement::Node(self.parse_block()));
+        SyntaxNode::new(SyntaxKind::CheckedStatement, children)
+    }
+
+    fn parse_unsafe_statement(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("unsafe", "expected 'unsafe'", &mut children);
+        children.push(SyntaxElement::Node(self.parse_block()));
+        SyntaxNode::new(SyntaxKind::UnsafeStatement, children)
+    }
+
+    fn parse_return_statement(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("return", "expected 'return'", &mut children);
+        if !self.at(SyntaxKind::Semicolon) && !self.at_eof() {
+            let expr = self.parse_expression();
+            children.push(expr);
+        }
+        self.expect_kind(SyntaxKind::Semicolon, "expected ';' after return", &mut children);
+        SyntaxNode::new(SyntaxKind::ReturnStatement, children)
+    }
+
+    fn parse_throw_statement(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("throw", "expected 'throw'", &mut children);
+        if !self.at(SyntaxKind::Semicolon) && !self.at_eof() {
+            let expr = self.parse_expression();
+            children.push(expr);
+        }
+        self.expect_kind(SyntaxKind::Semicolon, "expected ';' after throw", &mut children);
+        SyntaxNode::new(SyntaxKind::ThrowStatement, children)
+    }
+
+    fn parse_yield_statement(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("yield", "expected 'yield'", &mut children);
+        if self.at_kw("return") {
+            self.bump_into(&mut children);
+            if !self.at(SyntaxKind::Semicolon) && !self.at_eof() {
+                let expr = self.parse_expression();
+                children.push(expr);
+            }
+        } else {
+            self.expect_text("break", "expected 'return' or 'break' after 'yield'", &mut children);
+        }
+        self.expect_kind(SyntaxKind::Semicolon, "expected ';' after yield", &mut children);
+        SyntaxNode::new(SyntaxKind::YieldStatement, children)
+    }
+
+    fn parse_break_statement(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("break", "expected 'break'", &mut children);
+        self.expect_kind(SyntaxKind::Semicolon, "expected ';' after break", &mut children);
+        SyntaxNode::new(SyntaxKind::BreakStatement, children)
+    }
+
+    fn parse_continue_statement(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("continue", "expected 'continue'", &mut children);
+        self.expect_kind(SyntaxKind::Semicolon, "expected ';' after continue", &mut children);
+        SyntaxNode::new(SyntaxKind::ContinueStatement, children)
+    }
+
+    fn parse_goto_statement(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("goto", "expected 'goto'", &mut children);
+        if self.at_kw("case") {
+            self.bump_into(&mut children);
+            let expr = self.parse_expression();
+            children.push(expr);
+        } else if self.at_kw("default") || self.at_ident_like() {
+            self.bump_into(&mut children);
+        }
+        self.expect_kind(SyntaxKind::Semicolon, "expected ';' after goto", &mut children);
+        SyntaxNode::new(SyntaxKind::GotoStatement, children)
+    }
+
+    fn parse_labeled_statement(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.bump_into(&mut children); // label ident
+        self.bump_into(&mut children); // :
+        if !self.at(SyntaxKind::CloseBrace) && !self.at_eof() {
+            children.push(SyntaxElement::Node(self.parse_statement()));
+        }
+        SyntaxNode::new(SyntaxKind::LabeledStatement, children)
+    }
+
+    fn parse_local_function_statement(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.parse_attribute_lists(&mut children);
+        while self.is_local_function_modifier_at(0) {
+            self.bump_into(&mut children);
+        }
+        let ret_ty = self.parse_type();
+        children.push(ret_ty);
+        if self.at_ident_like() {
+            self.bump_into(&mut children);
+        }
+        if self.at_text("<") {
+            children.push(SyntaxElement::Node(self.parse_type_parameter_list()));
+        }
+        if self.at(SyntaxKind::OpenParen) {
+            children.push(SyntaxElement::Node(self.parse_parameter_list()));
+        }
+        while self.at_kw("where") {
+            children.push(SyntaxElement::Node(
+                self.parse_type_parameter_constraint_clause(),
+            ));
+        }
+        self.parse_method_or_accessor_body(&mut children);
+        SyntaxNode::new(SyntaxKind::LocalFunctionStatement, children)
+    }
+
+    fn parse_local_declaration_statement(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.parse_local_declaration_body(&mut children);
+        self.expect_kind(
+            SyntaxKind::Semicolon,
+            "expected ';' after local declaration",
+            &mut children,
+        );
+        SyntaxNode::new(SyntaxKind::LocalDeclarationStatement, children)
+    }
+
+    fn parse_local_declaration_body(&mut self, children: &mut Vec<SyntaxElement>) {
+        while self.peek(0).is_some_and(|t| {
+            t.kind.is_keyword()
+                && matches!(t.text.as_str(), "const" | "ref" | "readonly" | "scoped")
+        }) {
+            self.bump_into(children);
+        }
+        let ty = self.parse_type();
+        children.push(ty);
+
+        loop {
+            if self.at_ident_like() {
+                self.bump_into(children);
+            } else {
+                break;
+            }
+            if self.at_text("=") {
+                self.bump_into(children);
+                let init = self.parse_variable_initializer();
+                children.push(init);
+            }
+            if self.at(SyntaxKind::Comma) {
+                self.bump_into(children);
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn parse_expression_statement(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        let before = self.steps;
+        let expr = self.parse_expression();
+        children.push(expr);
+        if self.steps == before && !self.at_eof() {
+            self.error("unexpected token in statement");
+            self.bump_into(&mut children);
+        } else {
+            self.expect_kind(
+                SyntaxKind::Semicolon,
+                "expected ';' after expression",
+                &mut children,
+            );
+        }
+        SyntaxNode::new(SyntaxKind::ExpressionStatement, children)
+    }
+
+    // -------------------------------------------------------------------------
+    // Statement lookahead predicates (zero-allocation, read-only)
+    // -------------------------------------------------------------------------
+
+    fn is_local_function_modifier_at(&self, idx: usize) -> bool {
+        self.peek(idx).is_some_and(|t| {
+            t.kind.is_keyword()
+                && matches!(
+                    t.text.as_str(),
+                    "static" | "async" | "unsafe" | "extern" | "ref" | "readonly"
+                )
+        })
+    }
+
+    fn looks_like_local_function(&self) -> bool {
+        let mut idx = self.skip_attributes_lookahead(0);
+        let had_attrs = idx > 0;
+        let mut had_mod = false;
+        let mut has_extern = false;
+        while self.is_local_function_modifier_at(idx) {
+            if self.at_n_kw(idx, "extern") {
+                has_extern = true;
+            }
+            idx += 1;
+            had_mod = true;
+        }
+        // `async (...) => ...` or `static (...) => ...` is a lambda, not a local function
+        let Some(after_ty) = self.scan_type_lookahead(idx) else {
+            return false;
+        };
+        if !self.at_n_ident_like(after_ty) {
+            return false;
+        }
+        let mut cursor = after_ty + 1;
+        if self.at_n_text(cursor, "<") {
+            let Some(after_gen) = self.scan_angle_brackets(cursor) else {
+                return false;
+            };
+            cursor = after_gen;
+        }
+        if !self.at_n(cursor, SyntaxKind::OpenParen) {
+            return false;
+        }
+        let Some(after_paren) = self.scan_balanced_delim(cursor, SyntaxKind::OpenParen, SyntaxKind::CloseParen) else {
+            return false;
+        };
+        let _ = (had_attrs, had_mod);
+        self.at_n(after_paren, SyntaxKind::OpenBrace)
+            || self.at_n_text(after_paren, "=>")
+            || self.at_n_kw(after_paren, "where")
+            || (has_extern && self.at_n(after_paren, SyntaxKind::Semicolon))
+    }
+
+    fn looks_like_local_declaration(&self) -> bool {
+        let mut idx = 0;
+        if self.at_n_kw(idx, "const") {
+            return true;
+        }
+        while self.peek(idx).is_some_and(|t| {
+            t.kind.is_keyword() && matches!(t.text.as_str(), "ref" | "readonly" | "scoped")
+        }) {
+            idx += 1;
+        }
+        // `var x = ...` (but NOT `var (a, b) = ...`, which is parsed as deconstruction expr)
+        if self.at_n_kw(idx, "var") {
+            return self.at_n_ident_like(idx + 1)
+                && (self.at_n_text(idx + 2, "=")
+                    || self.at_n(idx + 2, SyntaxKind::Semicolon)
+                    || self.at_n(idx + 2, SyntaxKind::Comma));
+        }
+        let Some(after_ty) = self.scan_type_lookahead(idx) else {
+            return false;
+        };
+        if !self.at_n_ident_like(after_ty) {
+            return false;
+        }
+        let after_name = after_ty + 1;
+        self.at_n_text(after_name, "=")
+            || self.at_n(after_name, SyntaxKind::Semicolon)
+            || self.at_n(after_name, SyntaxKind::Comma)
+    }
+
+    fn skip_attributes_lookahead(&self, mut idx: usize) -> usize {
+        while self.at_n(idx, SyntaxKind::OpenBracket) {
+            let Some(after) =
+                self.scan_balanced_delim(idx, SyntaxKind::OpenBracket, SyntaxKind::CloseBracket)
+            else {
+                break;
+            };
+            idx = after;
+        }
+        idx
+    }
+
+    fn scan_balanced_delim(
+        &self,
+        start: usize,
+        open: SyntaxKind,
+        close: SyntaxKind,
+    ) -> Option<usize> {
+        if !self.at_n(start, open) {
+            return None;
+        }
+        let mut depth = 0usize;
+        let mut i = start;
+        while let Some(tok) = self.peek(i) {
+            if tok.kind == SyntaxKind::Eof {
+                return None;
+            }
+            if tok.kind == open {
+                depth += 1;
+            } else if tok.kind == close {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            i += 1;
+        }
+        None
+    }
+
+    fn scan_angle_brackets(&self, start: usize) -> Option<usize> {
+        if !self.at_n_text(start, "<") {
+            return None;
+        }
+        let mut depth: usize = 0;
+        let mut i = start;
+        while let Some(tok) = self.peek(i) {
+            if tok.kind == SyntaxKind::Eof {
+                return None;
+            }
+            match tok.text.as_str() {
+                "<" => depth += 1,
+                ">" => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return Some(i + 1);
+                    }
+                }
+                ">>" => {
+                    if depth <= 2 {
+                        return Some(i + 1);
+                    }
+                    depth -= 2;
+                }
+                ">>>" => {
+                    if depth <= 3 {
+                        return Some(i + 1);
+                    }
+                    depth -= 3;
+                }
+                "(" => {
+                    i = self.scan_balanced_delim(i, SyntaxKind::OpenParen, SyntaxKind::CloseParen)?;
+                    continue;
+                }
+                "[" | "?[" => {
+                    i = self.scan_bracket_delim(i)?;
+                    continue;
+                }
+                // Tokens that cannot appear inside a type parameter/argument list
+                ";" | "{" | "}" | "&&" | "||" | "==" | "!=" | "=" | "+=" | "-=" | "=>" => {
+                    return None;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        None
+    }
+
+    fn scan_qualified_name(&self, start: usize) -> Option<usize> {
+        let mut i = start;
+        if !self.at_n_ident_like(i) {
+            return None;
+        }
+        i += 1;
+        loop {
+            if self.at_n_text(i, "<") {
+                i = self.scan_angle_brackets(i)?;
+            }
+            if self.at_n(i, SyntaxKind::Dot) || self.at_n_text(i, "::") {
+                i += 1;
+                if !self.at_n_ident_like(i) {
+                    return None;
+                }
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        Some(i)
+    }
+
+    fn scan_bracket_delim(&self, start: usize) -> Option<usize> {
+        if !self.at_n(start, SyntaxKind::OpenBracket) && !self.at_n_text(start, "?[") {
+            return None;
+        }
+        let mut depth = 0usize;
+        let mut i = start;
+        while let Some(tok) = self.peek(i) {
+            if tok.kind == SyntaxKind::Eof {
+                return None;
+            }
+            if tok.kind == SyntaxKind::OpenBracket || tok.text == "?[" {
+                depth += 1;
+            } else if tok.kind == SyntaxKind::CloseBracket {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            i += 1;
+        }
+        None
+    }
+
+    fn scan_type_lookahead(&self, start: usize) -> Option<usize> {
+        self.scan_type_lookahead_ex(start, false)
+    }
+
+    fn scan_type_lookahead_ex(&self, start: usize, stop_at_ternary: bool) -> Option<usize> {
+        let mut i = start;
+        if self.at_n_kw(i, "delegate") && self.at_n_text(i + 1, "*") {
+            i += 2;
+            if self.at_n_kw(i, "managed") || self.at_n_kw(i, "unmanaged") {
+                i += 1;
+                if self.at_n(i, SyntaxKind::OpenBracket) {
+                    i = self.scan_balanced_delim(
+                        i,
+                        SyntaxKind::OpenBracket,
+                        SyntaxKind::CloseBracket,
+                    )?;
+                }
+            }
+            if self.at_n_text(i, "<") {
+                i = self.scan_angle_brackets(i)?;
+            }
+        } else if self.at_n(i, SyntaxKind::OpenParen) {
+            // Tuple type: must contain at least one comma at top level inside `(...)`
+            let end = self.scan_balanced_delim(i, SyntaxKind::OpenParen, SyntaxKind::CloseParen)?;
+            if !self.paren_range_looks_like_tuple_type(i, end) {
+                return None;
+            }
+            i = end;
+        } else if self.is_predefined_type_at(i) {
+            i += 1;
+        } else {
+            i = self.scan_qualified_name(i)?;
+        }
+
+        // Suffixes: `?`, `[]`, `[,]`, `*`
+        loop {
+            if (self.at_n_text(i, "?") && !(stop_at_ternary && self.question_starts_ternary(i)))
+                || self.at_n_text(i, "*")
+            {
+                i += 1;
+            } else if self.looks_like_nullable_array_rank_specifier(i) {
+                i += 1; // ?[
+                while self.at_n(i, SyntaxKind::Comma) {
+                    i += 1;
+                }
+                i += 1; // ]
+            } else if self.looks_like_array_rank_specifier(i) {
+                i += 1;
+                while self.at_n(i, SyntaxKind::Comma) {
+                    i += 1;
+                }
+                i += 1; // ]
+            } else {
+                break;
+            }
+        }
+        Some(i)
+    }
+
+    fn paren_range_looks_like_tuple_type(&self, start: usize, end: usize) -> bool {
+        let mut has_comma = false;
+        let mut depth = 0usize;
+        let mut i = start + 1;
+        while i + 1 < end {
+            if let Some(tok) = self.peek(i) {
+                if tok.text == "?[" {
+                    depth += 1;
+                } else {
+                    match tok.kind {
+                        SyntaxKind::OpenParen | SyntaxKind::OpenBracket => depth += 1,
+                        SyntaxKind::CloseParen | SyntaxKind::CloseBracket => {
+                            depth = depth.saturating_sub(1);
+                        }
+                        SyntaxKind::Comma if depth == 0 => has_comma = true,
+                        SyntaxKind::Semicolon | SyntaxKind::OpenBrace => return false,
+                        _ => {}
+                    }
+                }
+            }
+            i += 1;
+        }
+        has_comma
+    }
+
+    // -------------------------------------------------------------------------
+    // Expressions (Pratt parser + Primary + Postfix + LINQ + Lambdas + Patterns)
+    // -------------------------------------------------------------------------
+
+    fn parse_expression(&mut self) -> SyntaxElement {
+        if self.too_deep() {
+            if let Some(tok) = self.bump() {
+                return SyntaxElement::Token(tok);
+            }
+            return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::Error, Vec::new()));
+        }
+        self.depth += 1;
+        let res = self.parse_expr_bp(0);
+        self.depth -= 1;
+        res
+    }
+
+    fn parse_expr_bp(&mut self, min_bp: u8) -> SyntaxElement {
+        // High-level expression forms that start at assignment/conditional precedence
+        if min_bp <= 3 {
+            if self.looks_like_query_expression() {
+                return SyntaxElement::Node(self.parse_query_expression());
+            }
+            if self.looks_like_lambda_expression() {
+                return SyntaxElement::Node(self.parse_lambda_expression());
+            }
+        }
+
+        let mut lhs = self.parse_prefix_or_primary();
+
+        // Postfix & infix loop
+        loop {
+            // Postfix operators (highest precedence, ~30)
+            if min_bp <= 28 {
+                if self.at(SyntaxKind::Dot)
+                    || self.at_text("?.")
+                    || self.at_text("->")
+                    || (self.at_text("?") && self.at_n(1, SyntaxKind::Dot))
+                {
+                    let mut children = vec![lhs];
+                    if self.at_text("?") && self.at_n(1, SyntaxKind::Dot) {
+                        self.bump_into(&mut children); // ?
+                        self.bump_into(&mut children); // .
+                    } else {
+                        self.bump_into(&mut children);
+                    }
+                    if self.at_ident_like() {
+                        children.push(self.parse_expr_ident_or_generic());
+                    } else if self.at(SyntaxKind::OpenBracket) {
+                        // Null-conditional element access when `? .` or unusual spacing
+                        children.push(SyntaxElement::Node(self.parse_bracketed_argument_list()));
+                    }
+                    lhs = SyntaxElement::Node(SyntaxNode::new(
+                        SyntaxKind::MemberAccessExpression,
+                        children,
+                    ));
+                    continue;
+                }
+                if self.at(SyntaxKind::OpenParen) {
+                    let mut children = vec![lhs];
+                    children.push(SyntaxElement::Node(self.parse_argument_list()));
+                    lhs = SyntaxElement::Node(SyntaxNode::new(
+                        SyntaxKind::InvocationExpression,
+                        children,
+                    ));
+                    continue;
+                }
+                if self.at(SyntaxKind::OpenBracket)
+                    || self.at_text("?[")
+                    || (self.at_text("?")
+                        && self.at_n(1, SyntaxKind::OpenBracket)
+                        && !self.question_starts_ternary(0))
+                {
+                    let mut children = vec![lhs];
+                    if self.at_text("?") && self.at_n(1, SyntaxKind::OpenBracket) {
+                        self.bump_into(&mut children); // ?
+                    }
+                    children.push(SyntaxElement::Node(self.parse_bracketed_argument_list()));
+                    lhs = SyntaxElement::Node(SyntaxNode::new(
+                        SyntaxKind::ElementAccessExpression,
+                        children,
+                    ));
+                    continue;
+                }
+                if self.at_text("++")
+                    || self.at_text("--")
+                    || (self.at_text("!") && !self.at_eof())
+                {
+                    let mut children = vec![lhs];
+                    self.bump_into(&mut children);
+                    lhs = SyntaxElement::Node(SyntaxNode::new(
+                        SyntaxKind::PostfixUnaryExpression,
+                        children,
+                    ));
+                    continue;
+                }
+                if self.at_kw("switch") && self.at_n(1, SyntaxKind::OpenBrace) {
+                    lhs = SyntaxElement::Node(self.parse_switch_expression(lhs));
+                    continue;
+                }
+                if self.at_kw("with") && self.at_n(1, SyntaxKind::OpenBrace) {
+                    let mut children = vec![lhs];
+                    self.bump_into(&mut children); // with
+                    children.push(SyntaxElement::Node(self.parse_initializer_expression()));
+                    lhs = SyntaxElement::Node(SyntaxNode::new(SyntaxKind::WithExpression, children));
+                    continue;
+                }
+            }
+
+            // Conditional ternary `? true_expr : false_expr` (right-assoc, bp = 4)
+            if self.at_text("?") {
+                let (l_bp, r_bp) = (4u8, 3u8);
+                if l_bp < min_bp {
+                    break;
+                }
+                let mut children = vec![lhs];
+                self.bump_into(&mut children); // ?
+                let when_true = self.parse_expr_bp(0);
+                children.push(when_true);
+                self.expect_kind(
+                    SyntaxKind::Colon,
+                    "expected ':' in conditional expression",
+                    &mut children,
+                );
+                let when_false = self.parse_expr_bp(r_bp);
+                children.push(when_false);
+                lhs = SyntaxElement::Node(SyntaxNode::new(
+                    SyntaxKind::ConditionalExpression,
+                    children,
+                ));
+                continue;
+            }
+
+            // `is` pattern expression
+            if self.at_kw("is") {
+                let l_bp = 18u8;
+                if l_bp < min_bp {
+                    break;
+                }
+                let mut children = vec![lhs];
+                self.bump_into(&mut children); // is
+                self.parse_pattern(&mut children);
+                lhs = SyntaxElement::Node(SyntaxNode::new(SyntaxKind::BinaryExpression, children));
+                continue;
+            }
+
+            // `as` type-cast expression
+            if self.at_kw("as") {
+                let l_bp = 18u8;
+                if l_bp < min_bp {
+                    break;
+                }
+                let mut children = vec![lhs];
+                self.bump_into(&mut children); // as
+                let ty = self.parse_type_in_expr();
+                children.push(ty);
+                lhs = SyntaxElement::Node(SyntaxNode::new(SyntaxKind::BinaryExpression, children));
+                continue;
+            }
+
+            // Range operator `a..b` or open-ended `a..`
+            if self.at_text("..") {
+                let (l_bp, r_bp) = (25u8, 26u8);
+                if l_bp < min_bp {
+                    break;
+                }
+                let mut children = vec![lhs];
+                self.bump_into(&mut children); // ..
+                if self.can_start_expression() {
+                    let rhs = self.parse_expr_bp(r_bp);
+                    children.push(rhs);
+                    lhs = SyntaxElement::Node(SyntaxNode::new(
+                        SyntaxKind::BinaryExpression,
+                        children,
+                    ));
+                } else {
+                    lhs = SyntaxElement::Node(SyntaxNode::new(
+                        SyntaxKind::PostfixUnaryExpression,
+                        children,
+                    ));
+                }
+                continue;
+            }
+
+            // Standard binary & assignment operators
+            let Some((l_bp, r_bp, is_assign)) = self.infix_binding_power() else {
+                break;
+            };
+            if l_bp < min_bp {
+                break;
+            }
+            let mut children = vec![lhs];
+            self.bump_into(&mut children); // operator
+            let rhs = if is_assign && self.at(SyntaxKind::OpenBrace) {
+                SyntaxElement::Node(self.parse_initializer_expression())
+            } else {
+                self.parse_expr_bp(r_bp)
+            };
+            children.push(rhs);
+            let kind = if is_assign {
+                SyntaxKind::AssignmentExpression
+            } else {
+                SyntaxKind::BinaryExpression
+            };
+            lhs = SyntaxElement::Node(SyntaxNode::new(kind, children));
+        }
+
+        lhs
+    }
+
+    fn infix_binding_power(&self) -> Option<(u8, u8, bool)> {
+        if !self.at(SyntaxKind::Operator) {
+            return None;
+        }
+        let op = self.current_text();
+        match op {
+            "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
+            | ">>>=" | "??=" => Some((2, 1, true)),
+            "??" => Some((6, 5, false)),
+            "||" => Some((7, 8, false)),
+            "&&" => Some((9, 10, false)),
+            "|" => Some((11, 12, false)),
+            "^" => Some((13, 14, false)),
+            "&" => Some((15, 16, false)),
+            "==" | "!=" => Some((17, 18, false)),
+            "<" | ">" | "<=" | ">=" => Some((19, 20, false)),
+            "<<" | ">>" | ">>>" => Some((21, 22, false)),
+            "+" | "-" => Some((23, 24, false)),
+            "*" | "/" | "%" => Some((25, 26, false)),
+            _ => None,
+        }
+    }
+
+    fn parse_prefix_or_primary(&mut self) -> SyntaxElement {
+        // `throw expr`
+        if self.at_kw("throw") {
+            let mut children = Vec::new();
+            self.bump_into(&mut children);
+            if self.can_start_expression() {
+                children.push(self.parse_expr_bp(0));
+            }
+            return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::ThrowExpression, children));
+        }
+
+        // `await expr`
+        if self.at_kw("await") {
+            let mut children = Vec::new();
+            self.bump_into(&mut children);
+            children.push(self.parse_expr_bp(27));
+            return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::AwaitExpression, children));
+        }
+
+        // Prefix unary operators: `+`, `-`, `!`, `~`, `++`, `--`, `^`, `&`, `*`, `..`, `ref`
+        if (self.at(SyntaxKind::Operator)
+            && matches!(
+                self.current_text(),
+                "+" | "-" | "!" | "~" | "++" | "--" | "^" | "&" | "*" | ".."
+            ))
+            || self.at_kw("ref")
+        {
+            let mut children = Vec::new();
+            let is_range = self.at_text("..");
+            self.bump_into(&mut children);
+            if !is_range || self.can_start_expression() {
+                children.push(self.parse_expr_bp(27));
+            }
+            return SyntaxElement::Node(SyntaxNode::new(
+                SyntaxKind::PrefixUnaryExpression,
+                children,
+            ));
+        }
+
+        // Cast expression `(Type)expr`
+        if self.at(SyntaxKind::OpenParen) && self.looks_like_cast() {
+            let mut children = Vec::new();
+            self.bump_into(&mut children); // (
+            let ty = self.parse_type();
+            children.push(ty);
+            self.expect_kind(SyntaxKind::CloseParen, "expected ')' in cast", &mut children);
+            let operand = self.parse_expr_bp(27);
+            children.push(operand);
+            return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::CastExpression, children));
+        }
+
+        self.parse_primary_expression()
+    }
+
+    fn parse_primary_expression(&mut self) -> SyntaxElement {
+        match self.current() {
+            SyntaxKind::NumericLiteral | SyntaxKind::StringLiteral | SyntaxKind::CharLiteral => {
+                return SyntaxElement::Token(self.bump().unwrap());
+            }
+            SyntaxKind::OpenParen => {
+                return SyntaxElement::Node(self.parse_tuple_or_paren_expr());
+            }
+            SyntaxKind::OpenBracket => {
+                return SyntaxElement::Node(self.parse_collection_expression());
+            }
+            SyntaxKind::OpenBrace => {
+                return SyntaxElement::Node(self.parse_initializer_expression());
+            }
+            _ => {}
+        }
+
+        if self.at_kw("true") || self.at_kw("false") || self.at_kw("null") || self.at_kw("this") || self.at_kw("base") {
+            return SyntaxElement::Token(self.bump().unwrap());
+        }
+
+        if self.at_kw("typeof") {
+            return SyntaxElement::Node(self.parse_typeof_expression());
+        }
+        if self.at_kw("nameof") && self.at_n(1, SyntaxKind::OpenParen) {
+            return SyntaxElement::Node(self.parse_nameof_expression());
+        }
+        if self.at_kw("default") {
+            return SyntaxElement::Node(self.parse_default_expression());
+        }
+        if self.at_kw("sizeof") && self.at_n(1, SyntaxKind::OpenParen) {
+            let mut children = Vec::new();
+            self.bump_into(&mut children); // sizeof
+            self.bump_into(&mut children); // (
+            let ty = self.parse_type();
+            children.push(ty);
+            self.expect_kind(SyntaxKind::CloseParen, "expected ')'", &mut children);
+            return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::TypeOfExpression, children));
+        }
+        if (self.at_kw("checked") || self.at_kw("unchecked")) && self.at_n(1, SyntaxKind::OpenParen)
+        {
+            let mut children = Vec::new();
+            self.bump_into(&mut children); // checked / unchecked
+            self.bump_into(&mut children); // (
+            let expr = self.parse_expression();
+            children.push(expr);
+            self.expect_kind(SyntaxKind::CloseParen, "expected ')'", &mut children);
+            return SyntaxElement::Node(SyntaxNode::new(
+                SyntaxKind::ParenthesizedExpression,
+                children,
+            ));
+        }
+        if self.at_kw("new") {
+            return SyntaxElement::Node(self.parse_new_expression());
+        }
+        if self.at_kw("stackalloc") {
+            return SyntaxElement::Node(self.parse_stackalloc_expression());
+        }
+        if self.at_kw("delegate") {
+            return SyntaxElement::Node(self.parse_anonymous_method_expression());
+        }
+        // Deconstruction `var (a, b) = expr`
+        if self.at_kw("var") && self.at_n(1, SyntaxKind::OpenParen) {
+            let mut children = Vec::new();
+            self.bump_into(&mut children); // var
+            children.push(SyntaxElement::Node(self.parse_tuple_or_paren_expr()));
+            return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::TupleExpression, children));
+        }
+        if self.is_predefined_type_at(0) {
+            return SyntaxElement::Token(self.bump().unwrap());
+        }
+        if self.at_ident_like() {
+            return self.parse_expr_ident_or_generic();
+        }
+
+        // Error recovery: emit an Error node consuming nothing if at structural closer, else 1 token
+        if matches!(
+            self.current(),
+            SyntaxKind::Eof
+                | SyntaxKind::Semicolon
+                | SyntaxKind::CloseParen
+                | SyntaxKind::CloseBrace
+                | SyntaxKind::CloseBracket
+                | SyntaxKind::Comma
+                | SyntaxKind::Colon
+        ) {
+            self.error("expected expression");
+            SyntaxElement::Node(SyntaxNode::new(SyntaxKind::Error, Vec::new()))
+        } else {
+            self.error("unexpected token in expression");
+            let mut children = Vec::new();
+            self.bump_into(&mut children);
+            SyntaxElement::Node(SyntaxNode::new(SyntaxKind::Error, children))
+        }
+    }
+
+    fn parse_expr_ident_or_generic(&mut self) -> SyntaxElement {
+        let mut node = SyntaxElement::Token(self.bump().unwrap());
+
+        // `global::Foo`
+        if self.at_text("::") {
+            let mut children = vec![node];
+            self.bump_into(&mut children);
+            if self.at_ident_like() {
+                children.push(self.parse_expr_ident_or_generic());
+            }
+            return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::QualifiedName, children));
+        }
+
+        // Generic name `Foo<T>` using C# spec §6.2.5 disambiguation
+        if self.at_text("<") && self.looks_like_expr_type_argument_list() {
+            let mut children = vec![node];
+            children.push(SyntaxElement::Node(self.parse_type_argument_list()));
+            node = SyntaxElement::Node(SyntaxNode::new(SyntaxKind::GenericName, children));
+        }
+        node
+    }
+
+    fn looks_like_expr_type_argument_list(&self) -> bool {
+        let Some(after) = self.scan_angle_brackets(0) else {
+            return false;
+        };
+        let Some(next) = self.peek(after) else {
+            return true;
+        };
+        matches!(
+            next.kind,
+            SyntaxKind::OpenParen
+                | SyntaxKind::CloseParen
+                | SyntaxKind::CloseBracket
+                | SyntaxKind::CloseBrace
+                | SyntaxKind::Colon
+                | SyntaxKind::Semicolon
+                | SyntaxKind::Comma
+                | SyntaxKind::Dot
+                | SyntaxKind::OpenBracket
+                | SyntaxKind::Eof
+        ) || matches!(
+            next.text.as_str(),
+            "?" | "?." | "?[" | "==" | "!=" | "&&" | "||" | "|" | "^" | "&" | "??" | "=>" | "is" | "as"
+        )
+    }
+
+    fn parse_typeof_expression(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("typeof", "expected 'typeof'", &mut children);
+        self.expect_kind(SyntaxKind::OpenParen, "expected '('", &mut children);
+        if !self.at(SyntaxKind::CloseParen) && !self.at_eof() {
+            let ty = self.parse_type();
+            children.push(ty);
+        }
+        self.expect_kind(SyntaxKind::CloseParen, "expected ')'", &mut children);
+        SyntaxNode::new(SyntaxKind::TypeOfExpression, children)
+    }
+
+    fn parse_nameof_expression(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("nameof", "expected 'nameof'", &mut children);
+        self.expect_kind(SyntaxKind::OpenParen, "expected '('", &mut children);
+        if !self.at(SyntaxKind::CloseParen) && !self.at_eof() {
+            let expr = self.parse_expression();
+            children.push(expr);
+        }
+        self.expect_kind(SyntaxKind::CloseParen, "expected ')'", &mut children);
+        SyntaxNode::new(SyntaxKind::NameOfExpression, children)
+    }
+
+    fn parse_default_expression(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("default", "expected 'default'", &mut children);
+        if self.at(SyntaxKind::OpenParen) {
+            self.bump_into(&mut children);
+            if !self.at(SyntaxKind::CloseParen) && !self.at_eof() {
+                let ty = self.parse_type();
+                children.push(ty);
+            }
+            self.expect_kind(SyntaxKind::CloseParen, "expected ')'", &mut children);
+        }
+        SyntaxNode::new(SyntaxKind::DefaultExpression, children)
+    }
+
+    fn parse_new_expression(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("new", "expected 'new'", &mut children);
+
+        // 1. Anonymous object creation: `new { A = 1, b.C }`
+        if self.at(SyntaxKind::OpenBrace) {
+            children.push(SyntaxElement::Node(self.parse_initializer_expression()));
+            return SyntaxNode::new(SyntaxKind::AnonymousObjectCreationExpression, children);
+        }
+
+        // 2. Target-typed object creation (C# 9): `new(...)` / `new() { ... }`
+        //    (Unless it's a tuple type like `new (string A, int B)[] { ... }` or `new (int, int)(1, 2)`.)
+        if self.at(SyntaxKind::OpenParen) && !self.looks_like_new_tuple_type() {
+            children.push(SyntaxElement::Node(self.parse_argument_list()));
+            if self.at(SyntaxKind::OpenBrace) {
+                children.push(SyntaxElement::Node(self.parse_initializer_expression()));
+            }
+            return SyntaxNode::new(SyntaxKind::ObjectCreationExpression, children);
+        }
+
+        // 3. Implicitly-typed array creation: `new[] { 1, 2 }` / `new[,] { ... }`
+        if self.at(SyntaxKind::OpenBracket) {
+            self.bump_into(&mut children); // [
+            while self.at(SyntaxKind::Comma) {
+                self.bump_into(&mut children);
+            }
+            self.expect_kind(SyntaxKind::CloseBracket, "expected ']'", &mut children);
+            if self.at(SyntaxKind::OpenBrace) {
+                children.push(SyntaxElement::Node(self.parse_initializer_expression()));
+            }
+            return SyntaxNode::new(SyntaxKind::ArrayCreationExpression, children);
+        }
+
+        // 4. Parse non-array base type, then check if followed by `[expr]` (array creation) or `(`/`{`
+        let ty = self.parse_type_for_new();
+        let is_array = self.at(SyntaxKind::OpenBracket)
+            || matches!(&ty, SyntaxElement::Node(n) if n.kind() == SyntaxKind::ArrayType);
+        children.push(ty);
+
+        if is_array {
+            while self.at(SyntaxKind::OpenBracket) {
+                children.push(SyntaxElement::Node(self.parse_bracketed_argument_list()));
+            }
+            if self.at(SyntaxKind::OpenBrace) {
+                children.push(SyntaxElement::Node(self.parse_initializer_expression()));
+            }
+            return SyntaxNode::new(SyntaxKind::ArrayCreationExpression, children);
+        }
+
+        if self.at(SyntaxKind::OpenParen) {
+            children.push(SyntaxElement::Node(self.parse_argument_list()));
+        }
+        if self.at(SyntaxKind::OpenBrace) {
+            children.push(SyntaxElement::Node(self.parse_initializer_expression()));
+        }
+        SyntaxNode::new(SyntaxKind::ObjectCreationExpression, children)
+    }
+
+    fn looks_like_new_tuple_type(&self) -> bool {
+        if !self.at(SyntaxKind::OpenParen) {
+            return false;
+        }
+        let Some(after_paren) =
+            self.scan_balanced_delim(0, SyntaxKind::OpenParen, SyntaxKind::CloseParen)
+        else {
+            return false;
+        };
+        if !self.paren_range_looks_like_tuple_type(0, after_paren) {
+            return false;
+        }
+        if self.at_n_text(after_paren, "?[") {
+            return true;
+        }
+        let next = if self.at_n_text(after_paren, "?") {
+            if self.question_starts_ternary(after_paren) {
+                return false;
+            }
+            after_paren + 1
+        } else {
+            after_paren
+        };
+        self.at_n(next, SyntaxKind::OpenBracket) || self.at_n(next, SyntaxKind::OpenParen)
+    }
+
+    fn parse_type_for_new(&mut self) -> SyntaxElement {
+        let mut ty = if self.at(SyntaxKind::OpenParen) {
+            SyntaxElement::Node(self.parse_tuple_type())
+        } else if self.is_predefined_type_at(0) {
+            SyntaxElement::Token(self.bump().unwrap())
+        } else {
+            self.parse_name()
+        };
+
+        loop {
+            if self.at_text("?") || self.at_text("?[") {
+                let mut children = vec![ty];
+                self.bump_question_split_into(&mut children);
+                ty = SyntaxElement::Node(SyntaxNode::new(SyntaxKind::NullableType, children));
+            } else if self.at(SyntaxKind::OpenBracket) && self.looks_like_array_rank_specifier(0) {
+                let mut children = vec![ty];
+                self.bump_into(&mut children);
+                while self.at(SyntaxKind::Comma) {
+                    self.bump_into(&mut children);
+                }
+                self.expect_kind(SyntaxKind::CloseBracket, "expected ']'", &mut children);
+                ty = SyntaxElement::Node(SyntaxNode::new(SyntaxKind::ArrayType, children));
+            } else {
+                break;
+            }
+        }
+        ty
+    }
+
+    fn parse_stackalloc_expression(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("stackalloc", "expected 'stackalloc'", &mut children);
+        if self.at(SyntaxKind::OpenBracket) {
+            self.bump_into(&mut children);
+            self.expect_kind(SyntaxKind::CloseBracket, "expected ']'", &mut children);
+        } else {
+            let ty = self.parse_type_for_new();
+            children.push(ty);
+            if self.at(SyntaxKind::OpenBracket) {
+                children.push(SyntaxElement::Node(self.parse_bracketed_argument_list()));
+            }
+        }
+        if self.at(SyntaxKind::OpenBrace) {
+            children.push(SyntaxElement::Node(self.parse_initializer_expression()));
+        }
+        SyntaxNode::new(SyntaxKind::ArrayCreationExpression, children)
+    }
+
+    fn parse_initializer_expression(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        let prev_when = self.in_switch_arm_when;
+        self.in_switch_arm_when = false;
+        self.expect_kind(SyntaxKind::OpenBrace, "expected '{'", &mut children);
+        while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
+            let before = self.steps;
+            if self.at(SyntaxKind::OpenBrace) {
+                children.push(SyntaxElement::Node(self.parse_initializer_expression()));
+            } else if self.at(SyntaxKind::OpenBracket) && self.looks_like_indexer_initializer() {
+                // Dictionary/indexer initializer: `["key"] = value`
+                let mut assign = Vec::new();
+                assign.push(SyntaxElement::Node(self.parse_bracketed_argument_list()));
+                if self.at_text("=") {
+                    self.bump_into(&mut assign);
+                    assign.push(self.parse_variable_initializer());
+                }
+                children.push(SyntaxElement::Node(SyntaxNode::new(
+                    SyntaxKind::AssignmentExpression,
+                    assign,
+                )));
+            } else {
+                children.push(self.parse_expression());
+            }
+
+            if self.at(SyntaxKind::Comma) {
+                self.bump_into(&mut children);
+            } else if !self.at(SyntaxKind::CloseBrace) {
+                if self.token_starts_else_or_elif_branch(0) {
+                    self.consume_preprocessor_alt_branch(&mut children);
+                } else if self.steps == before {
+                    self.error("unexpected token in initializer");
+                    self.bump_into(&mut children);
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect_kind(
+            SyntaxKind::CloseBrace,
+            "expected '}' to close initializer",
+            &mut children,
+        );
+        self.in_switch_arm_when = prev_when;
+        SyntaxNode::new(SyntaxKind::InitializerExpression, children)
+    }
+
+    fn looks_like_indexer_initializer(&self) -> bool {
+        self.scan_balanced_delim(0, SyntaxKind::OpenBracket, SyntaxKind::CloseBracket)
+            .is_some_and(|after| self.at_n_text(after, "="))
+    }
+
+    fn parse_collection_expression(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        let prev_when = self.in_switch_arm_when;
+        self.in_switch_arm_when = false;
+        self.expect_kind(SyntaxKind::OpenBracket, "expected '['", &mut children);
+        while !self.at_eof() && !self.at(SyntaxKind::CloseBracket) {
+            let before = self.steps;
+            let expr = self.parse_expression();
+            children.push(expr);
+            if self.at(SyntaxKind::Comma) {
+                self.bump_into(&mut children);
+            } else if !self.at(SyntaxKind::CloseBracket) {
+                if self.steps == before {
+                    self.error("unexpected token in collection expression");
+                    self.bump_into(&mut children);
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect_kind(
+            SyntaxKind::CloseBracket,
+            "expected ']' to close collection expression",
+            &mut children,
+        );
+        self.in_switch_arm_when = prev_when;
+        SyntaxNode::new(SyntaxKind::CollectionExpression, children)
+    }
+
+    fn parse_tuple_or_paren_expr(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        let prev_when = self.in_switch_arm_when;
+        self.in_switch_arm_when = false;
+        self.expect_kind(SyntaxKind::OpenParen, "expected '('", &mut children);
+        let mut has_comma = false;
+        while !self.at_eof() && !self.at(SyntaxKind::CloseParen) {
+            let before = self.steps;
+            // Named tuple element `name: expr`
+            if self.at_ident_like() && self.at_n(1, SyntaxKind::Colon) {
+                self.bump_into(&mut children);
+                self.bump_into(&mut children);
+                if !self.at(SyntaxKind::Comma) && !self.at(SyntaxKind::CloseParen) {
+                    children.push(self.parse_expression());
+                }
+            } else if self.looks_like_tuple_var_element() {
+                // Deconstruction element `(int a, var b) = ...`
+                let ty = self.parse_type();
+                children.push(ty);
+                if self.at_ident_like() {
+                    self.bump_into(&mut children);
+                }
+            } else {
+                children.push(self.parse_expression());
+            }
+
+            if self.at(SyntaxKind::Comma) {
+                has_comma = true;
+                self.bump_into(&mut children);
+            } else if !self.at(SyntaxKind::CloseParen) {
+                if self.steps == before {
+                    self.error("unexpected token in parenthesized expression");
+                    self.bump_into(&mut children);
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect_kind(SyntaxKind::CloseParen, "expected ')'", &mut children);
+        self.in_switch_arm_when = prev_when;
+        let kind = if has_comma {
+            SyntaxKind::TupleExpression
+        } else {
+            SyntaxKind::ParenthesizedExpression
+        };
+        SyntaxNode::new(kind, children)
+    }
+
+    fn looks_like_tuple_var_element(&self) -> bool {
+        if let Some(after_ty) = self.scan_type_lookahead(0) {
+            return self.at_n_ident_like(after_ty)
+                && matches!(
+                    self.peek(after_ty + 1).map(|t| t.kind),
+                    Some(SyntaxKind::Comma | SyntaxKind::CloseParen)
+                );
+        }
+        false
+    }
+
+    // -------------------------------------------------------------------------
+    // Lambdas & Anonymous Methods
+    // -------------------------------------------------------------------------
+
+    fn looks_like_lambda_expression(&self) -> bool {
+        if self.in_switch_arm_when {
+            return false;
+        }
+        let mut idx = self.skip_attributes_lookahead(0);
+        while self.peek(idx).is_some_and(|t| {
+            t.kind.is_keyword() && matches!(t.text.as_str(), "static" | "async")
+        }) {
+            idx += 1;
+        }
+        // Single untyped parameter: `x => ...`
+        if self.at_n_ident_like(idx) && self.at_n_text(idx + 1, "=>") {
+            return true;
+        }
+        // Parenthesized parameters: `(...) => ...`
+        if self.at_n(idx, SyntaxKind::OpenParen) {
+            if let Some(after) =
+                self.scan_balanced_delim(idx, SyntaxKind::OpenParen, SyntaxKind::CloseParen)
+            {
+                return self.at_n_text(after, "=>");
+            }
+            return false;
+        }
+        // Explicit return type lambda (C# 10): `int (int x) => x` or `ref int (ref int x) => ref x`
+        if self.at_n_kw(idx, "ref") {
+            idx += 1;
+            if self.at_n_kw(idx, "readonly") {
+                idx += 1;
+            }
+        }
+        if let Some(after_ty) = self.scan_type_lookahead(idx)
+            && self.at_n(after_ty, SyntaxKind::OpenParen)
+            && let Some(after_paren) =
+                self.scan_balanced_delim(after_ty, SyntaxKind::OpenParen, SyntaxKind::CloseParen)
+        {
+            return self.at_n_text(after_paren, "=>");
+        }
+        false
+    }
+
+    fn parse_lambda_expression(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.parse_attribute_lists(&mut children);
+        while self.peek(0).is_some_and(|t| {
+            t.kind.is_keyword() && matches!(t.text.as_str(), "static" | "async")
+        }) {
+            self.bump_into(&mut children);
+        }
+
+        if self.at_ident_like() && self.at_n_text(1, "=>") {
+            self.bump_into(&mut children); // single param
+        } else if self.at(SyntaxKind::OpenParen) {
+            children.push(SyntaxElement::Node(self.parse_parameter_list()));
+        } else {
+            // Explicit return type on lambda
+            if self.at_kw("ref") {
+                self.bump_into(&mut children);
+                if self.at_kw("readonly") {
+                    self.bump_into(&mut children);
+                }
+            }
+            let ret_ty = self.parse_type();
+            children.push(ret_ty);
+            if self.at(SyntaxKind::OpenParen) {
+                children.push(SyntaxElement::Node(self.parse_parameter_list()));
+            }
+        }
+
+        self.expect_text("=>", "expected '=>' in lambda expression", &mut children);
+        if self.at(SyntaxKind::OpenBrace) {
+            children.push(SyntaxElement::Node(self.parse_block()));
+        } else {
+            children.push(self.parse_expression());
+        }
+        SyntaxNode::new(SyntaxKind::LambdaExpression, children)
+    }
+
+    fn parse_anonymous_method_expression(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("delegate", "expected 'delegate'", &mut children);
+        if self.at(SyntaxKind::OpenParen) {
+            children.push(SyntaxElement::Node(self.parse_parameter_list()));
+        }
+        children.push(SyntaxElement::Node(self.parse_block()));
+        SyntaxNode::new(SyntaxKind::LambdaExpression, children)
+    }
+
+    // -------------------------------------------------------------------------
+    // Switch Expressions & Patterns (C# 7–14)
+    // -------------------------------------------------------------------------
+
+    fn parse_switch_expression(&mut self, governing: SyntaxElement) -> SyntaxNode {
+        let mut children = vec![governing];
+        let prev_when = self.in_switch_arm_when;
+        self.in_switch_arm_when = false;
+        self.expect_text("switch", "expected 'switch'", &mut children);
+        if self.expect_kind(
+            SyntaxKind::OpenBrace,
+            "expected '{' in switch expression",
+            &mut children,
+        ) {
+            while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
+                let before = self.steps;
+                children.push(SyntaxElement::Node(self.parse_switch_expression_arm()));
+                if self.at(SyntaxKind::Comma) {
+                    self.bump_into(&mut children);
+                } else if !self.at(SyntaxKind::CloseBrace) {
+                    if self.steps == before {
+                        self.error("unexpected token in switch expression");
+                        self.bump_into(&mut children);
+                    } else {
+                        break;
+                    }
+                }
+            }
+            self.expect_kind(
+                SyntaxKind::CloseBrace,
+                "expected '}' to close switch expression",
+                &mut children,
+            );
+        }
+        self.in_switch_arm_when = prev_when;
+        SyntaxNode::new(SyntaxKind::SwitchExpression, children)
+    }
+
+    fn parse_switch_expression_arm(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.parse_pattern(&mut children);
+        if self.at_kw("when") {
+            self.bump_into(&mut children);
+            let prev_when = self.in_switch_arm_when;
+            self.in_switch_arm_when = true;
+            children.push(self.parse_expression());
+            self.in_switch_arm_when = prev_when;
+        }
+        self.expect_text("=>", "expected '=>' in switch arm", &mut children);
+        if !self.at(SyntaxKind::Comma) && !self.at(SyntaxKind::CloseBrace) && !self.at_eof() {
+            children.push(self.parse_expression());
+        }
+        SyntaxNode::new(SyntaxKind::SwitchExpressionArm, children)
+    }
+
+    /// Parses C# 7–14 patterns: constant, relational (`> 0`), logical (`and`, `or`, `not`),
+    /// type/declaration (`int x`), `var x`, discard `_`, positional `(a, b)`,
+    /// property `{ Name: "foo" }`, and list/slice `[1, .. var rest, 5]`.
+    fn parse_pattern(&mut self, out: &mut Vec<SyntaxElement>) {
+        if self.too_deep() {
+            self.bump_into(out);
+            return;
+        }
+        self.depth += 1;
+        self.parse_or_pattern(out);
+        self.depth -= 1;
+    }
+
+    fn parse_or_pattern(&mut self, out: &mut Vec<SyntaxElement>) {
+        self.parse_and_pattern(out);
+        while self.at_kw("or") {
+            self.bump_into(out);
+            self.parse_and_pattern(out);
+        }
+    }
+
+    fn parse_and_pattern(&mut self, out: &mut Vec<SyntaxElement>) {
+        self.parse_unary_pattern(out);
+        while self.at_kw("and") {
+            self.bump_into(out);
+            self.parse_unary_pattern(out);
+        }
+    }
+
+    fn parse_unary_pattern(&mut self, out: &mut Vec<SyntaxElement>) {
+        if self.at_kw("not") {
+            self.bump_into(out);
+            self.parse_unary_pattern(out);
+            return;
+        }
+        // Relational pattern: `< 0`, `<= 10`, `> 5`, `>= 1`
+        if self.at(SyntaxKind::Operator)
+            && matches!(self.current_text(), "<" | "<=" | ">" | ">=")
+        {
+            self.bump_into(out);
+            out.push(self.parse_expr_bp(22));
+            return;
+        }
+        self.parse_primary_pattern(out);
+    }
+
+    fn parse_primary_pattern(&mut self, out: &mut Vec<SyntaxElement>) {
+        // List pattern (C# 11): `[1, > 2, .. var rest]`
+        if self.at(SyntaxKind::OpenBracket) {
+            self.bump_into(out); // [
+            while !self.at_eof() && !self.at(SyntaxKind::CloseBracket) {
+                let before = self.steps;
+                if self.at_text("..") {
+                    self.bump_into(out);
+                    if !self.at(SyntaxKind::Comma) && !self.at(SyntaxKind::CloseBracket) {
+                        self.parse_pattern(out);
+                    }
+                } else {
+                    self.parse_pattern(out);
+                }
+                if self.at(SyntaxKind::Comma) {
+                    self.bump_into(out);
+                } else if !self.at(SyntaxKind::CloseBracket) {
+                    if self.steps == before {
+                        self.bump_into(out);
+                    } else {
+                        break;
+                    }
+                }
+            }
+            self.expect_kind(SyntaxKind::CloseBracket, "expected ']' in list pattern", out);
+            // Optional designation after list pattern: `[1, 2] list`
+            if self.at_ident_like() && !self.is_pattern_stop_keyword() {
+                self.bump_into(out);
+            }
+            return;
+        }
+
+        // Property pattern: `{ Prop: pattern, Nested.Prop: > 0 } designation`
+        if self.at(SyntaxKind::OpenBrace) {
+            self.parse_property_pattern_clause(out);
+            if self.at_ident_like() && !self.is_pattern_stop_keyword() {
+                self.bump_into(out);
+            }
+            return;
+        }
+
+        // Parenthesized or positional pattern: `(pattern)` or `(a: 1, b: > 2)`
+        if self.at(SyntaxKind::OpenParen) {
+            self.parse_positional_or_paren_pattern(out);
+            if self.at(SyntaxKind::OpenBrace) {
+                self.parse_property_pattern_clause(out);
+            }
+            if self.at_ident_like() && !self.is_pattern_stop_keyword() {
+                self.bump_into(out);
+            }
+            return;
+        }
+
+        // Discard pattern: `_`
+        if self.at_text("_") && !self.at_n(1, SyntaxKind::Dot) {
+            self.bump_into(out);
+            return;
+        }
+
+        // `var x` or `var (a, b)` pattern
+        if self.at_kw("var") {
+            self.bump_into(out);
+            if self.at(SyntaxKind::OpenParen) {
+                self.parse_positional_or_paren_pattern(out);
+            } else if self.at_ident_like() {
+                self.bump_into(out);
+            }
+            return;
+        }
+
+        // Type / recursive / declaration pattern: `Type`, `Type x`, `Type (a, b) { P: 1 } x`
+        if self.looks_like_type_pattern() {
+            let ty = self.parse_type_in_expr();
+            out.push(ty);
+            if self.at(SyntaxKind::OpenParen) {
+                self.parse_positional_or_paren_pattern(out);
+            }
+            if self.at(SyntaxKind::OpenBrace) {
+                self.parse_property_pattern_clause(out);
+            }
+            if self.at_ident_like() && !self.is_pattern_stop_keyword() {
+                self.bump_into(out);
+            }
+            return;
+        }
+
+        // Constant expression pattern (stops before `and`/`or`/`when`/`=>`/`:`)
+        out.push(self.parse_expr_bp(17));
+    }
+
+    fn is_pattern_stop_keyword(&self) -> bool {
+        self.is_pattern_stop_text(self.current_text())
+    }
+
+    fn is_pattern_stop_text(&self, text: &str) -> bool {
+        matches!(text, "and" | "or" | "when" | "not")
+            || (self.in_query > 0
+                && matches!(
+                    text,
+                    "from"
+                        | "where"
+                        | "let"
+                        | "join"
+                        | "orderby"
+                        | "group"
+                        | "select"
+                        | "into"
+                        | "on"
+                        | "equals"
+                        | "by"
+                        | "ascending"
+                        | "descending"
+                ))
+    }
+
+    fn looks_like_type_pattern(&self) -> bool {
+        if self.is_predefined_type_at(0) {
+            // `int.MaxValue` is a constant expression, not a type pattern
+            return !self.at_n(1, SyntaxKind::Dot);
+        }
+        let Some(after_ty) = self.scan_type_lookahead_ex(0, true) else {
+            return false;
+        };
+        // Followed by designation `Foo x`, positional `Foo(...)`, or property `Foo { ... }`
+        let next = self.peek(after_ty);
+        if let Some(tok) = next {
+            if tok.kind == SyntaxKind::OpenBrace || tok.kind == SyntaxKind::OpenParen {
+                return true;
+            }
+            if matches!(tok.kind, SyntaxKind::Identifier | SyntaxKind::ContextualKeyword)
+                && !self.is_pattern_stop_text(tok.text.as_str())
+            {
+                return true;
+            }
+        }
+        // Generic/array/nullable types like `List<int>` or `int[]` are clearly type patterns
+        self.peek(after_ty.saturating_sub(1))
+            .is_some_and(|t| matches!(t.text.as_str(), ">" | ">>" | "]" | "?"))
+    }
+
+    fn parse_property_pattern_clause(&mut self, out: &mut Vec<SyntaxElement>) {
+        self.expect_kind(SyntaxKind::OpenBrace, "expected '{'", out);
+        while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
+            let before = self.steps;
+            // Subpattern: `Prop.Sub: pattern`
+            if self.at_ident_like() {
+                self.bump_into(out);
+                while self.at(SyntaxKind::Dot) {
+                    self.bump_into(out);
+                    if self.at_ident_like() {
+                        self.bump_into(out);
+                    }
+                }
+            }
+            if self.at(SyntaxKind::Colon) {
+                self.bump_into(out);
+                self.parse_pattern(out);
+            }
+            if self.at(SyntaxKind::Comma) {
+                self.bump_into(out);
+            } else if !self.at(SyntaxKind::CloseBrace) {
+                if self.steps == before {
+                    self.bump_into(out);
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect_kind(
+            SyntaxKind::CloseBrace,
+            "expected '}' to close property pattern",
+            out,
+        );
+    }
+
+    fn parse_positional_or_paren_pattern(&mut self, out: &mut Vec<SyntaxElement>) {
+        self.expect_kind(SyntaxKind::OpenParen, "expected '('", out);
+        while !self.at_eof() && !self.at(SyntaxKind::CloseParen) {
+            let before = self.steps;
+            if self.at_ident_like() && self.at_n(1, SyntaxKind::Colon) {
+                self.bump_into(out);
+                self.bump_into(out);
+            }
+            self.parse_pattern(out);
+            if self.at(SyntaxKind::Comma) {
+                self.bump_into(out);
+            } else if !self.at(SyntaxKind::CloseParen) {
+                if self.steps == before {
+                    self.bump_into(out);
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect_kind(SyntaxKind::CloseParen, "expected ')' in pattern", out);
+    }
+
+    // -------------------------------------------------------------------------
+    // LINQ Query Expressions
+    // -------------------------------------------------------------------------
+
+    fn looks_like_query_expression(&self) -> bool {
+        if !self.at_kw("from") {
+            return false;
+        }
+        // `from ident in expr`
+        if self.at_n_ident_like(1) && self.at_n_kw(2, "in") {
+            return true;
+        }
+        // `from Type ident in expr`
+        if let Some(after_ty) = self.scan_type_lookahead(1) {
+            return self.at_n_ident_like(after_ty) && self.at_n_kw(after_ty + 1, "in");
+        }
+        false
+    }
+
+    fn parse_query_expression(&mut self) -> SyntaxNode {
+        self.in_query += 1;
+        let mut children = Vec::new();
+        children.push(SyntaxElement::Node(self.parse_from_clause()));
+
+        loop {
+            let before = self.steps;
+            if self.at_kw("from") {
+                children.push(SyntaxElement::Node(self.parse_from_clause()));
+            } else if self.at_kw("let") {
+                children.push(SyntaxElement::Node(self.parse_let_clause()));
+            } else if self.at_kw("where") {
+                children.push(SyntaxElement::Node(self.parse_where_clause()));
+            } else if self.at_kw("join") {
+                children.push(SyntaxElement::Node(self.parse_join_clause()));
+            } else if self.at_kw("orderby") {
+                children.push(SyntaxElement::Node(self.parse_orderby_clause()));
+            } else if self.at_kw("select") {
+                children.push(SyntaxElement::Node(self.parse_select_clause()));
+                if self.at_kw("into") {
+                    children.push(SyntaxElement::Node(self.parse_into_clause()));
+                    continue;
+                }
+                break;
+            } else if self.at_kw("group") {
+                children.push(SyntaxElement::Node(self.parse_group_clause()));
+                if self.at_kw("into") {
+                    children.push(SyntaxElement::Node(self.parse_into_clause()));
+                    continue;
+                }
+                break;
+            } else {
+                break;
+            }
+            if self.steps == before {
+                break;
+            }
+        }
+
+        self.in_query -= 1;
+        SyntaxNode::new(SyntaxKind::QueryExpression, children)
+    }
+
+    fn parse_from_clause(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("from", "expected 'from'", &mut children);
+        if self.at_ident_like() && self.at_n_kw(1, "in") {
+            self.bump_into(&mut children); // range var
+        } else {
+            let ty = self.parse_type();
+            children.push(ty);
+            if self.at_ident_like() {
+                self.bump_into(&mut children);
+            }
+        }
+        self.expect_text("in", "expected 'in' in from clause", &mut children);
+        children.push(self.parse_expression());
+        SyntaxNode::new(SyntaxKind::QueryClause, children)
+    }
+
+    fn parse_let_clause(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("let", "expected 'let'", &mut children);
+        if self.at_ident_like() {
+            self.bump_into(&mut children);
+        }
+        self.expect_text("=", "expected '=' in let clause", &mut children);
+        children.push(self.parse_expression());
+        SyntaxNode::new(SyntaxKind::QueryClause, children)
+    }
+
+    fn parse_where_clause(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("where", "expected 'where'", &mut children);
+        children.push(self.parse_expression());
+        SyntaxNode::new(SyntaxKind::QueryClause, children)
+    }
+
+    fn parse_join_clause(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("join", "expected 'join'", &mut children);
+        if self.at_ident_like() && self.at_n_kw(1, "in") {
+            self.bump_into(&mut children);
+        } else {
+            let ty = self.parse_type();
+            children.push(ty);
+            if self.at_ident_like() {
+                self.bump_into(&mut children);
+            }
+        }
+        self.expect_text("in", "expected 'in' in join clause", &mut children);
+        children.push(self.parse_expression());
+        self.expect_text("on", "expected 'on' in join clause", &mut children);
+        children.push(self.parse_expression());
+        self.expect_text("equals", "expected 'equals' in join clause", &mut children);
+        children.push(self.parse_expression());
+        if self.at_kw("into") {
+            self.bump_into(&mut children);
+            if self.at_ident_like() {
+                self.bump_into(&mut children);
+            }
+        }
+        SyntaxNode::new(SyntaxKind::QueryClause, children)
+    }
+
+    fn parse_orderby_clause(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("orderby", "expected 'orderby'", &mut children);
+        loop {
+            let before = self.steps;
+            children.push(self.parse_expression());
+            if self.at_kw("ascending") || self.at_kw("descending") {
+                self.bump_into(&mut children);
+            }
+            if self.at(SyntaxKind::Comma) {
+                self.bump_into(&mut children);
+            } else {
+                if self.steps == before {
+                    break;
+                }
+                break;
+            }
+        }
+        SyntaxNode::new(SyntaxKind::QueryClause, children)
+    }
+
+    fn parse_select_clause(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("select", "expected 'select'", &mut children);
+        children.push(self.parse_expression());
+        SyntaxNode::new(SyntaxKind::QueryClause, children)
+    }
+
+    fn parse_group_clause(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("group", "expected 'group'", &mut children);
+        children.push(self.parse_expression());
+        self.expect_text("by", "expected 'by' in group clause", &mut children);
+        children.push(self.parse_expression());
+        SyntaxNode::new(SyntaxKind::QueryClause, children)
+    }
+
+    fn parse_into_clause(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.expect_text("into", "expected 'into'", &mut children);
+        if self.at_ident_like() {
+            self.bump_into(&mut children);
+        }
+        SyntaxNode::new(SyntaxKind::QueryClause, children)
+    }
+
+    // -------------------------------------------------------------------------
+    // Cast & expression lookahead helpers
+    // -------------------------------------------------------------------------
+
+    /// Implements C# spec §12.9.7 cast disambiguation for `(Type)expr`.
+    fn looks_like_cast(&self) -> bool {
+        if !self.at(SyntaxKind::OpenParen) {
+            return false;
+        }
+        let Some(after_ty) = self.scan_type_lookahead(1) else {
+            return false;
+        };
+        if !self.at_n(after_ty, SyntaxKind::CloseParen) {
+            return false;
+        }
+        let after_paren = after_ty + 1;
+        let Some(next) = self.peek(after_paren) else {
+            return false;
+        };
+
+        // Predefined keyword types (`(int)-1`), arrays (`(int[])x`), nullables (`(int?)x`),
+        // generics (`(List<int>)x`), pointers (`(byte*)p`), and tuple types (`(int, int)x`)
+        // unambiguously cast any unary operand, including `+` and `-`.
+        let clearly_a_type = self.is_predefined_type_at(1)
+            || self.at_n(1, SyntaxKind::OpenParen)
+            || self.peek(after_ty.saturating_sub(1)).is_some_and(|t| {
+                matches!(t.text.as_str(), "?" | "]" | "*" | ">" | ">>" | ">>>")
+            });
+
+        if clearly_a_type {
+            return self.can_start_cast_operand(next, true);
+        }
+
+        // For `(Ident)` or `(A.B)`, per C# spec §12.9.7, `+`, `-`, `*`, `&` are binary ops,
+        // NOT casts; `~`, `!`, `(`, literals, identifiers, `new`, etc. ARE casts.
+        self.can_start_cast_operand(next, false)
+    }
+
+    fn can_start_cast_operand(&self, tok: &SyntaxToken, allow_ambiguous_sign: bool) -> bool {
+        match tok.kind {
+            SyntaxKind::Identifier
+            | SyntaxKind::NumericLiteral
+            | SyntaxKind::StringLiteral
+            | SyntaxKind::CharLiteral
+            | SyntaxKind::OpenParen
+            | SyntaxKind::OpenBracket => true,
+            SyntaxKind::ContextualKeyword => !matches!(
+                tok.text.as_str(),
+                "and" | "or" | "where" | "select" | "group" | "orderby" | "join" | "into" | "let"
+            ),
+            SyntaxKind::Keyword => matches!(
+                tok.text.as_str(),
+                "new"
+                    | "this"
+                    | "base"
+                    | "true"
+                    | "false"
+                    | "null"
+                    | "default"
+                    | "typeof"
+                    | "sizeof"
+                    | "checked"
+                    | "unchecked"
+                    | "stackalloc"
+                    | "delegate"
+                    | "ref"
+                    | "bool"
+                    | "byte"
+                    | "sbyte"
+                    | "short"
+                    | "ushort"
+                    | "int"
+                    | "uint"
+                    | "long"
+                    | "ulong"
+                    | "float"
+                    | "double"
+                    | "decimal"
+                    | "char"
+                    | "string"
+                    | "object"
+            ),
+            SyntaxKind::Operator => {
+                matches!(tok.text.as_str(), "~" | "!" | "^" | "++" | "--")
+                    || (allow_ambiguous_sign
+                        && matches!(tok.text.as_str(), "+" | "-" | "*" | "&"))
+            }
+            _ => false,
+        }
+    }
+
+    fn can_start_expression(&self) -> bool {
+        self.can_start_expression_at(0)
+    }
+
+    fn can_start_expression_at(&self, idx: usize) -> bool {
+        let Some(tok) = self.peek(idx) else {
+            return false;
+        };
+        match tok.kind {
+            SyntaxKind::Identifier
+            | SyntaxKind::ContextualKeyword
+            | SyntaxKind::NumericLiteral
+            | SyntaxKind::StringLiteral
+            | SyntaxKind::CharLiteral
+            | SyntaxKind::OpenParen
+            | SyntaxKind::OpenBracket => true,
+            SyntaxKind::Keyword => !matches!(
+                tok.text.as_str(),
+                "case" | "else" | "catch" | "finally" | "in" | "as" | "is"
+            ),
+            SyntaxKind::Operator => matches!(
+                tok.text.as_str(),
+                "+" | "-" | "!" | "~" | "++" | "--" | "^" | "&" | "*" | ".."
+            ),
+            _ => false,
+        }
+    }
+
+    /// Disambiguates `?` after a type in `is`/`as` expressions: returns `true` when `?`
+    /// begins a ternary conditional (`x is Foo ? a : b`) rather than a `NullableType`.
+    fn question_starts_ternary(&self, start: usize) -> bool {
+        if !self.at_n_text(start, "?") {
+            return false;
+        }
+        let Some(next) = self.peek(start + 1) else {
+            return false;
+        };
+        if matches!(next.text.as_str(), "when" | "and" | "or") {
+            return false;
+        }
+        if !self.can_start_expression_at(start + 1) {
+            return false;
+        }
+
+        let mut i = start + 1;
+        let mut paren_depth = 0usize;
+        let mut bracket_depth = 0usize;
+        let mut brace_depth = 0usize;
+        let mut ternary_depth = 0usize;
+
+        while let Some(tok) = self.peek(i) {
+            match tok.kind {
+                SyntaxKind::Eof => return false,
+                SyntaxKind::OpenParen => paren_depth += 1,
+                SyntaxKind::CloseParen => {
+                    if paren_depth == 0 {
+                        return false;
+                    }
+                    paren_depth -= 1;
+                }
+                SyntaxKind::OpenBracket => bracket_depth += 1,
+                SyntaxKind::CloseBracket => {
+                    if bracket_depth == 0 {
+                        return false;
+                    }
+                    bracket_depth -= 1;
+                }
+                SyntaxKind::OpenBrace => brace_depth += 1,
+                SyntaxKind::CloseBrace => {
+                    if brace_depth == 0 {
+                        return false;
+                    }
+                    brace_depth -= 1;
+                }
+                SyntaxKind::Semicolon | SyntaxKind::Comma
+                    if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 =>
+                {
+                    return false;
+                }
+                SyntaxKind::Colon
+                    if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 =>
+                {
+                    if ternary_depth == 0 {
+                        return true;
+                    }
+                    ternary_depth -= 1;
+                }
+                SyntaxKind::Operator if tok.text == "?[" => {
+                    bracket_depth += 1;
+                }
+                SyntaxKind::Operator
+                    if tok.text == "?"
+                        && paren_depth == 0
+                        && bracket_depth == 0
+                        && brace_depth == 0
+                        && self.can_start_expression_at(i + 1) =>
+                {
+                    ternary_depth += 1;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        false
+    }
+
+    /// Returns `true` if the token at `idx` begins inside an `#else` or `#elif` branch
+    /// of a surrounding `#if` directive (and is not already closed by `#endif` in its own
+    /// leading trivia).
+    fn token_starts_else_or_elif_branch(&self, idx: usize) -> bool {
+        let Some(tok) = self.peek(idx) else {
+            return false;
+        };
+        let mut depth = 0isize;
+        let mut in_alt = false;
+        for tr in &tok.leading_trivia {
+            if tr.kind != SyntaxKind::PreprocessorDirective {
+                continue;
+            }
+            match preprocessor_directive_name(&tr.text) {
+                "if" => depth += 1,
+                "endif" => {
+                    if in_alt && depth == 0 {
+                        in_alt = false;
+                    } else {
+                        depth -= 1;
+                    }
+                }
+                "else" | "elif" if !in_alt && depth <= 0 => {
+                    in_alt = true;
+                    depth = 0;
+                }
+                _ => {}
+            }
+        }
+        in_alt
+    }
+
+    /// Consumes tokens belonging to an alternate `#else`/`#elif` preprocessor branch up to
+    /// (but not including) the token whose leading trivia closes the branch with `#endif`.
+    fn consume_preprocessor_alt_branch(&mut self, out: &mut Vec<SyntaxElement>) {
+        let node = self.consume_preprocessor_alt_branch_node();
+        out.push(SyntaxElement::Node(node));
+    }
+
+    fn consume_preprocessor_alt_branch_node(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        let Some(first) = self.bump() else {
+            return SyntaxNode::new(SyntaxKind::TokenTree, children);
+        };
+
+        // Compute the relative `#if` nesting depth after `first`'s leading trivia.
+        let mut alt_depth = 0isize;
+        let mut in_alt = false;
+        for tr in &first.leading_trivia {
+            if tr.kind != SyntaxKind::PreprocessorDirective {
+                continue;
+            }
+            match preprocessor_directive_name(&tr.text) {
+                "if" => alt_depth += 1,
+                "endif" => {
+                    if in_alt && alt_depth == 0 {
+                        in_alt = false;
+                    } else {
+                        alt_depth -= 1;
+                    }
+                }
+                "else" | "elif" if !in_alt && alt_depth <= 0 => {
+                    in_alt = true;
+                    alt_depth = 0;
+                }
+                _ => {}
+            }
+        }
+        children.push(SyntaxElement::Token(first));
+
+        while !self.at_eof() {
+            let Some(next) = self.peek(0) else {
+                break;
+            };
+            let mut d = alt_depth;
+            let mut closed = false;
+            for tr in &next.leading_trivia {
+                if tr.kind != SyntaxKind::PreprocessorDirective {
+                    continue;
+                }
+                match preprocessor_directive_name(&tr.text) {
+                    "if" => d += 1,
+                    "endif" => {
+                        if d == 0 {
+                            closed = true;
+                            break;
+                        }
+                        d -= 1;
+                    }
+                    "else" | "elif" if d == 0 => {
+                        d = 0;
+                    }
+                    _ => {}
+                }
+            }
+            if closed {
+                break;
+            }
+            alt_depth = d;
+            self.bump_into(&mut children);
+        }
+
+        SyntaxNode::new(SyntaxKind::TokenTree, children)
+    }
+
+    /// Returns `true` if the current position looks like the start of a complete type
+    /// member declaration (as opposed to an `#else` alternate expression body like `=> false;`,
+    /// `null;`, or `Guid.NewGuid().ToString();`).
+    fn looks_like_type_member_start(&self) -> bool {
+        let mut idx = self.skip_attributes_lookahead(0);
+        let had_attrs = idx > 0;
+        let mut mod_count = 0usize;
+        let mut only_new = true;
+        while self.is_member_modifier_at(idx) {
+            if !self.at_n_kw(idx, "new") {
+                only_new = false;
+            }
+            mod_count += 1;
+            idx += 1;
+        }
+        let had_new_only = !had_attrs && mod_count == 1 && only_new;
+
+        if self.is_type_decl_keyword_at(idx)
+            || (mod_count == 0 && self.looks_like_extension_declaration_at(idx))
+            || self.at_n_text(idx, "~")
+            || self.at_n_kw(idx, "event")
+            || ((self.at_n_kw(idx, "implicit") || self.at_n_kw(idx, "explicit"))
+                && self.at_n_kw(idx + 1, "operator"))
+        {
+            return true;
+        }
+
+        // Constructor: `Ident(...) { | => | : | ;` (cannot have bare `new` modifier)
+        if !had_new_only
+            && self.at_n_ident_like(idx)
+            && self.at_n(idx + 1, SyntaxKind::OpenParen)
+            && let Some(after_paren) =
+                self.scan_balanced_delim(idx + 1, SyntaxKind::OpenParen, SyntaxKind::CloseParen)
+            && (self.at_n(after_paren, SyntaxKind::OpenBrace)
+                || self.at_n_text(after_paren, "=>")
+                || self.at_n(after_paren, SyntaxKind::Colon)
+                || self.at_n(after_paren, SyntaxKind::Semicolon))
+        {
+            return true;
+        }
+
+        // Member starting with a return/field type followed by member name, `operator`, or `this[`
+        if let Some(after_ty) = self.scan_type_lookahead(idx)
+            && (self.at_n_kw(after_ty, "operator")
+                || (self.at_n_kw(after_ty, "checked") && self.at_n_kw(after_ty + 1, "operator"))
+                || (self.at_n_kw(after_ty, "this") && self.at_n(after_ty + 1, SyntaxKind::OpenBracket))
+                || self.at_n_ident_like(after_ty))
+        {
+            return true;
+        }
+
+        false
+    }
+}
+
+fn preprocessor_directive_name(text: &str) -> &str {
+    let trimmed = text.trim_start().strip_prefix('#').unwrap_or(text).trim_start();
+    trimmed
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .next()
+        .unwrap_or("")
+}

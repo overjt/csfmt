@@ -1,0 +1,749 @@
+//! `csfmt [whitespace|format|style]` subcommand implementation.
+
+use std::fs;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Instant;
+
+use csfmt_config::{DiskConfigFs, EditorConfigCache};
+use csfmt_format::{FormatMode, format_str_with_mode, unified_diff};
+use csfmt_lint::{LintDiagnostic, LintSeverity, lint_naming};
+use csfmt_sema::{UnusedUsing, WorkspaceIndex};
+use csfmt_syntax::LineIndex;
+
+use crate::args::{FormatArgs, MinSeverity};
+use crate::parallel::{effective_jobs, parallel_map};
+use crate::util::{absolutize_for_config, discover_auto_refs, json_escape, load_assemblies};
+use crate::walker::{DiscoveredFile, discover_workspace_files};
+
+struct ReportChange {
+    line_number: usize,
+    char_number: usize,
+    diagnostic_id: String,
+    format_description: String,
+}
+
+struct FileFormatOutcome {
+    path: PathBuf,
+    abs_path: PathBuf,
+    changed: bool,
+    removed_usings: usize,
+    skipped_auto_generated: bool,
+    diff: Option<String>,
+    config_sources: Vec<PathBuf>,
+    naming_diagnostics: Vec<LintDiagnostic>,
+    report_changes: Vec<ReportChange>,
+    error: Option<String>,
+}
+
+struct WorkItem {
+    file: DiscoveredFile,
+    preloaded: Option<Result<String, String>>,
+    uri: String,
+}
+
+pub fn run(args: FormatArgs) -> ExitCode {
+    let mode = if args.style {
+        FormatMode::Style
+    } else {
+        FormatMode::Whitespace
+    };
+
+    if args.verbosity.is_diagnostic() {
+        if args.no_restore {
+            eprintln!("diagnostic: --no-restore acknowledged (native formatting requires no restore)");
+        }
+        if args.include_generated {
+            eprintln!("diagnostic: --include-generated accepted (auto-generated headers are respected in standard pass)");
+        }
+    }
+
+    if args.stdin {
+        return run_stdin(&args, mode);
+    }
+
+    let started = Instant::now();
+    let scan = match discover_workspace_files(&args.paths, &args.filter, args.folder) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::from(1);
+        }
+    };
+
+    if args.verbosity.is_diagnostic() {
+        for (kind, root) in &scan.workspaces {
+            eprintln!("diagnostic: workspace {:?} -> {}", kind, root.display());
+        }
+        eprintln!(
+            "diagnostic: discovered {} file(s) across {} project(s), {} globalconfig(s)",
+            scan.files.len(),
+            scan.projects_count,
+            scan.global_configs.len()
+        );
+    }
+
+    let jobs = effective_jobs(args.jobs);
+    let write_to_disk = !args.verify_no_changes && !args.diff;
+    let capture_diff = args.diff;
+    let capture_sources = args.verbosity.is_detailed();
+    let capture_report = args.report.is_some();
+    let severity_filter = args.severity;
+
+    // Optional semantic index for `--remove-unused-usings`.
+    let (work_items, sema_index): (Vec<WorkItem>, Option<Arc<WorkspaceIndex>>) =
+        if args.remove_unused_usings {
+            let auto_dlls = if args.auto_refs {
+                discover_auto_refs(&scan.discoveries, &args.paths, args.verbosity).dll_paths
+            } else {
+                Vec::new()
+            };
+            let loaded = match load_assemblies(
+                &args.refs,
+                &args.ref_dirs,
+                &auto_dlls,
+                jobs,
+                args.verbosity,
+            ) {
+                Ok(l) => l,
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    return ExitCode::from(1);
+                }
+            };
+
+            let mut index = WorkspaceIndex::new();
+            for meta in loaded.assemblies {
+                index.add_assembly(meta);
+            }
+            if args.verbosity.is_detailed() && loaded.skipped_native_dlls > 0 {
+                eprintln!(
+                    "skipped {} non-CLI native DLL(s)",
+                    loaded.skipped_native_dlls
+                );
+            }
+
+            let read_results: Vec<Result<String, String>> = parallel_map(&scan.files, jobs, |f| {
+                fs::read_to_string(&f.path).map_err(|err| format!("failed to read: {err}"))
+            });
+
+            let mut items = Vec::with_capacity(scan.files.len());
+            for (file, res) in scan.files.into_iter().zip(read_results) {
+                let uri = file.path.to_string_lossy().to_string();
+                if let Ok(ref src) = res {
+                    index.add_source_file(uri.clone(), src.as_str());
+                }
+                items.push(WorkItem {
+                    file,
+                    preloaded: Some(res),
+                    uri,
+                });
+            }
+
+            (items, Some(Arc::new(index)))
+        } else {
+            let items = scan
+                .files
+                .into_iter()
+                .map(|file| {
+                    let uri = file.path.to_string_lossy().to_string();
+                    WorkItem {
+                        file,
+                        preloaded: None,
+                        uri,
+                    }
+                })
+                .collect();
+            (items, None)
+        };
+
+    // Thread-safe shared `.editorconfig` + `.globalconfig` cache across the worker pool.
+    let config_cache = Arc::new(EditorConfigCache::new());
+
+    let outcomes = parallel_map(&work_items, jobs, |item| {
+        let cache_ref = Arc::clone(&config_cache);
+        let sema_ref = sema_index.as_ref().map(Arc::clone);
+        process_file(
+            item,
+            mode,
+            &cache_ref,
+            sema_ref.as_deref(),
+            severity_filter,
+            write_to_disk,
+            capture_diff,
+            capture_sources,
+            capture_report,
+        )
+    });
+
+    let mut changed_count = 0usize;
+    let mut skipped_count = 0usize;
+    let mut error_count = 0usize;
+    let mut total_removed_usings = 0usize;
+    let mut naming_violations = 0usize;
+    let mut blocking_naming_violations = 0usize;
+    let mut stdout = io::stdout().lock();
+
+    for outcome in &outcomes {
+        if let Some(err) = &outcome.error {
+            error_count += 1;
+            eprintln!("error: {}: {err}", outcome.path.display());
+            continue;
+        }
+
+        if outcome.skipped_auto_generated {
+            skipped_count += 1;
+            if args.verbosity.is_detailed() {
+                eprintln!("skipped (auto-generated): {}", outcome.path.display());
+            }
+            continue;
+        }
+
+        total_removed_usings += outcome.removed_usings;
+
+        if outcome.changed {
+            changed_count += 1;
+            if let Some(diff_text) = &outcome.diff
+                && let Err(err) = stdout.write_all(diff_text.as_bytes())
+            {
+                eprintln!("error writing stdout: {err}");
+                return ExitCode::from(1);
+            }
+
+            if args.verify_no_changes && !args.verbosity.is_quiet() {
+                eprintln!("needs formatting: {}", outcome.path.display());
+            } else if args.verbosity.is_detailed() {
+                let verb = if write_to_disk {
+                    "formatted"
+                } else {
+                    "would format"
+                };
+                if outcome.removed_usings > 0 {
+                    eprintln!(
+                        "{verb}: {} ({} config file(s), {} unused using(s) removed)",
+                        outcome.path.display(),
+                        outcome.config_sources.len(),
+                        outcome.removed_usings
+                    );
+                } else {
+                    eprintln!(
+                        "{verb}: {} ({} config file(s))",
+                        outcome.path.display(),
+                        outcome.config_sources.len()
+                    );
+                }
+            }
+        } else if args.verbosity.is_detailed() {
+            eprintln!("unchanged: {}", outcome.path.display());
+        }
+
+        if args.verbosity.is_diagnostic() && !outcome.config_sources.is_empty() {
+            let srcs: Vec<String> = outcome
+                .config_sources
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect();
+            eprintln!(
+                "diagnostic: {} configs=[{}]",
+                outcome.path.display(),
+                srcs.join(", ")
+            );
+        }
+
+        for diag in &outcome.naming_diagnostics {
+            naming_violations += 1;
+            if severity_filter.is_some()
+                || matches!(diag.severity, LintSeverity::Warning | LintSeverity::Error)
+            {
+                blocking_naming_violations += 1;
+            }
+            if !args.verbosity.is_quiet() {
+                eprintln!(
+                    "{}:{}:{}: {} [{}] {}",
+                    outcome.path.display(),
+                    diag.line,
+                    diag.column,
+                    diag.severity,
+                    diag.rule_id,
+                    diag.message
+                );
+            }
+        }
+    }
+
+    if let Some(report_arg) = &args.report {
+        let report_path = resolve_report_path(report_arg);
+        if let Err(err) = write_format_report(&report_path, &outcomes) {
+            eprintln!("error: failed to write report {}: {err}", report_path.display());
+            return ExitCode::from(1);
+        }
+        if args.verbosity.is_detailed() {
+            eprintln!("report written to: {}", report_path.display());
+        }
+    }
+
+    if args.verbosity.is_detailed() {
+        let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
+        let total_files = outcomes.len();
+        eprintln!(
+            "scanned {} file(s), {} changed, {} unused using(s) removed, {} naming diagnostic(s), {} auto-generated skipped in {:.1} ms ({} thread(s), {} cached config dir(s))",
+            total_files,
+            changed_count,
+            total_removed_usings,
+            naming_violations,
+            skipped_count,
+            elapsed_ms,
+            jobs.min(total_files.max(1)),
+            config_cache.len()
+        );
+    }
+
+    if error_count > 0 {
+        return ExitCode::from(1);
+    }
+
+    if args.verify_no_changes && (changed_count > 0 || blocking_naming_violations > 0) {
+        if !args.verbosity.is_quiet() {
+            if changed_count > 0 {
+                eprintln!("{changed_count} file(s) need formatting.");
+            }
+            if blocking_naming_violations > 0 {
+                eprintln!("{blocking_naming_violations} naming diagnostic(s) found.");
+            }
+        }
+        return ExitCode::from(2);
+    }
+
+    ExitCode::SUCCESS
+}
+
+fn run_stdin(args: &FormatArgs, mode: FormatMode) -> ExitCode {
+    let mut input = String::new();
+    if let Err(err) = io::stdin().read_to_string(&mut input) {
+        eprintln!("error reading stdin: {err}");
+        return ExitCode::from(1);
+    }
+
+    let target_path = args
+        .assume_filename
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("stdin.cs"));
+    let resolve_target = absolutize_for_config(&target_path);
+    let cache = EditorConfigCache::new();
+    let options = cache.resolve_options(&resolve_target, &DiskConfigFs);
+
+    let working = if args.remove_unused_usings && !has_auto_generated_header(&input) {
+        let jobs = effective_jobs(args.jobs);
+        let auto_dlls = if args.auto_refs {
+            let fallback = vec![resolve_target.clone()];
+            discover_auto_refs(&[], &fallback, args.verbosity).dll_paths
+        } else {
+            Vec::new()
+        };
+        let loaded = match load_assemblies(
+            &args.refs,
+            &args.ref_dirs,
+            &auto_dlls,
+            jobs,
+            args.verbosity,
+        ) {
+            Ok(l) => l,
+            Err(err) => {
+                eprintln!("error: {err}");
+                return ExitCode::from(1);
+            }
+        };
+        let mut index = WorkspaceIndex::new();
+        for meta in loaded.assemblies {
+            index.add_assembly(meta);
+        }
+        let uri = target_path.to_string_lossy().to_string();
+        index.add_source_file(uri.clone(), input.as_str());
+        index
+            .remove_unused_usings(&uri)
+            .map_or_else(|| input.clone(), |(updated, _)| updated)
+    } else {
+        input.clone()
+    };
+
+    let result = format_str_with_mode(&working, &options, mode);
+    let final_text = if result.skipped_auto_generated {
+        input.clone()
+    } else {
+        result.formatted
+    };
+    let changed = final_text != input;
+
+    if mode == FormatMode::Style && !result.skipped_auto_generated && !args.verbosity.is_quiet() {
+        for diag in filter_naming_diags(lint_naming(&final_text, &options), args.severity) {
+            eprintln!(
+                "{}:{}:{}: {} [{}] {}",
+                target_path.display(),
+                diag.line,
+                diag.column,
+                diag.severity,
+                diag.rule_id,
+                diag.message
+            );
+        }
+    }
+
+    if args.diff {
+        if changed {
+            let label = target_path.to_string_lossy();
+            let diff_text = unified_diff(&label, &input, &final_text);
+            if let Err(err) = io::stdout().write_all(diff_text.as_bytes()) {
+                eprintln!("error writing stdout: {err}");
+                return ExitCode::from(1);
+            }
+        }
+        return if args.verify_no_changes && changed {
+            ExitCode::from(2)
+        } else {
+            ExitCode::SUCCESS
+        };
+    }
+
+    if args.verify_no_changes {
+        return if changed {
+            ExitCode::from(2)
+        } else {
+            ExitCode::SUCCESS
+        };
+    }
+
+    if let Err(err) = io::stdout().write_all(final_text.as_bytes()) {
+        eprintln!("error writing stdout: {err}");
+        return ExitCode::from(1);
+    }
+
+    ExitCode::SUCCESS
+}
+
+#[allow(clippy::too_many_arguments)]
+fn process_file(
+    item: &WorkItem,
+    mode: FormatMode,
+    config_cache: &EditorConfigCache,
+    sema_index: Option<&WorkspaceIndex>,
+    severity_filter: Option<MinSeverity>,
+    write_to_disk: bool,
+    capture_diff: bool,
+    capture_sources: bool,
+    capture_report: bool,
+) -> FileFormatOutcome {
+    let file = &item.file.path;
+    let abs = absolutize_for_config(file);
+
+    let original_source = match &item.preloaded {
+        Some(Ok(s)) => s.clone(),
+        Some(Err(err)) => {
+            return FileFormatOutcome {
+                path: file.clone(),
+                abs_path: abs,
+                changed: false,
+                removed_usings: 0,
+                skipped_auto_generated: false,
+                diff: None,
+                config_sources: Vec::new(),
+                naming_diagnostics: Vec::new(),
+                report_changes: Vec::new(),
+                error: Some(err.clone()),
+            };
+        }
+        None => match fs::read_to_string(file) {
+            Ok(s) => s,
+            Err(err) => {
+                return FileFormatOutcome {
+                    path: file.clone(),
+                    abs_path: abs,
+                    changed: false,
+                    removed_usings: 0,
+                    skipped_auto_generated: false,
+                    diff: None,
+                    config_sources: Vec::new(),
+                    naming_diagnostics: Vec::new(),
+                    report_changes: Vec::new(),
+                    error: Some(format!("failed to read: {err}")),
+                };
+            }
+        },
+    };
+
+    let fs_adapter = DiskConfigFs;
+    let (options, config_sources) = if capture_sources {
+        let resolved = config_cache.resolve_options_with_globals_and_sources(
+            &abs,
+            &item.file.global_configs,
+            &fs_adapter,
+        );
+        (resolved.options, resolved.sources)
+    } else {
+        let opts = config_cache.resolve_options_with_globals(
+            &abs,
+            &item.file.global_configs,
+            &fs_adapter,
+        );
+        (opts, Vec::new())
+    };
+
+    // Optional `--remove-unused-usings` pre-pass (only confident, non-auto-generated).
+    let mut removed_usings = 0usize;
+    let mut removed_using_items: Vec<UnusedUsing> = Vec::new();
+    let working_source = if let Some(index) = sema_index
+        && !has_auto_generated_header(&original_source)
+    {
+        if capture_report {
+            removed_using_items = index
+                .unused_usings(&item.uri)
+                .into_iter()
+                .filter(|u| u.confident)
+                .collect();
+        }
+        match index.remove_unused_usings(&item.uri) {
+            Some((updated, count)) => {
+                removed_usings = count;
+                updated
+            }
+            None => original_source.clone(),
+        }
+    } else {
+        original_source.clone()
+    };
+
+    let result = format_str_with_mode(&working_source, &options, mode);
+
+    if result.skipped_auto_generated {
+        return FileFormatOutcome {
+            path: file.clone(),
+            abs_path: abs,
+            changed: false,
+            removed_usings: 0,
+            skipped_auto_generated: true,
+            diff: None,
+            config_sources,
+            naming_diagnostics: Vec::new(),
+            report_changes: Vec::new(),
+            error: None,
+        };
+    }
+
+    let final_text = result.formatted;
+    let changed = final_text != original_source;
+
+    let naming_diagnostics = if mode == FormatMode::Style {
+        filter_naming_diags(lint_naming(&final_text, &options), severity_filter)
+    } else {
+        Vec::new()
+    };
+
+    let mut report_changes = Vec::new();
+    if capture_report {
+        for unused in &removed_using_items {
+            report_changes.push(ReportChange {
+                line_number: unused.line,
+                char_number: unused.column,
+                diagnostic_id: "IDE0005".to_string(),
+                format_description: format!(
+                    "Remove unnecessary using directive '{}'.",
+                    unused.namespace
+                ),
+            });
+        }
+
+        if result.changed {
+            let line_index = LineIndex::new(&working_source);
+            if result.edits.is_empty() {
+                report_changes.push(ReportChange {
+                    line_number: 1,
+                    char_number: 1,
+                    diagnostic_id: "IDE0055".to_string(),
+                    format_description: "Fix formatting.".to_string(),
+                });
+            } else {
+                for edit in &result.edits {
+                    let (line_number, char_number) =
+                        line_index.line_col_one_based(edit.range.start);
+                    report_changes.push(ReportChange {
+                        line_number,
+                        char_number,
+                        diagnostic_id: "IDE0055".to_string(),
+                        format_description: "Fix formatting.".to_string(),
+                    });
+                }
+            }
+        }
+
+        for diag in &naming_diagnostics {
+            report_changes.push(ReportChange {
+                line_number: diag.line,
+                char_number: diag.column,
+                diagnostic_id: diag.rule_id.to_string(),
+                format_description: diag.message.clone(),
+            });
+        }
+    }
+
+    let diff = if capture_diff && changed {
+        let display_path = file.to_string_lossy().replace('\\', "/");
+        Some(unified_diff(&display_path, &original_source, &final_text))
+    } else {
+        None
+    };
+
+    if write_to_disk
+        && changed
+        && let Err(err) = fs::write(file, &final_text)
+    {
+        return FileFormatOutcome {
+            path: file.clone(),
+            abs_path: abs,
+            changed: true,
+            removed_usings,
+            skipped_auto_generated: false,
+            diff,
+            config_sources,
+            naming_diagnostics,
+            report_changes,
+            error: Some(format!("failed to write: {err}")),
+        };
+    }
+
+    FileFormatOutcome {
+        path: file.clone(),
+        abs_path: abs,
+        changed,
+        removed_usings,
+        skipped_auto_generated: false,
+        diff,
+        config_sources,
+        naming_diagnostics,
+        report_changes,
+        error: None,
+    }
+}
+
+fn filter_naming_diags(
+    diags: Vec<LintDiagnostic>,
+    severity_filter: Option<MinSeverity>,
+) -> Vec<LintDiagnostic> {
+    match severity_filter {
+        Some(min_sev) => diags
+            .into_iter()
+            .filter(|d| min_sev.matches_lint_severity(d.severity))
+            .collect(),
+        None => diags,
+    }
+}
+
+fn resolve_report_path(raw: &Path) -> PathBuf {
+    let raw_str = raw.to_string_lossy();
+    let is_dir_hint = raw_str.ends_with('/')
+        || raw_str.ends_with('\\')
+        || raw.is_dir()
+        || raw.extension().is_none();
+    if is_dir_hint {
+        raw.join("format-report.json")
+    } else {
+        raw.to_path_buf()
+    }
+}
+
+fn write_format_report(report_path: &Path, outcomes: &[FileFormatOutcome]) -> io::Result<()> {
+    if let Some(parent) = report_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+
+    let mut out = String::from("[");
+    let mut first_file = true;
+
+    for outcome in outcomes {
+        if outcome.error.is_some() || outcome.report_changes.is_empty() {
+            continue;
+        }
+        if !first_file {
+            out.push(',');
+        }
+        first_file = false;
+
+        let file_name = outcome
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        let file_path = outcome.abs_path.to_string_lossy();
+
+        out.push_str("\n  {\n");
+        out.push_str(&format!(
+            "    \"FileName\": \"{}\",\n",
+            json_escape(file_name)
+        ));
+        out.push_str(&format!(
+            "    \"FilePath\": \"{}\",\n",
+            json_escape(&file_path)
+        ));
+        out.push_str("    \"FileChanges\": [");
+
+        for (idx, change) in outcome.report_changes.iter().enumerate() {
+            if idx > 0 {
+                out.push(',');
+            }
+            out.push_str("\n      {\n");
+            out.push_str(&format!("        \"LineNumber\": {},\n", change.line_number));
+            out.push_str(&format!("        \"CharNumber\": {},\n", change.char_number));
+            out.push_str(&format!(
+                "        \"DiagnosticId\": \"{}\",\n",
+                json_escape(&change.diagnostic_id)
+            ));
+            out.push_str(&format!(
+                "        \"FormatDescription\": \"{}\"\n",
+                json_escape(&change.format_description)
+            ));
+            out.push_str("      }");
+        }
+
+        out.push_str("\n    ]\n  }");
+    }
+
+    if !first_file {
+        out.push('\n');
+    }
+    out.push_str("]\n");
+
+    fs::write(report_path, out)
+}
+
+/// Fast leading-header check matching Roslyn's `<auto-generated>` / `<autogenerated>`
+/// detection before running `--remove-unused-usings`.
+fn has_auto_generated_header(source: &str) -> bool {
+    let mut rest = source.strip_prefix('\u{feff}').unwrap_or(source);
+    loop {
+        rest = rest.trim_start();
+        if let Some(after) = rest.strip_prefix("//") {
+            let line_end = after.find('\n').unwrap_or(after.len());
+            let comment = &after[..line_end];
+            let lower = comment.to_ascii_lowercase();
+            if lower.contains("<auto-generated") || lower.contains("<autogenerated") {
+                return true;
+            }
+            rest = &after[line_end..];
+        } else if let Some(after) = rest.strip_prefix("/*") {
+            let end = after.find("*/").map_or(after.len(), |i| i + 2);
+            let comment = &after[..end];
+            let lower = comment.to_ascii_lowercase();
+            if lower.contains("<auto-generated") || lower.contains("<autogenerated") {
+                return true;
+            }
+            rest = &after[end..];
+        } else if let Some(after) = rest.strip_prefix('#') {
+            let line_end = after.find('\n').unwrap_or(after.len());
+            rest = &after[line_end..];
+        } else {
+            return false;
+        }
+    }
+}

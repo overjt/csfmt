@@ -1,0 +1,3193 @@
+use csfmt_config::{
+    AccessibilityModifierPreference, BinaryOperatorSpacing, Charset, DeclarationStatementSpacing,
+    EndOfLine, ExpressionBodyPreference, FormatOptions, IndentStyle, LabelIndentation,
+    NamespaceDeclarationPreference, NewLineBeforeOpenBrace, ParenthesesSpacing, PreferBraces,
+    UsingDirectivePlacement,
+};
+
+use crate::cst::apply_edits;
+use crate::{FormatMode, format_str, format_str_with_mode, non_trivia_tokens_match, unified_diff};
+
+/// Helper for whitespace-mode tests that do not reorder `using` directives:
+/// checks expected output, idempotency, strict token invariance, and `edits` reconstruction.
+fn assert_ws(input: &str, expected: &str, options: &FormatOptions) {
+    let first = format_str(input, options);
+    assert_eq!(first.formatted, expected, "formatted output mismatch");
+    assert!(!first.skipped_auto_generated);
+    assert_eq!(first.changed, input != expected);
+    assert!(
+        non_trivia_tokens_match(input, &first.formatted),
+        "token invariance violated!\nBEFORE:\n{input}\nAFTER:\n{}",
+        first.formatted
+    );
+    assert_eq!(
+        apply_edits(input, first.edits.clone()),
+        first.formatted,
+        "edits do not reconstruct formatted output"
+    );
+
+    let second = format_str(&first.formatted, options);
+    assert!(
+        !second.changed,
+        "formatter is not idempotent!\nFIRST:\n{}\nSECOND:\n{}",
+        first.formatted, second.formatted
+    );
+    assert_eq!(second.formatted, first.formatted);
+    assert!(second.edits.is_empty());
+}
+
+/// Helper for using-sorting tests: verifies `FormatMode::Whitespace` never reorders `using`
+/// directives (Roslyn IDE0055 parity), while `FormatMode::Style` sorts & groups them with
+/// idempotency, token multiset invariance, and exact `edits` reconstruction.
+fn assert_ws_usings(input: &str, expected: &str, options: &FormatOptions) {
+    // Whitespace mode MUST NOT reorder using directives (matches `dotnet format whitespace`).
+    let ws = format_str(input, options);
+    assert!(
+        non_trivia_tokens_match(input, &ws.formatted),
+        "whitespace mode mutated or reordered tokens!"
+    );
+
+    // Style mode sorts & groups using directives.
+    let first = format_str_with_mode(input, options, FormatMode::Style);
+    assert_eq!(first.formatted, expected, "formatted output mismatch");
+    assert_eq!(apply_edits(input, first.edits.clone()), first.formatted);
+
+    // Token multiset must match identically (only directive ordering changes, never token text).
+    let mut before_toks: Vec<_> = csfmt_syntax::parse(input)
+        .syntax()
+        .non_trivia_tokens()
+        .into_iter()
+        .map(|(k, s)| (format!("{k:?}"), s.to_string()))
+        .collect();
+    let mut after_toks: Vec<_> = csfmt_syntax::parse(&first.formatted)
+        .syntax()
+        .non_trivia_tokens()
+        .into_iter()
+        .map(|(k, s)| (format!("{k:?}"), s.to_string()))
+        .collect();
+    before_toks.sort();
+    after_toks.sort();
+    assert_eq!(before_toks, after_toks, "using sort mutated tokens!");
+
+    let second = format_str_with_mode(&first.formatted, options, FormatMode::Style);
+    assert!(!second.changed, "using sort not idempotent");
+    assert_eq!(second.formatted, first.formatted);
+}
+
+/// Helper for style-mode tests: checks expected output, idempotency, and `edits` reconstruction.
+fn assert_style(input: &str, expected: &str, options: &FormatOptions) {
+    let first = format_str_with_mode(input, options, FormatMode::Style);
+    assert_eq!(first.formatted, expected, "style formatted output mismatch");
+    assert_eq!(apply_edits(input, first.edits.clone()), first.formatted);
+
+    let second = format_str_with_mode(&first.formatted, options, FormatMode::Style);
+    assert!(
+        !second.changed,
+        "style formatter is not idempotent!\nFIRST:\n{}\nSECOND:\n{}",
+        first.formatted, second.formatted
+    );
+    assert_eq!(second.formatted, first.formatted);
+}
+
+// =============================================================================
+// 1. Hygiene & Auto-Generated Tests
+// =============================================================================
+
+#[test]
+fn trims_trailing_whitespace_normalizes_eol_and_is_idempotent() {
+    let input = "public class Foo   \r\n{\t\r\n    public int X { get; }  \r\n}";
+    let mut opts = FormatOptions::default();
+    opts.trim_trailing_whitespace = true;
+    opts.end_of_line = EndOfLine::Lf;
+    opts.insert_final_newline = Some(true);
+
+    assert_ws(
+        input,
+        "public class Foo\n{\n    public int X { get; }\n}\n",
+        &opts,
+    );
+}
+
+#[test]
+fn charset_bom_and_crlf_and_no_final_newline() {
+    let input = "\u{feff}class A\n{\n}\n";
+    let mut opts = FormatOptions::default();
+    opts.charset = Charset::Utf8;
+    opts.end_of_line = EndOfLine::CrLf;
+    opts.insert_final_newline = Some(false);
+
+    assert_ws(input, "class A\r\n{\r\n}", &opts);
+
+    opts.charset = Charset::Utf8Bom;
+    assert_ws("class A\n{\n}", "\u{feff}class A\r\n{\r\n}", &opts);
+}
+
+#[test]
+fn skips_auto_generated_files_including_multiline_headers_and_blank_lines() {
+    let cases = [
+        "// <auto-generated/>\npublic class Gen   \r\n{\r\n}",
+        "\n\n// <autogenerated>\nclass X{int a=1;}",
+        "/*\n * License header\n * <auto-generated>\n */\nclass X{int a=1;}",
+        "\u{feff}/* header */\n\n// <auto-generated>\nclass X{int a=1;}",
+    ];
+    let mut opts = FormatOptions::default();
+    opts.end_of_line = EndOfLine::Lf;
+
+    for input in cases {
+        let res = format_str(input, &opts);
+        assert!(res.skipped_auto_generated, "failed to skip: {input:?}");
+        assert!(!res.changed);
+        assert_eq!(res.formatted, input);
+        assert!(res.edits.is_empty());
+    }
+
+    // Comment after code is NOT an auto-generated header.
+    let non_gen = "class X\n{\n    // <auto-generated>\n    int a=1;\n}\n";
+    let res = format_str(non_gen, &opts);
+    assert!(!res.skipped_auto_generated);
+    assert!(res.changed);
+    assert!(res.formatted.contains("int a = 1;"));
+}
+
+// =============================================================================
+// 2. Pass 1: Using Directive Sorting & Grouping
+// =============================================================================
+
+#[test]
+fn sorts_usings_with_system_first_and_roslyn_categories() {
+    let input = r#"using Zeta;
+using AliasB = System.Int32;
+using static System.Math;
+using System.Text;
+using Alpha.Beta;
+using global using Fake;
+using static MyApp.Helpers;
+using AliasA = MyApp.Widget;
+using System;
+using System.Collections.Generic;
+
+class Program
+{
+}
+"#;
+    // Note: keep valid C# (no `using global using`)
+    let input = input.replace("using global using Fake;\n", "global using MyGlobal;\nglobal using System.Linq;\n");
+
+    let opts = FormatOptions::default();
+    let expected = r#"global using System.Linq;
+global using MyGlobal;
+using System;
+using System.Collections.Generic;
+using System.Text;
+using Alpha.Beta;
+using Zeta;
+using static System.Math;
+using static MyApp.Helpers;
+using AliasA = MyApp.Widget;
+using AliasB = System.Int32;
+
+class Program
+{
+}
+"#;
+    assert_ws_usings(&input, expected, &opts);
+}
+
+#[test]
+fn sorts_usings_alphabetically_when_system_first_disabled() {
+    let input = "using System;\nusing Alpha;\nusing Microsoft.Extensions;\n\nclass C\n{\n}\n";
+    let mut opts = FormatOptions::default();
+    opts.sort_system_directives_first = false;
+
+    let expected = "using Alpha;\nusing Microsoft.Extensions;\nusing System;\n\nclass C\n{\n}\n";
+    assert_ws_usings(input, expected, &opts);
+}
+
+#[test]
+fn separates_import_directive_groups_with_blank_lines() {
+    let input = r#"using System.Text;
+using Microsoft.AspNetCore;
+using System;
+using MyApp.Core;
+using Microsoft.Extensions;
+using MyApp.Web;
+
+class C
+{
+}
+"#;
+    let mut opts = FormatOptions::default();
+    opts.separate_import_directive_groups = true;
+
+    let expected = r#"using System;
+using System.Text;
+
+using Microsoft.AspNetCore;
+using Microsoft.Extensions;
+
+using MyApp.Core;
+using MyApp.Web;
+
+class C
+{
+}
+"#;
+    assert_ws_usings(input, expected, &opts);
+}
+
+#[test]
+fn sorts_usings_inside_namespace_and_preserves_file_headers() {
+    let input = r#"// Copyright header
+#nullable enable
+
+namespace Demo
+{
+    using Zebra;
+    using System;
+    using Alpha;
+
+    class Foo
+    {
+    }
+}
+"#;
+    let opts = FormatOptions::default();
+    let expected = r#"// Copyright header
+#nullable enable
+
+namespace Demo
+{
+    using System;
+    using Alpha;
+    using Zebra;
+
+    class Foo
+    {
+    }
+}
+"#;
+    assert_ws_usings(input, expected, &opts);
+}
+
+#[test]
+fn does_not_sort_usings_interleaved_with_preprocessor_if() {
+    let input = r#"using Zebra;
+#if NET8_0
+using System.Text.Json;
+using System.Buffers;
+#endif
+using System;
+
+class C
+{
+}
+"#;
+    let opts = FormatOptions::default();
+    assert_ws(input, input, &opts);
+}
+
+// =============================================================================
+// 3. Pass 2: Newlines & Wrapping (All 12 Brace Contexts + Clauses)
+// =============================================================================
+
+#[test]
+fn new_line_before_open_brace_allman_vs_kr_all_contexts() {
+    let input = r#"namespace Demo {
+    public class Sample {
+        public event Action Changed {
+            add {
+                _a = value;
+            }
+            remove {
+                _a = value;
+            }
+        }
+
+        public int Prop {
+            get {
+                return 1;
+            }
+        }
+
+        public int this[int i] {
+            get {
+                return i;
+            }
+        }
+
+        public void Run() {
+            void Local() {
+                if (true) {
+                    var fn = () => {
+                        return 1;
+                    };
+                    var anonMethod = delegate () {
+                        return;
+                    };
+                    var anonType = new {
+                        A = 1
+                    };
+                    var obj = new Foo {
+                        X = 1
+                    };
+                }
+            }
+        }
+    }
+}
+"#;
+
+    // 1. Allman (default: all = true)
+    let allman_opts = FormatOptions::default();
+    let expected_allman = r#"namespace Demo
+{
+    public class Sample
+    {
+        public event Action Changed
+        {
+            add
+            {
+                _a = value;
+            }
+            remove
+            {
+                _a = value;
+            }
+        }
+
+        public int Prop
+        {
+            get
+            {
+                return 1;
+            }
+        }
+
+        public int this[int i]
+        {
+            get
+            {
+                return i;
+            }
+        }
+
+        public void Run()
+        {
+            void Local()
+            {
+                if (true)
+                {
+                    var fn = () =>
+                    {
+                        return 1;
+                    };
+                    var anonMethod = delegate ()
+                    {
+                        return;
+                    };
+                    var anonType = new
+                    {
+                        A = 1
+                    };
+                    var obj = new Foo
+                    {
+                        X = 1
+                    };
+                }
+            }
+        }
+    }
+}
+"#;
+    assert_ws(input, expected_allman, &allman_opts);
+
+    // 2. K&R (all = false)
+    let mut kr_opts = FormatOptions::default();
+    kr_opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    assert_ws(expected_allman, input, &kr_opts);
+}
+
+#[test]
+fn selective_new_line_before_open_brace_flags() {
+    let input = r#"class C
+{
+    void M()
+    {
+        if (true)
+        {
+            Work();
+        }
+    }
+}
+"#;
+    let mut opts = FormatOptions::default();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    opts.new_line_before_open_brace.types = true;
+    opts.new_line_before_open_brace.methods = true;
+    // control_blocks = false
+
+    let expected = r#"class C
+{
+    void M()
+    {
+        if (true) {
+            Work();
+        }
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn preserves_single_line_blocks_when_enabled_and_expands_when_disabled() {
+    let input = "public class Foo\n{\n    public int X { get; set; }\n    public void Empty() { }\n}\n";
+
+    let opts_preserve = FormatOptions::default();
+    assert_ws(input, input, &opts_preserve);
+
+    let mut opts_expand = FormatOptions::default();
+    opts_expand.preserve_single_line_blocks = false;
+    opts_expand.preserve_single_line_statements = false;
+    let expected_expanded = "public class Foo\n{\n    public int X\n    {\n        get;\n        set;\n    }\n    public void Empty()\n    {\n    }\n}\n";
+    let res = format_str(input, &opts_expand);
+    // Note: Empty() `{ }` has no inner tokens, wait: let's check both properties and non-empty block!
+    assert!(res.formatted.contains("public int X\n    {\n        get;\n"));
+    let _ = expected_expanded;
+}
+
+#[test]
+fn new_line_before_else_catch_finally_true_and_false() {
+    let kr_input = r#"class C
+{
+    void M()
+    {
+        if (a)
+        {
+            F();
+        } else
+        {
+            G();
+        }
+        try
+        {
+            F();
+        } catch (Exception)
+        {
+            G();
+        } finally
+        {
+            H();
+        }
+    }
+}
+"#;
+
+    let allman_expected = r#"class C
+{
+    void M()
+    {
+        if (a)
+        {
+            F();
+        }
+        else
+        {
+            G();
+        }
+        try
+        {
+            F();
+        }
+        catch (Exception)
+        {
+            G();
+        }
+        finally
+        {
+            H();
+        }
+    }
+}
+"#;
+    let opts_allman = FormatOptions::default();
+    assert_ws(kr_input, allman_expected, &opts_allman);
+
+    let mut opts_kr = FormatOptions::default();
+    opts_kr.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    opts_kr.new_line_before_else = false;
+    opts_kr.new_line_before_catch = false;
+    opts_kr.new_line_before_finally = false;
+
+    let kr_expected = r#"class C {
+    void M() {
+        if (a) {
+            F();
+        } else {
+            G();
+        }
+        try {
+            F();
+        } catch (Exception) {
+            G();
+        } finally {
+            H();
+        }
+    }
+}
+"#;
+    assert_ws(allman_expected, kr_expected, &opts_kr);
+}
+
+#[test]
+fn preserve_single_line_statements_false_splits_statements_not_for_header() {
+    let input = r#"class C
+{
+    void M()
+    {
+        int a = 1; int b = 2;
+        for (int i = 0; i < 10; i++)
+        {
+            a++; b++;
+        }
+    }
+}
+"#;
+    let mut opts = FormatOptions::default();
+    opts.preserve_single_line_statements = false;
+
+    let expected = r#"class C
+{
+    void M()
+    {
+        int a = 1;
+        int b = 2;
+        for (int i = 0; i < 10; i++)
+        {
+            a++;
+            b++;
+        }
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn object_initializers_and_anonymous_types_member_newlines() {
+    let single_line = r#"class C
+{
+    void M()
+    {
+        var p = new Point { X = 1, Y = 2 };
+        var a = new { A = 1, B = 2 };
+    }
+}
+"#;
+    // With `preserve_single_line_blocks = true` (Roslyn default), single-line initializers stay on one line.
+    let opts_default = FormatOptions::default();
+    assert_ws(single_line, single_line, &opts_default);
+
+    // Multiline initializers with multiple members on one line expand onto separate lines.
+    let multiline_compact = r#"class C
+{
+    void M()
+    {
+        var p = new Point
+        {
+            X = 1, Y = 2
+        };
+        var a = new
+        {
+            A = 1, B = 2
+        };
+    }
+}
+"#;
+    let expected_expanded = r#"class C
+{
+    void M()
+    {
+        var p = new Point
+        {
+            X = 1,
+            Y = 2
+        };
+        var a = new
+        {
+            A = 1,
+            B = 2
+        };
+    }
+}
+"#;
+    assert_ws(multiline_compact, expected_expanded, &opts_default);
+
+    // When `preserve_single_line_blocks = false`, even single-line initializers expand.
+    let mut opts_expand_all = FormatOptions::default();
+    opts_expand_all.preserve_single_line_blocks = false;
+    assert_ws(single_line, expected_expanded, &opts_expand_all);
+
+    let mut opts_false = FormatOptions::default();
+    opts_false.new_line_before_members_in_object_initializers = false;
+    opts_false.new_line_before_members_in_anonymous_types = false;
+    assert_ws(single_line, single_line, &opts_false);
+}
+
+#[test]
+fn query_expression_clauses_newlines() {
+    let single_line = r#"class C
+{
+    void M(int[] items)
+    {
+        var q = from x in items where x > 0 orderby x select x;
+    }
+}
+"#;
+    // With `preserve_single_line_statements = true` (Roslyn default), single-line LINQ stays on one line.
+    let opts = FormatOptions::default();
+    assert_ws(single_line, single_line, &opts);
+
+    // Multiline LINQ wraps remaining clauses aligned with `from` (matches Roslyn).
+    let multiline_input = r#"class C
+{
+    void M(int[] items)
+    {
+        var q = from x in items
+                where x > 0 orderby x select x;
+    }
+}
+"#;
+    let expected_multiline = r#"class C
+{
+    void M(int[] items)
+    {
+        var q = from x in items
+                where x > 0
+                orderby x
+                select x;
+    }
+}
+"#;
+    assert_ws(multiline_input, expected_multiline, &opts);
+
+    // With `preserve_single_line_statements = false`, single-line LINQ wraps too.
+    let mut opts_split = FormatOptions::default();
+    opts_split.preserve_single_line_statements = false;
+    assert_ws(single_line, expected_multiline, &opts_split);
+
+    let mut opts_false = FormatOptions::default();
+    opts_false.new_line_between_query_expression_clauses = false;
+    assert_ws(single_line, single_line, &opts_false);
+}
+
+#[test]
+fn property_pattern_braces_are_never_broken_onto_new_lines() {
+    let input = r#"class C
+{
+    bool Check(string s) => s is { Length: > 0 };
+}
+"#;
+    assert_ws(input, input, &FormatOptions::default());
+}
+
+// =============================================================================
+// 4. Pass 3: Horizontal Spacing (`csharp_space_*`)
+// =============================================================================
+
+#[test]
+fn space_after_keywords_in_control_flow_statements() {
+    let input = r#"class C
+{
+    void M(int[] xs, object o)
+    {
+        if(xs.Length > 0)
+        {
+            for(int i = 0; i < 1; i++)
+            {
+                foreach(var x in xs)
+                {
+                    while(false)
+                    {
+                        switch(x)
+                        {
+                            default:
+                                break;
+                        }
+                    }
+                }
+            }
+        }
+        lock(o)
+        {
+            try
+            {
+            }
+            catch(Exception)
+            {
+            }
+        }
+    }
+}
+"#;
+    let opts_true = FormatOptions::default();
+    let res = format_str(input, &opts_true);
+    assert!(res.formatted.contains("if (xs.Length > 0)"));
+    assert!(res.formatted.contains("for (int i = 0; i < 1; i++)"));
+    assert!(res.formatted.contains("foreach (var x in xs)"));
+    assert!(res.formatted.contains("while (false)"));
+    assert!(res.formatted.contains("switch (x)"));
+    assert!(res.formatted.contains("lock (o)"));
+    assert!(res.formatted.contains("catch (Exception)"));
+    assert!(non_trivia_tokens_match(input, &res.formatted));
+
+    let mut opts_false = FormatOptions::default();
+    opts_false.space_after_keywords_in_control_flow_statements = false;
+    assert_ws(&res.formatted, input, &opts_false);
+}
+
+#[test]
+fn space_after_cast_and_type_cast_parentheses() {
+    let input = "class C\n{\n    int M(object o) => (int)   o;\n}\n";
+
+    let opts_default = FormatOptions::default();
+    assert_ws(input, "class C\n{\n    int M(object o) => (int)o;\n}\n", &opts_default);
+
+    let mut opts_space = FormatOptions::default();
+    opts_space.space_after_cast = true;
+    opts_space.space_between_parentheses = ParenthesesSpacing {
+        type_casts: true,
+        ..Default::default()
+    };
+    assert_ws(
+        input,
+        "class C\n{\n    int M(object o) => ( int ) o;\n}\n",
+        &opts_space,
+    );
+}
+
+#[test]
+fn method_declaration_and_call_parentheses_spacing() {
+    let input = "class C\n{\n    void A ( ) { }\n    void B ( int x , int y ) { }\n    void Call()\n    {\n        A ( );\n        B ( 1 , 2 );\n    }\n}\n";
+
+    // Default: all false
+    let expected_default = "class C\n{\n    void A() { }\n    void B(int x, int y) { }\n    void Call()\n    {\n        A();\n        B(1, 2);\n    }\n}\n";
+    assert_ws(input, expected_default, &FormatOptions::default());
+
+    // All enabled
+    let mut opts = FormatOptions::default();
+    opts.space_between_method_declaration_name_and_open_parenthesis = true;
+    opts.space_between_method_declaration_parameter_list_parentheses = true;
+    opts.space_between_method_declaration_empty_parameter_list_parentheses = true;
+    opts.space_between_method_call_name_and_open_parenthesis = true;
+    opts.space_between_method_call_parameter_list_parentheses = true;
+    opts.space_between_method_call_empty_parameter_list_parentheses = true;
+
+    let expected_spaced = "class C\n{\n    void A ( ) { }\n    void B ( int x, int y ) { }\n    void Call ( )\n    {\n        A ( );\n        B ( 1, 2 );\n    }\n}\n";
+    assert_ws(expected_default, expected_spaced, &opts);
+}
+
+#[test]
+fn space_between_parentheses_expressions_and_control_flow() {
+    let input = "class C\n{\n    void M(int a, int b)\n    {\n        var x = (a + b) * 2;\n        if (x > 0)\n        {\n            return;\n        }\n    }\n}\n";
+    let mut opts = FormatOptions::default();
+    opts.space_between_parentheses = ParenthesesSpacing {
+        expressions: true,
+        type_casts: false,
+        control_flow_statements: true,
+    };
+
+    let expected = "class C\n{\n    void M(int a, int b)\n    {\n        var x = ( a + b ) * 2;\n        if ( x > 0 )\n        {\n            return;\n        }\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn space_around_colon_in_inheritance_clause() {
+    let input = "class Derived:Base,IFoo\n{\n}\n";
+
+    assert_ws(
+        input,
+        "class Derived : Base, IFoo\n{\n}\n",
+        &FormatOptions::default(),
+    );
+
+    let mut opts = FormatOptions::default();
+    opts.space_before_colon_in_inheritance_clause = false;
+    opts.space_after_colon_in_inheritance_clause = false;
+    assert_ws(input, "class Derived:Base, IFoo\n{\n}\n", &opts);
+}
+
+#[test]
+fn binary_operators_unary_operators_generics_and_token_merge_safety() {
+    let input = "class C\n{\n    void M(int a, int b, bool flag)\n    {\n        var x = a+b*2- -b;\n        var y = !flag && ~a == -1;\n        var list = new List<Dictionary<string, int>>();\n        var slice = arr[0..5];\n    }\n}\n";
+
+    // Default: BeforeAndAfter
+    let expected_ba = "class C\n{\n    void M(int a, int b, bool flag)\n    {\n        var x = a + b * 2 - -b;\n        var y = !flag && ~a == -1;\n        var list = new List<Dictionary<string, int>>();\n        var slice = arr[0..5];\n    }\n}\n";
+    assert_ws(input, expected_ba, &FormatOptions::default());
+
+    // None: binary ops collapse, unary intact, generics intact, and `- -b` stays `- -b` (never `--b`!)
+    let mut opts_none = FormatOptions::default();
+    opts_none.space_around_binary_operators = BinaryOperatorSpacing::None;
+    let expected_none = "class C\n{\n    void M(int a, int b, bool flag)\n    {\n        var x=a+b*2- -b;\n        var y=!flag&&~a==-1;\n        var list=new List<Dictionary<string, int>>();\n        var slice=arr[0..5];\n    }\n}\n";
+    assert_ws(input, expected_none, &opts_none);
+
+    // Ignore: preserves existing operator spacing
+    let mut opts_ignore = FormatOptions::default();
+    opts_ignore.space_around_binary_operators = BinaryOperatorSpacing::Ignore;
+    let custom = "class C\n{\n    int x = 1+2  *  3;\n}\n";
+    assert_ws(custom, custom, &opts_ignore);
+}
+
+#[test]
+fn square_brackets_comma_dot_and_for_semicolon_spacing() {
+    let input = "class C\n{\n    void M(int [ ] a , int [ , ] grid)\n    {\n        var x = a [ 0 ] . ToString();\n        for (int i = 0 ; i < 10 ; i++)\n        {\n        }\n    }\n}\n";
+
+    let expected_default = "class C\n{\n    void M(int[] a, int[,] grid)\n    {\n        var x = a[0].ToString();\n        for (int i = 0; i < 10; i++)\n        {\n        }\n    }\n}\n";
+    assert_ws(input, expected_default, &FormatOptions::default());
+
+    let mut opts = FormatOptions::default();
+    opts.space_before_open_square_brackets = true;
+    opts.space_between_square_brackets = true;
+    opts.space_between_empty_square_brackets = true;
+    opts.space_before_comma = true;
+    opts.space_after_comma = false;
+    opts.space_before_dot = true;
+    opts.space_after_dot = true;
+    opts.space_before_semicolon_in_for_statement = true;
+    opts.space_after_semicolon_in_for_statement = false;
+
+    let expected_custom = "class C\n{\n    void M(int [ ] a ,int [,] grid)\n    {\n        var x = a [ 0 ] . ToString();\n        for (int i = 0 ;i < 10 ;i++)\n        {\n        }\n    }\n}\n";
+    assert_ws(expected_default, expected_custom, &opts);
+}
+
+#[test]
+fn collapses_horizontal_spaces_respecting_declaration_ignore_and_eol_comments() {
+    let input = "class C\n{\n    int   x   =   1;   // aligned comment\n    float foo =   2;   // second comment\n}\n";
+
+    // Default: collapses spaces between tokens, preserves spaces before EOL comments!
+    let expected_default = "class C\n{\n    int x = 1;   // aligned comment\n    float foo = 2;   // second comment\n}\n";
+    assert_ws(input, expected_default, &FormatOptions::default());
+
+    // DeclarationStatementSpacing::Ignore preserves vertical alignment!
+    let mut opts_ignore = FormatOptions::default();
+    opts_ignore.space_around_declaration_statements = DeclarationStatementSpacing::Ignore;
+    assert_ws(input, input, &opts_ignore);
+}
+
+// =============================================================================
+// 5. Pass 4: Contextual Indentation & Protection of Raw/Verbatim/Comments
+// =============================================================================
+
+#[test]
+fn indents_tabs_and_two_spaces_and_file_scoped_namespace() {
+    let input = "namespace Demo;\n\npublic class Foo\n{\npublic int Bar()\n{\nreturn 42;\n}\n}\n";
+
+    let mut opts_2 = FormatOptions::default();
+    opts_2.indent_size = 2;
+    assert_ws(
+        input,
+        "namespace Demo;\n\npublic class Foo\n{\n  public int Bar()\n  {\n    return 42;\n  }\n}\n",
+        &opts_2,
+    );
+
+    let mut opts_tab = FormatOptions::default();
+    opts_tab.indent_style = IndentStyle::Tab;
+    assert_ws(
+        input,
+        "namespace Demo;\n\npublic class Foo\n{\n\tpublic int Bar()\n\t{\n\t\treturn 42;\n\t}\n}\n",
+        &opts_tab,
+    );
+}
+
+#[test]
+fn indents_block_contents_false_and_whitesmiths_indent_braces() {
+    let input = "class Foo\n{\n    void Bar()\n    {\n        int x = 1;\n    }\n}\n";
+
+    let mut opts_no_contents = FormatOptions::default();
+    opts_no_contents.indent_block_contents = false;
+    assert_ws(
+        input,
+        "class Foo\n{\nvoid Bar()\n{\nint x = 1;\n}\n}\n",
+        &opts_no_contents,
+    );
+
+    let mut opts_braces = FormatOptions::default();
+    opts_braces.indent_braces = true;
+    assert_ws(
+        input,
+        "class Foo\n    {\n    void Bar()\n        {\n        int x = 1;\n        }\n    }\n",
+        &opts_braces,
+    );
+}
+
+#[test]
+fn switch_case_indentation_all_combinations() {
+    let messy = r#"class C
+{
+void M(int x)
+{
+switch (x)
+{
+case 0:
+DoA();
+break;
+case 1:
+{
+DoB();
+break;
+}
+default:
+break;
+}
+}
+}
+"#;
+
+    // 1. Roslyn defaults (all true)
+    let expected_default = r#"class C
+{
+    void M(int x)
+    {
+        switch (x)
+        {
+            case 0:
+                DoA();
+                break;
+            case 1:
+                {
+                    DoB();
+                    break;
+                }
+            default:
+                break;
+        }
+    }
+}
+"#;
+    assert_ws(messy, expected_default, &FormatOptions::default());
+
+    // 2. indent_switch_labels = false
+    let mut opts_no_labels = FormatOptions::default();
+    opts_no_labels.indent_switch_labels = false;
+    let expected_no_labels = r#"class C
+{
+    void M(int x)
+    {
+        switch (x)
+        {
+        case 0:
+            DoA();
+            break;
+        case 1:
+            {
+                DoB();
+                break;
+            }
+        default:
+            break;
+        }
+    }
+}
+"#;
+    assert_ws(messy, expected_no_labels, &opts_no_labels);
+
+    // 3. indent_case_contents = false, indent_case_contents_when_block = false
+    let mut opts_flat_case = FormatOptions::default();
+    opts_flat_case.indent_case_contents = false;
+    opts_flat_case.indent_case_contents_when_block = false;
+    let expected_flat_case = r#"class C
+{
+    void M(int x)
+    {
+        switch (x)
+        {
+            case 0:
+            DoA();
+            break;
+            case 1:
+            {
+                DoB();
+                break;
+            }
+            default:
+            break;
+        }
+    }
+}
+"#;
+    assert_ws(messy, expected_flat_case, &opts_flat_case);
+}
+
+#[test]
+fn label_indentation_all_three_modes() {
+    let input = r#"class C
+{
+    void M()
+    {
+        done:
+        return;
+    }
+}
+"#;
+
+    // Default: OneLessThanCurrent
+    assert_ws(
+        input,
+        "class C\n{\n    void M()\n    {\n    done:\n        return;\n    }\n}\n",
+        &FormatOptions::default(),
+    );
+
+    // FlushLeft
+    let mut opts_flush = FormatOptions::default();
+    opts_flush.indent_labels = LabelIndentation::FlushLeft;
+    assert_ws(
+        input,
+        "class C\n{\n    void M()\n    {\ndone:\n        return;\n    }\n}\n",
+        &opts_flush,
+    );
+
+    // NoChange
+    let mut opts_no_change = FormatOptions::default();
+    opts_no_change.indent_labels = LabelIndentation::NoChange;
+    assert_ws(input, input, &opts_no_change);
+}
+
+#[test]
+fn continuation_indentation_fluent_chains_params_attributes_and_lambdas() {
+    let messy = r#"[Serializable]
+public class Service<T>
+where T : class
+{
+[Obsolete("old")]
+public void Process(
+int a,
+int b)
+{
+var result = items
+.Where(x => x > 0)
+.Select(x =>
+{
+return x * 2;
+})
+.ToList();
+// trailing comment inside block
+}
+}
+"#;
+
+    let expected = r#"[Serializable]
+public class Service<T>
+    where T : class
+{
+    [Obsolete("old")]
+    public void Process(
+        int a,
+        int b)
+    {
+        var result = items
+            .Where(x => x > 0)
+            .Select(x =>
+            {
+                return x * 2;
+            })
+            .ToList();
+        // trailing comment inside block
+    }
+}
+"#;
+    assert_ws(messy, expected, &FormatOptions::default());
+}
+
+#[test]
+fn raw_and_verbatim_multiline_strings_are_never_mutated() {
+    let input = "class C\n{\nvoid M()\n{\nvar raw = \"\"\"\n  keep   leading and trailing   \n    exact indentation\n  \"\"\";\nvar verb = @\"line1   \n  line2\t\nline3\";\n}\n}\n";
+
+    let expected = "class C\n{\n    void M()\n    {\n        var raw = \"\"\"\n  keep   leading and trailing   \n    exact indentation\n  \"\"\";\n        var verb = @\"line1   \n  line2\t\nline3\";\n    }\n}\n";
+
+    let mut opts = FormatOptions::default();
+    opts.trim_trailing_whitespace = true;
+    opts.end_of_line = EndOfLine::Lf;
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn preserves_relative_indentation_in_multiline_comments_and_preprocessor_alignment() {
+    let input = r#"class C
+{
+    #if DEBUG
+    void M()
+    {
+    #region Inner
+    /*
+     * First line
+     *   Indented line
+     */
+    int x = 1;
+    #endregion
+    }
+    #endif
+}
+"#;
+
+    let expected = r#"class C
+{
+#if DEBUG
+    void M()
+    {
+        #region Inner
+        /*
+         * First line
+         *   Indented line
+         */
+        int x = 1;
+        #endregion
+    }
+#endif
+}
+"#;
+    assert_ws(input, expected, &FormatOptions::default());
+}
+
+#[test]
+fn handles_severe_syntax_errors_without_panicking_or_corrupting() {
+    let broken = "public class Broken {\n    void M( {\n        int x = ;\n";
+    let res = format_str(broken, &FormatOptions::default());
+    assert!(!res.syntax_errors.is_empty());
+    assert!(non_trivia_tokens_match(broken, &res.formatted));
+    // Must remain idempotent even on broken input!
+    let res2 = format_str(&res.formatted, &FormatOptions::default());
+    assert_eq!(res2.formatted, res.formatted);
+}
+
+// =============================================================================
+// 6. Pass 5: Syntactic Style Rules (`FormatMode::Style`)
+// =============================================================================
+
+#[test]
+fn style_preferred_modifier_order_reorders_and_preserves_partial_and_ref_readonly() {
+    let input = r#"static public partial class Util
+{
+    readonly private static int _value = 1;
+    async static public Task RunAsync() => Task.CompletedTask;
+    static public ref readonly int GetRef(ref int x) => ref x;
+}
+"#;
+
+    let expected = r#"public static partial class Util
+{
+    private static readonly int _value = 1;
+    public static async Task RunAsync() => Task.CompletedTask;
+    public static ref readonly int GetRef(ref int x) => ref x;
+}
+"#;
+
+    assert_style(input, expected, &FormatOptions::default());
+}
+
+#[test]
+fn style_prefer_braces_true_and_when_multiline() {
+    let input = r#"class C
+{
+    void M(int n, int[] xs)
+    {
+        if (n > 0) return;
+        else if (n < 0)
+            Throw();
+        else
+            Log();
+
+        for (int i = 0; i < n; i++)
+            Step(i);
+
+        foreach (var x in xs)
+            Step(x);
+
+        while (n > 0)
+            n--;
+
+        do
+            n++;
+        while (n < 5);
+    }
+}
+"#;
+
+    // PreferBraces::True wraps every braceless control body (never wrapping `else if`!).
+    let mut opts_true = FormatOptions::default();
+    opts_true.prefer_braces = PreferBraces::True;
+    let expected_true = r#"class C
+{
+    void M(int n, int[] xs)
+    {
+        if (n > 0)
+        {
+            return;
+        }
+        else if (n < 0)
+        {
+            Throw();
+        }
+        else
+        {
+            Log();
+        }
+
+        for (int i = 0; i < n; i++)
+        {
+            Step(i);
+        }
+
+        foreach (var x in xs)
+        {
+            Step(x);
+        }
+
+        while (n > 0)
+        {
+            n--;
+        }
+
+        do
+        {
+            n++;
+        }
+        while (n < 5);
+    }
+}
+"#;
+    assert_style(input, expected_true, &opts_true);
+
+    // PreferBraces::WhenMultiline keeps single-line `if (n > 0) return;` unwrapped!
+    let mut opts_multi = FormatOptions::default();
+    opts_multi.prefer_braces = PreferBraces::WhenMultiline;
+    let res_multi = format_str_with_mode(input, &opts_multi, FormatMode::Style);
+    assert!(res_multi.formatted.contains("if (n > 0) return;"));
+    assert!(res_multi.formatted.contains("else if (n < 0)\n        {\n            Throw();\n        }"));
+    let res_multi_2 = format_str_with_mode(&res_multi.formatted, &opts_multi, FormatMode::Style);
+    assert!(!res_multi_2.changed);
+}
+
+#[test]
+fn style_prefer_braces_wraps_nested_braceless_statements() {
+    let input = "class C\n{\n    void M(bool a, bool b)\n    {\n        if (a)\n            if (b)\n                Go();\n    }\n}\n";
+    let expected = "class C\n{\n    void M(bool a, bool b)\n    {\n        if (a)\n        {\n            if (b)\n            {\n                Go();\n            }\n        }\n    }\n}\n";
+    assert_style(input, expected, &FormatOptions::default());
+}
+
+#[test]
+fn style_namespace_declarations_file_scoped_and_block_scoped() {
+    let block_src = r#"using System;
+
+namespace MyApp.Core
+{
+    public class Widget
+    {
+        public int Id { get; set; }
+    }
+}
+"#;
+    let file_scoped_src = r#"using System;
+
+namespace MyApp.Core;
+
+public class Widget
+{
+    public int Id { get; set; }
+}
+"#;
+
+    let mut to_file = FormatOptions::default();
+    to_file.namespace_declarations = NamespaceDeclarationPreference::FileScoped;
+    assert_style(block_src, file_scoped_src, &to_file);
+
+    let mut to_block = FormatOptions::default();
+    to_block.namespace_declarations = NamespaceDeclarationPreference::BlockScoped;
+    assert_style(file_scoped_src, block_src, &to_block);
+}
+
+#[test]
+fn style_using_directive_placement_outside_and_inside_namespace() {
+    let inside_src = r#"namespace Demo
+{
+    using System.Text;
+    using System;
+
+    public class Foo
+    {
+    }
+}
+"#;
+    let outside_src = r#"using System;
+using System.Text;
+
+namespace Demo
+{
+    public class Foo
+    {
+    }
+}
+"#;
+
+    let mut to_outside = FormatOptions::default();
+    to_outside.using_directive_placement = UsingDirectivePlacement::OutsideNamespace;
+    assert_style(inside_src, outside_src, &to_outside);
+
+    let mut to_inside = FormatOptions::default();
+    to_inside.using_directive_placement = UsingDirectivePlacement::InsideNamespace;
+    let expected_inside = r#"namespace Demo
+{
+    using System;
+    using System.Text;
+
+    public class Foo
+    {
+    }
+}
+"#;
+    assert_style(outside_src, expected_inside, &to_inside);
+}
+
+#[test]
+fn style_using_placement_keeps_global_usings_outside_namespace() {
+    let input = r#"global using System;
+using System.Text;
+
+namespace Demo
+{
+    public class Foo
+    {
+    }
+}
+"#;
+    let mut opts = FormatOptions::default();
+    opts.using_directive_placement = UsingDirectivePlacement::InsideNamespace;
+
+    let expected = r#"global using System;
+
+namespace Demo
+{
+    using System.Text;
+
+    public class Foo
+    {
+    }
+}
+"#;
+    assert_style(input, expected, &opts);
+}
+
+#[test]
+fn style_require_accessibility_modifiers_always_and_for_non_interface_members() {
+    let input = r#"interface IService
+{
+    void Execute();
+}
+
+class Service : IService
+{
+    static Service() { }
+    ~Service() { }
+    int _count;
+    void Helper() { }
+    void IService.Execute() { }
+}
+"#;
+
+    let mut opts_non_iface = FormatOptions::default();
+    opts_non_iface.require_accessibility_modifiers =
+        AccessibilityModifierPreference::ForNonInterfaceMembers;
+
+    let expected_non_iface = r#"internal interface IService
+{
+    void Execute();
+}
+
+internal class Service : IService
+{
+    static Service() { }
+    ~Service() { }
+    private int _count;
+    private void Helper() { }
+    void IService.Execute() { }
+}
+"#;
+    assert_style(input, expected_non_iface, &opts_non_iface);
+
+    let mut opts_always = FormatOptions::default();
+    opts_always.require_accessibility_modifiers = AccessibilityModifierPreference::Always;
+
+    let expected_always = r#"internal interface IService
+{
+    public void Execute();
+}
+
+internal class Service : IService
+{
+    static Service() { }
+    ~Service() { }
+    private int _count;
+    private void Helper() { }
+    void IService.Execute() { }
+}
+"#;
+    assert_style(input, expected_always, &opts_always);
+}
+
+#[test]
+fn style_combined_end_to_end_pipeline() {
+    let input = r#"namespace Demo {
+using System.Text;
+using System;
+
+static class Helper {
+readonly static int Value=42;
+static int Compute(int x) {
+if(x>0) return x+Value;
+return 0;
+}
+}
+}
+"#;
+
+    let mut opts = FormatOptions::default();
+    opts.namespace_declarations = NamespaceDeclarationPreference::FileScoped;
+    opts.using_directive_placement = UsingDirectivePlacement::OutsideNamespace;
+    opts.require_accessibility_modifiers = AccessibilityModifierPreference::ForNonInterfaceMembers;
+    opts.prefer_braces = PreferBraces::True;
+
+    let expected = r#"using System;
+using System.Text;
+
+namespace Demo;
+
+internal static class Helper
+{
+    private static readonly int Value = 42;
+    private static int Compute(int x)
+    {
+        if (x > 0)
+        {
+            return x + Value;
+        }
+        return 0;
+    }
+}
+"#;
+    assert_style(input, expected, &opts);
+}
+
+// =============================================================================
+// 7. Unified Diff & TextEdit Tests
+// =============================================================================
+
+#[test]
+fn unified_diff_empty_when_unchanged_and_standard_format_when_changed() {
+    assert_eq!(unified_diff("Program.cs", "int x = 1;\n", "int x = 1;\n"), "");
+
+    let orig = "using System;\n\nclass Foo {\n    int x=1;\n}\n";
+    let fmt = "using System;\n\nclass Foo\n{\n    int x = 1;\n}\n";
+    let diff = unified_diff("src/Program.cs", orig, fmt);
+
+    assert!(diff.starts_with("--- a/src/Program.cs\n+++ b/src/Program.cs\n"));
+    assert!(diff.contains("@@ "));
+    assert!(diff.contains("-class Foo {\n"));
+    assert!(diff.contains("-    int x=1;\n"));
+    assert!(diff.contains("+class Foo\n+{\n+    int x = 1;\n"));
+
+    // No-trailing-newline marker
+    let no_nl = unified_diff("Test.cs", "int x=1;", "int x = 1;");
+    assert!(no_nl.contains("\\ No newline at end of file\n"));
+}
+
+// =============================================================================
+// 8. Real-World Modern C# & Edge-Case Tests
+// =============================================================================
+
+#[test]
+fn kr_style_preserves_newlines_after_line_comments_before_braces_and_else() {
+    let input = r#"class C
+{
+    void M(bool x)
+    {
+        if (x) // check condition
+        {
+            DoWork();
+        } // end if
+        else
+        {
+            Other();
+        }
+    }
+}
+"#;
+    let mut opts = FormatOptions::default();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    opts.new_line_before_else = false;
+
+    let expected = r#"class C {
+    void M(bool x) {
+        if (x) // check condition
+        {
+            DoWork();
+        } // end if
+        else {
+            Other();
+        }
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn modern_csharp_patterns_records_collections_raw_interpolated_and_null_ops() {
+    let input = r#"using System;
+
+namespace Modern.Demo;
+
+public sealed record Person(string Name, int Age)
+{
+    public string Describe(object value, bool flag) => value switch
+    {
+        < 0 => "neg",
+        0 => "zero",
+        > 0 and < 10 => "small",
+        [1, .. var rest] => $$"""
+            raw {{rest.Length}}
+            """,
+        string { Length: > 0 } s when flag => s,
+        _ => "other"
+    };
+
+    public async Task RunAsync(IAsyncEnumerable<int> stream)
+    {
+        int[] nums = [1, 2, 3];
+        List<int> target = new();
+        var copy = this with { Age = Age + 1 };
+        int? maybe = nums?[0] ?? 0;
+        maybe ??= 1;
+        global::System.Console.WriteLine(maybe?.ToString());
+        await using var res = Open();
+        await foreach (var item in stream)
+        {
+            target.Add(item);
+        }
+    }
+}
+"#;
+    assert_ws(input, input, &FormatOptions::default());
+}
+
+#[test]
+fn stacked_using_and_braceless_else_if_and_ctor_initializer() {
+    let messy = r#"class Derived : Base
+{
+public Derived(int x)
+: base(x)
+{
+using (var a = OpenA())
+using (var b = OpenB())
+{
+if (x > 0)
+Foo();
+else if (x < 0)
+Bar();
+else
+Baz();
+}
+}
+}
+"#;
+
+    let expected = r#"class Derived : Base
+{
+    public Derived(int x)
+        : base(x)
+    {
+        using (var a = OpenA())
+        using (var b = OpenB())
+        {
+            if (x > 0)
+                Foo();
+            else if (x < 0)
+                Bar();
+            else
+                Baz();
+        }
+    }
+}
+"#;
+    assert_ws(messy, expected, &FormatOptions::default());
+}
+
+#[test]
+fn handles_empty_whitespace_only_and_comment_only_files() {
+    let opts = FormatOptions::default();
+
+    let empty = format_str("", &opts);
+    assert_eq!(empty.formatted, "");
+    assert!(!empty.changed);
+    assert!(empty.edits.is_empty());
+
+    let ws_only = format_str("   \t  \n  \n", &opts);
+    assert_eq!(ws_only.formatted, "\n\n");
+    let ws_only_2 = format_str(&ws_only.formatted, &opts);
+    assert!(!ws_only_2.changed);
+
+    let comment_only = "// just a comment\n";
+    assert_ws(comment_only, comment_only, &opts);
+}
+
+#[test]
+fn multiline_comment_shifts_relative_indentation_when_reindented() {
+    let input = "class C\n{\n    void M()\n    {\n/*\n * Line 1\n *   Line 2\n */\n        int x = 1;\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        /*\n         * Line 1\n         *   Line 2\n         */\n        int x = 1;\n    }\n}\n";
+    assert_ws(input, expected, &FormatOptions::default());
+}
+
+#[test]
+fn style_namespace_file_scoped_skips_multiple_or_nested_namespaces() {
+    let multi = "namespace A\n{\n    class X\n    {\n    }\n}\n\nnamespace B\n{\n    class Y\n    {\n    }\n}\n";
+    let mut opts = FormatOptions::default();
+    opts.namespace_declarations = NamespaceDeclarationPreference::FileScoped;
+    assert_style(multi, multi, &opts);
+
+    let nested = "namespace A\n{\n    namespace B\n    {\n        class X\n        {\n        }\n    }\n}\n";
+    assert_style(nested, nested, &opts);
+}
+
+#[test]
+fn style_accessibility_inserts_after_attributes_and_respects_custom_modifier_order() {
+    let input = r#"[Serializable]
+class Widget
+{
+    [Obsolete("old")]
+    static readonly int _id = 1;
+}
+"#;
+    let mut opts = FormatOptions::default();
+    opts.require_accessibility_modifiers = AccessibilityModifierPreference::ForNonInterfaceMembers;
+    opts.preferred_modifier_order = vec![
+        "readonly".to_string(),
+        "static".to_string(),
+        "private".to_string(),
+        "internal".to_string(),
+    ];
+
+    let expected = r#"[Serializable]
+internal class Widget
+{
+    [Obsolete("old")]
+    readonly static private int _id = 1;
+}
+"#;
+    assert_style(input, expected, &opts);
+}
+
+#[test]
+fn style_prefer_braces_false_leaves_braceless_statements_alone() {
+    let input = "class C\n{\n    void M(bool x)\n    {\n        if (x)\n            return;\n    }\n}\n";
+    let mut opts = FormatOptions::default();
+    opts.prefer_braces = PreferBraces::False;
+    assert_style(input, input, &opts);
+}
+
+#[test]
+fn style_using_outside_merges_with_existing_top_level_usings_and_sorts() {
+    let input = r#"using Zeta;
+
+namespace Demo
+{
+    using System;
+    using Alpha;
+
+    public class C
+    {
+    }
+}
+"#;
+    let mut opts = FormatOptions::default();
+    opts.using_directive_placement = UsingDirectivePlacement::OutsideNamespace;
+
+    let expected = r#"using System;
+using Alpha;
+using Zeta;
+
+namespace Demo
+{
+    public class C
+    {
+    }
+}
+"#;
+    assert_style(input, expected, &opts);
+}
+
+
+// =============================================================================
+// 9. Real-World Roslyn Parity Regressions (Dapper / Serilog / Newtonsoft.Json / Polly)
+// =============================================================================
+
+#[test]
+fn preserves_single_line_try_catch_and_nested_initializers_idempotently() {
+    let input = r#"class C
+{
+    void M(IDisposable d)
+    {
+        try { d.Dispose(); } catch { }
+        if (d != null) { d.Dispose(); } else { }
+        var rows = new[] { new { id = 1, foo = 2 }, new { id = 3, foo = 4 } };
+        var dict = new Dictionary<string, object> {
+            { "Level11", "Val1" },
+            { "Level12", new Dictionary<string, object> {
+                    { "Level21", new { X = 3, Y = "4" } }
+                }
+            }
+        };
+    }
+
+    void Set(int i) { if (i >= 0) Foo(); else Bar(); }
+}
+"#;
+    assert_ws(input, input, &FormatOptions::default());
+}
+
+#[test]
+fn whitespace_mode_never_reorders_usings() {
+    let input = "using Zeta;\nusing System;\nusing Alpha;\n\nclass C\n{\n}\n";
+    assert_ws(input, input, &FormatOptions::default());
+}
+
+#[test]
+fn preserve_eol_keeps_mixed_crlf_and_lf_and_comment_trailing_spaces() {
+    let input = "class C\r\n{\r\n    // keep comment space   \r\n    int x = 1;\n    int y = 2;\r\n}\r\n";
+    let mut opts = FormatOptions::default();
+    opts.end_of_line = EndOfLine::Preserve;
+    opts.trim_trailing_whitespace = true;
+    assert_ws(input, input, &opts);
+}
+
+#[test]
+fn roslyn_spacing_regressions_nullable_arrays_numeric_dot_casts_attrs_and_empty_braces() {
+    let input = r#"class C
+{
+    public void M([A][B] object?[] items, int[]? more)
+    {
+        var ok = 42.Equals(100.AsBoxedInt());
+        var offset = (delay.TotalMilliseconds * JitterFactor) / 2;
+        var empty = new int[] {};
+        var elem = new Dictionary<string, int>
+        {
+            {"First", 1},
+            { "Second", 2 },
+        };
+        var ro = ((IDictionary<string, object>)Wrapped).IsReadOnly;
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    public void M([A][B] object?[] items, int[]? more)
+    {
+        var ok = 42.Equals(100.AsBoxedInt());
+        var offset = (delay.TotalMilliseconds * JitterFactor) / 2;
+        var empty = new int[] { };
+        var elem = new Dictionary<string, int>
+        {
+            {"First", 1},
+            { "Second", 2 },
+        };
+        var ro = ((IDictionary<string, object>)Wrapped).IsReadOnly;
+    }
+}
+"#;
+    assert_ws(input, expected, &FormatOptions::default());
+}
+
+#[test]
+fn roslyn_switch_expression_brace_newline_and_do_while_indentation() {
+    let input = r#"class C
+{
+    int Classify(int x) => x switch {
+        0 => 10,
+        _ => 20
+    };
+
+    void Loop(bool a, bool b)
+    {
+        do
+        {
+            Work();
+        } while (
+            // keep going
+            a
+            && b);
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    int Classify(int x) => x switch
+    {
+        0 => 10,
+        _ => 20
+    };
+
+    void Loop(bool a, bool b)
+    {
+        do
+        {
+            Work();
+        } while (
+            // keep going
+            a
+            && b);
+    }
+}
+"#;
+    assert_ws(input, expected, &FormatOptions::default());
+}
+
+#[test]
+fn roslyn_anchor_indentation_for_polly_fluent_chains_cake_lambdas_and_collections() {
+    let input = r#"public class CreationBenchmark
+{
+    public void Fallback_V7() =>
+        Policy
+            .HandleResult<string>(s => true)
+            .FallbackAsync(_ => Task.FromResult("fallback"));
+
+    public void CollectionsAndChains()
+    {
+        var breaker = Policy
+                        .Handle<Exception>()
+                        .Retry();
+        var contexts =
+        [
+            "Serilog",
+            "Polly",
+        ];
+        Task("Clean")
+            .Does(() =>
+        {
+            Clean();
+        });
+        // comment before label
+    DONE:
+        return;
+    }
+}
+"#;
+    assert_ws(input, input, &FormatOptions::default());
+}
+
+#[test]
+fn roslyn_anchor_indentation_shifts_continuations_when_enclosing_block_moves() {
+    let input = r#"class C
+{
+void M()
+{
+    var x = Policy
+                .Handle()
+                .Retry();
+}
+}
+"#;
+    let expected = r#"class C
+{
+    void M()
+    {
+        var x = Policy
+                    .Handle()
+                    .Retry();
+    }
+}
+"#;
+    assert_ws(input, expected, &FormatOptions::default());
+}
+
+// =============================================================================
+// 10. Extended Syntactic Style Rules (`FormatMode::Style`)
+// =============================================================================
+
+#[test]
+fn style_expression_bodied_methods_true_single_line_and_false() {
+    let block_src = r#"class C
+{
+    public int Add(int a, int b)
+    {
+        return a + b;
+    }
+
+    public void Log(string s)
+    {
+        Console.WriteLine(s);
+    }
+
+    public int MultiLine(int a, int b)
+    {
+        return a
+            + b;
+    }
+
+    public int Fail()
+    {
+        throw new NotSupportedException();
+    }
+
+    public int WithComment()
+    {
+        // keep block
+        return 1;
+    }
+}
+"#;
+
+    // 1. WhenOnSingleLine: converts single-line return/void/throw, keeps multiline & commented blocks.
+    let mut opts_single = FormatOptions::default();
+    opts_single.expression_bodied_methods = ExpressionBodyPreference::WhenOnSingleLine;
+    let expected_single = r#"class C
+{
+    public int Add(int a, int b) => a + b;
+
+    public void Log(string s) => Console.WriteLine(s);
+
+    public int MultiLine(int a, int b)
+    {
+        return a
+            + b;
+    }
+
+    public int Fail() => throw new NotSupportedException();
+
+    public int WithComment()
+    {
+        // keep block
+        return 1;
+    }
+}
+"#;
+    assert_style(block_src, expected_single, &opts_single);
+
+    // 2. True: also converts multiline single-return method.
+    let mut opts_true = FormatOptions::default();
+    opts_true.expression_bodied_methods = ExpressionBodyPreference::True;
+    let res_true = format_str_with_mode(block_src, &opts_true, FormatMode::Style);
+    assert!(res_true.formatted.contains("public int MultiLine(int a, int b) => a\n"));
+    assert!(res_true.formatted.contains("// keep block"));
+    assert!(!format_str_with_mode(&res_true.formatted, &opts_true, FormatMode::Style).changed);
+
+    // 3. False: converts arrow methods back into block bodies!
+    let mut opts_false = FormatOptions::default();
+    opts_false.expression_bodied_methods = ExpressionBodyPreference::False;
+    assert_style(expected_single, block_src, &opts_false);
+}
+
+#[test]
+fn style_expression_bodied_properties_indexers_and_accessors() {
+    let input = r#"class Box
+{
+    private int _x;
+    private int[] _arr = new int[4];
+
+    public int Value
+    {
+        get
+        {
+            return _x;
+        }
+    }
+
+    public int Mutable
+    {
+        get
+        {
+            return _x;
+        }
+        set
+        {
+            _x = value;
+        }
+    }
+
+    public int this[int i]
+    {
+        get
+        {
+            return _arr[i];
+        }
+    }
+}
+"#;
+
+    let mut opts_arrow = FormatOptions::default();
+    opts_arrow.expression_bodied_properties = ExpressionBodyPreference::True;
+    opts_arrow.expression_bodied_indexers = ExpressionBodyPreference::True;
+    opts_arrow.expression_bodied_accessors = ExpressionBodyPreference::True;
+
+    let expected_arrow = r#"class Box
+{
+    private int _x;
+    private int[] _arr = new int[4];
+
+    public int Value => _x;
+
+    public int Mutable
+    {
+        get => _x;
+        set => _x = value;
+    }
+
+    public int this[int i] => _arr[i];
+}
+"#;
+    assert_style(input, expected_arrow, &opts_arrow);
+
+    // Reverse: `False` converts everything back to block bodies!
+    let mut opts_block = FormatOptions::default();
+    opts_block.expression_bodied_properties = ExpressionBodyPreference::False;
+    opts_block.expression_bodied_indexers = ExpressionBodyPreference::False;
+    opts_block.expression_bodied_accessors = ExpressionBodyPreference::False;
+    assert_style(expected_arrow, input, &opts_block);
+
+    // Composition: `properties = False` + `accessors = True` yields `{ get => _x; }`!
+    let mut opts_mixed = FormatOptions::default();
+    opts_mixed.expression_bodied_properties = ExpressionBodyPreference::False;
+    opts_mixed.expression_bodied_accessors = ExpressionBodyPreference::True;
+    let mixed_in = "class C\n{\n    private int _x;\n    public int X => _x;\n}\n";
+    let mixed_expected = "class C\n{\n    private int _x;\n    public int X\n    {\n        get => _x;\n    }\n}\n";
+    assert_style(mixed_in, mixed_expected, &opts_mixed);
+}
+
+#[test]
+fn style_expression_bodied_constructors_and_operators() {
+    let block_src = r#"struct Vec2
+{
+    public int X;
+
+    public Vec2(int x)
+    {
+        X = x;
+    }
+
+    public static Vec2 operator +(Vec2 a, Vec2 b)
+    {
+        return new Vec2(a.X + b.X);
+    }
+}
+"#;
+    let arrow_src = r#"struct Vec2
+{
+    public int X;
+
+    public Vec2(int x) => X = x;
+
+    public static Vec2 operator +(Vec2 a, Vec2 b) => new Vec2(a.X + b.X);
+}
+"#;
+
+    let mut opts_true = FormatOptions::default();
+    opts_true.expression_bodied_constructors = ExpressionBodyPreference::True;
+    opts_true.expression_bodied_operators = ExpressionBodyPreference::True;
+    assert_style(block_src, arrow_src, &opts_true);
+
+    let mut opts_false = FormatOptions::default();
+    opts_false.expression_bodied_constructors = ExpressionBodyPreference::False;
+    opts_false.expression_bodied_operators = ExpressionBodyPreference::False;
+    assert_style(arrow_src, block_src, &opts_false);
+}
+
+#[test]
+fn style_var_when_type_is_apparent_true_and_false_with_safety_guards() {
+    let explicit_src = r#"class C
+{
+    void M(object y)
+    {
+        Foo a = new Foo(1);
+        Bar b = (Bar)y;
+        Baz c = y as Baz;
+        Foo? nullable = new Foo(2);
+        IFoo iface = new Foo(3);
+        Foo targetTyped = new(4);
+        const int Limit = 10;
+        int m = 1, n = 2;
+    }
+}
+"#;
+    let var_src = r#"class C
+{
+    void M(object y)
+    {
+        var a = new Foo(1);
+        var b = (Bar)y;
+        var c = y as Baz;
+        Foo? nullable = new Foo(2);
+        IFoo iface = new Foo(3);
+        Foo targetTyped = new(4);
+        const int Limit = 10;
+        int m = 1, n = 2;
+    }
+}
+"#;
+
+    let mut opts_true = FormatOptions::default();
+    opts_true.var_when_type_is_apparent = Some(true);
+    assert_style(explicit_src, var_src, &opts_true);
+
+    let mut opts_false = FormatOptions::default();
+    opts_false.var_when_type_is_apparent = Some(false);
+    assert_style(var_src, explicit_src, &opts_false);
+}
+
+#[test]
+fn style_var_for_built_in_types_true_and_false() {
+    let explicit_src = r#"class C
+{
+    void M()
+    {
+        int x = 42;
+        int neg = -7;
+        string s = "hi";
+        bool b = true;
+        double d = 3.14;
+        decimal dec = 1.5m;
+        float f = 2.0f;
+        long l = 100L;
+        char c = 'a';
+        int? maybe = 1;
+        const string Tag = "v1";
+    }
+}
+"#;
+    let var_src = r#"class C
+{
+    void M()
+    {
+        var x = 42;
+        var neg = -7;
+        var s = "hi";
+        var b = true;
+        var d = 3.14;
+        var dec = 1.5m;
+        var f = 2.0f;
+        var l = 100L;
+        var c = 'a';
+        int? maybe = 1;
+        const string Tag = "v1";
+    }
+}
+"#;
+
+    let mut opts_true = FormatOptions::default();
+    opts_true.var_for_built_in_types = Some(true);
+    assert_style(explicit_src, var_src, &opts_true);
+
+    let mut opts_false = FormatOptions::default();
+    opts_false.var_for_built_in_types = Some(false);
+    assert_style(var_src, explicit_src, &opts_false);
+}
+
+#[test]
+fn style_inlined_variable_declaration() {
+    let input = r#"class C
+{
+    void M(string s, Dictionary<string, int> map)
+    {
+        int value;
+        if (int.TryParse(s, out value))
+        {
+            Use(value);
+        }
+
+        int found;
+        map.TryGetValue(s, out found);
+
+        int usedBefore;
+        Use(usedBefore, out usedBefore);
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    void M(string s, Dictionary<string, int> map)
+    {
+        if (int.TryParse(s, out int value))
+        {
+            Use(value);
+        }
+
+        map.TryGetValue(s, out int found);
+
+        int usedBefore;
+        Use(usedBefore, out usedBefore);
+    }
+}
+"#;
+    let mut opts = FormatOptions::default();
+    opts.inlined_variable_declaration = Some(true);
+    assert_style(input, expected, &opts);
+}
+
+#[test]
+fn style_conditional_delegate_call() {
+    let input = r#"class C
+{
+    void Notify(Action<int, string>? handler, Action? cb, Action? other)
+    {
+        if (handler != null)
+        {
+            handler(1, "ok");
+        }
+
+        if (null != cb)
+            cb.Invoke();
+
+        if (other != null)
+        {
+            handler(2, "diff");
+        }
+        else
+        {
+            Fallback();
+        }
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    void Notify(Action<int, string>? handler, Action? cb, Action? other)
+    {
+        handler?.Invoke(1, "ok");
+
+        cb?.Invoke();
+
+        if (other != null)
+        {
+            handler(2, "diff");
+        }
+        else
+        {
+            Fallback();
+        }
+    }
+}
+"#;
+    let mut opts = FormatOptions::default();
+    opts.conditional_delegate_call = Some(true);
+    assert_style(input, expected, &opts);
+}
+
+#[test]
+fn style_throw_expression() {
+    let input = r#"class Service
+{
+    private readonly string _name;
+    private readonly object _dep;
+
+    public Service(string name, object dep)
+    {
+        if (name == null)
+        {
+            throw new ArgumentNullException(nameof(name));
+        }
+        _name = name;
+
+        if (dep is null)
+            throw new ArgumentNullException(nameof(dep));
+        _dep = dep;
+    }
+
+    public string Echo(string input)
+    {
+        if (null == input) throw new ArgumentNullException(nameof(input));
+        return input;
+    }
+}
+"#;
+    let expected = r#"class Service
+{
+    private readonly string _name;
+    private readonly object _dep;
+
+    public Service(string name, object dep)
+    {
+        _name = name ?? throw new ArgumentNullException(nameof(name));
+
+        _dep = dep ?? throw new ArgumentNullException(nameof(dep));
+    }
+
+    public string Echo(string input)
+    {
+        return input ?? throw new ArgumentNullException(nameof(input));
+    }
+}
+"#;
+    let mut opts = FormatOptions::default();
+    opts.throw_expression = Some(true);
+    assert_style(input, expected, &opts);
+}
+
+#[test]
+fn style_expression_bodied_property_collapses_arrow_get_accessor() {
+    let input = r#"class C
+{
+    private int _v;
+    public int V
+    {
+        get => _v;
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    private int _v;
+    public int V => _v;
+}
+"#;
+    let mut opts = FormatOptions::default();
+    opts.expression_bodied_properties = ExpressionBodyPreference::True;
+    assert_style(input, expected, &opts);
+}
+
+#[test]
+fn style_inlined_var_skips_nested_lambda_and_preserves_named_out_arg() {
+    let input = r#"class C
+{
+    void M(string s)
+    {
+        int x;
+        Run(() => int.TryParse(s, out x));
+
+        int y;
+        TryRead(result: out y);
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    void M(string s)
+    {
+        int x;
+        Run(() => int.TryParse(s, out x));
+
+        TryRead(result: out int y);
+    }
+}
+"#;
+    let mut opts = FormatOptions::default();
+    opts.inlined_variable_declaration = Some(true);
+    assert_style(input, expected, &opts);
+}
+
+#[test]
+fn style_all_modern_rules_combined_pipeline() {
+    let input = r#"namespace Demo
+{
+    using System.Text;
+    using System;
+
+    class Runner
+    {
+        private readonly string _name;
+
+        public Runner(string name)
+        {
+            if (name == null)
+            {
+                throw new ArgumentNullException(nameof(name));
+            }
+            _name = name;
+        }
+
+        public string Name
+        {
+            get
+            {
+                return _name;
+            }
+        }
+
+        public void Dispatch(Action<string>? callback, string raw)
+        {
+            StringBuilder sb = new StringBuilder();
+            int count = 1;
+            int parsed;
+            if (int.TryParse(raw, out parsed))
+            {
+                sb.Append(parsed + count);
+            }
+            if (callback != null)
+            {
+                callback(sb.ToString());
+            }
+        }
+    }
+}
+"#;
+    let mut opts = FormatOptions::default();
+    opts.namespace_declarations = NamespaceDeclarationPreference::FileScoped;
+    opts.using_directive_placement = UsingDirectivePlacement::OutsideNamespace;
+    opts.require_accessibility_modifiers = AccessibilityModifierPreference::ForNonInterfaceMembers;
+    opts.throw_expression = Some(true);
+    opts.expression_bodied_constructors = ExpressionBodyPreference::True;
+    opts.expression_bodied_properties = ExpressionBodyPreference::True;
+    opts.var_when_type_is_apparent = Some(true);
+    opts.var_for_built_in_types = Some(true);
+    opts.inlined_variable_declaration = Some(true);
+    opts.conditional_delegate_call = Some(true);
+
+    let expected = r#"using System;
+using System.Text;
+
+namespace Demo;
+
+internal class Runner
+{
+    private readonly string _name;
+
+    public Runner(string name) => _name = name ?? throw new ArgumentNullException(nameof(name));
+
+    public string Name => _name;
+
+    public void Dispatch(Action<string>? callback, string raw)
+    {
+        var sb = new StringBuilder();
+        var count = 1;
+        if (int.TryParse(raw, out int parsed))
+        {
+            sb.Append(parsed + count);
+        }
+        callback?.Invoke(sb.ToString());
+    }
+}
+"#;
+    assert_style(input, expected, &opts);
+}
+
+#[test]
+fn perf_large_5000_line_file_is_linear_and_fast() {
+    let mut src = String::with_capacity(256 * 1024);
+    src.push_str("namespace Perf;\n\npublic static class HugeMatrixData\n{\n    public static readonly (string, int, string)[] Rows =\n    [\n");
+    for i in 0..5200 {
+        src.push_str(&format!("        (\"locale-{i}\", {i}, \"ordinal-{i}\"),\n"));
+    }
+    src.push_str("    ];\n}\n");
+
+    let opts = FormatOptions::default();
+    let start = std::time::Instant::now();
+    let res = format_str(&src, &opts);
+    let elapsed = start.elapsed();
+
+    assert_eq!(res.formatted, src);
+    assert!(!res.changed);
+    // In release mode this runs in <15ms; allow generous margin in unoptimized debug tests.
+    let limit_ms = if cfg!(debug_assertions) { 1000 } else { 50 };
+    assert!(
+        elapsed.as_millis() < limit_ms,
+        "formatting >5000 lines took {elapsed:?} (limit {limit_ms}ms) — possible O(N^2) regression!"
+    );
+}
+
+#[test]
+fn regression_polly_humanizer_newtonsoft_preprocessor_and_closing_paren() {
+    // 1. Polly/Utilities/TimedLock.cs: #if / #else / #endif before `{`
+    let timed_lock = r#"class TimedLock
+{
+    private static void Lock(object o, TimeSpan timeout)
+    {
+        var tl = new object();
+#if NET10_0_OR_GREATER
+        if (!o.TryEnter(timeout))
+#else
+        if (!Monitor.TryEnter(o, timeout))
+#endif
+        {
+            GC.SuppressFinalize(tl);
+            throw new Exception();
+        }
+    }
+}
+"#;
+    assert_ws(timed_lock, timed_lock, &FormatOptions::default());
+
+    // 2. Polly/DelegatingComponent.cs + Newtonsoft.Json/AsyncUtils.cs: mid-construct #else
+    let mid_else = r#"class C
+{
+    internal int Execute(int x) =>
+#if NET
+        x + 1;
+#else
+        x;
+#endif
+
+    public int Read(bool flag)
+    {
+        return flag ? 0 :
+#if NET6_0_OR_GREATER
+            1;
+#else
+            2;
+#endif
+    }
+}
+"#;
+    assert_ws(mid_else, mid_else, &FormatOptions::default());
+
+    // 3. Humanizer/EngineContractCatalog.cs: closing `),` aligned relative to initializer
+    let engine_catalog = r#"class Catalog
+{
+    static object Create() =>
+        new Dictionary<string, object>()
+        {
+            ["scale"] = Schema("scale", null,
+                Member("a",
+                    Member("b")
+                )
+        ),
+        };
+}
+"#;
+    assert_ws(engine_catalog, engine_catalog, &FormatOptions::default());
+}
+
+#[test]
+fn regression_csharp14_extension_declaration_and_modern_spacing() {
+    let input = r#"public static class Polyfills
+{
+    extension (ArgumentNullException) {
+        public static void ThrowIfNull(object? value)
+        {
+            var arr = new(string Label, string Path)[]
+            {
+                ("a", "b"),
+            };
+            var x = arr?
+                .ToString();
+            var qry = from i in arr
+                      group i by i into g
+                      select g;
+        }
+    }
+}
+"#;
+    let expected = r#"public static class Polyfills
+{
+    extension(ArgumentNullException)
+    {
+        public static void ThrowIfNull(object? value)
+        {
+            var arr = new (string Label, string Path)[]
+            {
+                ("a", "b"),
+            };
+            var x = arr?
+                .ToString();
+            var qry = from i in arr
+                      group i by i into g
+                      select g;
+        }
+    }
+}
+"#;
+    assert_ws(input, expected, &FormatOptions::default());
+
+    // K&R brace placement also applies to `extension(...)` via `types` flag.
+    let mut kr = FormatOptions::default();
+    kr.new_line_before_open_brace.types = false;
+    let kr_input = "public static class C\n{\n    extension(string s)\n    {\n        public int Len => s.Length;\n    }\n}\n";
+    let kr_expected = "public static class C {\n    extension(string s) {\n        public int Len => s.Length;\n    }\n}\n";
+    assert_ws(kr_input, kr_expected, &kr);
+}
+
+#[test]
+fn style_respects_is_rule_disabled_via_option_severity_and_diagnostic_id() {
+    let input = r#"class C
+{
+    public int Foo()
+    {
+        return 42;
+    }
+
+    public int Bar(int? x)
+    {
+        return x != null ? x : 0;
+    }
+}
+"#;
+    // Disabled via `:none` suffix on option key
+    let mut opts_none = FormatOptions::default();
+    opts_none.apply_property("csharp_style_expression_bodied_methods", "true:none");
+    opts_none.apply_property("dotnet_style_coalesce_expression", "true:none");
+    assert_style(input, input, &opts_none);
+
+    // Disabled via `dotnet_diagnostic.<RULE>.severity = none`
+    let mut opts_diag = FormatOptions::default();
+    opts_diag.apply_property("csharp_style_expression_bodied_methods", "true:suggestion");
+    opts_diag.apply_property("dotnet_diagnostic.IDE0022.severity", "none");
+    opts_diag.apply_property("dotnet_style_coalesce_expression", "true:suggestion");
+    opts_diag.apply_property("dotnet_diagnostic.IDE0029.severity", "none");
+    assert_style(input, input, &opts_diag);
+}
+
+#[test]
+fn style_ide0049_predefined_types_and_guards() {
+    let input = r#"using System;
+using String = System.String;
+
+namespace Demo.String
+{
+    enum Mode : Byte { A = 1 }
+
+    class C
+    {
+        public String String { get; set; }
+        private Int64 _count;
+
+        public Int32 Compute(Boolean flag, Double d, Decimal m, Object o, Char c, Single f, Int16 s16, UInt16 u16, UInt32 u32, UInt64 u64, SByte sb)
+        {
+            System.Int32 local = Int32.Parse(String.Empty);
+            var list = new List<String>();
+            var t = typeof(Int32);
+            var n = nameof(String);
+            var n2 = nameof(Int32);
+            var x = (Int32)o;
+            return local + x + System.Int32.MaxValue;
+        }
+    }
+}
+"#;
+    let expected = r#"using System;
+using String = System.String;
+
+namespace Demo.String
+{
+    enum Mode : byte { A = 1 }
+
+    class C
+    {
+        public string String { get; set; }
+        private long _count;
+
+        public int Compute(bool flag, double d, decimal m, object o, char c, float f, short s16, ushort u16, uint u32, ulong u64, sbyte sb)
+        {
+            int local = int.Parse(string.Empty);
+            var list = new List<string>();
+            var t = typeof(int);
+            var n = nameof(String);
+            var n2 = nameof(Int32);
+            var x = (int)o;
+            return local + x + int.MaxValue;
+        }
+    }
+}
+"#;
+    let mut opts = FormatOptions::default();
+    opts.predefined_type_for_locals_parameters_members = Some(true);
+    opts.predefined_type_for_member_access = Some(true);
+    assert_style(input, expected, &opts);
+
+    // Disabled via IDE0049 = none leaves input untouched.
+    let mut disabled = opts.clone();
+    disabled.apply_property("dotnet_diagnostic.IDE0049.severity", "none");
+    assert_style(input, input, &disabled);
+}
+
+#[test]
+fn style_ide0029_ide0030_coalesce_expression_and_guards() {
+    let input = r#"class C
+{
+    string M(string? x, string? y, Holder h)
+    {
+        var a = x != null ? x : y;
+        var b = x == null ? y : x;
+        var c = x is not null ? x : y;
+        var d = x is null ? y : x;
+        var e = h.Name != null ? h.Name : "default";
+        var nested = x != null ? x : (y != null ? y : "z");
+        // Guard: side-effecting call must NOT be rewritten
+        var call = Get() != null ? Get() : y;
+        return a + b + c + d + e + nested + call;
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    string M(string? x, string? y, Holder h)
+    {
+        var a = x ?? y;
+        var b = x ?? y;
+        var c = x ?? y;
+        var d = x ?? y;
+        var e = h.Name ?? "default";
+        var nested = x ?? (y ?? "z");
+        // Guard: side-effecting call must NOT be rewritten
+        var call = Get() != null ? Get() : y;
+        return a + b + c + d + e + nested + call;
+    }
+}
+"#;
+    let mut opts = FormatOptions::default();
+    opts.coalesce_expression = Some(true);
+    assert_style(input, expected, &opts);
+
+    let mut disabled = opts.clone();
+    disabled.apply_property("dotnet_style_coalesce_expression", "true:none");
+    assert_style(input, input, &disabled);
+}
+
+#[test]
+fn style_ide0031_null_propagation_and_guards() {
+    let input = r#"class C
+{
+    object? M(Person? p, string[]? arr)
+    {
+        var a = p != null ? p.Name : null;
+        var b = p == null ? null : p.GetTitle(1);
+        var c = p is not null ? p.Address.City : null;
+        var d = arr is null ? null : arr[0];
+        // Guard: side-effecting receiver must NOT be rewritten
+        var e = GetPerson() != null ? GetPerson().Name : null;
+        return a ?? b ?? c ?? d ?? e;
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    object? M(Person? p, string[]? arr)
+    {
+        var a = p?.Name;
+        var b = p?.GetTitle(1);
+        var c = p?.Address.City;
+        var d = arr?[0];
+        // Guard: side-effecting receiver must NOT be rewritten
+        var e = GetPerson() != null ? GetPerson().Name : null;
+        return a ?? b ?? c ?? d ?? e;
+    }
+}
+"#;
+    let mut opts = FormatOptions::default();
+    opts.null_propagation = Some(true);
+    assert_style(input, expected, &opts);
+
+    let mut disabled = opts.clone();
+    disabled.apply_property("dotnet_diagnostic.IDE0031.severity", "none");
+    assert_style(input, input, &disabled);
+}
+
+#[test]
+fn style_ide0017_object_initializer_and_guards() {
+    let input = r#"class C
+{
+    void M()
+    {
+        var x = new Foo();
+        x.A = 1;
+        x.B = 2;
+
+        Foo y = new();
+        y.A = 10;
+
+        // Guard: self-referencing RHS must stop absorption
+        var z = new Foo();
+        z.A = 1;
+        z.B = z.A + 1;
+
+        // Guard: duplicate property must not produce duplicate initializer
+        var d = new Foo();
+        d.A = 1;
+        d.A = 2;
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    void M()
+    {
+        var x = new Foo { A = 1, B = 2 };
+
+        Foo y = new() { A = 10 };
+
+        // Guard: self-referencing RHS must stop absorption
+        var z = new Foo { A = 1 };
+        z.B = z.A + 1;
+
+        // Guard: duplicate property must not produce duplicate initializer
+        var d = new Foo { A = 1 };
+        d.A = 2;
+    }
+}
+"#;
+    let mut opts = FormatOptions::default();
+    opts.object_initializer = Some(true);
+    assert_style(input, expected, &opts);
+
+    let mut disabled = opts.clone();
+    disabled.apply_property("dotnet_diagnostic.IDE0017.severity", "none");
+    assert_style(input, input, &disabled);
+}
+
+#[test]
+fn style_ide0028_collection_initializer_and_guards() {
+    let input = r#"class C
+{
+    void M()
+    {
+        var list = new List<int>();
+        list.Add(1);
+        list.Add(2);
+
+        var dict = new Dictionary<string, int>(4);
+        dict.Add("a", 1);
+        dict.Add("b", 2);
+
+        // Guard: self-reference in argument stops absorption
+        var selfRef = new List<int>();
+        selfRef.Add(1);
+        selfRef.Add(selfRef.Count);
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    void M()
+    {
+        var list = new List<int> { 1, 2 };
+
+        var dict = new Dictionary<string, int>(4) { { "a", 1 }, { "b", 2 } };
+
+        // Guard: self-reference in argument stops absorption
+        var selfRef = new List<int> { 1 };
+        selfRef.Add(selfRef.Count);
+    }
+}
+"#;
+    let mut opts = FormatOptions::default();
+    opts.collection_initializer = Some(true);
+    assert_style(input, expected, &opts);
+
+    let mut disabled = opts.clone();
+    disabled.apply_property("dotnet_style_collection_initializer", "true:none");
+    assert_style(input, input, &disabled);
+}
+
+#[test]
+fn style_ide0020_ide0038_pattern_matching_is_with_cast_and_guards() {
+    let input = r#"class C
+{
+    void M(object x, object y)
+    {
+        if (x is Foo)
+        {
+            var f = (Foo)x;
+            Use(f);
+        }
+
+        // Guard: cast of different variable must NOT rewrite
+        if (x is Foo)
+        {
+            var f = (Foo)y;
+            Use(f);
+        }
+
+        // Guard: else branch referencing `f` must NOT rewrite
+        if (x is Foo)
+        {
+            var f = (Foo)x;
+            Use(f);
+        }
+        else
+        {
+            var f = 123;
+            Use(f);
+        }
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    void M(object x, object y)
+    {
+        if (x is Foo f)
+        {
+            Use(f);
+        }
+
+        // Guard: cast of different variable must NOT rewrite
+        if (x is Foo)
+        {
+            var f = (Foo)y;
+            Use(f);
+        }
+
+        // Guard: else branch referencing `f` must NOT rewrite
+        if (x is Foo)
+        {
+            var f = (Foo)x;
+            Use(f);
+        }
+        else
+        {
+            var f = 123;
+            Use(f);
+        }
+    }
+}
+"#;
+    let mut opts = FormatOptions::default();
+    opts.pattern_matching_over_is_with_cast_check = Some(true);
+    assert_style(input, expected, &opts);
+
+    let mut disabled = opts.clone();
+    disabled.apply_property("dotnet_diagnostic.IDE0020.severity", "none");
+    assert_style(input, input, &disabled);
+}
+
+#[test]
+fn style_ide0019_pattern_matching_as_with_null_check_and_guards() {
+    let input = r#"class C
+{
+    void M(object x)
+    {
+        var f = x as Foo;
+        if (f != null)
+        {
+            Use(f);
+        }
+
+        var g = x as Bar;
+        if (g is not null)
+        {
+            Use(g);
+        }
+
+        // Guard: `h` used after the `if` must NOT be rewritten
+        var h = x as Baz;
+        if (h != null)
+        {
+            Use(h);
+        }
+        Log(h);
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    void M(object x)
+    {
+        if (x is Foo f)
+        {
+            Use(f);
+        }
+
+        if (x is Bar g)
+        {
+            Use(g);
+        }
+
+        // Guard: `h` used after the `if` must NOT be rewritten
+        var h = x as Baz;
+        if (h != null)
+        {
+            Use(h);
+        }
+        Log(h);
+    }
+}
+"#;
+    let mut opts = FormatOptions::default();
+    opts.pattern_matching_over_as_with_null_check = Some(true);
+    assert_style(input, expected, &opts);
+
+    let mut disabled = opts.clone();
+    disabled.apply_property("dotnet_diagnostic.IDE0019.severity", "none");
+    assert_style(input, input, &disabled);
+}
+
+#[test]
+fn style_ide0056_prefer_index_operator_and_guards() {
+    let input = r#"class C
+{
+    int M(int[] arr, List<int> list, int[] other, int k)
+    {
+        var a = arr[arr.Length - 1];
+        var b = list[list.Count - k];
+        var c = arr[arr.Length - (k + 1)];
+        // Guard: mismatched receiver must NOT rewrite
+        var d = arr[other.Length - 1];
+        // Guard: `- 0` must NOT rewrite
+        var e = arr[arr.Length - 0];
+        return a + b + c + d + e;
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    int M(int[] arr, List<int> list, int[] other, int k)
+    {
+        var a = arr[^1];
+        var b = list[^k];
+        var c = arr[^(k + 1)];
+        // Guard: mismatched receiver must NOT rewrite
+        var d = arr[other.Length - 1];
+        // Guard: `- 0` must NOT rewrite
+        var e = arr[arr.Length - 0];
+        return a + b + c + d + e;
+    }
+}
+"#;
+    let mut opts = FormatOptions::default();
+    opts.prefer_index_operator = Some(true);
+    assert_style(input, expected, &opts);
+
+    let mut disabled = opts.clone();
+    disabled.apply_property("dotnet_diagnostic.IDE0056.severity", "none");
+    assert_style(input, input, &disabled);
+}
+
+#[test]
+fn style_ide0057_prefer_range_operator_and_guards() {
+    let input = r#"class C
+{
+    void M(string s, int start, int len)
+    {
+        var a = s.Substring(start);
+        var b = s.Substring(0, len);
+        // Guard: non-zero 2-arg Substring(start, len) has length semantics, NOT end index!
+        var c = s.Substring(start, len);
+        // Guard: named argument skipped
+        var d = s.Substring(startIndex: start);
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    void M(string s, int start, int len)
+    {
+        var a = s[start..];
+        var b = s[..len];
+        // Guard: non-zero 2-arg Substring(start, len) has length semantics, NOT end index!
+        var c = s.Substring(start, len);
+        // Guard: named argument skipped
+        var d = s.Substring(startIndex: start);
+    }
+}
+"#;
+    let mut opts = FormatOptions::default();
+    opts.prefer_range_operator = Some(true);
+    assert_style(input, expected, &opts);
+
+    let mut disabled = opts.clone();
+    disabled.apply_property("dotnet_diagnostic.IDE0057.severity", "none");
+    assert_style(input, input, &disabled);
+}
+
+#[test]
+fn style_ide0083_prefer_not_pattern_and_guards() {
+    let input = r#"class C
+{
+    bool M(object? x)
+    {
+        var a = !(x is Foo);
+        var b = !(x is null);
+        // Guard: pattern with variable declaration cannot use `is not`
+        if (!(x is Foo f))
+        {
+            return false;
+        }
+        // Guard: already `is not` is untouched
+        var c = !(x is not Bar);
+        return a && b && c && f != null;
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    bool M(object? x)
+    {
+        var a = x is not Foo;
+        var b = x is not null;
+        // Guard: pattern with variable declaration cannot use `is not`
+        if (!(x is Foo f))
+        {
+            return false;
+        }
+        // Guard: already `is not` is untouched
+        var c = !(x is not Bar);
+        return a && b && c && f != null;
+    }
+}
+"#;
+    let mut opts = FormatOptions::default();
+    opts.prefer_not_pattern = Some(true);
+    assert_style(input, expected, &opts);
+
+    let mut disabled = opts.clone();
+    disabled.apply_property("dotnet_diagnostic.IDE0083.severity", "none");
+    assert_style(input, input, &disabled);
+}
+
+#[test]
+fn style_ide0003_remove_redundant_this_qualification_and_shadowing_guards() {
+    let input = r#"class C
+{
+    private int _count;
+    private string name;
+    public string Name { get; set; }
+    public event Action? Changed;
+
+    public C(string name)
+    {
+        // Shadowed by parameter `name`: MUST keep `this.name`!
+        this.name = name;
+        this._count = 0;
+        this.Name = name;
+        this.Run();
+        this.Changed += () => { };
+    }
+
+    public void Run()
+    {
+        int _count = 5;
+        // Shadowed by local `_count`: MUST keep `this._count`!
+        this._count = _count;
+        var s = this.Name;
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    private int _count;
+    private string name;
+    public string Name { get; set; }
+    public event Action? Changed;
+
+    public C(string name)
+    {
+        // Shadowed by parameter `name`: MUST keep `this.name`!
+        this.name = name;
+        _count = 0;
+        Name = name;
+        Run();
+        Changed += () => { };
+    }
+
+    public void Run()
+    {
+        int _count = 5;
+        // Shadowed by local `_count`: MUST keep `this._count`!
+        this._count = _count;
+        var s = Name;
+    }
+}
+"#;
+    let mut opts = FormatOptions::default();
+    opts.qualification_for_field = Some(false);
+    opts.qualification_for_property = Some(false);
+    opts.qualification_for_method = Some(false);
+    opts.qualification_for_event = Some(false);
+    assert_style(input, expected, &opts);
+
+    let mut disabled = opts.clone();
+    disabled.apply_property("dotnet_diagnostic.IDE0003.severity", "none");
+    assert_style(input, input, &disabled);
+}

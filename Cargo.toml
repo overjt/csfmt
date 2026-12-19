@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/csfmt-syntax",
+    "crates/csfmt-config",
+    "crates/csfmt-format",
+    "crates/csfmt-lint",
+    "crates/csfmt-metadata",
+    "crates/csfmt-sema",
+    "crates/csfmt-lsp",
+    "crates/csfmt-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.85"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

@@ -1,0 +1,12 @@
+[package]
+name = "csfmt-format"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+csfmt-config = { path = "../csfmt-config" }
+csfmt-syntax = { path = "../csfmt-syntax" }
+
+[lints]
+workspace = true

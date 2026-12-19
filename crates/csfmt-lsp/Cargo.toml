@@ -1,0 +1,15 @@
+[package]
+name = "csfmt-lsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+csfmt-config = { path = "../csfmt-config" }
+csfmt-format = { path = "../csfmt-format" }
+csfmt-lint = { path = "../csfmt-lint" }
+csfmt-sema = { path = "../csfmt-sema" }
+csfmt-syntax = { path = "../csfmt-syntax" }
+
+[lints]
+workspace = true

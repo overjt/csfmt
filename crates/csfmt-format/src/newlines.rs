@@ -1,0 +1,522 @@
+//! Pass 2: Newline & wrapping rules over the CST (`csharp_new_line_*` and `csharp_preserve_*`).
+
+use std::collections::BTreeMap;
+
+use csfmt_config::FormatOptions;
+use csfmt_syntax::{SyntaxError, SyntaxKind, TextRange};
+
+use crate::TextEdit;
+use crate::cst::{CstIndex, apply_edits, overlaps_any_error, target_eol};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GapDirective {
+    EnsureNewline,
+    RemoveNewline,
+}
+
+/// Applies all C# newline and wrapping rules over an already-built `CstIndex`.
+pub(crate) fn format_newlines_with_cst(
+    source: &str,
+    cst: &CstIndex<'_>,
+    errors: &[SyntaxError],
+    options: &FormatOptions,
+) -> String {
+    let eol = target_eol(source, options);
+
+    // Map from `next_tok_idx` -> desired newline directive for the gap `(next_tok_idx - 1, next_tok_idx)`.
+    // Using a map prevents duplicate/conflicting edits on the same token boundary.
+    let mut directives: BTreeMap<usize, GapDirective> = BTreeMap::new();
+
+    for node_id in 0..cst.nodes.len() {
+        let kind = cst.nodes[node_id].kind;
+        if kind == SyntaxKind::Error {
+            continue;
+        }
+
+        // 1. Open/close brace newline rules (all 12 contexts + single-line block preservation).
+        if let Some((open_idx, close_idx)) = cst.brace_pair(node_id) {
+            handle_brace_container(cst, node_id, open_idx, close_idx, options, &mut directives);
+        }
+
+        // 2. `else`, `catch`, `finally` newline rules.
+        match kind {
+            SyntaxKind::ElseClause => {
+                let first = cst.nodes[node_id].first_tok;
+                if first > 0 && first < cst.tokens.len() {
+                    if options.new_line_before_else {
+                        if !(options.preserve_single_line_blocks
+                            && cst.tokens_on_same_line(first - 1, first)
+                            && (preceded_by_single_line_block(cst, first)
+                                || inside_single_line_brace_container(cst, node_id)))
+                        {
+                            set_directive(&mut directives, first, GapDirective::EnsureNewline);
+                        }
+                    } else if cst.tokens[first - 1].token.kind == SyntaxKind::CloseBrace {
+                        set_directive(&mut directives, first, GapDirective::RemoveNewline);
+                    }
+                }
+            }
+            SyntaxKind::CatchClause => {
+                let first = cst.nodes[node_id].first_tok;
+                if first > 0 && first < cst.tokens.len() {
+                    if options.new_line_before_catch {
+                        if !(options.preserve_single_line_blocks
+                            && cst.tokens_on_same_line(first - 1, first)
+                            && (preceded_by_single_line_block(cst, first)
+                                || inside_single_line_brace_container(cst, node_id)))
+                        {
+                            set_directive(&mut directives, first, GapDirective::EnsureNewline);
+                        }
+                    } else if cst.tokens[first - 1].token.kind == SyntaxKind::CloseBrace {
+                        set_directive(&mut directives, first, GapDirective::RemoveNewline);
+                    }
+                }
+            }
+            SyntaxKind::FinallyClause => {
+                let first = cst.nodes[node_id].first_tok;
+                if first > 0 && first < cst.tokens.len() {
+                    if options.new_line_before_finally {
+                        if !(options.preserve_single_line_blocks
+                            && cst.tokens_on_same_line(first - 1, first)
+                            && (preceded_by_single_line_block(cst, first)
+                                || inside_single_line_brace_container(cst, node_id)))
+                        {
+                            set_directive(&mut directives, first, GapDirective::EnsureNewline);
+                        }
+                    } else if cst.tokens[first - 1].token.kind == SyntaxKind::CloseBrace {
+                        set_directive(&mut directives, first, GapDirective::RemoveNewline);
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        // 3. `csharp_preserve_single_line_statements = false`: split multiple statements on one line.
+        if !options.preserve_single_line_statements {
+            handle_single_line_statements(cst, node_id, &mut directives);
+        }
+
+        // 4. `csharp_new_line_between_query_expression_clauses`.
+        if kind == SyntaxKind::QueryExpression && options.new_line_between_query_expression_clauses
+        {
+            let info = &cst.nodes[node_id];
+            let is_multiline = info.last_tok > info.first_tok
+                && cst.has_newline_within(info.first_tok, info.last_tok - 1);
+            if is_multiline || !options.preserve_single_line_statements {
+                for clause_id in cst.direct_child_nodes_iter(node_id).skip(1) {
+                    if cst.nodes[clause_id].kind == SyntaxKind::QueryClause {
+                        let first = cst.nodes[clause_id].first_tok;
+                        if first > 0
+                            && first < cst.tokens.len()
+                            && !cst.tokens[first].token.is_keyword("into")
+                        {
+                            set_directive(&mut directives, first, GapDirective::EnsureNewline);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut edits = Vec::new();
+    for (next_idx, directive) in directives {
+        if next_idx == 0 || next_idx >= cst.tokens.len() {
+            continue;
+        }
+        let prev_idx = next_idx - 1;
+        if cst.is_in_error_node(prev_idx) || cst.is_in_error_node(next_idx) {
+            continue;
+        }
+        let prev_tok = cst.tokens[prev_idx].token;
+        let next_tok = cst.tokens[next_idx].token;
+        let gap_range = TextRange::new(prev_tok.range.end, next_tok.range.start);
+        if overlaps_any_error(gap_range, errors) {
+            continue;
+        }
+
+        match directive {
+            GapDirective::EnsureNewline => {
+                if cst.tokens_on_same_line(prev_idx, next_idx)
+                    && let Some(edit) = make_insert_newline_edit(cst, prev_idx, next_idx, eol)
+                {
+                    edits.push(edit);
+                }
+            }
+            GapDirective::RemoveNewline => {
+                if !cst.tokens_on_same_line(prev_idx, next_idx)
+                    && !cst.has_comment_or_directive_between(prev_idx, next_idx)
+                {
+                    edits.push(TextEdit {
+                        range: gap_range,
+                        replacement: " ".to_string(),
+                    });
+                }
+            }
+        }
+    }
+
+    apply_edits(source, edits)
+}
+
+fn set_directive(
+    directives: &mut BTreeMap<usize, GapDirective>,
+    tok_idx: usize,
+    dir: GapDirective,
+) {
+    // EnsureNewline always wins over RemoveNewline if two rules touch the same boundary.
+    match directives.get(&tok_idx) {
+        Some(GapDirective::EnsureNewline) => {}
+        _ => {
+            directives.insert(tok_idx, dir);
+        }
+    }
+}
+
+fn handle_brace_container(
+    cst: &CstIndex<'_>,
+    node_id: usize,
+    open_idx: usize,
+    close_idx: usize,
+    options: &FormatOptions,
+    directives: &mut BTreeMap<usize, GapDirective>,
+) {
+    let Some(want_newline) = brace_newline_setting(cst, node_id, options) else {
+        return;
+    };
+
+    let is_single_line = !cst.has_newline_within(open_idx, close_idx);
+    let expand_initializer = should_expand_initializer_members(cst, node_id, options);
+
+    // If this is an object or anonymous type initializer whose members should be on separate lines,
+    // insert newlines after each comma between members (and around `{` / `}`).
+    if expand_initializer {
+        let commas = cst.direct_child_tokens_of_kind(node_id, SyntaxKind::Comma);
+        for comma_idx in commas {
+            let after_comma = comma_idx + 1;
+            if after_comma < close_idx {
+                set_directive(directives, after_comma, GapDirective::EnsureNewline);
+            }
+        }
+    }
+
+    // Preserve single-line blocks when configured (e.g., `public int X { get; set; }`,
+    // `public void Foo() { }`, `new Foo { A = 1 }`).
+    let preserve_single =
+        is_single_line && options.preserve_single_line_blocks && !expand_initializer;
+
+    if preserve_single {
+        // Still allow K&R (`want_newline == false`) to pull a next-line single-line block up if appropriate,
+        // otherwise leave single-line blocks untouched.
+        if !want_newline && open_idx > 0 && can_pull_open_brace_onto_prev_line(cst, open_idx) {
+            set_directive(directives, open_idx, GapDirective::RemoveNewline);
+        }
+        return;
+    }
+
+    // Multi-line block (or `preserve_single_line_blocks == false` or expanded initializer).
+    if open_idx > 0 {
+        let prev_kind = cst.tokens[open_idx - 1].token.kind;
+        if want_newline {
+            // Don't force an extra newline if `{` is already preceded by `(` or `[`? Actually
+            // for `Foo(new Bar { ... })`, prev token is `Bar`, not `(`. For nested `{ { 1 } }`,
+            // prev token is `{`, so EnsureNewline puts inner `{` on its own line.
+            if !matches!(prev_kind, SyntaxKind::OpenParen | SyntaxKind::OpenBracket) {
+                set_directive(directives, open_idx, GapDirective::EnsureNewline);
+            }
+        } else if can_pull_open_brace_onto_prev_line(cst, open_idx) {
+            set_directive(directives, open_idx, GapDirective::RemoveNewline);
+        }
+    }
+
+    // Ensure non-empty multi-line blocks have newlines after `{` and before `}`.
+    if open_idx + 1 < close_idx {
+        set_directive(directives, open_idx + 1, GapDirective::EnsureNewline);
+        set_directive(directives, close_idx, GapDirective::EnsureNewline);
+    }
+}
+
+/// Evaluates `csharp_new_line_before_open_brace` across all 12 official Roslyn contexts.
+fn brace_newline_setting(
+    cst: &CstIndex<'_>,
+    node_id: usize,
+    options: &FormatOptions,
+) -> Option<bool> {
+    let flags = options.new_line_before_open_brace;
+    let kind = cst.nodes[node_id].kind;
+    let parent_kind = cst.parent_kind(node_id);
+
+    match kind {
+        // 1. types (including block-scoped namespaces and C# 14 extension blocks per Roslyn)
+        SyntaxKind::ClassDeclaration
+        | SyntaxKind::StructDeclaration
+        | SyntaxKind::RecordDeclaration
+        | SyntaxKind::InterfaceDeclaration
+        | SyntaxKind::EnumDeclaration
+        | SyntaxKind::ExtensionDeclaration
+        | SyntaxKind::NamespaceDeclaration => Some(flags.types),
+
+        // 2. properties / events / indexers
+        SyntaxKind::AccessorList => match parent_kind {
+            Some(SyntaxKind::PropertyDeclaration) => Some(flags.properties),
+            Some(SyntaxKind::EventDeclaration) => Some(flags.events),
+            Some(SyntaxKind::IndexerDeclaration) => Some(flags.indexers),
+            _ => Some(flags.properties),
+        },
+
+        // 3. anonymous_types vs object_collection_array_initializers
+        SyntaxKind::InitializerExpression => match parent_kind {
+            Some(SyntaxKind::AnonymousObjectCreationExpression) => Some(flags.anonymous_types),
+            Some(SyntaxKind::ObjectCreationExpression | SyntaxKind::WithExpression)
+                if is_object_initializer(cst, node_id) =>
+            {
+                Some(flags.object_collection_array_initializers)
+            }
+            // Roslyn preserves `{` placement on multiline array & collection initializers
+            // when `object_collection_array_initializers = true` (e.g. `new[] {`, `new Dict { { "k", v } }`).
+            _ => {
+                if flags.object_collection_array_initializers {
+                    None
+                } else {
+                    Some(false)
+                }
+            }
+        },
+
+        // 4. switch statement & switch expression
+        SyntaxKind::SwitchStatement | SyntaxKind::SwitchExpression => Some(flags.control_blocks),
+
+        // 5. Block: disambiguate by parent node
+        SyntaxKind::Block => match parent_kind {
+            Some(
+                SyntaxKind::MethodDeclaration
+                | SyntaxKind::ConstructorDeclaration
+                | SyntaxKind::DestructorDeclaration
+                | SyntaxKind::OperatorDeclaration,
+            ) => Some(flags.methods),
+            Some(SyntaxKind::AccessorDeclaration) => Some(flags.accessors),
+            Some(SyntaxKind::LocalFunctionStatement) => Some(flags.local_functions),
+            Some(SyntaxKind::LambdaExpression) => {
+                let parent_id = cst.nodes[node_id].parent?;
+                let first_tok = cst.nodes[parent_id].first_tok;
+                if first_tok < cst.tokens.len()
+                    && cst.tokens[first_tok].token.is_keyword("delegate")
+                {
+                    Some(flags.anonymous_methods)
+                } else {
+                    Some(flags.lambdas)
+                }
+            }
+            Some(
+                SyntaxKind::IfStatement
+                | SyntaxKind::ElseClause
+                | SyntaxKind::ForStatement
+                | SyntaxKind::ForEachStatement
+                | SyntaxKind::WhileStatement
+                | SyntaxKind::DoStatement
+                | SyntaxKind::TryStatement
+                | SyntaxKind::CatchClause
+                | SyntaxKind::FinallyClause
+                | SyntaxKind::UsingStatement
+                | SyntaxKind::LockStatement
+                | SyntaxKind::FixedStatement
+                | SyntaxKind::CheckedStatement
+                | SyntaxKind::UnsafeStatement
+                | SyntaxKind::Block
+                | SyntaxKind::SwitchSection,
+            ) => Some(flags.control_blocks),
+            _ => Some(flags.control_blocks),
+        },
+
+        // Property patterns (`{ Prop: 1 }`) and switch expressions are not governed by the 12 flags.
+        _ => None,
+    }
+}
+
+fn preceded_by_single_line_block(cst: &CstIndex<'_>, tok_idx: usize) -> bool {
+    if tok_idx == 0 {
+        return false;
+    }
+    let prev = cst.tokens[tok_idx - 1].token;
+    if prev.kind != SyntaxKind::CloseBrace {
+        return false;
+    }
+    let parent_id = cst.tokens[tok_idx - 1].parent;
+    cst.brace_pair(parent_id)
+        .is_some_and(|(open_idx, close_idx)| !cst.has_newline_within(open_idx, close_idx))
+}
+
+fn inside_single_line_brace_container(cst: &CstIndex<'_>, mut node_id: usize) -> bool {
+    while let Some(parent) = cst.nodes[node_id].parent {
+        if let Some((open_idx, close_idx)) = cst.brace_pair(parent)
+            && !cst.has_newline_within(open_idx, close_idx)
+        {
+            return true;
+        }
+        node_id = parent;
+    }
+    false
+}
+
+fn is_object_initializer(cst: &CstIndex<'_>, node_id: usize) -> bool {
+    cst.direct_child_nodes_iter(node_id)
+        .any(|c| cst.nodes[c].kind == SyntaxKind::AssignmentExpression)
+}
+
+fn can_pull_open_brace_onto_prev_line(cst: &CstIndex<'_>, open_idx: usize) -> bool {
+    if open_idx == 0 {
+        return false;
+    }
+    let prev = cst.tokens[open_idx - 1].token;
+    // Do not pull a standalone `{` onto a previous statement's `;`, `{`, `,`, or `:` (except `case`?).
+    !matches!(
+        prev.kind,
+        SyntaxKind::Semicolon | SyntaxKind::OpenBrace | SyntaxKind::Comma
+    )
+}
+
+fn should_expand_initializer_members(
+    cst: &CstIndex<'_>,
+    node_id: usize,
+    options: &FormatOptions,
+) -> bool {
+    if cst.nodes[node_id].kind != SyntaxKind::InitializerExpression {
+        return false;
+    }
+    let parent_kind = cst.parent_kind(node_id);
+    let is_anon = parent_kind == Some(SyntaxKind::AnonymousObjectCreationExpression);
+
+    let option_enabled = if is_anon {
+        options.new_line_before_members_in_anonymous_types
+    } else if matches!(
+        parent_kind,
+        Some(SyntaxKind::ObjectCreationExpression | SyntaxKind::WithExpression)
+    ) {
+        // Object initializer vs collection initializer: object initializers contain `Prop = val`
+        // (`AssignmentExpression`) members.
+        is_object_initializer(cst, node_id) && options.new_line_before_members_in_object_initializers
+    } else {
+        false
+    };
+
+    if !option_enabled {
+        return false;
+    }
+
+    let Some((open_idx, close_idx)) = cst.brace_pair(node_id) else {
+        return false;
+    };
+    let already_multiline = cst.has_newline_within(open_idx, close_idx);
+
+    // Roslyn preserves single-line object/anonymous initializers when `preserve_single_line_blocks`
+    // is enabled (and expands their members when already multiline or when single-line blocks are disabled).
+    if !already_multiline && options.preserve_single_line_blocks {
+        return false;
+    }
+
+    let commas = cst.direct_child_tokens_of_kind(node_id, SyntaxKind::Comma);
+    let has_multiple_members = commas.iter().any(|&c| c + 1 < close_idx);
+
+    has_multiple_members || already_multiline
+}
+
+fn handle_single_line_statements(
+    cst: &CstIndex<'_>,
+    node_id: usize,
+    directives: &mut BTreeMap<usize, GapDirective>,
+) {
+    let kind = cst.nodes[node_id].kind;
+    match kind {
+        SyntaxKind::Block
+        | SyntaxKind::SwitchSection
+        | SyntaxKind::CompilationUnit
+        | SyntaxKind::NamespaceDeclaration
+        | SyntaxKind::FileScopedNamespaceDeclaration
+        | SyntaxKind::AccessorList => {
+            let children = cst.direct_child_nodes(node_id);
+            for window in children.windows(2) {
+                let first_k = cst.nodes[window[0]].kind;
+                let second_k = cst.nodes[window[1]].kind;
+                let is_stmt_pair = (first_k.is_statement()
+                    || first_k == SyntaxKind::SwitchLabel
+                    || first_k == SyntaxKind::UsingDirective
+                    || first_k == SyntaxKind::AccessorDeclaration
+                    || first_k.is_member_declaration())
+                    && (second_k.is_statement()
+                        || second_k == SyntaxKind::SwitchLabel
+                        || second_k == SyntaxKind::UsingDirective
+                        || second_k == SyntaxKind::AccessorDeclaration
+                        || second_k.is_member_declaration());
+                if is_stmt_pair {
+                    let next_tok = cst.nodes[window[1]].first_tok;
+                    if next_tok > 0 && next_tok < cst.tokens.len() {
+                        set_directive(directives, next_tok, GapDirective::EnsureNewline);
+                    }
+                }
+            }
+        }
+        SyntaxKind::IfStatement
+        | SyntaxKind::ElseClause
+        | SyntaxKind::ForStatement
+        | SyntaxKind::ForEachStatement
+        | SyntaxKind::WhileStatement
+        | SyntaxKind::LockStatement
+        | SyntaxKind::UsingStatement
+        | SyntaxKind::FixedStatement => {
+            let children = cst.direct_child_nodes(node_id);
+            for child_id in children {
+                let ck = cst.nodes[child_id].kind;
+                if ck.is_statement() && ck != SyntaxKind::Block {
+                    if kind == SyntaxKind::ElseClause && ck == SyntaxKind::IfStatement {
+                        continue;
+                    }
+                    let first_tok = cst.nodes[child_id].first_tok;
+                    if first_tok > 0 && first_tok < cst.tokens.len() {
+                        set_directive(directives, first_tok, GapDirective::EnsureNewline);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn make_insert_newline_edit(
+    cst: &CstIndex<'_>,
+    prev_idx: usize,
+    next_idx: usize,
+    eol: &str,
+) -> Option<TextEdit> {
+    let prev_tok = cst.tokens[prev_idx].token;
+    let next_tok = cst.tokens[next_idx].token;
+
+    if !cst.has_comment_or_directive_between(prev_idx, next_idx) {
+        return Some(TextEdit {
+            range: TextRange::new(prev_tok.range.end, next_tok.range.start),
+            replacement: eol.to_string(),
+        });
+    }
+
+    // Inline comment (e.g. `foo() /* note */ {`): keep the comment on the previous line
+    // and insert the newline right after the last comment trivia.
+    let mut after_comment = prev_tok.range.end;
+    for trivia in prev_tok
+        .trailing_trivia
+        .iter()
+        .chain(next_tok.leading_trivia.iter())
+    {
+        if matches!(
+            trivia.kind,
+            SyntaxKind::SingleLineComment
+                | SyntaxKind::MultiLineComment
+                | SyntaxKind::XmlDocComment
+                | SyntaxKind::PreprocessorDirective
+        ) {
+            after_comment = trivia.range.end;
+        }
+    }
+
+    Some(TextEdit {
+        range: TextRange::new(after_comment, next_tok.range.start),
+        replacement: eol.to_string(),
+    })
+}

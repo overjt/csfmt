@@ -1,0 +1,1049 @@
+//! Pass 4a: CST-guided contextual indentation (`indent_style`, `indent_size`, `csharp_indent_*`).
+//!
+//! Combines Roslyn's structural block indentation with anchor-relative indentation for
+//! multiline continuations (fluent chains, arguments, parameters, conditions, lambdas,
+//! and collection expressions).
+
+use csfmt_config::{FormatOptions, IndentStyle, LabelIndentation};
+use csfmt_syntax::{SyntaxError, SyntaxKind, SyntaxNode, SyntaxToken, SyntaxTrivia};
+
+use crate::cst::{CstIndex, LineMap, overlaps_any_error};
+
+/// Computes and applies CST-guided indentation line by line, preserving multiline string
+/// literals untouched and preserving relative indentation inside multiline `/* ... */` comments
+/// and anchored expression continuations.
+pub(crate) fn format_indent(
+    source: &str,
+    root: &SyntaxNode,
+    errors: &[SyntaxError],
+    options: &FormatOptions,
+) -> String {
+    if source.is_empty() {
+        return String::new();
+    }
+    let cst = CstIndex::build(root);
+    format_indent_with_cst(source, &cst, errors, options)
+}
+
+pub(crate) fn format_indent_with_cst<'a>(
+    source: &str,
+    cst: &CstIndex<'a>,
+    errors: &[SyntaxError],
+    options: &FormatOptions,
+) -> String {
+    if source.is_empty() {
+        return String::new();
+    }
+
+    let line_map = LineMap::new(source);
+    let num_lines = line_map.line_count();
+    let unit_cols = match options.indent_style {
+        IndentStyle::Tab => options.tab_width,
+        IndentStyle::Space => options.indent_size,
+    };
+
+    // 1. Identify lines strictly inside multiline string literals (raw `"""..."""`, verbatim `@"..."`).
+    let mut protected_lines = vec![false; num_lines];
+    for entry in &cst.tokens {
+        if entry.token.kind == SyntaxKind::StringLiteral && !entry.token.range.is_empty() {
+            let start_line = line_map.line_of(entry.token.range.start);
+            let end_line = line_map.line_of(entry.token.range.end.saturating_sub(1));
+            for slot in protected_lines
+                .iter_mut()
+                .take(end_line + 1)
+                .skip(start_line + 1)
+            {
+                *slot = true;
+            }
+        }
+    }
+
+    // Also protect lines inside severe syntax-error spans (e.g., unclosed blocks) if braces are broken.
+    let has_unclosed_block_error = errors
+        .iter()
+        .any(|e| e.message.contains("unclosed") || e.message.contains("expected '}'"));
+
+    // Precompute original leading indentation columns for every line.
+    let orig_cols: Vec<usize> = (0..num_lines)
+        .map(|l| leading_ws_cols(line_map.line_content(l), options.tab_width))
+        .collect();
+
+    // 2. Map every line to its starting token or trivia anchor, and record multiline `/* ... */` comments.
+    enum LineAnchor<'a> {
+        None,
+        Token(usize),
+        LeadingTrivia {
+            trivia: &'a SyntaxTrivia,
+            /// Index of owning token in `cst.tokens`, or `None` if owned by `Eof`.
+            owner_tok: Option<usize>,
+        },
+        MultilineCommentContinuation {
+            open_line: usize,
+            orig_open_cols: usize,
+        },
+    }
+
+    let mut anchors: Vec<LineAnchor<'_>> = (0..num_lines).map(|_| LineAnchor::None).collect();
+    let mut first_tok_on_line: Vec<Option<usize>> = vec![None; num_lines];
+
+    // Record leading trivia anchors (for comments and preprocessor directives starting a line).
+    let record_leading_trivia =
+        |anchors: &mut [LineAnchor<'a>], tok: &'a SyntaxToken, owner_tok: Option<usize>| {
+            for trivia in &tok.leading_trivia {
+                match trivia.kind {
+                    SyntaxKind::Whitespace | SyntaxKind::EndOfLine => continue,
+                    SyntaxKind::MultiLineComment => {
+                        if trivia.range.is_empty() {
+                            continue;
+                        }
+                        let start_line = line_map.line_of(trivia.range.start);
+                        let end_line = line_map.line_of(trivia.range.end.saturating_sub(1));
+                        if matches!(anchors[start_line], LineAnchor::None) {
+                            anchors[start_line] = LineAnchor::LeadingTrivia { trivia, owner_tok };
+                        }
+                        if end_line > start_line {
+                            let orig_open_cols = orig_cols[start_line];
+                            for slot in anchors
+                                .iter_mut()
+                                .take(end_line + 1)
+                                .skip(start_line + 1)
+                            {
+                                *slot = LineAnchor::MultilineCommentContinuation {
+                                    open_line: start_line,
+                                    orig_open_cols,
+                                };
+                            }
+                        }
+                    }
+                    SyntaxKind::SingleLineComment
+                    | SyntaxKind::XmlDocComment
+                    | SyntaxKind::PreprocessorDirective => {
+                        let line = line_map.line_of(trivia.range.start);
+                        if matches!(anchors[line], LineAnchor::None) {
+                            anchors[line] = LineAnchor::LeadingTrivia { trivia, owner_tok };
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            // Also check trailing multiline comments that span multiple lines!
+            for trivia in &tok.trailing_trivia {
+                if trivia.kind == SyntaxKind::MultiLineComment && !trivia.range.is_empty() {
+                    let start_line = line_map.line_of(trivia.range.start);
+                    let end_line = line_map.line_of(trivia.range.end.saturating_sub(1));
+                    if end_line > start_line {
+                        let orig_open_cols = orig_cols[start_line];
+                        for slot in anchors
+                            .iter_mut()
+                            .take(end_line + 1)
+                            .skip(start_line + 1)
+                        {
+                            *slot = LineAnchor::MultilineCommentContinuation {
+                                open_line: start_line,
+                                orig_open_cols,
+                            };
+                        }
+                    }
+                }
+            }
+        };
+
+    for (tok_idx, entry) in cst.tokens.iter().enumerate() {
+        record_leading_trivia(&mut anchors, entry.token, Some(tok_idx));
+        let line = line_map.line_of(entry.token.range.start);
+        if first_tok_on_line[line].is_none() {
+            first_tok_on_line[line] = Some(tok_idx);
+        }
+        if matches!(anchors[line], LineAnchor::None) {
+            anchors[line] = LineAnchor::Token(tok_idx);
+        }
+    }
+    if let Some(eof) = cst.eof {
+        record_leading_trivia(&mut anchors, eof, None);
+    }
+
+    // Precompute lines inside mid-construct `#else` / `#elif` branches where the `#if` branch
+    // already consumed the enclosing syntax header (e.g. `=> \n#if...\n expr;\n#else\n expr;\n#endif`),
+    // storing the pre-`#if` anchor line so we preserve relative indentation cleanly.
+    let mid_construct_else_anchor = compute_mid_construct_else_anchors(cst, &line_map, num_lines);
+
+    // 3. Compute target indentation column for each line top-to-bottom so anchor lines
+    //    always have their target column resolved before their continuations.
+    let mut line_target_cols: Vec<Option<usize>> = vec![None; num_lines];
+    let mut line_indents: Vec<Option<String>> = vec![None; num_lines];
+
+    let ctx = IndentCtx {
+        cst,
+        line_map: &line_map,
+        orig_cols: &orig_cols,
+        first_tok_on_line: &first_tok_on_line,
+        options,
+        unit_cols,
+    };
+    let mut path_buf: Vec<usize> = Vec::with_capacity(32);
+    let mut cont_lines_buf: Vec<usize> = Vec::with_capacity(16);
+
+    for line in 0..num_lines {
+        if protected_lines[line] {
+            continue;
+        }
+        let content = line_map.line_content(line);
+        if content.trim().is_empty() {
+            continue;
+        }
+        if has_unclosed_block_error
+            && overlaps_any_error(
+                csfmt_syntax::TextRange::new(line_map.starts[line], line_map.content_ends[line]),
+                errors,
+            )
+        {
+            continue;
+        }
+
+        let target_cols = match &anchors[line] {
+            LineAnchor::Token(tok_idx) => {
+                if cst.is_in_error_node(*tok_idx)
+                    || cst.is_in_preprocessor_token_tree(cst.tokens[*tok_idx].parent)
+                {
+                    continue;
+                }
+                if let Some(pre_if_line) = mid_construct_else_anchor[line] {
+                    (orig_cols[line] as isize + ctx.line_delta(pre_if_line, &line_target_cols))
+                        .max(0) as usize
+                } else {
+                    ctx.indent_cols_of_token(
+                        *tok_idx,
+                        &line_target_cols,
+                        &mut path_buf,
+                        &mut cont_lines_buf,
+                    )
+                }
+            }
+            LineAnchor::LeadingTrivia { trivia, owner_tok } => {
+                if trivia.kind == SyntaxKind::PreprocessorDirective {
+                    let trimmed_after_hash = trivia.text.trim_start_matches('#').trim_start();
+                    if trimmed_after_hash.starts_with("region")
+                        || trimmed_after_hash.starts_with("endregion")
+                    {
+                        ctx.indent_cols_for_leading_trivia(
+                            *owner_tok,
+                            &line_target_cols,
+                            &mut path_buf,
+                            &mut cont_lines_buf,
+                        )
+                    } else {
+                        // `#if`, `#else`, `#elif`, `#endif`, `#pragma`, `#nullable`, `#define`, etc.
+                        0
+                    }
+                } else {
+                    ctx.indent_cols_for_leading_trivia(
+                        *owner_tok,
+                        &line_target_cols,
+                        &mut path_buf,
+                        &mut cont_lines_buf,
+                    )
+                }
+            }
+            LineAnchor::MultilineCommentContinuation { .. } | LineAnchor::None => continue,
+        };
+
+        line_target_cols[line] = Some(target_cols);
+        line_indents[line] = Some(render_indent(target_cols, options));
+    }
+
+    // 4. Rebuild output line by line.
+    let mut out = String::with_capacity(source.len());
+    for line in 0..num_lines {
+        let content = line_map.line_content(line);
+        let eol = line_map.line_eol(line);
+
+        if protected_lines[line] {
+            out.push_str(content);
+            out.push_str(eol);
+            continue;
+        }
+
+        if content.trim().is_empty() {
+            // Blank line: emit empty content (trailing whitespace on blank lines removed).
+            out.push_str(eol);
+            continue;
+        }
+
+        if let LineAnchor::MultilineCommentContinuation {
+            open_line,
+            orig_open_cols,
+        } = anchors[line]
+        {
+            let target_open = line_indents[open_line]
+                .as_deref()
+                .unwrap_or_else(|| leading_ws_slice(line_map.line_content(open_line)));
+            let orig_line_cols = orig_cols[line];
+            let extra = orig_line_cols.saturating_sub(orig_open_cols);
+            let body = content.trim_start_matches([' ', '\t']);
+            out.push_str(target_open);
+            for _ in 0..extra {
+                out.push(' ');
+            }
+            out.push_str(body);
+            out.push_str(eol);
+            continue;
+        }
+
+        if let Some(ref target_indent) = line_indents[line] {
+            let body = content.trim_start_matches([' ', '\t']);
+            out.push_str(target_indent);
+            out.push_str(body);
+        } else {
+            out.push_str(content);
+        }
+        out.push_str(eol);
+    }
+
+    out
+}
+
+struct IndentCtx<'a> {
+    cst: &'a CstIndex<'a>,
+    line_map: &'a LineMap<'a>,
+    orig_cols: &'a [usize],
+    first_tok_on_line: &'a [Option<usize>],
+    options: &'a FormatOptions,
+    unit_cols: usize,
+}
+
+impl<'a> IndentCtx<'a> {
+    fn line_target(&self, line: usize, computed: &[Option<usize>]) -> usize {
+        computed[line].unwrap_or(self.orig_cols[line])
+    }
+
+    fn line_delta(&self, line: usize, computed: &[Option<usize>]) -> isize {
+        self.line_target(line, computed) as isize - self.orig_cols[line] as isize
+    }
+
+    fn indent_cols_for_leading_trivia(
+        &self,
+        owner_tok: Option<usize>,
+        computed: &[Option<usize>],
+        path_buf: &mut Vec<usize>,
+        cont_lines_buf: &mut Vec<usize>,
+    ) -> usize {
+        let Some(tok_idx) = owner_tok else {
+            return 0;
+        };
+        let tok = self.cst.tokens[tok_idx].token;
+        let owner_cols = self.indent_cols_of_token(tok_idx, computed, path_buf, cont_lines_buf);
+
+        // Comments immediately preceding `}` sit inside the block that `}` closes.
+        if tok.kind == SyntaxKind::CloseBrace {
+            let parent_id = self.cst.tokens[tok_idx].parent;
+            let parent_kind = self.cst.nodes[parent_id].kind;
+            let base = if self.options.indent_braces {
+                owner_cols.saturating_sub(self.unit_cols)
+            } else {
+                owner_cols
+            };
+            if parent_kind == SyntaxKind::SwitchStatement {
+                return if self.options.indent_switch_labels {
+                    base + self.unit_cols
+                } else {
+                    base
+                };
+            }
+            return if self.options.indent_block_contents {
+                base + self.unit_cols
+            } else {
+                base
+            };
+        }
+
+        // Comments immediately preceding `)` or `]` inside multiline lists sit at inner level.
+        if matches!(tok.kind, SyntaxKind::CloseParen | SyntaxKind::CloseBracket) {
+            return owner_cols + self.unit_cols;
+        }
+
+        // Comments immediately preceding a `label:` sit at the enclosing block's statement level,
+        // not shifted left with the label.
+        let parent_id = self.cst.tokens[tok_idx].parent;
+        if self.cst.nodes[parent_id].kind == SyntaxKind::LabeledStatement
+            && tok_idx == self.cst.nodes[parent_id].first_tok
+            && self.options.indent_labels == LabelIndentation::OneLessThanCurrent
+        {
+            return owner_cols + self.unit_cols;
+        }
+
+        owner_cols
+    }
+
+    /// Computes the CST-driven indentation column (in visual columns) for the token at `tok_idx`
+    /// assuming it is the first non-trivia token on its line.
+    fn indent_cols_of_token(
+        &self,
+        tok_idx: usize,
+        computed: &[Option<usize>],
+        path: &mut Vec<usize>,
+        cont_lines: &mut Vec<usize>,
+    ) -> usize {
+        let cst = self.cst;
+        let line_map = self.line_map;
+        let options = self.options;
+        let unit = self.unit_cols;
+
+        let tok = cst.tokens[tok_idx].token;
+        let tok_line = line_map.line_of(tok.range.start);
+        let orig_tok_cols = self.orig_cols[tok_line];
+        cst.fill_path_from_root(cst.tokens[tok_idx].parent, path);
+
+        let mut cols: usize = 0;
+        // Track lines that already contributed a `+unit` continuation indent so nested constructs
+        // opened on the same line (e.g., `Foo(Bar(\n    x))`) never double-indent.
+        cont_lines.clear();
+        // Track the active statement/member anchor line for expression continuation checks.
+        let mut active_stmt_anchor_line: Option<usize> = None;
+
+        for (pos, &node_id) in path.iter().enumerate() {
+            let node = &cst.nodes[node_id];
+            let kind = node.kind;
+            let next_child_on_path = path.get(pos + 1).copied();
+
+            // -----------------------------------------------------------------
+            // 1. Brace-delimited containers
+            // -----------------------------------------------------------------
+            if let Some((open_idx, close_idx)) = cst.brace_pair(node_id) {
+                let open_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
+                let open_starts_line = self.first_tok_on_line[open_line] == Some(open_idx);
+
+                if tok_idx == open_idx {
+                    if let Some(stmt_line) = active_stmt_anchor_line {
+                        let owner_start_line = brace_owner_start_line(cst, line_map, path, pos);
+                        let orig_stmt = self.orig_cols[stmt_line];
+                        let target_stmt = self.line_target(stmt_line, computed);
+                        let stmt_delta = target_stmt as isize - orig_stmt as isize;
+                        if owner_start_line > stmt_line {
+                            if orig_tok_cols > orig_stmt
+                                || (orig_stmt == target_stmt
+                                    && (orig_tok_cols >= orig_stmt
+                                        || (orig_stmt > 0 && orig_tok_cols > 0)))
+                            {
+                                cols = (orig_tok_cols as isize + stmt_delta).max(0) as usize;
+                            } else if !cont_lines.contains(&stmt_line) {
+                                cols += unit;
+                                cont_lines.push(stmt_line);
+                            }
+                        } else if open_line > stmt_line
+                            && (kind == SyntaxKind::InitializerExpression
+                                || (kind == SyntaxKind::Block
+                                    && cst.parent_kind(node_id)
+                                        == Some(SyntaxKind::LambdaExpression)))
+                            && orig_tok_cols > orig_stmt
+                        {
+                            // Manually aligned initializer/lambda brace (e.g. `new Expr[]\n    {`).
+                            cols = (orig_tok_cols as isize + stmt_delta).max(0) as usize;
+                        }
+                    }
+                    if options.indent_braces {
+                        cols += unit;
+                    }
+                    return cols;
+                }
+
+                if tok_idx == close_idx {
+                    // When `{` started its own line earlier, align `}` directly with `{`.
+                    if open_line < tok_line && open_starts_line {
+                        return self.line_target(open_line, computed);
+                    }
+                    if let Some(stmt_line) = active_stmt_anchor_line {
+                        let owner_start_line = brace_owner_start_line(cst, line_map, path, pos);
+                        if owner_start_line > stmt_line {
+                            let orig_stmt = self.orig_cols[stmt_line];
+                            let target_stmt = self.line_target(stmt_line, computed);
+                            let stmt_delta = target_stmt as isize - orig_stmt as isize;
+                            if orig_tok_cols > orig_stmt
+                                || (orig_stmt == target_stmt
+                                    && (orig_tok_cols >= orig_stmt
+                                        || (orig_stmt > 0 && orig_tok_cols > 0)))
+                            {
+                                cols = (orig_tok_cols as isize + stmt_delta).max(0) as usize;
+                            } else if !cont_lines.contains(&stmt_line) {
+                                cols += unit;
+                                cont_lines.push(stmt_line);
+                            }
+                        }
+                    }
+                    if options.indent_braces {
+                        cols += unit;
+                    }
+                    return cols;
+                }
+
+                if tok_idx > open_idx && tok_idx < close_idx {
+                    if open_line < tok_line && open_starts_line {
+                        let brace_col = self.line_target(open_line, computed);
+                        cols = if options.indent_braces {
+                            brace_col.saturating_sub(unit)
+                        } else {
+                            brace_col
+                        };
+                    } else if let Some(stmt_line) = active_stmt_anchor_line {
+                        let owner_start_line = brace_owner_start_line(cst, line_map, path, pos);
+                        if owner_start_line > stmt_line && !cont_lines.contains(&stmt_line) {
+                            let owner_col = self.line_target(owner_start_line, computed);
+                            if owner_col > cols {
+                                cols = owner_col;
+                            } else {
+                                cols += unit;
+                            }
+                            cont_lines.push(stmt_line);
+                        }
+                    }
+
+                    // SwitchStatement indentation is governed by SwitchSection below.
+                    if kind != SyntaxKind::SwitchStatement && options.indent_block_contents {
+                        cols += unit;
+                    }
+
+                    // Entering a block resets expression-continuation tracking for statements inside it.
+                    active_stmt_anchor_line = None;
+                    cont_lines.clear();
+                    continue;
+                }
+            }
+
+            // -----------------------------------------------------------------
+            // 2. SwitchSection (`case` / `default` labels and case contents)
+            // -----------------------------------------------------------------
+            if kind == SyntaxKind::SwitchSection {
+                if options.indent_switch_labels {
+                    cols += unit;
+                }
+                if let Some(child_id) = next_child_on_path {
+                    let child_kind = cst.nodes[child_id].kind;
+                    if child_kind != SyntaxKind::SwitchLabel {
+                        if child_kind == SyntaxKind::Block {
+                            if options.indent_case_contents_when_block {
+                                cols += unit;
+                            }
+                        } else if options.indent_case_contents {
+                            cols += unit;
+                        }
+                    }
+                }
+                active_stmt_anchor_line = None;
+                cont_lines.clear();
+                continue;
+            }
+
+            // -----------------------------------------------------------------
+            // 3. LabeledStatement (`label:`) & Clause resets (`else`/`catch`/`finally`)
+            // -----------------------------------------------------------------
+            if kind == SyntaxKind::LabeledStatement {
+                if tok_idx == node.first_tok {
+                    return match options.indent_labels {
+                        LabelIndentation::FlushLeft => 0,
+                        LabelIndentation::OneLessThanCurrent => cols.saturating_sub(unit),
+                        LabelIndentation::NoChange => cols,
+                    };
+                }
+                active_stmt_anchor_line = None;
+                cont_lines.clear();
+                continue;
+            }
+            if matches!(
+                kind,
+                SyntaxKind::ElseClause | SyntaxKind::CatchClause | SyntaxKind::FinallyClause
+            ) {
+                active_stmt_anchor_line = Some(declaration_header_line(cst, line_map, node_id));
+                cont_lines.clear();
+            }
+
+            // -----------------------------------------------------------------
+            // 4. Braceless control-flow statements (`if (c)\n    stmt;`)
+            // -----------------------------------------------------------------
+            if is_control_flow_body_parent(kind)
+                && let Some(child_id) = next_child_on_path
+            {
+                let child_kind = cst.nodes[child_id].kind;
+                if child_kind.is_statement() && child_kind != SyntaxKind::Block {
+                    if (kind == SyntaxKind::ElseClause && child_kind == SyntaxKind::IfStatement)
+                        || (kind == SyntaxKind::UsingStatement
+                            && child_kind == SyntaxKind::UsingStatement)
+                        || (kind == SyntaxKind::FixedStatement
+                            && child_kind == SyntaxKind::FixedStatement)
+                        || starts_with_else_or_elif_directive(cst, child_id)
+                    {
+                        active_stmt_anchor_line = None;
+                        cont_lines.clear();
+                        continue;
+                    }
+                    cols += unit;
+                    active_stmt_anchor_line = None;
+                    cont_lines.clear();
+                    continue;
+                }
+                // Control-flow condition continuation: `if (a &&\n    b)` or `do { ... } while (\n    cond)`
+                if !child_kind.is_statement()
+                    && !matches!(
+                        child_kind,
+                        SyntaxKind::ElseClause
+                            | SyntaxKind::CatchClause
+                            | SyntaxKind::FinallyClause
+                    )
+                    && let Some((open_p, close_p)) =
+                        cst.delim_pair(node_id, SyntaxKind::OpenParen, SyntaxKind::CloseParen)
+                    && tok_idx > open_p
+                    && tok_idx < close_p
+                {
+                    let open_line = line_map.line_of(cst.tokens[open_p].token.range.start);
+                    let child_start_line = first_token_line(cst, line_map, child_id);
+                    if child_start_line > open_line {
+                        if orig_tok_cols > self.orig_cols[open_line] {
+                            return (orig_tok_cols as isize + self.line_delta(open_line, computed))
+                                .max(0) as usize;
+                        }
+                        if !cont_lines.contains(&open_line) {
+                            cols += unit;
+                            cont_lines.push(open_line);
+                        }
+                        // Prevent Step 8 from double-indenting `do { ... } while (\n cond)`.
+                        let stmt_line = declaration_header_line(cst, line_map, node_id);
+                        if !cont_lines.contains(&stmt_line) {
+                            cont_lines.push(stmt_line);
+                        }
+                    }
+                }
+            }
+
+            // -----------------------------------------------------------------
+            // 5. CollectionExpression (`[ ... ]`) — C# 12 collection literals
+            // -----------------------------------------------------------------
+            if kind == SyntaxKind::CollectionExpression
+                && let Some((open_b, close_b)) =
+                    cst.delim_pair(node_id, SyntaxKind::OpenBracket, SyntaxKind::CloseBracket)
+            {
+                let open_b_line = line_map.line_of(cst.tokens[open_b].token.range.start);
+                let open_b_starts_line = self.first_tok_on_line[open_b_line] == Some(open_b);
+
+                if tok_idx == open_b {
+                    if let Some(stmt_line) = active_stmt_anchor_line
+                        && tok_line > stmt_line
+                    {
+                        let orig_stmt = self.orig_cols[stmt_line];
+                        let target_stmt = self.line_target(stmt_line, computed);
+                        let stmt_delta = target_stmt as isize - orig_stmt as isize;
+                        if orig_tok_cols > orig_stmt
+                            || (orig_tok_cols >= orig_stmt && orig_stmt == target_stmt)
+                        {
+                            return (orig_tok_cols as isize + stmt_delta).max(0) as usize;
+                        }
+                    }
+                } else if tok_idx == close_b {
+                    if open_b_line < tok_line && open_b_starts_line {
+                        return self.line_target(open_b_line, computed);
+                    }
+                } else if tok_idx > open_b && tok_idx < close_b && tok_line > open_b_line {
+                    let orig_open = self.orig_cols[open_b_line];
+                    if orig_tok_cols > orig_open {
+                        return (orig_tok_cols as isize + self.line_delta(open_b_line, computed))
+                            .max(0) as usize;
+                    }
+                    let base = if open_b_starts_line {
+                        self.line_target(open_b_line, computed)
+                    } else {
+                        cols
+                    };
+                    return base + unit;
+                }
+            }
+
+            // -----------------------------------------------------------------
+            // 6. Multiline delimited lists: `(...)` and `[...]`
+            // -----------------------------------------------------------------
+            if matches!(
+                kind,
+                SyntaxKind::ParameterList
+                    | SyntaxKind::ArgumentList
+                    | SyntaxKind::ParenthesizedExpression
+                    | SyntaxKind::TupleExpression
+                    | SyntaxKind::TupleType
+            ) && let Some((open_p, close_p)) =
+                cst.delim_pair(node_id, SyntaxKind::OpenParen, SyntaxKind::CloseParen)
+                && tok_idx > open_p
+                && tok_idx < close_p
+            {
+                let open_line = line_map.line_of(cst.tokens[open_p].token.range.start);
+                let child_start_line = next_child_on_path
+                    .map(|cid| first_token_line(cst, line_map, cid))
+                    .unwrap_or(tok_line);
+                if child_start_line > open_line && !cont_lines.contains(&open_line) {
+                    cols += unit;
+                    cont_lines.push(open_line);
+                }
+            }
+
+            if matches!(
+                kind,
+                SyntaxKind::BracketedArgumentList
+                    | SyntaxKind::BracketedParameterList
+                    | SyntaxKind::AttributeList
+            ) && let Some((open_b, close_b)) =
+                cst.delim_pair(node_id, SyntaxKind::OpenBracket, SyntaxKind::CloseBracket)
+                && tok_idx > open_b
+                && tok_idx < close_b
+            {
+                let open_line = line_map.line_of(cst.tokens[open_b].token.range.start);
+                let child_start_line = next_child_on_path
+                    .map(|cid| first_token_line(cst, line_map, cid))
+                    .unwrap_or(tok_line);
+                if child_start_line > open_line && !cont_lines.contains(&open_line) {
+                    cols += unit;
+                    cont_lines.push(open_line);
+                }
+            }
+
+            // -----------------------------------------------------------------
+            // 7. Multiline header clauses (`where T : ...`, `: base(...)`, `: Base`)
+            // -----------------------------------------------------------------
+            if matches!(
+                kind,
+                SyntaxKind::TypeParameterConstraintClause
+                    | SyntaxKind::ConstructorInitializer
+                    | SyntaxKind::BaseList
+            ) && let Some(parent_id) = node.parent
+            {
+                let parent_line = declaration_header_line(cst, line_map, parent_id);
+                if tok_line > parent_line && !cont_lines.contains(&parent_line) {
+                    cols += unit;
+                    cont_lines.push(parent_line);
+                }
+            }
+
+            // -----------------------------------------------------------------
+            // 7b. QueryExpression (`from ... where ... select ...`): align clauses with `from`
+            // -----------------------------------------------------------------
+            if kind == SyntaxKind::QueryExpression
+                && let Some(clause_id) = next_child_on_path
+                && cst.nodes[clause_id].kind == SyntaxKind::QueryClause
+                && tok_idx == cst.nodes[clause_id].first_tok
+            {
+                let from_tok = node.first_tok;
+                if from_tok < tok_idx && from_tok < cst.tokens.len() {
+                    let from_offset = cst.tokens[from_tok].token.range.start;
+                    let from_line = line_map.line_of(from_offset);
+                    if tok_line > from_line {
+                        let from_orig_col = visual_col_at(
+                            line_map.line_content(from_line),
+                            from_offset.saturating_sub(line_map.starts[from_line]),
+                            options.tab_width,
+                        );
+                        let delta = self.line_delta(from_line, computed);
+                        return (from_orig_col as isize + delta).max(0) as usize;
+                    }
+                }
+            }
+
+            // -----------------------------------------------------------------
+            // 8. Record active statement / member declaration / initializer-item / attribute anchor line
+            // -----------------------------------------------------------------
+            if active_stmt_anchor_line.is_none() {
+                if kind == SyntaxKind::AttributeList
+                    || cst.parent_kind(node_id) == Some(SyntaxKind::InitializerExpression)
+                {
+                    active_stmt_anchor_line = Some(first_token_line(cst, line_map, node_id));
+                } else if is_continuation_anchor(kind)
+                    && next_child_on_path
+                        .is_none_or(|cid| cst.nodes[cid].kind != SyntaxKind::AttributeList)
+                {
+                    let header_line = declaration_header_line(cst, line_map, node_id);
+                    active_stmt_anchor_line = Some(header_line);
+                }
+            }
+        }
+
+        // ---------------------------------------------------------------------
+        // 9. Anchor-relative continuation check for lines continuing a statement /
+        //    member declaration (fluent `.Select(...)`, multiline params/args/ops/LINQ/`=>`)
+        // ---------------------------------------------------------------------
+        if let Some(stmt_line) = active_stmt_anchor_line
+            && tok_line > stmt_line
+        {
+            let orig_stmt = self.orig_cols[stmt_line];
+            let target_stmt = self.line_target(stmt_line, computed);
+            let stmt_delta = target_stmt as isize - orig_stmt as isize;
+
+            if is_non_continuation_token(cst, tok_idx) {
+                // Closing `)` / `]` on its own line: if deliberately aligned relative to the
+                // anchor (and anchor is already indented), preserve shifted column; otherwise align with opener.
+                if matches!(tok.kind, SyntaxKind::CloseParen | SyntaxKind::CloseBracket)
+                    && (orig_tok_cols > orig_stmt
+                        || (orig_stmt > 0 && orig_stmt == target_stmt && orig_tok_cols > 0))
+                {
+                    return (orig_tok_cols as isize + stmt_delta).max(0) as usize;
+                }
+                return cols;
+            }
+
+            // If this continuation line was already indented past its anchor line — or if the
+            // anchor line is already properly indented (> 0) and the continuation line is non-zero —
+            // preserve its relative column offset (shifted by any delta applied to the anchor line),
+            // matching Roslyn's `AnchorIndentationOperation`.
+            if orig_tok_cols > orig_stmt
+                || (orig_stmt > 0 && orig_stmt == target_stmt && orig_tok_cols > 0)
+            {
+                return (orig_tok_cols as isize + stmt_delta).max(0) as usize;
+            }
+
+            if !cont_lines.contains(&stmt_line) {
+                cols += unit;
+            }
+        }
+
+        cols
+    }
+}
+
+fn render_indent(cols: usize, options: &FormatOptions) -> String {
+    match options.indent_style {
+        IndentStyle::Space => " ".repeat(cols),
+        IndentStyle::Tab => {
+            let tabs = cols / options.tab_width;
+            let rem = cols % options.tab_width;
+            let mut s = String::with_capacity(tabs + rem);
+            for _ in 0..tabs {
+                s.push('\t');
+            }
+            for _ in 0..rem {
+                s.push(' ');
+            }
+            s
+        }
+    }
+}
+
+fn is_control_flow_body_parent(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        SyntaxKind::IfStatement
+            | SyntaxKind::ElseClause
+            | SyntaxKind::ForStatement
+            | SyntaxKind::ForEachStatement
+            | SyntaxKind::WhileStatement
+            | SyntaxKind::DoStatement
+            | SyntaxKind::UsingStatement
+            | SyntaxKind::LockStatement
+            | SyntaxKind::FixedStatement
+    )
+}
+
+fn is_continuation_anchor(kind: SyntaxKind) -> bool {
+    (kind.is_statement() && kind != SyntaxKind::LabeledStatement)
+        || kind.is_member_declaration()
+        || matches!(
+            kind,
+            SyntaxKind::UsingDirective
+                | SyntaxKind::NamespaceDeclaration
+                | SyntaxKind::AccessorDeclaration
+                | SyntaxKind::SwitchExpressionArm
+        )
+}
+
+/// Returns `true` for tokens that sit on their own line at the parent's base level
+/// rather than as an indented expression continuation (e.g., closing `)` / `]`, `while` in `do..while`).
+fn is_non_continuation_token(cst: &CstIndex<'_>, tok_idx: usize) -> bool {
+    let tok = cst.tokens[tok_idx].token;
+    let pk = cst.nodes[cst.tokens[tok_idx].parent].kind;
+
+    // Closing `)` or `]` on its own line aligns with its opener's line, not +1.
+    if matches!(tok.kind, SyntaxKind::CloseParen | SyntaxKind::CloseBracket) {
+        return true;
+    }
+    // `while (cond);` after `do { ... }`
+    if tok.is_keyword("while") && pk == SyntaxKind::DoStatement {
+        return true;
+    }
+    // `else`, `catch`, `finally`
+    if (tok.is_keyword("else") && pk == SyntaxKind::ElseClause)
+        || (tok.is_keyword("catch") && pk == SyntaxKind::CatchClause)
+        || (tok.is_keyword("finally") && pk == SyntaxKind::FinallyClause)
+    {
+        return true;
+    }
+    false
+}
+
+/// Returns the line of the first non-attribute token of `node_id`.
+fn declaration_header_line(cst: &CstIndex<'_>, line_map: &LineMap<'_>, node_id: usize) -> usize {
+    let info = &cst.nodes[node_id];
+    let mut start_tok = info.first_tok;
+
+    for child_id in cst.direct_child_nodes_iter(node_id) {
+        if cst.nodes[child_id].kind == SyntaxKind::AttributeList {
+            start_tok = cst.nodes[child_id].last_tok;
+        } else {
+            break;
+        }
+    }
+
+    if start_tok < cst.tokens.len() && start_tok < info.last_tok {
+        line_map.line_of(cst.tokens[start_tok].token.range.start)
+    } else if info.first_tok < cst.tokens.len() {
+        line_map.line_of(cst.tokens[info.first_tok].token.range.start)
+    } else {
+        0
+    }
+}
+
+fn first_token_line(cst: &CstIndex<'_>, line_map: &LineMap<'_>, node_id: usize) -> usize {
+    let first = cst.nodes[node_id].first_tok;
+    if first < cst.tokens.len() {
+        line_map.line_of(cst.tokens[first].token.range.start)
+    } else {
+        0
+    }
+}
+
+/// Returns the start line of the construct that owns the brace container at `path[pos]`.
+fn brace_owner_start_line(
+    cst: &CstIndex<'_>,
+    line_map: &LineMap<'_>,
+    path: &[usize],
+    pos: usize,
+) -> usize {
+    let node_id = path[pos];
+    let kind = cst.nodes[node_id].kind;
+    if matches!(
+        kind,
+        SyntaxKind::Block | SyntaxKind::AccessorList | SyntaxKind::InitializerExpression
+    ) && pos > 0
+    {
+        let parent_id = path[pos - 1];
+        return declaration_header_line(cst, line_map, parent_id);
+    }
+    declaration_header_line(cst, line_map, node_id)
+}
+
+fn leading_ws_slice(line: &str) -> &str {
+    let end = line
+        .find(|c: char| c != ' ' && c != '\t')
+        .unwrap_or(line.len());
+    &line[..end]
+}
+
+fn leading_ws_cols(line: &str, tab_width: usize) -> usize {
+    let mut cols = 0;
+    for ch in line.chars() {
+        match ch {
+            ' ' => cols += 1,
+            '\t' => cols += tab_width,
+            _ => break,
+        }
+    }
+    cols
+}
+
+fn visual_col_at(line: &str, byte_offset: usize, tab_width: usize) -> usize {
+    let prefix = line.get(..byte_offset).unwrap_or(line);
+    let mut col = 0;
+    for ch in prefix.chars() {
+        if ch == '\t' {
+            col += tab_width - (col % tab_width);
+        } else {
+            col += 1;
+        }
+    }
+    col
+}
+
+/// Returns `true` if the first token of `node_id` has a `#else` or `#elif` preprocessor directive
+/// in its leading trivia (meaning it starts an alternate conditional branch rather than a nested body).
+fn starts_with_else_or_elif_directive(cst: &CstIndex<'_>, node_id: usize) -> bool {
+    let first = cst.nodes[node_id].first_tok;
+    if first >= cst.tokens.len() {
+        return false;
+    }
+    cst.tokens[first].token.leading_trivia.iter().any(|tr| {
+        if tr.kind != SyntaxKind::PreprocessorDirective {
+            return false;
+        }
+        let kw = tr.text.trim_start_matches('#').trim_start();
+        kw.starts_with("else") || kw.starts_with("elif")
+    })
+}
+
+/// Identifies lines inside `#else` / `#elif` branches of mid-construct `#if` directives
+/// (where the code token immediately before `#if` did not terminate a statement/block,
+/// such as `=>`, `:`, `)`, `?`, `,`, or an operator). For such lines, returns the line
+/// number of the pre-`#if` anchor token so indentation preserves its relative offset.
+fn compute_mid_construct_else_anchors(
+    cst: &CstIndex<'_>,
+    line_map: &LineMap<'_>,
+    num_lines: usize,
+) -> Vec<Option<usize>> {
+    struct IfFrame {
+        pre_if_line: Option<usize>,
+        mid_construct: bool,
+        in_else: bool,
+    }
+
+    let mut anchors = vec![None; num_lines];
+    let mut stack: Vec<IfFrame> = Vec::new();
+    let mut prev_tok_idx: Option<usize> = None;
+
+    let handle_directive = |text: &str, prev_tok: Option<usize>, stack: &mut Vec<IfFrame>| {
+        let kw = text.trim_start_matches('#').trim_start();
+        if kw.starts_with("if") && !kw.starts_with("ifdef") {
+            let (pre_if_line, mid_construct) = match prev_tok {
+                Some(idx) => {
+                    let t = cst.tokens[idx].token;
+                    let pk = cst.nodes[cst.tokens[idx].parent].kind;
+                    let terminates = matches!(
+                        t.kind,
+                        SyntaxKind::Semicolon | SyntaxKind::OpenBrace | SyntaxKind::CloseBrace
+                    ) || (t.kind == SyntaxKind::Colon
+                        && matches!(pk, SyntaxKind::SwitchLabel | SyntaxKind::LabeledStatement));
+                    (Some(line_map.line_of(t.range.start)), !terminates)
+                }
+                None => (None, false),
+            };
+            stack.push(IfFrame {
+                pre_if_line,
+                mid_construct,
+                in_else: false,
+            });
+        } else if kw.starts_with("else") || kw.starts_with("elif") {
+            if let Some(top) = stack.last_mut() {
+                top.in_else = true;
+            }
+        } else if kw.starts_with("endif") {
+            stack.pop();
+        }
+    };
+
+    for (tok_idx, entry) in cst.tokens.iter().enumerate() {
+        for tr in &entry.token.leading_trivia {
+            if tr.kind == SyntaxKind::PreprocessorDirective {
+                handle_directive(&tr.text, prev_tok_idx, &mut stack);
+            }
+        }
+
+        if let Some(anchor_line) = stack
+            .iter()
+            .rev()
+            .find(|f| f.in_else && f.mid_construct)
+            .and_then(|f| f.pre_if_line)
+        {
+            let line = line_map.line_of(entry.token.range.start);
+            if anchors[line].is_none() {
+                anchors[line] = Some(anchor_line);
+            }
+        }
+
+        prev_tok_idx = Some(tok_idx);
+
+        for tr in &entry.token.trailing_trivia {
+            if tr.kind == SyntaxKind::PreprocessorDirective {
+                handle_directive(&tr.text, prev_tok_idx, &mut stack);
+            }
+        }
+    }
+
+    anchors
+}

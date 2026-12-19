@@ -1,0 +1,67 @@
+{
+  "name": "csfmt",
+  "displayName": "csfmt — C# Formatter, Linter & LSP",
+  "description": "Fast, native Rust C# formatter, linter, and Language Server (.editorconfig, CSL*, IDE1006, unused usings, go-to-definition, references, hover).",
+  "version": "0.1.0",
+  "publisher": "csfmt",
+  "license": "MIT OR Apache-2.0",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Formatters",
+    "Linters",
+    "Programming Languages"
+  ],
+  "keywords": [
+    "csharp",
+    "c#",
+    "dotnet",
+    "formatter",
+    "linter",
+    "lsp",
+    "editorconfig",
+    "csfmt"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:csharp"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "csfmt.restartServer",
+        "title": "csfmt: Restart Language Server"
+      }
+    ],
+    "configuration": {
+      "title": "csfmt",
+      "properties": {
+        "csfmt.path": {
+          "type": "string",
+          "default": "csfmt",
+          "scope": "resource",
+          "description": "Path to the csfmt executable. Defaults to 'csfmt' resolved from PATH."
+        },
+        "csfmt.enableLsp": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "Enable the built-in csfmt Language Server over stdio (diagnostics, formatting, code actions, navigation, hover, and symbols)."
+        },
+        "csfmt.formatOnSave": {
+          "type": "boolean",
+          "default": false,
+          "scope": "resource",
+          "description": "Automatically format C# documents on save using csfmt."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "check": "node --check extension.js"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  }
+}

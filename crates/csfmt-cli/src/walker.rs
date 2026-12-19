@@ -1,0 +1,294 @@
+//! Workspace and recursive `.cs` file discovery supporting `.sln`, `.slnx`,
+//! `.csproj`, `.globalconfig`, folder mode (`--folder`), and glob filters.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+use csfmt_config::{
+    ProjectError, WorkspaceDiscovery, WorkspaceKind, WorkspaceTarget, glob_match,
+};
+
+const IGNORED_DIRS: &[&str] = &[".git", "bin", "obj", "target", "node_modules"];
+
+/// Filter configuration applied to discovered `.cs` files.
+#[derive(Debug, Clone, Default)]
+pub struct FileFilter {
+    pub includes: Vec<String>,
+    pub excludes: Vec<String>,
+}
+
+impl FileFilter {
+    /// Returns `true` if `path` satisfies the configured include/exclude globs.
+    pub fn matches(&self, path: &Path) -> bool {
+        let normalized = normalize_for_glob(path);
+
+        if !self.includes.is_empty()
+            && !self
+                .includes
+                .iter()
+                .any(|pattern| glob_match(pattern, &normalized))
+        {
+            return false;
+        }
+
+        if self
+            .excludes
+            .iter()
+            .any(|pattern| glob_match(pattern, &normalized))
+        {
+            return false;
+        }
+
+        true
+    }
+}
+
+/// A discovered C# source file paired with any `.globalconfig` files from its owning project(s).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredFile {
+    pub path: PathBuf,
+    pub global_configs: Vec<PathBuf>,
+}
+
+/// Summary of a workspace discovery pass across one or more CLI targets.
+#[derive(Debug, Clone, Default)]
+pub struct WorkspaceScan {
+    pub files: Vec<DiscoveredFile>,
+    pub global_configs: Vec<PathBuf>,
+    pub projects_count: usize,
+    pub workspaces: Vec<(WorkspaceKind, PathBuf)>,
+    pub discoveries: Vec<WorkspaceDiscovery>,
+}
+
+/// Discovers C# source files and `.globalconfig` paths from CLI target paths.
+///
+/// - `.sln`, `.slnx`, and `.csproj` files are parsed with [`WorkspaceTarget::discover`],
+///   respecting `<Compile Include/Remove>` and `<GlobalAnalyzerConfigFiles>`.
+/// - Directories use [`WorkspaceTarget::discover`] unless `folder_mode` (`--folder`) is set,
+///   in which case [`WorkspaceTarget::discover_folder`] is used directly.
+/// - Individual `.cs` files are accepted directly.
+/// - All discovered files are filtered through `filter`, deduplicated, and sorted deterministically.
+pub fn discover_workspace_files(
+    paths: &[PathBuf],
+    filter: &FileFilter,
+    folder_mode: bool,
+) -> Result<WorkspaceScan, String> {
+    let mut file_map: BTreeMap<PathBuf, BTreeSet<PathBuf>> = BTreeMap::new();
+    let mut all_globals: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut projects_count = 0usize;
+    let mut workspaces: Vec<(WorkspaceKind, PathBuf)> = Vec::new();
+    let mut discoveries: Vec<WorkspaceDiscovery> = Vec::new();
+
+    for path in paths {
+        if !path.exists() {
+            return Err(format!("path does not exist: {}", path.display()));
+        }
+
+        if path.is_file() {
+            if is_workspace_file(path) {
+                let discovery = WorkspaceTarget::discover(path).map_err(format_project_error)?;
+                absorb_discovery(
+                    &discovery,
+                    filter,
+                    &mut file_map,
+                    &mut all_globals,
+                    &mut projects_count,
+                    &mut workspaces,
+                );
+                discoveries.push(discovery);
+            } else if is_cs_file(path) && filter.matches(path) {
+                file_map.entry(path.clone()).or_default();
+            }
+            continue;
+        }
+
+        if path.is_dir() {
+            let discovery = if folder_mode {
+                WorkspaceTarget::discover_folder(path).map_err(format_project_error)?
+            } else {
+                WorkspaceTarget::discover(path).map_err(format_project_error)?
+            };
+            absorb_discovery(
+                &discovery,
+                filter,
+                &mut file_map,
+                &mut all_globals,
+                &mut projects_count,
+                &mut workspaces,
+            );
+            discoveries.push(discovery);
+        }
+    }
+
+    let files = file_map
+        .into_iter()
+        .map(|(path, globals)| DiscoveredFile {
+            path,
+            global_configs: globals.into_iter().collect(),
+        })
+        .collect();
+
+    Ok(WorkspaceScan {
+        files,
+        global_configs: all_globals.into_iter().collect(),
+        projects_count,
+        workspaces,
+        discoveries,
+    })
+}
+
+fn absorb_discovery(
+    discovery: &WorkspaceDiscovery,
+    filter: &FileFilter,
+    file_map: &mut BTreeMap<PathBuf, BTreeSet<PathBuf>>,
+    all_globals: &mut BTreeSet<PathBuf>,
+    projects_count: &mut usize,
+    workspaces: &mut Vec<(WorkspaceKind, PathBuf)>,
+) {
+    let kind = discovery.kind;
+    let root = &discovery.root;
+    workspaces.push((kind, root.clone()));
+    *projects_count += discovery.projects.len();
+
+    for g in &discovery.global_configs {
+        all_globals.insert(g.clone());
+    }
+
+    if !discovery.projects.is_empty() {
+        for proj in &discovery.projects {
+            for g in &proj.global_analyzer_config_files {
+                all_globals.insert(g.clone());
+            }
+            for file in &proj.files {
+                if filter.matches(file) {
+                    let entry = file_map.entry(file.clone()).or_default();
+                    for g in &proj.global_analyzer_config_files {
+                        entry.insert(g.clone());
+                    }
+                }
+            }
+        }
+    } else {
+        for file in &discovery.files {
+            if kind == WorkspaceKind::Folder && has_ignored_dir_component(root, file) {
+                continue;
+            }
+            if filter.matches(file) {
+                let entry = file_map.entry(file.clone()).or_default();
+                for g in &discovery.global_configs {
+                    entry.insert(g.clone());
+                }
+            }
+        }
+    }
+}
+
+fn format_project_error(err: ProjectError) -> String {
+    match err {
+        ProjectError::AmbiguousWorkspace { dir, candidates } => {
+            let names: Vec<String> = candidates
+                .iter()
+                .map(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .map_or_else(|| p.display().to_string(), str::to_string)
+                })
+                .collect();
+            format!(
+                "multiple workspace files found in '{}': {}. Specify a single workspace file or pass --folder to scan as a folder.",
+                dir.display(),
+                names.join(", ")
+            )
+        }
+        other => other.to_string(),
+    }
+}
+
+fn is_workspace_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("sln")
+                || ext.eq_ignore_ascii_case("slnx")
+                || ext.eq_ignore_ascii_case("csproj")
+        })
+}
+
+fn has_ignored_dir_component(root: &Path, file: &Path) -> bool {
+    let rel = file.strip_prefix(root).unwrap_or(file);
+    let Some(parent) = rel.parent() else {
+        return false;
+    };
+    parent.components().any(|comp| {
+        if let Component::Normal(os) = comp
+            && let Some(name) = os.to_str()
+        {
+            IGNORED_DIRS
+                .iter()
+                .any(|ignored| ignored.eq_ignore_ascii_case(name))
+        } else {
+            false
+        }
+    })
+}
+
+/// Recursively collects `.cs` files from `paths`, skipping ignored build/VCS directories,
+/// filtering by `filter`, deduplicating, and returning them in deterministic sorted order.
+pub fn collect_cs_files(paths: &[PathBuf], filter: &FileFilter) -> Result<Vec<PathBuf>, String> {
+    let mut files = Vec::new();
+    for path in paths {
+        if !path.exists() {
+            return Err(format!("path does not exist: {}", path.display()));
+        }
+        walk_path(path, filter, &mut files)
+            .map_err(|err| format!("error scanning {}: {err}", path.display()))?;
+    }
+
+    files.sort();
+    files.dedup();
+    Ok(files)
+}
+
+fn walk_path(path: &Path, filter: &FileFilter, out: &mut Vec<PathBuf>) -> io::Result<()> {
+    if path.is_file() {
+        if is_cs_file(path) && filter.matches(path) {
+            out.push(path.to_path_buf());
+        }
+        return Ok(());
+    }
+
+    if path.is_dir() {
+        let mut entries: Vec<PathBuf> = Vec::new();
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            let child = entry.path();
+            if child.is_dir()
+                && let Some(name) = entry.file_name().to_str()
+                && IGNORED_DIRS.contains(&name)
+            {
+                continue;
+            }
+            entries.push(child);
+        }
+        entries.sort();
+
+        for child in entries {
+            walk_path(&child, filter, out)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn is_cs_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cs"))
+}
+
+fn normalize_for_glob(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    raw.strip_prefix("./").unwrap_or(&raw).to_string()
+}

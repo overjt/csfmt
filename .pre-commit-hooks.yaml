@@ -1,0 +1,23 @@
+- id: csfmt-whitespace
+  name: csfmt whitespace
+  description: Verify C# whitespace formatting matches .editorconfig rules using csfmt.
+  entry: csfmt whitespace --verify-no-changes
+  language: system
+  types: [c#]
+  require_serial: true
+
+- id: csfmt-style
+  name: csfmt style
+  description: Verify C# syntactic style, using sorting, and IDE1006 naming rules using csfmt.
+  entry: csfmt style --verify-no-changes
+  language: system
+  types: [c#]
+  require_serial: true
+
+- id: csfmt-lint
+  name: csfmt lint
+  description: Run C# syntactic lint rules (CSL*) and .editorconfig naming checks (IDE1006) using csfmt.
+  entry: csfmt lint --check
+  language: system
+  types: [c#]
+  require_serial: true

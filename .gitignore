@@ -1,0 +1,7 @@
+/target/
+**/bin/
+**/obj/
+.DS_Store
+*.vsix
+editors/vscode/node_modules/
+format-report.json

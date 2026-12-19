@@ -1,0 +1,21 @@
+[package]
+name = "csfmt-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "csfmt"
+path = "src/main.rs"
+
+[dependencies]
+csfmt-config = { path = "../csfmt-config" }
+csfmt-format = { path = "../csfmt-format" }
+csfmt-lint = { path = "../csfmt-lint" }
+csfmt-lsp = { path = "../csfmt-lsp" }
+csfmt-metadata = { path = "../csfmt-metadata" }
+csfmt-sema = { path = "../csfmt-sema" }
+csfmt-syntax = { path = "../csfmt-syntax" }
+
+[lints]
+workspace = true

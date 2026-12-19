@@ -1,0 +1,936 @@
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(prefix: &str) -> Self {
+        let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let path = std::env::temp_dir().join(format!("csfmt_cli_test_{prefix}_{pid}_{id}"));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("create temp test dir");
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn write(&self, rel: &str, content: &str) -> PathBuf {
+        let full = self.path.join(rel);
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent).expect("create parent dirs");
+        }
+        fs::write(&full, content).expect("write test fixture");
+        full
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn csfmt_cmd() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_csfmt"))
+}
+
+fn run_csfmt(args: &[&str]) -> Output {
+    csfmt_cmd()
+        .args(args)
+        .output()
+        .expect("failed to execute csfmt binary")
+}
+
+fn run_csfmt_with_stdin(args: &[&str], stdin_data: &str) -> Output {
+    let mut child = csfmt_cmd()
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn csfmt binary");
+
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin pipe")
+        .write_all(stdin_data.as_bytes())
+        .expect("write stdin");
+
+    child.wait_with_output().expect("wait for csfmt")
+}
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace root")
+        .to_path_buf()
+}
+
+#[test]
+fn help_and_version_flags_work() {
+    let help = run_csfmt(&["--help"]);
+    assert_eq!(help.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&help.stdout);
+    assert!(stdout.contains("whitespace, format"));
+    assert!(stdout.contains("style"));
+    assert!(stdout.contains("lint"));
+    assert!(stdout.contains("parse-check"));
+    assert!(stdout.contains("inspect-dll"));
+    assert!(stdout.contains("check-sema"));
+    assert!(stdout.contains("lsp"));
+
+    for sub in [
+        "format",
+        "style",
+        "lint",
+        "parse-check",
+        "inspect-dll",
+        "check-sema",
+        "lsp",
+    ] {
+        let sub_help = run_csfmt(&[sub, "--help"]);
+        assert_eq!(sub_help.status.code(), Some(0), "help failed for {sub}");
+    }
+
+    let version = run_csfmt(&["--version"]);
+    assert_eq!(version.status.code(), Some(0));
+    let ver_out = String::from_utf8_lossy(&version.stdout);
+    assert!(ver_out.starts_with("csfmt "));
+}
+
+#[test]
+fn whitespace_stdin_formats_and_respects_editorconfig() {
+    let dir = TempDir::new("stdin");
+    dir.write(
+        ".editorconfig",
+        "root = true\n[*.cs]\nindent_style = space\nindent_size = 2\nend_of_line = lf\ninsert_final_newline = true\n",
+    );
+    let virtual_file = dir.path().join("Sample.cs");
+
+    let unformatted = "namespace Demo;\nclass Foo{\nint x=1+2;\n}\n";
+    let out = run_csfmt_with_stdin(
+        &[
+            "whitespace",
+            "--stdin",
+            "--assume-filename",
+            virtual_file.to_str().unwrap(),
+        ],
+        unformatted,
+    );
+    assert_eq!(out.status.code(), Some(0));
+    let formatted = String::from_utf8_lossy(&out.stdout);
+    assert!(formatted.contains("  int x = 1 + 2;"), "got:\n{formatted}");
+    assert!(formatted.contains("class Foo\n{"), "got:\n{formatted}");
+
+    // Verify idempotency with --verify-no-changes on stdin.
+    let check_ok = run_csfmt_with_stdin(
+        &[
+            "whitespace",
+            "--stdin",
+            "--verify-no-changes",
+            "--assume-filename",
+            virtual_file.to_str().unwrap(),
+        ],
+        &formatted,
+    );
+    assert_eq!(check_ok.status.code(), Some(0));
+
+    let check_dirty = run_csfmt_with_stdin(
+        &[
+            "whitespace",
+            "--stdin",
+            "--verify-no-changes",
+            "--assume-filename",
+            virtual_file.to_str().unwrap(),
+        ],
+        unformatted,
+    );
+    assert_eq!(check_dirty.status.code(), Some(2));
+}
+
+#[test]
+fn whitespace_verify_no_changes_and_diff_do_not_modify_disk() {
+    let dir = TempDir::new("diff");
+    dir.write(
+        ".editorconfig",
+        "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\nend_of_line = lf\ninsert_final_newline = true\n",
+    );
+    let dirty_src = "using System;\nclass C{\nvoid M(){int a=1+2;}\n}\n";
+    let file_path = dir.write("Dirty.cs", dirty_src);
+    // Ignored directory must be skipped.
+    dir.write("obj/Generated.cs", "class Broken{int x=1;}\n");
+
+    // 1. `--verify-no-changes --diff` returns exit 2, prints unified diff, leaves disk untouched.
+    let out = run_csfmt(&[
+        "whitespace",
+        "--verify-no-changes",
+        "--diff",
+        "--jobs",
+        "2",
+        dir.path().to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(2));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("--- "), "expected unified diff header:\n{stdout}");
+    assert!(stdout.contains("+++ "), "expected unified diff header:\n{stdout}");
+    assert!(stdout.contains("@@ "), "expected hunk header:\n{stdout}");
+    assert_eq!(fs::read_to_string(&file_path).unwrap(), dirty_src);
+
+    // 2. `--diff` alone is preview-only: exit 0 and leaves disk untouched.
+    let preview = run_csfmt(&["format", "--diff", dir.path().to_str().unwrap()]);
+    assert_eq!(preview.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&preview.stdout).contains("@@ "));
+    assert_eq!(fs::read_to_string(&file_path).unwrap(), dirty_src);
+
+    // 3. Running format without `--diff` or `--verify-no-changes` updates file in place.
+    let apply = run_csfmt(&[
+        "--verbosity",
+        "detailed",
+        dir.path().to_str().unwrap(),
+    ]);
+    assert_eq!(apply.status.code(), Some(0));
+    let after = fs::read_to_string(&file_path).unwrap();
+    assert_ne!(after, dirty_src);
+    assert!(after.contains("int a = 1 + 2;"), "got:\n{after}");
+
+    // 4. Subsequent `--verify-no-changes` exits 0.
+    let recheck = run_csfmt(&["--verify-no-changes", dir.path().to_str().unwrap()]);
+    assert_eq!(recheck.status.code(), Some(0));
+}
+
+#[test]
+fn whitespace_include_exclude_and_style_flags() {
+    let dir = TempDir::new("filters");
+    dir.write(
+        ".editorconfig",
+        "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\ncsharp_style_namespace_declarations = file_scoped\n",
+    );
+    let keep = dir.write(
+        "src/Keep.cs",
+        "namespace Demo\n{\n    public class Keep\n    {\n    }\n}\n",
+    );
+    let skip = dir.write("src/Skip.g.cs", "class Skip{int x=1;}\n");
+
+    let out = run_csfmt(&[
+        "format",
+        "--style",
+        "--include",
+        "**/*.cs",
+        "--exclude",
+        "**/*.g.cs",
+        dir.path().to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    let keep_after = fs::read_to_string(&keep).unwrap();
+    assert!(
+        keep_after.contains("namespace Demo;"),
+        "expected file-scoped namespace with --style:\n{keep_after}"
+    );
+    assert_eq!(fs::read_to_string(&skip).unwrap(), "class Skip{int x=1;}\n");
+}
+
+#[test]
+fn lint_list_rules_json_filtering_and_fix() {
+    let rules_text = run_csfmt(&["lint", "--list-rules"]);
+    assert_eq!(rules_text.status.code(), Some(0));
+    let rules_stdout = String::from_utf8_lossy(&rules_text.stdout);
+    assert!(rules_stdout.contains("CSL001"));
+    assert!(rules_stdout.contains("CSL015"));
+    assert!(rules_stdout.contains("no-async-void"));
+
+    let rules_json = run_csfmt(&["lint", "--list-rules", "--format", "json"]);
+    assert_eq!(rules_json.status.code(), Some(0));
+    let rules_json_out = String::from_utf8_lossy(&rules_json.stdout);
+    assert!(rules_json_out.trim().starts_with('['));
+    assert!(rules_json_out.contains("\"id\":\"CSL004\""));
+
+    let dir = TempDir::new("lint");
+    let sample = dir.write(
+        "Bad.cs",
+        "using System;\nusing System;\nclass Bad\n{\n    void Run()\n    {\n        var t = DateTime.Now;\n        try { } catch (Exception ex) { throw ex; }\n    }\n}\n",
+    );
+
+    // JSON output with diagnostics -> exit code 2 (error/warning present).
+    let lint_json = run_csfmt(&[
+        "lint",
+        "--format",
+        "json",
+        "--jobs",
+        "2",
+        dir.path().to_str().unwrap(),
+    ]);
+    assert_eq!(lint_json.status.code(), Some(2));
+    let json_out = String::from_utf8_lossy(&lint_json.stdout);
+    assert!(json_out.contains("\"files_scanned\": 1"), "got:\n{json_out}");
+    assert!(json_out.contains("\"rule_id\":\"CSL004\""), "got:\n{json_out}");
+    assert!(json_out.contains("\"rule_id\":\"CSL006\""), "got:\n{json_out}");
+    assert!(json_out.contains("\"rule_id\":\"CSL009\""), "got:\n{json_out}");
+
+    // `--only` + `--disable` filtering.
+    let only_out = run_csfmt(&[
+        "lint",
+        "--only",
+        "CSL006",
+        "--format",
+        "json",
+        dir.path().to_str().unwrap(),
+    ]);
+    // CSL006 is Info severity: without --check, exit code is 0!
+    assert_eq!(only_out.status.code(), Some(0));
+    let only_json = String::from_utf8_lossy(&only_out.stdout);
+    assert!(only_json.contains("\"rule_id\":\"CSL006\""));
+    assert!(!only_json.contains("\"rule_id\":\"CSL004\""));
+
+    // With `--check`, Info severity still yields exit code 2.
+    let only_check = run_csfmt(&[
+        "lint",
+        "--only",
+        "CSL006",
+        "--check",
+        dir.path().to_str().unwrap(),
+    ]);
+    assert_eq!(only_check.status.code(), Some(2));
+
+    // `--fix` repairs CSL004, CSL006, and CSL009 cleanly and exits 0.
+    let fixed = run_csfmt(&["lint", "--fix", dir.path().to_str().unwrap()]);
+    assert_eq!(fixed.status.code(), Some(0));
+    let fixed_src = fs::read_to_string(&sample).unwrap();
+    assert!(fixed_src.contains("DateTime.UtcNow"), "got:\n{fixed_src}");
+    assert!(fixed_src.contains("throw;"), "got:\n{fixed_src}");
+    assert!(!fixed_src.contains("throw ex;"), "got:\n{fixed_src}");
+    assert_eq!(fixed_src.matches("using System;").count(), 1);
+}
+
+#[test]
+fn parse_check_reports_throughput_and_syntax_errors() {
+    let corpus = workspace_root().join("fixtures/csharp_corpus");
+    let ok = run_csfmt(&[
+        "parse-check",
+        "--jobs",
+        "2",
+        corpus.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&ok.stdout),
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&ok.stdout);
+    assert!(stdout.contains("100.0%"), "got: {stdout}");
+    assert!(stdout.contains("MB/s"), "got: {stdout}");
+    assert!(stdout.contains("files/s"), "got: {stdout}");
+    assert!(stdout.contains("syntax errors: 0"), "got: {stdout}");
+
+    // Syntax error case with `--show-errors` returns exit code 2.
+    let dir = TempDir::new("parse_err");
+    dir.write("Broken.cs", "public class Broken { void M( { }\n");
+    let bad = run_csfmt(&[
+        "parse-check",
+        "--show-errors",
+        dir.path().to_str().unwrap(),
+    ]);
+    assert_eq!(bad.status.code(), Some(2));
+    let bad_out = String::from_utf8_lossy(&bad.stdout);
+    assert!(bad_out.contains("Broken.cs:"), "got:\n{bad_out}");
+    assert!(bad_out.contains("syntax error:"), "got:\n{bad_out}");
+}
+
+#[test]
+fn check_sema_reports_stats_unused_usings_and_var_hints() {
+    let dir = TempDir::new("sema");
+    dir.write(
+        "Models.cs",
+        "namespace App.Models;\npublic class User\n{\n    public string Name { get; set; } = \"\";\n}\n",
+    );
+    dir.write(
+        "Dead.cs",
+        "namespace App.Dead;\npublic class Ghost { }\n",
+    );
+    dir.write(
+        "App.cs",
+        "using App.Models;\nusing App.Dead;\nusing External.Mystery;\n\nnamespace App;\n\npublic class Runner\n{\n    public string Run()\n    {\n        var user = new User();\n        var name = user.Name;\n        return name;\n    }\n}\n",
+    );
+
+    let out = run_csfmt(&[
+        "check-sema",
+        "--var-hints",
+        dir.path().to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("Workspace: 3 file(s)"), "got:\n{stdout}");
+    assert!(
+        stdout.contains("[confident] unused using `using App.Dead;`"),
+        "got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("[unverified] unused using `using External.Mystery;`"),
+        "got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("var user : User [apparent]"),
+        "got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("var name : string [inferred]"),
+        "got:\n{stdout}"
+    );
+
+    // With `--check`, confident unused usings return exit code 2.
+    let check_out = run_csfmt(&["check-sema", "--check", dir.path().to_str().unwrap()]);
+    assert_eq!(check_out.status.code(), Some(2));
+}
+
+#[test]
+fn inspect_dll_handles_real_assembly_and_errors() {
+    let missing = run_csfmt(&["inspect-dll", "/nonexistent/missing.dll"]);
+    assert_eq!(missing.status.code(), Some(1));
+
+    let linq_dll = csfmt_config::discover_dotnet_sdk_dlls(None)
+        .into_iter()
+        .find(|p| p.file_name().and_then(|n| n.to_str()) == Some("System.Linq.dll"));
+    if let Some(linq_dll) = linq_dll {
+        let out = run_csfmt(&[
+            "inspect-dll",
+            linq_dll.to_str().unwrap(),
+            "--namespace",
+            "System.Linq",
+            "--extensions-only",
+        ]);
+        assert_eq!(out.status.code(), Some(0));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("Assembly:          System.Linq"), "got:\n{stdout}");
+        assert!(stdout.contains("System.Linq.Enumerable.Where"), "got:\n{stdout}");
+    }
+}
+
+#[test]
+fn whitespace_csproj_no_restore_globalconfig_and_json_report() {
+    let dir = TempDir::new("csproj_report");
+    dir.write(
+        "MyGlobal.globalconfig",
+        "is_global = true\nindent_style = space\nindent_size = 2\nend_of_line = lf\ninsert_final_newline = true\n",
+    );
+    let csproj = dir.write(
+        "App.csproj",
+        r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <GlobalAnalyzerConfigFiles Include="MyGlobal.globalconfig" />
+    <Compile Remove="Excluded.cs" />
+  </ItemGroup>
+</Project>
+"#,
+    );
+    let dirty_src = "namespace Demo;\nclass App{\nint x=1+2;\n}\n";
+    let app_cs = dir.write("App.cs", dirty_src);
+    let excluded_cs = dir.write("Excluded.cs", "class Excluded{int y=1;}\n");
+    let report_json = dir.path().join("out/report.json");
+
+    // 1. Verify --no-restore --verify-no-changes --report <out.json> on .csproj
+    let check = run_csfmt(&[
+        "whitespace",
+        csproj.to_str().unwrap(),
+        "--no-restore",
+        "--verify-no-changes",
+        "--report",
+        report_json.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        check.status.code(),
+        Some(2),
+        "stderr: {}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    assert!(report_json.is_file(), "expected JSON report file to exist");
+    let report_text = fs::read_to_string(&report_json).unwrap();
+    assert!(report_text.trim().starts_with('['), "got:\n{report_text}");
+    assert!(
+        report_text.contains("\"FileName\": \"App.cs\""),
+        "got:\n{report_text}"
+    );
+    assert!(
+        report_text.contains("\"FilePath\":"),
+        "got:\n{report_text}"
+    );
+    assert!(
+        report_text.contains("\"FileChanges\": ["),
+        "got:\n{report_text}"
+    );
+    assert!(
+        report_text.contains("\"LineNumber\":"),
+        "got:\n{report_text}"
+    );
+    assert!(
+        report_text.contains("\"CharNumber\":"),
+        "got:\n{report_text}"
+    );
+    assert!(
+        report_text.contains("\"DiagnosticId\": \"IDE0055\""),
+        "got:\n{report_text}"
+    );
+    assert!(
+        report_text.contains("\"FormatDescription\":"),
+        "got:\n{report_text}"
+    );
+    // `<Compile Remove="Excluded.cs" />` must not appear in report!
+    assert!(
+        !report_text.contains("Excluded.cs"),
+        "Excluded.cs should be omitted by <Compile Remove>:\n{report_text}"
+    );
+
+    // 2. Directory report target ending with `/` writes `format-report.json` inside it.
+    let report_dir = dir.path().join("report_dir");
+    let report_dir_arg = format!("{}/", report_dir.display());
+    let check_dir = run_csfmt(&[
+        "whitespace",
+        csproj.to_str().unwrap(),
+        "--no-restore",
+        "--verify-no-changes",
+        "--report",
+        &report_dir_arg,
+    ]);
+    assert_eq!(check_dir.status.code(), Some(2));
+    assert!(
+        report_dir.join("format-report.json").is_file(),
+        "expected format-report.json inside directory"
+    );
+
+    // 3. Formatting applies `.globalconfig` (indent_size = 2) and leaves Excluded.cs untouched.
+    let apply = run_csfmt(&["whitespace", csproj.to_str().unwrap(), "--no-restore"]);
+    assert_eq!(apply.status.code(), Some(0));
+    let formatted = fs::read_to_string(&app_cs).unwrap();
+    assert!(
+        formatted.contains("  int x = 1 + 2;"),
+        "expected 2-space indent from .globalconfig:\n{formatted}"
+    );
+    assert_eq!(
+        fs::read_to_string(&excluded_cs).unwrap(),
+        "class Excluded{int y=1;}\n"
+    );
+}
+
+#[test]
+fn style_subcommand_applies_expression_bodied_var_usings_and_braces() {
+    let dir = TempDir::new("style_sub");
+    dir.write(
+        ".editorconfig",
+        r#"root = true
+[*.cs]
+indent_style = space
+indent_size = 4
+end_of_line = lf
+insert_final_newline = true
+dotnet_sort_system_directives_first = true
+csharp_style_var_when_type_is_apparent = true
+csharp_style_expression_bodied_methods = true
+csharp_prefer_braces = true
+"#,
+    );
+    let file = dir.write(
+        "Sample.cs",
+        r#"using Zeta;
+using System;
+using Alpha;
+
+namespace Demo;
+
+public class Sample
+{
+    public int Double(int x)
+    {
+        return x * 2;
+    }
+
+    public void Run(bool flag)
+    {
+        Sample item = new Sample();
+        if (flag)
+            System.Console.WriteLine(item);
+    }
+}
+"#,
+    );
+
+    let out = run_csfmt(&["style", file.to_str().unwrap()]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let after = fs::read_to_string(&file).unwrap();
+    // Using sorting: System first, then Alpha, then Zeta.
+    let sys_idx = after.find("using System;").expect("using System;");
+    let alpha_idx = after.find("using Alpha;").expect("using Alpha;");
+    let zeta_idx = after.find("using Zeta;").expect("using Zeta;");
+    assert!(
+        sys_idx < alpha_idx && alpha_idx < zeta_idx,
+        "expected sorted usings:\n{after}"
+    );
+    // Expression-bodied method.
+    assert!(
+        after.contains("public int Double(int x) => x * 2;"),
+        "expected expression-bodied method:\n{after}"
+    );
+    // `var` when type is apparent.
+    assert!(
+        after.contains("var item = new Sample();"),
+        "expected var for apparent type:\n{after}"
+    );
+    // `prefer_braces` wraps single-line `if` body in braces.
+    assert!(
+        after.contains("if (flag)\n        {\n            System.Console.WriteLine(item);\n        }"),
+        "expected braces around if statement:\n{after}"
+    );
+}
+
+#[test]
+fn style_remove_unused_usings_removes_confident_and_preserves_used() {
+    let dir = TempDir::new("style_unused_usings");
+    dir.write(
+        ".editorconfig",
+        "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\nend_of_line = lf\ninsert_final_newline = true\n",
+    );
+    dir.write(
+        "Models.cs",
+        "namespace App.Models;\n\npublic class Order\n{\n}\n",
+    );
+    dir.write(
+        "Dead.cs",
+        "namespace App.Dead;\n\npublic class Ghost\n{\n}\n",
+    );
+    let consumer = dir.write(
+        "Consumer.cs",
+        r#"using App.Dead;
+using App.Models;
+using Unknown.ThirdParty;
+
+namespace App;
+
+public class Consumer
+{
+    public Order Create()
+    {
+        return new Order();
+    }
+}
+"#,
+    );
+
+    let report_path = dir.path().join("usings-report.json");
+    let out = run_csfmt(&[
+        "style",
+        "--remove-unused-usings",
+        "--report",
+        report_path.to_str().unwrap(),
+        dir.path().to_str().unwrap(),
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let after = fs::read_to_string(&consumer).unwrap();
+    assert!(
+        !after.contains("using App.Dead;"),
+        "expected confident unused using `App.Dead` to be removed:\n{after}"
+    );
+    assert!(
+        after.contains("using App.Models;"),
+        "expected used `App.Models` to be preserved:\n{after}"
+    );
+    assert!(
+        after.contains("using Unknown.ThirdParty;"),
+        "expected unverified external using to be preserved safely:\n{after}"
+    );
+
+    let report = fs::read_to_string(&report_path).unwrap();
+    assert!(
+        report.contains("\"DiagnosticId\": \"IDE0005\""),
+        "expected IDE0005 in report:\n{report}"
+    );
+}
+
+#[test]
+fn lint_reports_ide1006_from_editorconfig_and_respects_no_naming() {
+    let dir = TempDir::new("lint_naming");
+    dir.write(
+        ".editorconfig",
+        r#"root = true
+[*.cs]
+dotnet_naming_rule.interfaces_should_be_begins_with_i.severity = warning
+dotnet_naming_rule.interfaces_should_be_begins_with_i.symbols = interface_symbols
+dotnet_naming_rule.interfaces_should_be_begins_with_i.style = begins_with_i
+
+dotnet_naming_symbols.interface_symbols.applicable_kinds = interface
+dotnet_naming_symbols.interface_symbols.applicable_accessibilities = *
+
+dotnet_naming_style.begins_with_i.required_prefix = I
+dotnet_naming_style.begins_with_i.capitalization = pascal_case
+"#,
+    );
+    dir.write(
+        "Service.cs",
+        "namespace Demo;\n\npublic interface BadService\n{\n    void Execute();\n}\n",
+    );
+
+    // 1. Default `csfmt lint` reports IDE1006 and exits 2 (warning).
+    let out = run_csfmt(&["lint", dir.path().to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(2));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("[IDE1006]") && stdout.contains("BadService"),
+        "expected IDE1006 diagnostic for BadService:\n{stdout}"
+    );
+
+    // 2. JSON output includes IDE1006.
+    let json_out = run_csfmt(&["lint", "--format", "json", dir.path().to_str().unwrap()]);
+    assert_eq!(json_out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&json_out.stdout).contains("\"rule_id\":\"IDE1006\""));
+
+    // 3. `--no-naming` suppresses IDE1006 cleanly and exits 0.
+    let no_naming = run_csfmt(&["lint", "--no-naming", dir.path().to_str().unwrap()]);
+    assert_eq!(
+        no_naming.status.code(),
+        Some(0),
+        "stdout: {}",
+        String::from_utf8_lossy(&no_naming.stdout)
+    );
+    assert!(!String::from_utf8_lossy(&no_naming.stdout).contains("IDE1006"));
+
+    // 4. `csfmt style --verify-no-changes --severity error` filters out warning IDE1006,
+    //    whereas `--severity warn` reports it and exits 2!
+    let style_err_only = run_csfmt(&[
+        "style",
+        "--verify-no-changes",
+        "--severity",
+        "error",
+        dir.path().to_str().unwrap(),
+    ]);
+    assert_eq!(
+        style_err_only.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&style_err_only.stderr)
+    );
+
+    let style_warn = run_csfmt(&[
+        "style",
+        "--verify-no-changes",
+        "--severity",
+        "warn",
+        dir.path().to_str().unwrap(),
+    ]);
+    assert_eq!(style_warn.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&style_warn.stderr).contains("[IDE1006]"),
+        "stderr: {}",
+        String::from_utf8_lossy(&style_warn.stderr)
+    );
+}
+
+#[test]
+fn verbosity_aliases_and_folder_flag_handle_ambiguous_workspaces() {
+    let dir = TempDir::new("verbosity_folder");
+    dir.write(
+        "A.csproj",
+        "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>\n",
+    );
+    dir.write(
+        "B.csproj",
+        "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>\n",
+    );
+    dir.write("Clean.cs", "namespace Demo;\n\npublic class Clean\n{\n}\n");
+    dir.write("target/Ignored.cs", "class Ignored{int x=1;}\n");
+    dir.write("node_modules/Ignored2.cs", "class Ignored2{int x=1;}\n");
+
+    // 1. Without `--folder`, multiple `.csproj` files in the directory trigger AmbiguousWorkspace.
+    let ambig = run_csfmt(&["whitespace", "--verify-no-changes", dir.path().to_str().unwrap()]);
+    assert_eq!(ambig.status.code(), Some(1));
+    let ambig_err = String::from_utf8_lossy(&ambig.stderr);
+    assert!(
+        ambig_err.contains("multiple workspace files") && ambig_err.contains("--folder"),
+        "expected actionable ambiguous workspace error:\n{ambig_err}"
+    );
+
+    // 2. With `--folder`, every `dotnet format` verbosity alias works and skips target/ & node_modules/.
+    for level in [
+        "q",
+        "quiet",
+        "m",
+        "minimal",
+        "n",
+        "normal",
+        "d",
+        "detailed",
+        "diag",
+        "diagnostic",
+    ] {
+        let out = run_csfmt(&[
+            "whitespace",
+            "--folder",
+            "--verify-no-changes",
+            "--verbosity",
+            level,
+            dir.path().to_str().unwrap(),
+        ]);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "verbosity '{level}' failed; stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // Diagnostic verbosity prints workspace discovery and cache details.
+    let diag = run_csfmt(&[
+        "whitespace",
+        "--folder",
+        "--verify-no-changes",
+        "-v",
+        "diag",
+        dir.path().to_str().unwrap(),
+    ]);
+    assert_eq!(diag.status.code(), Some(0));
+    let diag_err = String::from_utf8_lossy(&diag.stderr);
+    assert!(
+        diag_err.contains("workspace Folder") && diag_err.contains("cached config dir"),
+        "expected diagnostic output:\n{diag_err}"
+    );
+}
+
+#[test]
+fn check_sema_auto_discovers_dotnet_sdk_on_corpus_csproj() {
+    if csfmt_config::find_dotnet_sdk_root().is_none() {
+        return;
+    }
+
+    let csproj = workspace_root().join("fixtures/csharp_corpus/Corpus.csproj");
+    let out = run_csfmt(&[
+        "check-sema",
+        "--check",
+        "-v",
+        "detailed",
+        csproj.to_str().unwrap(),
+    ]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "expected exit 0 on Corpus.csproj without --ref-dir\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        !stdout.contains("0 assembly(ies)"),
+        "expected SDK assemblies to be loaded:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("Unused usings: 0 total"),
+        "expected zero unused usings on Corpus.csproj:\n{stdout}"
+    );
+    assert!(
+        stderr.contains("auto-discovered") && stderr.contains("reference DLL(s)"),
+        "expected detailed auto-ref log on stderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn style_remove_unused_usings_auto_discovers_sdk_and_respects_no_auto_refs() {
+    if csfmt_config::find_dotnet_sdk_root().is_none() {
+        return;
+    }
+
+    let dir = TempDir::new("style_auto_refs");
+    dir.write(
+        ".editorconfig",
+        "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\nend_of_line = lf\ninsert_final_newline = true\n",
+    );
+    let source = r#"using System.Linq;
+using System.Text;
+
+namespace Demo;
+
+public class QueryDemo
+{
+    public object Filter(int[] items)
+    {
+        return items.Where(x => x > 0);
+    }
+}
+"#;
+    let file = dir.write("QueryDemo.cs", source);
+
+    // 1. With `--no-auto-refs`, no SDK DLLs are loaded, so `System.Text` is unverified
+    //    and safely preserved.
+    let opt_out = run_csfmt(&[
+        "style",
+        "--remove-unused-usings",
+        "--no-auto-refs",
+        file.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        opt_out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&opt_out.stderr)
+    );
+    let after_opt_out = fs::read_to_string(&file).unwrap();
+    assert!(
+        after_opt_out.contains("using System.Text;"),
+        "expected --no-auto-refs to preserve unverified `System.Text`:\n{after_opt_out}"
+    );
+    assert!(
+        after_opt_out.contains("using System.Linq;"),
+        "expected `System.Linq` to be preserved:\n{after_opt_out}"
+    );
+
+    // 2. Without `--ref-dir` (default `auto_refs = true`), SDK DLLs are auto-discovered:
+    //    `using System.Text;` is confidently removed while `using System.Linq;` is preserved!
+    let auto_run = run_csfmt(&[
+        "style",
+        "--remove-unused-usings",
+        "-v",
+        "detailed",
+        file.to_str().unwrap(),
+    ]);
+    let auto_stderr = String::from_utf8_lossy(&auto_run.stderr);
+    assert_eq!(
+        auto_run.status.code(),
+        Some(0),
+        "stderr:\n{auto_stderr}"
+    );
+    assert!(
+        auto_stderr.contains("auto-discovered") && auto_stderr.contains("reference DLL(s)"),
+        "expected auto-discovered DLL count in detailed stderr:\n{auto_stderr}"
+    );
+
+    let after_auto = fs::read_to_string(&file).unwrap();
+    assert!(
+        !after_auto.contains("using System.Text;"),
+        "expected unused `using System.Text;` to be removed via auto-refs:\n{after_auto}"
+    );
+    assert!(
+        after_auto.contains("using System.Linq;"),
+        "expected used `using System.Linq;` (via `.Where(...)`) to be preserved:\n{after_auto}"
+    );
+}
