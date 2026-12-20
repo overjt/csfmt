@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "Pure-Rust C# and Razor formatting engine compatible with dotnet format"
 keywords = ["csharp", "formatter", "razor", "editorconfig", "dotnet"]
 categories = ["development-tools", "text-processing"]

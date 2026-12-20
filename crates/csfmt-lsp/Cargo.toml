@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "Pure-Rust JSON-RPC 2.0 Language Server Protocol (LSP 3.17) server for C#"
 keywords = ["csharp", "lsp", "language-server", "formatter", "dotnet"]
 categories = ["development-tools"]

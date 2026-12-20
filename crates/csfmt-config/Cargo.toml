@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "EditorConfig, GlobalConfig, MSBuild project, and .NET assembly discovery for csfmt"
 keywords = ["csharp", "editorconfig", "msbuild", "csproj", "dotnet"]
 categories = ["config", "development-tools", "parsing"]
