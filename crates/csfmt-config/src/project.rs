@@ -1,7 +1,7 @@
 //! Zero-dependency discovery and parsing for `.sln`, `.slnx`, `.csproj`, and
 //! folder-based C# workspaces compatible with `dotnet format`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
@@ -52,6 +52,7 @@ pub struct ProjectInfo {
     pub compile_removes: Vec<String>,
     pub compile_updates: Vec<String>,
     pub global_analyzer_config_files: Vec<PathBuf>,
+    pub props_files: Vec<PathBuf>,
     pub files: Vec<PathBuf>,
 }
 
@@ -249,176 +250,419 @@ pub fn parse_slnx(content: &str) -> Result<Vec<String>, String> {
     Ok(projects)
 }
 
+/// Discovers an MSBuild directory build file (such as `Directory.Build.props` or
+/// `Directory.Build.targets`) starting from `project_dir` and walking upward until
+/// the first directory containing a matching file (case-insensitive on filename),
+/// then recursively following any `<Import Project="..." />` chain (including
+/// `$([MSBuild]::GetPathOfFileAbove(...))`, `$([MSBuild]::GetDirectoryNameOfFileAbove(...))`,
+/// `$(MSBuildThisFileDirectory)`, and relative paths) with cycle protection.
+///
+/// Returned paths are normalized and ordered in evaluation order: highest/earliest
+/// imported ancestors first, down to the nearest matching file last.
+pub fn find_directory_build_files(project_dir: &Path, file_name: &str) -> Vec<PathBuf> {
+    let norm_proj_dir = normalize_path(project_dir);
+    let Some(nearest) = find_nearest_file_above(&norm_proj_dir, file_name) else {
+        return Vec::new();
+    };
+    let mut visited = BTreeSet::new();
+    let mut out = Vec::new();
+    collect_import_chain(&nearest, &norm_proj_dir, &mut visited, &mut out);
+    out
+}
+
 /// Parses a `.csproj` XML document into [`ProjectInfo`] metadata without scanning disk.
-/// (`files` is empty; call [`resolve_project_files`] or [`WorkspaceTarget::discover`] to populate it.)
+/// (`files` and `props_files` are empty; call [`resolve_project_files`] or
+/// [`WorkspaceTarget::discover`] to apply `Directory.Build.props`/`.targets` inheritance
+/// and scan source files on disk.)
 pub fn parse_csproj(path: &Path, content: &str) -> Result<ProjectInfo, ProjectError> {
-    let events = parse_xml(content).map_err(|message| ProjectError::ParseError {
-        path: path.to_path_buf(),
-        message,
-    })?;
+    let mut eval = ProjectEvaluator::new(path);
+    let csproj_path = eval.path.clone();
+    eval.evaluate_xml_str(&csproj_path, content, true, false)?;
+    Ok(eval.finish())
+}
 
-    let normalized_path = normalize_path(path);
-    let dir = normalized_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("."));
-    let name = normalized_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("Project")
-        .to_string();
+struct ProjectEvaluator {
+    name: String,
+    path: PathBuf,
+    dir: PathBuf,
+    sdk_style: bool,
+    enable_default_compile_items: Option<bool>,
+    target_frameworks: Vec<String>,
+    nullable: Option<String>,
+    implicit_usings: Option<String>,
+    define_constants: Vec<String>,
+    default_item_excludes: Vec<String>,
+    compile_includes: Vec<CompileItem>,
+    compile_removes: Vec<String>,
+    compile_updates: Vec<String>,
+    global_analyzer_config_files: Vec<PathBuf>,
+    props_files: Vec<PathBuf>,
+    props: BTreeMap<String, String>,
+    visited_imports: BTreeSet<PathBuf>,
+}
 
-    let mut sdk_style = false;
-    let mut enable_default_compile_items: Option<bool> = None;
-    let mut target_frameworks = Vec::new();
-    let mut nullable = None;
-    let mut implicit_usings = None;
-    let mut define_constants = Vec::new();
-    let mut default_item_excludes = Vec::new();
-    let mut compile_includes = Vec::new();
-    let mut compile_removes = Vec::new();
-    let mut compile_updates = Vec::new();
-    let mut global_analyzer_config_files = Vec::new();
+impl ProjectEvaluator {
+    fn new(path: &Path) -> Self {
+        let normalized_path = normalize_path(path);
+        let dir = normalized_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let name = normalized_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Project")
+            .to_string();
 
-    let mut tag_stack: Vec<String> = Vec::new();
-    let mut text_buf = String::new();
+        let mut props = BTreeMap::new();
+        props.insert("msbuildprojectname".to_string(), name.clone());
+        if let Some(file_name) = normalized_path.file_name().and_then(|s| s.to_str()) {
+            props.insert("msbuildprojectfile".to_string(), file_name.to_string());
+        }
+        if let Some(ext) = normalized_path.extension().and_then(|s| s.to_str()) {
+            props.insert("msbuildprojectextension".to_string(), format!(".{ext}"));
+        }
 
-    for event in events {
-        match event {
-            XmlEvent::Start {
-                name: tag,
-                attrs,
-            } => {
-                if (tag.eq_ignore_ascii_case("Project")
-                    && tag_stack.is_empty()
-                    && find_attr(&attrs, "Sdk").is_some_and(|s| !s.trim().is_empty()))
-                    || (tag.eq_ignore_ascii_case("Sdk") && tag_stack.len() == 1)
-                {
-                    sdk_style = true;
+        Self {
+            name,
+            path: normalized_path,
+            dir,
+            sdk_style: false,
+            enable_default_compile_items: None,
+            target_frameworks: Vec::new(),
+            nullable: None,
+            implicit_usings: None,
+            define_constants: Vec::new(),
+            default_item_excludes: Vec::new(),
+            compile_includes: Vec::new(),
+            compile_removes: Vec::new(),
+            compile_updates: Vec::new(),
+            global_analyzer_config_files: Vec::new(),
+            props_files: Vec::new(),
+            props,
+            visited_imports: BTreeSet::new(),
+        }
+    }
+
+    fn evaluate_imported_file(&mut self, path: &Path) {
+        let norm = normalize_path(path);
+        if !self.visited_imports.insert(norm.clone()) {
+            return;
+        }
+        let Ok(content) = std::fs::read_to_string(&norm) else {
+            return;
+        };
+        let _ = self.evaluate_xml_str(&norm, &content, false, true);
+        self.props_files.push(norm);
+    }
+
+    fn evaluate_xml_str(
+        &mut self,
+        file_path: &Path,
+        content: &str,
+        is_main_project: bool,
+        follow_imports: bool,
+    ) -> Result<(), ProjectError> {
+        let events = match parse_xml(content) {
+            Ok(events) => events,
+            Err(message) => {
+                if is_main_project {
+                    return Err(ProjectError::ParseError {
+                        path: file_path.to_path_buf(),
+                        message,
+                    });
                 }
-
-                handle_item_tag(
-                    &tag,
-                    &attrs,
-                    &dir,
-                    &mut compile_includes,
-                    &mut compile_removes,
-                    &mut compile_updates,
-                    &mut global_analyzer_config_files,
-                );
-
-                tag_stack.push(tag);
-                text_buf.clear();
+                return Ok(());
             }
-            XmlEvent::Empty {
-                name: tag,
-                attrs,
-            } => {
-                if (tag.eq_ignore_ascii_case("Project")
-                    && tag_stack.is_empty()
-                    && find_attr(&attrs, "Sdk").is_some_and(|s| !s.trim().is_empty()))
-                    || (tag.eq_ignore_ascii_case("Sdk") && tag_stack.len() == 1)
-                {
-                    sdk_style = true;
+        };
+
+        let file_dir = file_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+
+        let mut tag_stack: Vec<String> = Vec::new();
+        let mut text_buf = String::new();
+
+        for event in events {
+            match event {
+                XmlEvent::Start { name: tag, attrs } => {
+                    if is_main_project
+                        && ((tag.eq_ignore_ascii_case("Project")
+                            && tag_stack.is_empty()
+                            && find_attr(&attrs, "Sdk").is_some_and(|s| !s.trim().is_empty()))
+                            || (tag.eq_ignore_ascii_case("Sdk") && tag_stack.len() == 1))
+                    {
+                        self.sdk_style = true;
+                    }
+
+                    let in_target = tag_stack.iter().any(|t| t.eq_ignore_ascii_case("Target"));
+                    if !in_target {
+                        if follow_imports && tag.eq_ignore_ascii_case("Import") {
+                            if let Some(proj_attr) = find_attr(&attrs, "Project")
+                                && let Some(imported) = resolve_msbuild_import_path(
+                                    proj_attr,
+                                    file_path,
+                                    &file_dir,
+                                    &self.dir,
+                                    &self.props,
+                                )
+                            {
+                                self.evaluate_imported_file(&imported);
+                            }
+                        } else {
+                            self.handle_item_tag(&tag, &attrs, &file_dir);
+                        }
+                    }
+
+                    tag_stack.push(tag);
+                    text_buf.clear();
                 }
+                XmlEvent::Empty { name: tag, attrs } => {
+                    if is_main_project
+                        && ((tag.eq_ignore_ascii_case("Project")
+                            && tag_stack.is_empty()
+                            && find_attr(&attrs, "Sdk").is_some_and(|s| !s.trim().is_empty()))
+                            || (tag.eq_ignore_ascii_case("Sdk") && tag_stack.len() == 1))
+                    {
+                        self.sdk_style = true;
+                    }
 
-                handle_item_tag(
-                    &tag,
-                    &attrs,
-                    &dir,
-                    &mut compile_includes,
-                    &mut compile_removes,
-                    &mut compile_updates,
-                    &mut global_analyzer_config_files,
-                );
-            }
-            XmlEvent::Text(t) => {
-                if !tag_stack.is_empty() {
-                    text_buf.push_str(&t);
-                }
-            }
-            XmlEvent::End(tag) => {
-                let value = text_buf.trim();
-                let in_property_group = tag_stack
-                    .iter()
-                    .rev()
-                    .nth(1)
-                    .is_some_and(|parent| parent.eq_ignore_ascii_case("PropertyGroup"));
-
-                if in_property_group && !value.is_empty() {
-                    match tag.to_ascii_lowercase().as_str() {
-                        "enabledefaultcompileitems" => {
-                            if value.eq_ignore_ascii_case("true") {
-                                enable_default_compile_items = Some(true);
-                            } else if value.eq_ignore_ascii_case("false") {
-                                enable_default_compile_items = Some(false);
+                    let in_target = tag_stack.iter().any(|t| t.eq_ignore_ascii_case("Target"));
+                    if !in_target {
+                        if follow_imports && tag.eq_ignore_ascii_case("Import") {
+                            if let Some(proj_attr) = find_attr(&attrs, "Project")
+                                && let Some(imported) = resolve_msbuild_import_path(
+                                    proj_attr,
+                                    file_path,
+                                    &file_dir,
+                                    &self.dir,
+                                    &self.props,
+                                )
+                            {
+                                self.evaluate_imported_file(&imported);
                             }
+                        } else {
+                            self.handle_item_tag(&tag, &attrs, &file_dir);
                         }
-                        "targetframework" | "targetframeworks" => {
-                            for item in split_msbuild_list(value) {
-                                if !target_frameworks.contains(&item) {
-                                    target_frameworks.push(item);
-                                }
-                            }
-                        }
-                        "nullable" if !contains_msbuild_var(value) => {
-                            nullable = Some(value.to_string());
-                        }
-                        "implicitusings" if !contains_msbuild_var(value) => {
-                            implicit_usings = Some(value.to_string());
-                        }
-                        "defineconstants" => {
-                            for item in split_msbuild_list(value) {
-                                if !define_constants.contains(&item) {
-                                    define_constants.push(item);
-                                }
-                            }
-                        }
-                        "defaultitemexcludes" => {
-                            for item in split_msbuild_list(value) {
-                                let norm = expand_msbuild_dir_vars(&item).replace('\\', "/");
-                                if !norm.is_empty() && !default_item_excludes.contains(&norm) {
-                                    default_item_excludes.push(norm);
-                                }
-                            }
-                        }
-                        _ => {}
                     }
                 }
-
-                // Pop matching tag (tolerant to minor nesting issues).
-                if let Some(pos) = tag_stack
-                    .iter()
-                    .rposition(|open| open.eq_ignore_ascii_case(&tag))
-                {
-                    tag_stack.truncate(pos);
+                XmlEvent::Text(t) => {
+                    if !tag_stack.is_empty() {
+                        text_buf.push_str(&t);
+                    }
                 }
-                text_buf.clear();
+                XmlEvent::End(tag) => {
+                    let value = text_buf.trim();
+                    let in_target = tag_stack.iter().any(|t| t.eq_ignore_ascii_case("Target"));
+                    let in_property_group = !in_target
+                        && tag_stack
+                            .iter()
+                            .rev()
+                            .nth(1)
+                            .is_some_and(|parent| parent.eq_ignore_ascii_case("PropertyGroup"));
+
+                    if in_property_group && !value.is_empty() {
+                        self.apply_property_tag(&tag, value, &file_dir);
+                    }
+
+                    // Pop matching tag (tolerant to minor nesting issues).
+                    if let Some(pos) = tag_stack
+                        .iter()
+                        .rposition(|open| open.eq_ignore_ascii_case(&tag))
+                    {
+                        tag_stack.truncate(pos);
+                    }
+                    text_buf.clear();
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    fn apply_property_tag(&mut self, tag: &str, raw_value: &str, file_dir: &Path) {
+        let lower_tag = tag.to_ascii_lowercase();
+        match lower_tag.as_str() {
+            "enabledefaultcompileitems" => {
+                let expanded = expand_known_props(raw_value, &self.props);
+                let trimmed = expanded.trim();
+                if trimmed.eq_ignore_ascii_case("true") {
+                    self.enable_default_compile_items = Some(true);
+                    self.props.insert(lower_tag, "true".to_string());
+                } else if trimmed.eq_ignore_ascii_case("false") {
+                    self.enable_default_compile_items = Some(false);
+                    self.props.insert(lower_tag, "false".to_string());
+                }
+            }
+            "targetframework" | "targetframeworks" => {
+                let lower_raw = raw_value.to_ascii_lowercase();
+                let references_prev = lower_raw.contains("$(targetframework)")
+                    || lower_raw.contains("$(targetframeworks)");
+                let expanded = expand_known_props(raw_value, &self.props);
+                let parsed = split_msbuild_list(&expanded);
+                if !parsed.is_empty() {
+                    if references_prev {
+                        for item in parsed {
+                            if !self.target_frameworks.contains(&item) {
+                                self.target_frameworks.push(item);
+                            }
+                        }
+                    } else {
+                        let mut next = Vec::new();
+                        for item in parsed {
+                            if !next.contains(&item) {
+                                next.push(item);
+                            }
+                        }
+                        self.target_frameworks = next;
+                    }
+                    let joined = self.target_frameworks.join(";");
+                    self.props.insert("targetframework".to_string(), joined.clone());
+                    self.props.insert("targetframeworks".to_string(), joined);
+                }
+            }
+            "nullable" => {
+                let expanded = expand_known_props(raw_value, &self.props);
+                let trimmed = expanded.trim();
+                if !trimmed.is_empty() && !contains_msbuild_var(trimmed) {
+                    self.nullable = Some(trimmed.to_string());
+                    self.props.insert(lower_tag, trimmed.to_string());
+                }
+            }
+            "implicitusings" => {
+                let expanded = expand_known_props(raw_value, &self.props);
+                let trimmed = expanded.trim();
+                if !trimmed.is_empty() && !contains_msbuild_var(trimmed) {
+                    self.implicit_usings = Some(trimmed.to_string());
+                    self.props.insert(lower_tag, trimmed.to_string());
+                }
+            }
+            "defineconstants" => {
+                let expanded = expand_known_props(raw_value, &self.props);
+                for item in split_msbuild_list(&expanded) {
+                    if !self.define_constants.contains(&item) {
+                        self.define_constants.push(item);
+                    }
+                }
+                self.props
+                    .insert(lower_tag, self.define_constants.join(";"));
+            }
+            "defaultitemexcludes" => {
+                let expanded = expand_item_pattern(raw_value, file_dir, &self.dir, &self.props);
+                for item in split_msbuild_list(&expanded) {
+                    let norm = item.replace('\\', "/");
+                    if !norm.is_empty() && !self.default_item_excludes.contains(&norm) {
+                        self.default_item_excludes.push(norm);
+                    }
+                }
+                self.props
+                    .insert(lower_tag, self.default_item_excludes.join(";"));
+            }
+            _ => {
+                let expanded =
+                    expand_msbuild_vars_for_path(raw_value, file_dir, &self.dir, &self.props);
+                let trimmed = expanded.trim();
+                if !trimmed.is_empty() && !contains_msbuild_var(trimmed) {
+                    self.props.insert(lower_tag, trimmed.to_string());
+                }
             }
         }
     }
 
-    global_analyzer_config_files.sort();
-    global_analyzer_config_files.dedup();
+    fn handle_item_tag(&mut self, tag: &str, attrs: &[(String, String)], file_dir: &Path) {
+        if tag.eq_ignore_ascii_case("Compile") {
+            if let Some(include) = find_attr(attrs, "Include") {
+                let expanded_include =
+                    expand_item_pattern(include, file_dir, &self.dir, &self.props);
+                let exclude = find_attr(attrs, "Exclude")
+                    .map(|ex| expand_item_pattern(ex, file_dir, &self.dir, &self.props));
+                self.compile_includes.push(CompileItem {
+                    include: expanded_include,
+                    exclude,
+                });
+            }
+            if let Some(remove) = find_attr(attrs, "Remove") {
+                let expanded_remove = expand_item_pattern(remove, file_dir, &self.dir, &self.props);
+                self.compile_removes.push(expanded_remove);
+            }
+            if let Some(update) = find_attr(attrs, "Update") {
+                let expanded_update = expand_item_pattern(update, file_dir, &self.dir, &self.props);
+                self.compile_updates.push(expanded_update);
+            }
+        } else if tag.eq_ignore_ascii_case("GlobalAnalyzerConfigFiles") {
+            if let Some(include) = find_attr(attrs, "Include") {
+                self.collect_global_config_paths(include, file_dir, false);
+            }
+        } else if tag.eq_ignore_ascii_case("EditorConfigFiles")
+            && let Some(include) = find_attr(attrs, "Include")
+        {
+            self.collect_global_config_paths(include, file_dir, true);
+        }
+    }
 
-    Ok(ProjectInfo {
-        name,
-        path: normalized_path,
-        dir,
-        sdk_style,
-        enable_default_compile_items: enable_default_compile_items.unwrap_or(sdk_style),
-        target_frameworks,
-        nullable,
-        implicit_usings,
-        define_constants,
-        default_item_excludes,
-        compile_includes,
-        compile_removes,
-        compile_updates,
-        global_analyzer_config_files,
-        files: Vec::new(),
-    })
+    fn collect_global_config_paths(&mut self, raw_include: &str, file_dir: &Path, require_ext: bool) {
+        for raw in split_msbuild_list_raw(raw_include) {
+            let used_this_file_dir = raw
+                .to_ascii_lowercase()
+                .contains("$(msbuildthisfiledirectory)");
+            let used_proj_dir = raw
+                .to_ascii_lowercase()
+                .contains("$(msbuildprojectdirectory)");
+            let expanded = expand_msbuild_vars_for_path(&raw, file_dir, &self.dir, &self.props)
+                .replace('\\', "/");
+            if expanded.is_empty() || contains_msbuild_var(&expanded) {
+                continue;
+            }
+            if require_ext && !expanded.to_ascii_lowercase().ends_with(".globalconfig") {
+                continue;
+            }
+            let resolved = if used_this_file_dir {
+                join_normalized(file_dir, &expanded)
+            } else if used_proj_dir || file_dir == self.dir {
+                join_normalized(&self.dir, &expanded)
+            } else {
+                let proj_cand = join_normalized(&self.dir, &expanded);
+                let file_cand = join_normalized(file_dir, &expanded);
+                if proj_cand.is_file() {
+                    proj_cand
+                } else if file_cand.is_file() {
+                    file_cand
+                } else {
+                    proj_cand
+                }
+            };
+            self.global_analyzer_config_files.push(resolved);
+        }
+    }
+
+    fn finish(mut self) -> ProjectInfo {
+        self.global_analyzer_config_files.sort();
+        self.global_analyzer_config_files.dedup();
+
+        ProjectInfo {
+            name: self.name,
+            path: self.path,
+            dir: self.dir,
+            sdk_style: self.sdk_style,
+            enable_default_compile_items: self
+                .enable_default_compile_items
+                .unwrap_or(self.sdk_style),
+            target_frameworks: self.target_frameworks,
+            nullable: self.nullable,
+            implicit_usings: self.implicit_usings,
+            define_constants: self.define_constants,
+            default_item_excludes: self.default_item_excludes,
+            compile_includes: self.compile_includes,
+            compile_removes: self.compile_removes,
+            compile_updates: self.compile_updates,
+            global_analyzer_config_files: self.global_analyzer_config_files,
+            props_files: self.props_files,
+            files: Vec::new(),
+        }
+    }
 }
 
 /// Resolves the actual `.cs` files on disk for a parsed [`ProjectInfo`],
@@ -658,54 +902,484 @@ fn load_csproj(path: &Path) -> Result<ProjectInfo, ProjectError> {
         path: path.to_path_buf(),
         message: e.to_string(),
     })?;
-    parse_csproj(path, &content)
+
+    let mut eval = ProjectEvaluator::new(path);
+    let csproj_path = eval.path.clone();
+    let project_dir = eval.dir.clone();
+
+    // MSBuild evaluation order:
+    // 1. Directory.Build.props (nearest ancestor + recursive <Import> chain)
+    if let Some(props_path) = find_nearest_file_above(&project_dir, "Directory.Build.props") {
+        eval.evaluate_imported_file(&props_path);
+    }
+
+    // 2. The .csproj itself (including any local <Import> files)
+    eval.visited_imports.insert(csproj_path.clone());
+    eval.evaluate_xml_str(&csproj_path, &content, true, true)?;
+
+    // 3. Directory.Build.targets (nearest ancestor + recursive <Import> chain)
+    if let Some(targets_path) = find_nearest_file_above(&project_dir, "Directory.Build.targets") {
+        eval.evaluate_imported_file(&targets_path);
+    }
+
+    Ok(eval.finish())
 }
 
-fn handle_item_tag(
-    tag: &str,
-    attrs: &[(String, String)],
-    project_dir: &Path,
-    compile_includes: &mut Vec<CompileItem>,
-    compile_removes: &mut Vec<String>,
-    compile_updates: &mut Vec<String>,
-    global_analyzer_config_files: &mut Vec<PathBuf>,
-) {
-    if tag.eq_ignore_ascii_case("Compile") {
-        if let Some(include) = find_attr(attrs, "Include") {
-            let exclude = find_attr(attrs, "Exclude").map(str::to_string);
-            compile_includes.push(CompileItem {
-                include: include.to_string(),
-                exclude,
-            });
-        }
-        if let Some(remove) = find_attr(attrs, "Remove") {
-            compile_removes.push(remove.to_string());
-        }
-        if let Some(update) = find_attr(attrs, "Update") {
-            compile_updates.push(update.to_string());
-        }
-    } else if tag.eq_ignore_ascii_case("GlobalAnalyzerConfigFiles") {
-        if let Some(include) = find_attr(attrs, "Include") {
-            for raw in split_msbuild_list_raw(include) {
-                let expanded = expand_msbuild_dir_vars(&raw).replace('\\', "/");
-                if !expanded.is_empty() && !contains_msbuild_var(&expanded) {
-                    global_analyzer_config_files.push(join_normalized(project_dir, &expanded));
-                }
+// =============================================================================
+// Directory.Build.props / Directory.Build.targets & MSBuild <Import> helpers
+// =============================================================================
+
+fn find_file_in_dir_ci(dir: &Path, file_name: &str) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut ci_matches: Vec<PathBuf> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str == file_name {
+            let path = entry.path();
+            if path.is_file() {
+                return Some(normalize_path(&path));
             }
-        }
-    } else if tag.eq_ignore_ascii_case("EditorConfigFiles")
-        && let Some(include) = find_attr(attrs, "Include")
-    {
-        for raw in split_msbuild_list_raw(include) {
-            let expanded = expand_msbuild_dir_vars(&raw).replace('\\', "/");
-            if !expanded.is_empty()
-                && !contains_msbuild_var(&expanded)
-                && expanded.to_ascii_lowercase().ends_with(".globalconfig")
-            {
-                global_analyzer_config_files.push(join_normalized(project_dir, &expanded));
+        } else if name_str.eq_ignore_ascii_case(file_name) {
+            let path = entry.path();
+            if path.is_file() {
+                ci_matches.push(normalize_path(&path));
             }
         }
     }
+    ci_matches.sort();
+    ci_matches.into_iter().next()
+}
+
+fn find_nearest_file_above(start_dir: &Path, file_name: &str) -> Option<PathBuf> {
+    let mut current = normalize_path(start_dir);
+    loop {
+        if let Some(found) = find_file_in_dir_ci(&current, file_name) {
+            return Some(found);
+        }
+        match current.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() && parent != current => {
+                current = parent.to_path_buf();
+            }
+            Some(parent) if parent.as_os_str().is_empty() && current != Path::new(".") => {
+                current = PathBuf::from(".");
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn resolve_existing_file_ci(path: &Path) -> Option<PathBuf> {
+    let norm = normalize_path(path);
+    if norm.is_file() {
+        return Some(norm);
+    }
+    let parent = norm.parent().filter(|p| !p.as_os_str().is_empty())?;
+    let file_name = norm.file_name()?.to_str()?;
+    find_file_in_dir_ci(parent, file_name)
+}
+
+fn collect_import_chain(
+    file_path: &Path,
+    project_dir: &Path,
+    visited: &mut BTreeSet<PathBuf>,
+    out: &mut Vec<PathBuf>,
+) {
+    let norm = normalize_path(file_path);
+    if !visited.insert(norm.clone()) {
+        return;
+    }
+    let Ok(content) = std::fs::read_to_string(&norm) else {
+        return;
+    };
+    let file_dir = norm
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let empty_props = BTreeMap::new();
+
+    if let Ok(events) = parse_xml(&content) {
+        let mut tag_stack: Vec<String> = Vec::new();
+        for event in events {
+            match event {
+                XmlEvent::Start { name: tag, attrs } => {
+                    let in_target = tag_stack.iter().any(|t| t.eq_ignore_ascii_case("Target"));
+                    if !in_target
+                        && tag.eq_ignore_ascii_case("Import")
+                        && let Some(proj_attr) = find_attr(&attrs, "Project")
+                        && let Some(imported) = resolve_msbuild_import_path(
+                            proj_attr,
+                            &norm,
+                            &file_dir,
+                            project_dir,
+                            &empty_props,
+                        )
+                    {
+                        collect_import_chain(&imported, project_dir, visited, out);
+                    }
+                    tag_stack.push(tag);
+                }
+                XmlEvent::Empty { name: tag, attrs } => {
+                    let in_target = tag_stack.iter().any(|t| t.eq_ignore_ascii_case("Target"));
+                    if !in_target
+                        && tag.eq_ignore_ascii_case("Import")
+                        && let Some(proj_attr) = find_attr(&attrs, "Project")
+                        && let Some(imported) = resolve_msbuild_import_path(
+                            proj_attr,
+                            &norm,
+                            &file_dir,
+                            project_dir,
+                            &empty_props,
+                        )
+                    {
+                        collect_import_chain(&imported, project_dir, visited, out);
+                    }
+                }
+                XmlEvent::End(tag) => {
+                    if let Some(pos) = tag_stack
+                        .iter()
+                        .rposition(|open| open.eq_ignore_ascii_case(&tag))
+                    {
+                        tag_stack.truncate(pos);
+                    }
+                }
+                XmlEvent::Text(_) => {}
+            }
+        }
+    }
+
+    out.push(norm);
+}
+
+fn resolve_msbuild_import_path(
+    raw_project: &str,
+    file_path: &Path,
+    file_dir: &Path,
+    project_dir: &Path,
+    props: &BTreeMap<String, String>,
+) -> Option<PathBuf> {
+    let mut current = raw_project.trim().to_string();
+    if current.is_empty() {
+        return None;
+    }
+
+    for _ in 0..8 {
+        if let Some((start, end, inner_args)) =
+            extract_msbuild_func_call(&current, "getpathoffileabove")
+        {
+            let args = split_msbuild_func_args(&inner_args);
+            let target_file = args.first().map(String::as_str)?.trim();
+            if target_file.is_empty() {
+                return None;
+            }
+            let start_dir = if let Some(raw_dir) = args.get(1) {
+                let expanded_dir =
+                    expand_msbuild_vars_for_path(raw_dir, file_dir, project_dir, props);
+                if contains_msbuild_var(&expanded_dir) {
+                    return None;
+                }
+                join_normalized(file_dir, &expanded_dir)
+            } else if file_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case(target_file))
+            {
+                file_dir
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .map(Path::to_path_buf)?
+            } else {
+                file_dir.to_path_buf()
+            };
+            let found = find_nearest_file_above(&start_dir, target_file)?;
+            let found_str = found.to_string_lossy().replace('\\', "/");
+            current.replace_range(start..end, &found_str);
+            continue;
+        }
+
+        if let Some((start, end, inner_args)) =
+            extract_msbuild_func_call(&current, "getdirectorynameoffileabove")
+        {
+            let args = split_msbuild_func_args(&inner_args);
+            if args.len() < 2 {
+                return None;
+            }
+            let expanded_dir = expand_msbuild_vars_for_path(&args[0], file_dir, project_dir, props);
+            if contains_msbuild_var(&expanded_dir) {
+                return None;
+            }
+            let target_file = args[1].trim();
+            if target_file.is_empty() {
+                return None;
+            }
+            let start_dir = join_normalized(file_dir, &expanded_dir);
+            let found = find_nearest_file_above(&start_dir, target_file)?;
+            let found_dir = found
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(Path::to_path_buf)?;
+            let found_dir_str = found_dir.to_string_lossy().replace('\\', "/");
+            current.replace_range(start..end, &found_dir_str);
+            continue;
+        }
+
+        break;
+    }
+
+    let expanded = expand_msbuild_vars_for_path(&current, file_dir, project_dir, props);
+    let trimmed = expanded.trim();
+    if trimmed.is_empty() || contains_msbuild_var(trimmed) {
+        return None;
+    }
+
+    let candidate = join_normalized(file_dir, trimmed);
+    resolve_existing_file_ci(&candidate)
+}
+
+fn extract_msbuild_func_call(s: &str, func_name_lower: &str) -> Option<(usize, usize, String)> {
+    let lower = s.to_ascii_lowercase();
+    let needle = format!("$([msbuild]::{func_name_lower}(");
+    let start = lower.find(&needle)?;
+    let args_start = start + needle.len();
+    let bytes = s.as_bytes();
+    let mut i = args_start;
+    let mut depth = 1usize;
+
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    let close_call = i;
+                    let mut after = close_call + 1;
+                    while after < bytes.len() && bytes[after].is_ascii_whitespace() {
+                        after += 1;
+                    }
+                    if after < bytes.len() && bytes[after] == b')' {
+                        return Some((start, after + 1, s[args_start..close_call].to_string()));
+                    }
+                    return None;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn split_msbuild_func_args(args: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut depth = 0usize;
+    let mut in_quote: Option<char> = None;
+
+    for ch in args.chars() {
+        match in_quote {
+            Some(q) => {
+                if ch == q {
+                    in_quote = None;
+                }
+                current.push(ch);
+            }
+            None => match ch {
+                '\'' | '"' => {
+                    in_quote = Some(ch);
+                    current.push(ch);
+                }
+                '(' => {
+                    depth += 1;
+                    current.push(ch);
+                }
+                ')' => {
+                    depth = depth.saturating_sub(1);
+                    current.push(ch);
+                }
+                ',' if depth == 0 => {
+                    out.push(unquote_msbuild_arg(&current));
+                    current.clear();
+                }
+                _ => current.push(ch),
+            },
+        }
+    }
+
+    if !current.trim().is_empty() || !out.is_empty() {
+        out.push(unquote_msbuild_arg(&current));
+    }
+    out
+}
+
+fn unquote_msbuild_arg(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('\'') && trimmed.ends_with('\''))
+            || (trimmed.starts_with('"') && trimmed.ends_with('"')))
+    {
+        trimmed[1..trimmed.len() - 1].to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn dir_with_trailing_slash(dir: &Path) -> String {
+    let s = dir.to_string_lossy().replace('\\', "/");
+    if s.is_empty() || s == "." {
+        String::new()
+    } else if s.ends_with('/') {
+        s
+    } else {
+        format!("{s}/")
+    }
+}
+
+fn is_absolute_or_drive_path(path: &Path) -> bool {
+    let s = path.to_string_lossy().replace('\\', "/");
+    s.starts_with('/') || is_windows_drive_path(&s)
+}
+
+fn relative_dir_prefix(from_dir: &Path, to_dir: &Path) -> String {
+    let from_norm = normalize_path(from_dir);
+    let to_norm = normalize_path(to_dir);
+
+    let from_segs: Vec<String> = from_norm
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            Component::ParentDir => Some("..".to_string()),
+            _ => None,
+        })
+        .collect();
+    let to_segs: Vec<String> = to_norm
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            Component::ParentDir => Some("..".to_string()),
+            _ => None,
+        })
+        .collect();
+
+    let common = from_segs
+        .iter()
+        .zip(to_segs.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
+
+    let mut parts = Vec::new();
+    for _ in common..from_segs.len() {
+        parts.push("..".to_string());
+    }
+    for seg in &to_segs[common..] {
+        parts.push(seg.clone());
+    }
+
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("{}/", parts.join("/"))
+    }
+}
+
+fn this_file_dir_prefix(file_dir: &Path, project_dir: &Path) -> String {
+    if file_dir == project_dir {
+        String::new()
+    } else if is_absolute_or_drive_path(file_dir) {
+        dir_with_trailing_slash(file_dir)
+    } else {
+        relative_dir_prefix(project_dir, file_dir)
+    }
+}
+
+fn expand_msbuild_vars_for_path(
+    raw: &str,
+    file_dir: &Path,
+    project_dir: &Path,
+    props: &BTreeMap<String, String>,
+) -> String {
+    let file_dir_slash = dir_with_trailing_slash(file_dir);
+    let project_dir_str = project_dir.to_string_lossy().replace('\\', "/");
+    let project_dir_slash = dir_with_trailing_slash(project_dir);
+
+    let mut s = raw.trim().to_string();
+    for needle in [
+        "$(MSBuildThisFileDirectory)\\",
+        "$(MSBuildThisFileDirectory)/",
+        "$(MSBuildThisFileDirectory)",
+    ] {
+        s = replace_ascii_case_insensitive(&s, needle, &file_dir_slash);
+    }
+    for needle in [
+        "$(MSBuildProjectDirectory)\\",
+        "$(MSBuildProjectDirectory)/",
+    ] {
+        s = replace_ascii_case_insensitive(&s, needle, &project_dir_slash);
+    }
+    s = replace_ascii_case_insensitive(&s, "$(MSBuildProjectDirectory)", &project_dir_str);
+
+    expand_known_props(&s, props)
+}
+
+fn expand_item_pattern(
+    raw: &str,
+    file_dir: &Path,
+    project_dir: &Path,
+    props: &BTreeMap<String, String>,
+) -> String {
+    let this_prefix = this_file_dir_prefix(file_dir, project_dir);
+    let mut s = raw.trim().to_string();
+
+    for needle in [
+        "$(MSBuildThisFileDirectory)\\",
+        "$(MSBuildThisFileDirectory)/",
+        "$(MSBuildThisFileDirectory)",
+    ] {
+        s = replace_ascii_case_insensitive(&s, needle, &this_prefix);
+    }
+    for needle in [
+        "$(MSBuildProjectDirectory)\\",
+        "$(MSBuildProjectDirectory)/",
+        "$(MSBuildProjectDirectory)",
+    ] {
+        s = replace_ascii_case_insensitive(&s, needle, "");
+    }
+
+    expand_known_props(&s, props)
+}
+
+fn expand_known_props(raw: &str, props: &BTreeMap<String, String>) -> String {
+    if props.is_empty() || !raw.contains("$(") {
+        return raw.to_string();
+    }
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        if i + 1 < bytes.len() && bytes[i] == b'$' && bytes[i + 1] == b'(' {
+            let name_start = i + 2;
+            let mut j = name_start;
+            while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+                j += 1;
+            }
+            if j > name_start && j < bytes.len() && bytes[j] == b')' {
+                let key = raw[name_start..j].to_ascii_lowercase();
+                if let Some(val) = props.get(&key) {
+                    out.push_str(val);
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+        let ch = raw[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    out
 }
 
 // =============================================================================

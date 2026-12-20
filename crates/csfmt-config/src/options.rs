@@ -404,6 +404,10 @@ pub struct FormatOptions {
     pub prefer_index_operator: Option<bool>,
     pub prefer_range_operator: Option<bool>,
     pub prefer_not_pattern: Option<bool>,
+    pub prefer_compound_assignment: Option<bool>,
+    pub prefer_switch_expression: Option<bool>,
+    pub readonly_field: Option<bool>,
+    pub explicit_tuple_names: Option<bool>,
     pub qualification_for_field: Option<bool>,
     pub qualification_for_property: Option<bool>,
     pub qualification_for_method: Option<bool>,
@@ -500,6 +504,10 @@ impl Default for FormatOptions {
             prefer_index_operator: None,
             prefer_range_operator: None,
             prefer_not_pattern: None,
+            prefer_compound_assignment: None,
+            prefer_switch_expression: None,
+            readonly_field: None,
+            explicit_tuple_names: None,
             qualification_for_field: None,
             qualification_for_property: None,
             qualification_for_method: None,
@@ -969,6 +977,18 @@ impl FormatOptions {
             }
             "csharp_style_prefer_not_pattern" => {
                 matched = assign_opt_bool(&mut self.prefer_not_pattern, val);
+            }
+            "csharp_style_prefer_compound_assignment" => {
+                matched = assign_opt_bool(&mut self.prefer_compound_assignment, val);
+            }
+            "csharp_style_prefer_switch_expression" => {
+                matched = assign_opt_bool(&mut self.prefer_switch_expression, val);
+            }
+            "dotnet_style_readonly_field" => {
+                matched = assign_opt_bool(&mut self.readonly_field, val);
+            }
+            "dotnet_style_explicit_tuple_names" => {
+                matched = assign_opt_bool(&mut self.explicit_tuple_names, val);
             }
             "dotnet_style_qualification_for_field" => {
                 matched = assign_opt_bool(&mut self.qualification_for_field, val);

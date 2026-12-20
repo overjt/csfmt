@@ -1,5 +1,6 @@
 //! `csfmt [whitespace|format|style]` subcommand implementation.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -8,15 +9,17 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use csfmt_config::{DiskConfigFs, EditorConfigCache};
-use csfmt_format::{FormatMode, format_str_with_mode, unified_diff};
-use csfmt_lint::{LintDiagnostic, LintSeverity, lint_naming};
+use csfmt_format::{FormatMode, format_razor_str, format_str_with_mode, unified_diff};
+use csfmt_lint::{
+    LintConfig, LintDiagnostic, LintSeverity, lint_and_fix_with_options, lint_naming,
+};
 use csfmt_sema::{UnusedUsing, WorkspaceIndex};
 use csfmt_syntax::LineIndex;
 
 use crate::args::{FormatArgs, MinSeverity};
 use crate::parallel::{effective_jobs, parallel_map};
 use crate::util::{absolutize_for_config, discover_auto_refs, json_escape, load_assemblies};
-use crate::walker::{DiscoveredFile, discover_workspace_files};
+use crate::walker::{DiscoveredFile, discover_format_files, is_razor_file};
 
 struct ReportChange {
     line_number: usize,
@@ -65,7 +68,12 @@ pub fn run(args: FormatArgs) -> ExitCode {
     }
 
     let started = Instant::now();
-    let scan = match discover_workspace_files(&args.paths, &args.filter, args.folder) {
+    let scan = match discover_format_files(
+        &args.paths,
+        &args.filter,
+        args.folder,
+        args.include_razor,
+    ) {
         Ok(s) => s,
         Err(err) => {
             eprintln!("error: {err}");
@@ -91,6 +99,7 @@ pub fn run(args: FormatArgs) -> ExitCode {
     let capture_sources = args.verbosity.is_detailed();
     let capture_report = args.report.is_some();
     let severity_filter = args.severity;
+    let fix_naming = args.fix_naming;
 
     // Optional semantic index for `--remove-unused-usings`.
     let (work_items, sema_index): (Vec<WorkItem>, Option<Arc<WorkspaceIndex>>) =
@@ -132,7 +141,9 @@ pub fn run(args: FormatArgs) -> ExitCode {
             let mut items = Vec::with_capacity(scan.files.len());
             for (file, res) in scan.files.into_iter().zip(read_results) {
                 let uri = file.path.to_string_lossy().to_string();
-                if let Ok(ref src) = res {
+                if !is_razor_file(&file.path)
+                    && let Ok(ref src) = res
+                {
                     index.add_source_file(uri.clone(), src.as_str());
                 }
                 items.push(WorkItem {
@@ -168,6 +179,7 @@ pub fn run(args: FormatArgs) -> ExitCode {
         process_file(
             item,
             mode,
+            fix_naming,
             &cache_ref,
             sema_ref.as_deref(),
             severity_filter,
@@ -330,11 +342,12 @@ fn run_stdin(args: &FormatArgs, mode: FormatMode) -> ExitCode {
         .assume_filename
         .clone()
         .unwrap_or_else(|| PathBuf::from("stdin.cs"));
+    let is_razor = is_razor_file(&target_path);
     let resolve_target = absolutize_for_config(&target_path);
     let cache = EditorConfigCache::new();
     let options = cache.resolve_options(&resolve_target, &DiskConfigFs);
 
-    let working = if args.remove_unused_usings && !has_auto_generated_header(&input) {
+    let working = if !is_razor && args.remove_unused_usings && !has_auto_generated_header(&input) {
         let jobs = effective_jobs(args.jobs);
         let auto_dlls = if args.auto_refs {
             let fallback = vec![resolve_target.clone()];
@@ -368,7 +381,29 @@ fn run_stdin(args: &FormatArgs, mode: FormatMode) -> ExitCode {
         input.clone()
     };
 
-    let result = format_str_with_mode(&working, &options, mode);
+    let working = if !is_razor
+        && mode == FormatMode::Style
+        && args.fix_naming
+        && !has_auto_generated_header(&working)
+    {
+        let naming_cfg = naming_only_lint_config();
+        let rename_res = lint_and_fix_with_options(&working, &naming_cfg, &options, true);
+        if rename_res.applied_fixes > 0
+            && let Some(renamed) = rename_res.fixed_source
+        {
+            renamed
+        } else {
+            working
+        }
+    } else {
+        working
+    };
+
+    let result = if is_razor {
+        format_razor_str(&working, &options, mode)
+    } else {
+        format_str_with_mode(&working, &options, mode)
+    };
     let final_text = if result.skipped_auto_generated {
         input.clone()
     } else {
@@ -376,7 +411,11 @@ fn run_stdin(args: &FormatArgs, mode: FormatMode) -> ExitCode {
     };
     let changed = final_text != input;
 
-    if mode == FormatMode::Style && !result.skipped_auto_generated && !args.verbosity.is_quiet() {
+    if !is_razor
+        && mode == FormatMode::Style
+        && !result.skipped_auto_generated
+        && !args.verbosity.is_quiet()
+    {
         for diag in filter_naming_diags(lint_naming(&final_text, &options), args.severity) {
             eprintln!(
                 "{}:{}:{}: {} [{}] {}",
@@ -426,6 +465,7 @@ fn run_stdin(args: &FormatArgs, mode: FormatMode) -> ExitCode {
 fn process_file(
     item: &WorkItem,
     mode: FormatMode,
+    fix_naming: bool,
     config_cache: &EditorConfigCache,
     sema_index: Option<&WorkspaceIndex>,
     severity_filter: Option<MinSeverity>,
@@ -435,6 +475,7 @@ fn process_file(
     capture_report: bool,
 ) -> FileFormatOutcome {
     let file = &item.file.path;
+    let is_razor = is_razor_file(file);
     let abs = absolutize_for_config(file);
 
     let original_source = match &item.preloaded {
@@ -489,10 +530,11 @@ fn process_file(
         (opts, Vec::new())
     };
 
-    // Optional `--remove-unused-usings` pre-pass (only confident, non-auto-generated).
+    // Optional `--remove-unused-usings` pre-pass (only confident, non-auto-generated `.cs` files).
     let mut removed_usings = 0usize;
     let mut removed_using_items: Vec<UnusedUsing> = Vec::new();
-    let working_source = if let Some(index) = sema_index
+    let working_source = if !is_razor
+        && let Some(index) = sema_index
         && !has_auto_generated_header(&original_source)
     {
         if capture_report {
@@ -513,7 +555,44 @@ fn process_file(
         original_source.clone()
     };
 
-    let result = format_str_with_mode(&working_source, &options, mode);
+    // Optional `--fix-naming` pre-pass in `style` mode: applies safe intra-file IDE1006 renames
+    // while keeping all `CSL*` lint rules disabled.
+    let mut renamed_naming_changes: Vec<ReportChange> = Vec::new();
+    let working_source = if !is_razor
+        && mode == FormatMode::Style
+        && fix_naming
+        && !has_auto_generated_header(&working_source)
+    {
+        let naming_cfg = naming_only_lint_config();
+        let rename_res = lint_and_fix_with_options(&working_source, &naming_cfg, &options, true);
+        if rename_res.applied_fixes > 0
+            && let Some(renamed) = rename_res.fixed_source
+        {
+            if capture_report {
+                for diag in &rename_res.diagnostics {
+                    if let Some(fix) = &diag.fix {
+                        renamed_naming_changes.push(ReportChange {
+                            line_number: diag.line,
+                            char_number: diag.column,
+                            diagnostic_id: diag.rule_id.to_string(),
+                            format_description: fix.description.clone(),
+                        });
+                    }
+                }
+            }
+            renamed
+        } else {
+            working_source
+        }
+    } else {
+        working_source
+    };
+
+    let result = if is_razor {
+        format_razor_str(&working_source, &options, mode)
+    } else {
+        format_str_with_mode(&working_source, &options, mode)
+    };
 
     if result.skipped_auto_generated {
         return FileFormatOutcome {
@@ -533,7 +612,7 @@ fn process_file(
     let final_text = result.formatted;
     let changed = final_text != original_source;
 
-    let naming_diagnostics = if mode == FormatMode::Style {
+    let naming_diagnostics = if !is_razor && mode == FormatMode::Style {
         filter_naming_diags(lint_naming(&final_text, &options), severity_filter)
     } else {
         Vec::new()
@@ -552,6 +631,8 @@ fn process_file(
                 ),
             });
         }
+
+        report_changes.extend(renamed_naming_changes);
 
         if result.changed {
             let line_index = LineIndex::new(&working_source);
@@ -622,6 +703,15 @@ fn process_file(
         naming_diagnostics,
         report_changes,
         error: None,
+    }
+}
+
+fn naming_only_lint_config() -> LintConfig {
+    let mut only = HashSet::new();
+    only.insert("IDE1006".to_string());
+    LintConfig {
+        disabled_rules: HashSet::new(),
+        enabled_only: Some(only),
     }
 }
 

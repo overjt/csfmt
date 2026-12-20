@@ -1442,7 +1442,7 @@ fn compute_line_removal_range(
 /// Extracts the expression byte ranges `(start, end)` relative to `literal` for each
 /// top-level interpolation hole `{expr[,alignment][:format]}` in a C# interpolated string
 /// (`$"..."`, `$@"..."`, `@$"..."`, `$"""..."""`, `$$"""..."""`, etc.).
-fn extract_interpolation_holes(literal: &str) -> Vec<(usize, usize)> {
+pub(crate) fn extract_interpolation_holes(literal: &str) -> Vec<(usize, usize)> {
     let bytes = literal.as_bytes();
     let mut holes = Vec::new();
 

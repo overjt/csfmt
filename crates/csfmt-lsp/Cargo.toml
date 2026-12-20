@@ -3,13 +3,18 @@ name = "csfmt-lsp"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Pure-Rust JSON-RPC 2.0 Language Server Protocol (LSP 3.17) server for C#"
+keywords = ["csharp", "lsp", "language-server", "formatter", "dotnet"]
+categories = ["development-tools"]
 
 [dependencies]
-csfmt-config = { path = "../csfmt-config" }
-csfmt-format = { path = "../csfmt-format" }
-csfmt-lint = { path = "../csfmt-lint" }
-csfmt-sema = { path = "../csfmt-sema" }
-csfmt-syntax = { path = "../csfmt-syntax" }
+csfmt-config = { version = "0.1.0", path = "../csfmt-config" }
+csfmt-format = { version = "0.1.0", path = "../csfmt-format" }
+csfmt-lint = { version = "0.1.0", path = "../csfmt-lint" }
+csfmt-sema = { version = "0.1.0", path = "../csfmt-sema" }
+csfmt-syntax = { version = "0.1.0", path = "../csfmt-syntax" }
 
 [lints]
 workspace = true

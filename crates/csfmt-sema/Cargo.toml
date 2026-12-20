@@ -3,10 +3,15 @@ name = "csfmt-sema"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Hybrid C# source and .NET assembly semantic index for csfmt"
+keywords = ["csharp", "semantic", "analyzer", "dotnet", "csfmt"]
+categories = ["development-tools", "compilers"]
 
 [dependencies]
-csfmt-metadata = { path = "../csfmt-metadata" }
-csfmt-syntax = { path = "../csfmt-syntax" }
+csfmt-metadata = { version = "0.1.0", path = "../csfmt-metadata" }
+csfmt-syntax = { version = "0.1.0", path = "../csfmt-syntax" }
 
 [lints]
 workspace = true

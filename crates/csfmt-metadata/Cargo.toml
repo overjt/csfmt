@@ -3,6 +3,11 @@ name = "csfmt-metadata"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Zero-dependency ECMA-335 PE/CLI metadata reader for .NET assemblies"
+keywords = ["dotnet", "ecma-335", "metadata", "assembly", "csharp"]
+categories = ["parsing", "development-tools"]
 
 [lints]
 workspace = true

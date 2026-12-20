@@ -13,6 +13,7 @@ mod diff;
 mod hygiene;
 mod indent;
 mod newlines;
+mod razor;
 mod spacing;
 mod style;
 mod usings;
@@ -21,6 +22,7 @@ use csfmt_config::FormatOptions;
 use csfmt_syntax::{SyntaxError, SyntaxKind, SyntaxNode, TextRange};
 
 pub use diff::unified_diff;
+pub use razor::format_razor_str;
 
 /// Formatting mode controlling which passes execute.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]

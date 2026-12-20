@@ -9,8 +9,8 @@ use std::time::Instant;
 
 use csfmt_config::{DiskConfigFs, EditorConfigCache};
 use csfmt_lint::{
-    LintConfig, LintDiagnostic, LintSeverity, all_rules, lint_and_fix, lint_str,
-    lint_str_with_options,
+    LintConfig, LintDiagnostic, LintSeverity, all_rules, lint_and_fix, lint_and_fix_with_options,
+    lint_str, lint_str_with_options,
 };
 
 use crate::args::{LintArgs, LintOutputFormat};
@@ -55,13 +55,14 @@ pub fn run(args: LintArgs) -> ExitCode {
     };
 
     let jobs = effective_jobs(args.jobs);
-    let apply_fix = args.fix;
+    let apply_fix = args.fix || args.fix_naming;
+    let fix_naming = args.fix_naming;
     let no_naming = args.no_naming;
     let config_cache = Arc::new(EditorConfigCache::new());
 
     let outcomes = parallel_map(&scan.files, jobs, |file| {
         let cache_ref = Arc::clone(&config_cache);
-        lint_file(file, &config, &cache_ref, apply_fix, no_naming)
+        lint_file(file, &config, &cache_ref, apply_fix, fix_naming, no_naming)
     });
 
     let mut io_errors = 0usize;
@@ -159,6 +160,7 @@ fn lint_file(
     config: &LintConfig,
     config_cache: &EditorConfigCache,
     apply_fix: bool,
+    fix_naming: bool,
     no_naming: bool,
 ) -> FileLintOutcome {
     let source = match fs::read_to_string(&file.path) {
@@ -181,7 +183,10 @@ fn lint_file(
     };
 
     if apply_fix {
-        let result = lint_and_fix(&source, config);
+        let result = match &format_opts {
+            Some(opts) => lint_and_fix_with_options(&source, config, opts, fix_naming),
+            None => lint_and_fix(&source, config),
+        };
         if result.applied_fixes > 0
             && let Some(fixed) = result.fixed_source
         {
@@ -205,13 +210,9 @@ fn lint_file(
             };
         }
 
-        let diagnostics = match &format_opts {
-            Some(opts) => lint_str_with_options(&source, config, opts),
-            None => result.diagnostics,
-        };
         return FileLintOutcome {
             path: file.path.clone(),
-            diagnostics,
+            diagnostics: result.diagnostics,
             applied_fixes: 0,
             error: None,
         };

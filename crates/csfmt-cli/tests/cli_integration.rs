@@ -102,6 +102,17 @@ fn help_and_version_flags_work() {
     ] {
         let sub_help = run_csfmt(&[sub, "--help"]);
         assert_eq!(sub_help.status.code(), Some(0), "help failed for {sub}");
+        let sub_out = String::from_utf8_lossy(&sub_help.stdout);
+        match sub {
+            "format" | "style" => {
+                assert!(sub_out.contains("--include-razor"), "{sub} help:\n{sub_out}");
+                assert!(sub_out.contains("--fix-naming"), "{sub} help:\n{sub_out}");
+            }
+            "lint" => {
+                assert!(sub_out.contains("--fix-naming"), "lint help:\n{sub_out}");
+            }
+            _ => {}
+        }
     }
 
     let version = run_csfmt(&["--version"]);
@@ -932,5 +943,317 @@ public class QueryDemo
     assert!(
         after_auto.contains("using System.Linq;"),
         "expected used `using System.Linq;` (via `.Where(...)`) to be preserved:\n{after_auto}"
+    );
+}
+
+#[test]
+fn razor_explicit_file_stdin_and_include_razor_folder() {
+    let dir = TempDir::new("razor_cli");
+    dir.write(
+        ".editorconfig",
+        "root = true\n[*]\nindent_style = space\nindent_size = 4\nend_of_line = lf\n",
+    );
+
+    let html_header = "@page \"/counter\"\n\n<h1>Counter</h1>\n\n<p role=\"status\">Current count: @currentCount</p>\n<button class=\"btn btn-primary\" @onclick=\"IncrementCount\">Click me</button>\n\n";
+    let messy_razor = format!(
+        "{html_header}@code {{\nprivate int currentCount=0;\nprivate void IncrementCount(){{currentCount=currentCount+1;}}\n}}\n"
+    );
+
+    // 1. Explicit `.razor` file path formats automatically without `--include-razor`.
+    let counter_path = dir.write("Counter.razor", &messy_razor);
+    let out = run_csfmt(&["whitespace", counter_path.to_str().unwrap()]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let formatted_counter = fs::read_to_string(&counter_path).unwrap();
+    assert!(
+        formatted_counter.starts_with(html_header),
+        "HTML markup must remain untouched:\n{formatted_counter}"
+    );
+    assert!(
+        formatted_counter.contains("private int currentCount = 0;"),
+        "expected formatted @code field:\n{formatted_counter}"
+    );
+    assert!(
+        formatted_counter.contains("currentCount = currentCount + 1;"),
+        "expected formatted @code statement:\n{formatted_counter}"
+    );
+
+    // Idempotency check on explicit `.razor` file.
+    let recheck = run_csfmt(&[
+        "whitespace",
+        "--verify-no-changes",
+        counter_path.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        recheck.status.code(),
+        Some(0),
+        "expected formatted Counter.razor to be idempotent; stderr: {}",
+        String::from_utf8_lossy(&recheck.stderr)
+    );
+
+    // 2. `--stdin --assume-filename Counter.razor` formats with `format_razor_str`.
+    let stdin_out = run_csfmt_with_stdin(
+        &[
+            "whitespace",
+            "--stdin",
+            "--assume-filename",
+            counter_path.to_str().unwrap(),
+        ],
+        &messy_razor,
+    );
+    assert_eq!(stdin_out.status.code(), Some(0));
+    let stdin_formatted = String::from_utf8_lossy(&stdin_out.stdout);
+    assert_eq!(stdin_formatted.as_ref(), formatted_counter);
+
+    let stdin_recheck = run_csfmt_with_stdin(
+        &[
+            "whitespace",
+            "--stdin",
+            "--verify-no-changes",
+            "--assume-filename",
+            counter_path.to_str().unwrap(),
+        ],
+        &stdin_formatted,
+    );
+    assert_eq!(stdin_recheck.status.code(), Some(0));
+
+    // 3. Folder scanning skips `.razor`/`.cshtml` by default and includes them with `--include-razor`.
+    let folder = TempDir::new("razor_folder");
+    folder.write(
+        ".editorconfig",
+        "root = true\n[*]\nindent_style = space\nindent_size = 4\nend_of_line = lf\n",
+    );
+    let cs_file = folder.write("Plain.cs", "class Plain{int x=1+2;}\n");
+    let widget_razor = folder.write("Pages/Widget.razor", &messy_razor);
+    let cshtml_header = "<div>@GetTitle()</div>\n\n";
+    let messy_cshtml = format!(
+        "{cshtml_header}@functions {{\npublic string GetTitle(){{return \"Hello\";}}\n}}\n"
+    );
+    let index_cshtml = folder.write("Views/Index.cshtml", &messy_cshtml);
+    let ignored_razor = folder.write("obj/Ignored.razor", &messy_razor);
+
+    // Without `--include-razor`, only `.cs` is formatted.
+    let legacy = run_csfmt(&["whitespace", "--folder", folder.path().to_str().unwrap()]);
+    assert_eq!(legacy.status.code(), Some(0));
+    assert!(
+        fs::read_to_string(&cs_file)
+            .unwrap()
+            .contains("int x = 1 + 2;")
+    );
+    assert_eq!(fs::read_to_string(&widget_razor).unwrap(), messy_razor);
+    assert_eq!(fs::read_to_string(&index_cshtml).unwrap(), messy_cshtml);
+
+    // With `--include-razor`, `.razor` and `.cshtml` are formatted while `obj/` stays ignored.
+    let with_razor = run_csfmt(&[
+        "whitespace",
+        "--folder",
+        "--include-razor",
+        folder.path().to_str().unwrap(),
+    ]);
+    assert_eq!(
+        with_razor.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&with_razor.stderr)
+    );
+    let widget_after = fs::read_to_string(&widget_razor).unwrap();
+    assert!(widget_after.starts_with(html_header));
+    assert!(widget_after.contains("private int currentCount = 0;"));
+
+    let cshtml_after = fs::read_to_string(&index_cshtml).unwrap();
+    assert!(
+        cshtml_after.starts_with(cshtml_header),
+        "cshtml HTML must remain untouched:\n{cshtml_after}"
+    );
+    assert!(
+        cshtml_after.contains("public string GetTitle()"),
+        "expected formatted @functions block:\n{cshtml_after}"
+    );
+    assert_eq!(
+        fs::read_to_string(&ignored_razor).unwrap(),
+        messy_razor,
+        "obj/Ignored.razor must be skipped"
+    );
+
+    // Idempotent check across the entire folder with `--include-razor`.
+    let folder_recheck = run_csfmt(&[
+        "whitespace",
+        "--folder",
+        "--include-razor",
+        "--verify-no-changes",
+        folder.path().to_str().unwrap(),
+    ]);
+    assert_eq!(
+        folder_recheck.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&folder_recheck.stderr)
+    );
+}
+
+#[test]
+fn fix_naming_renames_private_field_in_lint_and_style() {
+    let editorconfig = r#"root = true
+[*.cs]
+indent_style = space
+indent_size = 4
+end_of_line = lf
+insert_final_newline = true
+
+dotnet_naming_rule.private_fields_underscore.severity = warning
+dotnet_naming_rule.private_fields_underscore.symbols = private_fields
+dotnet_naming_rule.private_fields_underscore.style = underscore_camel
+
+dotnet_naming_symbols.private_fields.applicable_kinds = field
+dotnet_naming_symbols.private_fields.applicable_accessibilities = private
+
+dotnet_naming_style.underscore_camel.required_prefix = _
+dotnet_naming_style.underscore_camel.capitalization = camel_case
+"#;
+
+    let sample_cs = r#"namespace Demo;
+
+public class Counter
+{
+    private int count;
+
+    public void Increment()
+    {
+        count++;
+    }
+
+    public int GetCount()
+    {
+        return count;
+    }
+}
+"#;
+
+    // 1. `csfmt lint --fix --fix-naming` renames `count` -> `_count` across declaration & uses.
+    let lint_dir = TempDir::new("lint_fix_naming");
+    lint_dir.write(".editorconfig", editorconfig);
+    let lint_file = lint_dir.write("Counter.cs", sample_cs);
+
+    let before = run_csfmt(&["lint", lint_file.to_str().unwrap()]);
+    assert_eq!(before.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&before.stdout).contains("[IDE1006]"));
+
+    let lint_fix = run_csfmt(&["lint", "--fix", "--fix-naming", lint_file.to_str().unwrap()]);
+    assert_eq!(
+        lint_fix.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&lint_fix.stdout),
+        String::from_utf8_lossy(&lint_fix.stderr)
+    );
+    let after_lint = fs::read_to_string(&lint_file).unwrap();
+    assert!(
+        after_lint.contains("private int _count;"),
+        "expected renamed field declaration:\n{after_lint}"
+    );
+    assert!(
+        after_lint.contains("_count++;"),
+        "expected renamed field increment:\n{after_lint}"
+    );
+    assert!(
+        after_lint.contains("return _count;"),
+        "expected renamed field return:\n{after_lint}"
+    );
+
+    // `--fix-naming` alone implies `--fix` in `csfmt lint`.
+    let implied_file = lint_dir.write("CounterImplied.cs", sample_cs);
+    let lint_implied = run_csfmt(&["lint", "--fix-naming", implied_file.to_str().unwrap()]);
+    assert_eq!(
+        lint_implied.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&lint_implied.stdout),
+        String::from_utf8_lossy(&lint_implied.stderr)
+    );
+    assert!(
+        fs::read_to_string(&implied_file)
+            .unwrap()
+            .contains("private int _count;")
+    );
+
+    // 2. `csfmt style --fix-naming` renames `count` -> `_count` while NOT running `CSL*` fixes.
+    let style_dir = TempDir::new("style_fix_naming");
+    style_dir.write(".editorconfig", editorconfig);
+    let style_src = r#"using System;
+
+namespace Demo;
+
+public class StyleCounter
+{
+    private int count;
+
+    public int Next()
+    {
+        var now = DateTime.Now;
+        count = count + 1;
+        return count + now.Second;
+    }
+}
+"#;
+    let style_file = style_dir.write("StyleCounter.cs", style_src);
+
+    // Preview with `--diff --verify-no-changes` reports exit 2 and leaves disk untouched.
+    let preview = run_csfmt(&[
+        "style",
+        "--fix-naming",
+        "--diff",
+        "--verify-no-changes",
+        style_file.to_str().unwrap(),
+    ]);
+    assert_eq!(preview.status.code(), Some(2));
+    let preview_diff = String::from_utf8_lossy(&preview.stdout);
+    assert!(
+        preview_diff.contains("+    private int _count;"),
+        "expected diff to include rename:\n{preview_diff}"
+    );
+    assert_eq!(fs::read_to_string(&style_file).unwrap(), style_src);
+
+    // Apply `csfmt style --fix-naming` to disk.
+    let style_apply = run_csfmt(&["style", "--fix-naming", style_file.to_str().unwrap()]);
+    assert_eq!(
+        style_apply.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&style_apply.stderr)
+    );
+    let after_style = fs::read_to_string(&style_file).unwrap();
+    assert!(
+        after_style.contains("private int _count;"),
+        "expected renamed private field in style mode:\n{after_style}"
+    );
+    assert!(
+        after_style.contains("_count = _count + 1;") || after_style.contains("_count += 1;"),
+        "expected renamed field references in style mode:\n{after_style}"
+    );
+    assert!(
+        after_style.contains("return _count + now.Second;"),
+        "expected renamed field in return:\n{after_style}"
+    );
+    // `CSL006` (`DateTime.Now` -> `DateTime.UtcNow`) must NOT have been applied by `csfmt style`.
+    assert!(
+        after_style.contains("DateTime.Now"),
+        "CSL* lint fixes must stay disabled during `csfmt style --fix-naming`:\n{after_style}"
+    );
+
+    // Subsequent `csfmt style --verify-no-changes` exits 0 (no remaining IDE1006 warnings).
+    let style_recheck = run_csfmt(&[
+        "style",
+        "--verify-no-changes",
+        style_file.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        style_recheck.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&style_recheck.stderr)
     );
 }

@@ -37,7 +37,8 @@ pub use options::{
 };
 pub use project::{
     CompileItem, ProjectError, ProjectInfo, SlnProjectEntry, WorkspaceDiscovery, WorkspaceKind,
-    WorkspaceTarget, normalize_path, parse_csproj, parse_sln, parse_slnx, resolve_project_files,
+    WorkspaceTarget, find_directory_build_files, normalize_path, parse_csproj, parse_sln,
+    parse_slnx, resolve_project_files,
 };
 pub use references::{
     ReferenceDiscovery, discover_dotnet_sdk_dlls, discover_project_references,
@@ -2716,5 +2717,482 @@ tab_width = 2
         assert!(refs.sdk_root.is_some());
         assert!(refs.ref_pack_dir.is_some());
         assert!(!refs.dll_paths.is_empty());
+    }
+
+    // =========================================================================
+    // 14. Directory.Build.props & Directory.Build.targets Inheritance Tests
+    // =========================================================================
+
+    #[test]
+    fn find_directory_build_files_stops_at_first_match_and_is_case_insensitive() {
+        let tmp = TempDirGuard::new("dir_build_first_match");
+        let root_props = tmp.write(
+            "Directory.Build.props",
+            r#"<Project>
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TargetFramework>net8.0</TargetFramework>
+    <DefineConstants>ROOT_FLAG</DefineConstants>
+  </PropertyGroup>
+</Project>"#,
+        );
+        // Subdirectory props does NOT import parent -> MSBuild stops here.
+        let sub_props = tmp.write(
+            "src/directory.build.props",
+            r#"<Project>
+  <PropertyGroup>
+    <Nullable>disable</Nullable>
+  </PropertyGroup>
+</Project>"#,
+        );
+        let app_csproj = tmp.write(
+            "src/App/App.csproj",
+            r#"<Project Sdk="Microsoft.NET.Sdk" />"#,
+        );
+        tmp.write("src/App/Program.cs", "class Program {}");
+
+        let lib_csproj = tmp.write(
+            "other/Lib/Lib.csproj",
+            r#"<Project Sdk="Microsoft.NET.Sdk" />"#,
+        );
+        tmp.write("other/Lib/Lib.cs", "class Lib {}");
+
+        let found_app = find_directory_build_files(&tmp.0.join("src/App"), "Directory.Build.props");
+        assert_eq!(found_app, vec![normalize_path(&sub_props)]);
+
+        let found_lib =
+            find_directory_build_files(&tmp.0.join("other/Lib"), "Directory.Build.props");
+        assert_eq!(found_lib, vec![normalize_path(&root_props)]);
+
+        // App stops at src/directory.build.props and does NOT inherit root's ImplicitUsings.
+        let app_ws = WorkspaceTarget::discover(&app_csproj).expect("discover app");
+        let app = &app_ws.projects[0];
+        assert_eq!(app.props_files, vec![normalize_path(&sub_props)]);
+        assert_eq!(app.nullable.as_deref(), Some("disable"));
+        assert_eq!(app.implicit_usings, None);
+        assert!(app.define_constants.is_empty());
+
+        // Lib inherits root/Directory.Build.props cleanly.
+        let lib_ws = WorkspaceTarget::discover(&lib_csproj).expect("discover lib");
+        let lib = &lib_ws.projects[0];
+        assert_eq!(lib.props_files, vec![normalize_path(&root_props)]);
+        assert_eq!(lib.nullable.as_deref(), Some("enable"));
+        assert_eq!(lib.implicit_usings.as_deref(), Some("enable"));
+        assert_eq!(lib.target_frameworks, vec!["net8.0"]);
+        assert_eq!(lib.define_constants, vec!["ROOT_FLAG"]);
+    }
+
+    #[test]
+    fn directory_build_props_follows_chained_imports_getpathoffileabove_and_prevents_cycles() {
+        let tmp = TempDirGuard::new("dir_build_chain");
+        let root_props = tmp.write(
+            "Directory.Build.props",
+            r#"<Project>
+  <PropertyGroup>
+    <TargetFrameworks>net8.0</TargetFrameworks>
+    <Nullable>enable</Nullable>
+    <DefineConstants>LEVEL_ROOT</DefineConstants>
+  </PropertyGroup>
+</Project>"#,
+        );
+        let mid_props = tmp.write(
+            "mid/Directory.Build.props",
+            r#"<Project>
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
+  <PropertyGroup>
+    <TargetFrameworks>$(TargetFrameworks);net9.0</TargetFrameworks>
+    <DefineConstants>$(DefineConstants);LEVEL_MID</DefineConstants>
+  </PropertyGroup>
+</Project>"#,
+        );
+        let leaf_props = tmp.write(
+            "mid/leaf/Directory.Build.props",
+            r#"<Project>
+  <Import Project="..\Directory.Build.props" />
+  <PropertyGroup>
+    <TargetFrameworks>$(TargetFrameworks);net10.0</TargetFrameworks>
+    <Nullable>warnings</Nullable>
+    <DefineConstants>$(DefineConstants);LEVEL_LEAF</DefineConstants>
+  </PropertyGroup>
+</Project>"#,
+        );
+        let app_csproj = tmp.write(
+            "mid/leaf/App/App.csproj",
+            r#"<Project Sdk="Microsoft.NET.Sdk" />"#,
+        );
+        tmp.write("mid/leaf/App/Program.cs", "class Program {}");
+
+        // Verify pure helper returns highest ancestor first, down to closest last.
+        let chain =
+            find_directory_build_files(&tmp.0.join("mid/leaf/App"), "Directory.Build.props");
+        assert_eq!(
+            chain,
+            vec![
+                normalize_path(&root_props),
+                normalize_path(&mid_props),
+                normalize_path(&leaf_props),
+            ]
+        );
+
+        let ws = WorkspaceTarget::discover(&app_csproj).expect("discover chained app");
+        let proj = &ws.projects[0];
+        assert_eq!(proj.props_files, chain);
+        assert_eq!(proj.target_frameworks, vec!["net8.0", "net9.0", "net10.0"]);
+        assert_eq!(proj.nullable.as_deref(), Some("warnings"));
+        assert_eq!(
+            proj.define_constants,
+            vec!["LEVEL_ROOT", "LEVEL_MID", "LEVEL_LEAF"]
+        );
+
+        // Also test GetDirectoryNameOfFileAbove idiom.
+        let alt_props = tmp.write(
+            "alt/Directory.Build.props",
+            r#"<Project>
+  <Import Project="$([MSBuild]::GetDirectoryNameOfFileAbove($(MSBuildThisFileDirectory).., Directory.Build.props))\Directory.Build.props" />
+  <PropertyGroup>
+    <DefineConstants>$(DefineConstants);LEVEL_ALT</DefineConstants>
+  </PropertyGroup>
+</Project>"#,
+        );
+        let alt_chain = find_directory_build_files(&tmp.0.join("alt"), "Directory.Build.props");
+        assert_eq!(
+            alt_chain,
+            vec![normalize_path(&root_props), normalize_path(&alt_props)]
+        );
+
+        // Cycle protection: A imports B, B imports A.
+        let cyc_a = tmp.write(
+            "cycle/a/Directory.Build.props",
+            r#"<Project>
+  <Import Project="../b/Directory.Build.props" />
+</Project>"#,
+        );
+        let cyc_b = tmp.write(
+            "cycle/b/Directory.Build.props",
+            r#"<Project>
+  <Import Project="../a/Directory.Build.props" />
+</Project>"#,
+        );
+        let cyc_chain = find_directory_build_files(&tmp.0.join("cycle/a"), "Directory.Build.props");
+        assert_eq!(
+            cyc_chain,
+            vec![normalize_path(&cyc_b), normalize_path(&cyc_a)]
+        );
+    }
+
+    #[test]
+    fn msbuild_precedence_props_csproj_targets_and_this_file_directory_items() {
+        let tmp = TempDirGuard::new("dir_build_precedence");
+        let shared_props_cs = tmp.write("Shared/FromProps.cs", "class FromProps {}");
+        let shared_targets_cs = tmp.write("TargetsShared/FromTargets.cs", "class FromTargets {}");
+        let props_global = tmp.write(
+            "props.globalconfig",
+            "is_global = true\ndotnet_diagnostic.CA1000.severity = warning\n",
+        );
+        let targets_global = tmp.write(
+            "targets.globalconfig",
+            "is_global = true\ndotnet_diagnostic.CA2000.severity = error\n",
+        );
+        let root_props = tmp.write(
+            "Directory.Build.props",
+            r#"<Project>
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TargetFramework>net8.0</TargetFramework>
+    <EnableDefaultCompileItems>true</EnableDefaultCompileItems>
+    <DefineConstants>FROM_PROPS</DefineConstants>
+    <DefaultItemExcludes>$(DefaultItemExcludes);PropsExcluded\**</DefaultItemExcludes>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)Shared\*.cs" />
+    <GlobalAnalyzerConfigFiles Include="$(MSBuildThisFileDirectory)props.globalconfig" />
+  </ItemGroup>
+</Project>"#,
+        );
+        let root_targets = tmp.write(
+            "Directory.Build.targets",
+            r#"<Project>
+  <PropertyGroup>
+    <Nullable>annotations</Nullable>
+    <DefineConstants>$(DefineConstants);FROM_TARGETS</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)TargetsShared\FromTargets.cs" />
+    <Compile Remove="RemovedByTargets\*.cs" />
+    <GlobalAnalyzerConfigFiles Include="$(MSBuildThisFileDirectory)targets.globalconfig" />
+  </ItemGroup>
+</Project>"#,
+        );
+
+        let app_program = tmp.write("src/App/Program.cs", "class Program {}");
+        tmp.write("src/App/PropsExcluded/Skip1.cs", "class Skip1 {}");
+        tmp.write("src/App/Generated/Skip2.cs", "class Skip2 {}");
+        tmp.write("src/App/RemovedByTargets/Skip3.cs", "class Skip3 {}");
+        let app_csproj = tmp.write(
+            "src/App/App.csproj",
+            r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Nullable>disable</Nullable>
+    <TargetFramework>net10.0</TargetFramework>
+    <DefineConstants>$(DefineConstants);FROM_CSPROJ</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="Generated\*.cs" />
+  </ItemGroup>
+</Project>"#,
+        );
+
+        let ws = WorkspaceTarget::discover(&app_csproj).expect("discover app with props/targets");
+        let proj = &ws.projects[0];
+
+        assert_eq!(
+            proj.props_files,
+            vec![normalize_path(&root_props), normalize_path(&root_targets)]
+        );
+        // Precedence: props (enable) -> csproj (disable) -> targets (annotations)
+        assert_eq!(proj.nullable.as_deref(), Some("annotations"));
+        // Preserved from props
+        assert_eq!(proj.implicit_usings.as_deref(), Some("enable"));
+        assert!(proj.enable_default_compile_items);
+        // Csproj scalar overrides props
+        assert_eq!(proj.target_frameworks, vec!["net10.0"]);
+        // Lists accumulate in evaluation order
+        assert_eq!(
+            proj.define_constants,
+            vec!["FROM_PROPS", "FROM_CSPROJ", "FROM_TARGETS"]
+        );
+
+        let mut expected_globals = vec![
+            normalize_path(&props_global),
+            normalize_path(&targets_global),
+        ];
+        expected_globals.sort();
+        assert_eq!(proj.global_analyzer_config_files, expected_globals);
+        assert_eq!(ws.global_configs, expected_globals);
+
+        let mut expected_files = vec![
+            normalize_path(&app_program),
+            normalize_path(&shared_props_cs),
+            normalize_path(&shared_targets_cs),
+        ];
+        expected_files.sort();
+        assert_eq!(proj.files, expected_files);
+
+        // Verify inherited globalconfig files work end-to-end with option resolution.
+        let resolved = resolve_options_with_globals(&app_program, &ws.global_configs, &DiskConfigFs);
+        assert_eq!(
+            resolved.diagnostic_severity("CA1000"),
+            Some(Severity::Warning)
+        );
+        assert_eq!(resolved.diagnostic_severity("CA2000"), Some(Severity::Error));
+    }
+
+    // =========================================================================
+    // 15. 4 New Roslyn Style Options Tests (`options.rs`)
+    // =========================================================================
+
+    #[test]
+    fn parses_4_new_roslyn_style_options_with_severities_and_unset() {
+        let defaults = FormatOptions::default();
+        assert_eq!(defaults.prefer_compound_assignment, None);
+        assert_eq!(defaults.prefer_switch_expression, None);
+        assert_eq!(defaults.readonly_field, None);
+        assert_eq!(defaults.explicit_tuple_names, None);
+
+        let mut fs = MemoryConfigFs::default();
+        fs.insert(
+            "/repo/.editorconfig",
+            r#"
+root = true
+
+[*.cs]
+csharp_style_prefer_compound_assignment = true:suggestion
+csharp_style_prefer_switch_expression = true:warning
+dotnet_style_readonly_field = true:error
+dotnet_style_explicit_tuple_names = false:none
+"#,
+        );
+
+        let opts = resolve_options(Path::new("/repo/Program.cs"), &fs);
+        assert_eq!(opts.prefer_compound_assignment, Some(true));
+        assert_eq!(
+            opts.severity_for("csharp_style_prefer_compound_assignment"),
+            Some(Severity::Suggestion)
+        );
+        assert_eq!(opts.prefer_switch_expression, Some(true));
+        assert_eq!(
+            opts.severity_for("csharp_style_prefer_switch_expression"),
+            Some(Severity::Warning)
+        );
+        assert_eq!(opts.readonly_field, Some(true));
+        assert_eq!(
+            opts.severity_for("dotnet_style_readonly_field"),
+            Some(Severity::Error)
+        );
+        assert_eq!(opts.explicit_tuple_names, Some(false));
+        assert_eq!(
+            opts.severity_for("dotnet_style_explicit_tuple_names"),
+            Some(Severity::None)
+        );
+        assert!(opts.is_rule_disabled(
+            "IDE0033",
+            Some("dotnet_style_explicit_tuple_names")
+        ));
+        assert!(!opts.is_rule_disabled("IDE0044", Some("dotnet_style_readonly_field")));
+
+        // Verify `unset` resets each option to `None` and clears its severity.
+        let mut reset = opts;
+        for key in [
+            "csharp_style_prefer_compound_assignment",
+            "csharp_style_prefer_switch_expression",
+            "dotnet_style_readonly_field",
+            "dotnet_style_explicit_tuple_names",
+        ] {
+            reset.apply_property(key, "unset");
+            assert_eq!(reset.severity_for(key), None);
+        }
+        assert_eq!(reset.prefer_compound_assignment, None);
+        assert_eq!(reset.prefer_switch_expression, None);
+        assert_eq!(reset.readonly_field, None);
+        assert_eq!(reset.explicit_tuple_names, None);
+    }
+
+    // =========================================================================
+    // 16. Conditional Real-Repo Integration Tests for Directory.Build Inheritance
+    // =========================================================================
+
+    #[test]
+    fn integration_real_repos_directory_build_props_and_targets_inheritance() {
+        let repos_root = Path::new("/tmp/csfmt_real_repos");
+        if !repos_root.is_dir() {
+            return;
+        }
+
+        // 1. Polly (`Polly.slnx`): chained Directory.Build.props -> eng/Common.props,
+        //    Directory.Build.targets -> eng/Common.targets -> eng/Analyzers.targets & eng/$(ProjectType).targets
+        let polly_slnx = repos_root.join("Polly/Polly.slnx");
+        if polly_slnx.is_file() {
+            let polly_root = normalize_path(&repos_root.join("Polly"));
+            let polly_core_dir = polly_root.join("src/Polly.Core");
+
+            let found_props =
+                find_directory_build_files(&polly_core_dir, "Directory.Build.props");
+            assert_eq!(
+                found_props,
+                vec![
+                    polly_root.join("eng/Common.props"),
+                    polly_root.join("Directory.Build.props"),
+                ]
+            );
+
+            let found_targets =
+                find_directory_build_files(&polly_core_dir, "Directory.Build.targets");
+            assert_eq!(
+                found_targets,
+                vec![
+                    polly_root.join("eng/Analyzers.targets"),
+                    polly_root.join("eng/Common.targets"),
+                    polly_root.join("Directory.Build.targets"),
+                ]
+            );
+
+            let ws = WorkspaceTarget::discover(&polly_slnx).expect("discover Polly.slnx");
+            let core = ws
+                .projects
+                .iter()
+                .find(|p| p.name == "Polly.Core")
+                .expect("Polly.Core present");
+
+            // Inherited from eng/Common.props via Directory.Build.props
+            assert_eq!(core.implicit_usings.as_deref(), Some("enable"));
+            assert_eq!(core.nullable.as_deref(), Some("enable"));
+            // Inherited globalconfigs from eng/Analyzers.targets (with $(ProjectType)=Library)
+            assert!(core
+                .global_analyzer_config_files
+                .contains(&polly_root.join("eng/analyzers/Stylecop.globalconfig")));
+            assert!(core
+                .global_analyzer_config_files
+                .contains(&polly_root.join("eng/analyzers/Library.globalconfig")));
+            // Inherited <Compile Include="$(MSBuildThisFileDirectory)..\src\LegacySupport\*.cs" />
+            assert!(core
+                .files
+                .contains(&polly_root.join("src/LegacySupport/IsExternalInit.cs")));
+            // Recorded props_files include both props and targets chains + $(ProjectType).targets
+            assert!(core.props_files.contains(&polly_root.join("eng/Common.props")));
+            assert!(core
+                .props_files
+                .contains(&polly_root.join("Directory.Build.props")));
+            assert!(core
+                .props_files
+                .contains(&polly_root.join("eng/Analyzers.targets")));
+            assert!(core
+                .props_files
+                .contains(&polly_root.join("eng/Library.targets")));
+            assert!(core
+                .props_files
+                .contains(&polly_root.join("Directory.Build.targets")));
+
+            // Solution-level global_configs automatically aggregates Library/Test/Benchmark/Stylecop
+            assert!(ws
+                .global_configs
+                .contains(&polly_root.join("eng/analyzers/Stylecop.globalconfig")));
+            assert!(ws
+                .global_configs
+                .contains(&polly_root.join("eng/analyzers/Library.globalconfig")));
+            assert!(ws
+                .global_configs
+                .contains(&polly_root.join("eng/analyzers/Test.globalconfig")));
+        }
+
+        // 2. Humanizer (`Humanizer.slnx`): Nullable & ImplicitUsings inherited from Directory.Build.props,
+        //    plus local <Import Project="Humanizer.Analyzers.props" /> and new Roslyn style options in .editorconfig
+        let humanizer_slnx = repos_root.join("Humanizer/Humanizer.slnx");
+        if humanizer_slnx.is_file() {
+            let hum_root = normalize_path(&repos_root.join("Humanizer"));
+            let ws = WorkspaceTarget::discover(&humanizer_slnx).expect("discover Humanizer.slnx");
+            assert_eq!(ws.kind, WorkspaceKind::SolutionXml);
+            assert!(!ws.projects.is_empty());
+
+            let lib = ws
+                .projects
+                .iter()
+                .find(|p| p.name == "Humanizer")
+                .expect("Humanizer project present");
+            assert_eq!(lib.nullable.as_deref(), Some("enable"));
+            assert_eq!(lib.implicit_usings.as_deref(), Some("enable"));
+            assert_eq!(
+                lib.props_files,
+                vec![
+                    hum_root.join("Directory.Build.props"),
+                    hum_root.join("Directory.Build.targets"),
+                ]
+            );
+
+            // Humanizer.Analyzers.Roslyn414 imports Humanizer.Analyzers.props for TargetFramework
+            let analyzer = ws
+                .projects
+                .iter()
+                .find(|p| p.name == "Humanizer.Analyzers.Roslyn414")
+                .expect("Humanizer.Analyzers.Roslyn414 present");
+            assert!(analyzer
+                .target_frameworks
+                .iter()
+                .any(|t| t == "netstandard2.0"));
+            assert!(analyzer
+                .define_constants
+                .iter()
+                .any(|c| c == "ROSLYN_4_14_OR_GREATER"));
+
+            // Verify new Roslyn style options parsed from Humanizer/.editorconfig
+            let opts = resolve_options(
+                &hum_root.join("src/Humanizer/StringHumanizeExtensions.cs"),
+                &DiskConfigFs,
+            );
+            assert_eq!(opts.explicit_tuple_names, Some(true));
+            assert_eq!(opts.readonly_field, Some(true));
+            assert_eq!(opts.prefer_switch_expression, Some(true));
+        }
     }
 }

@@ -32,6 +32,10 @@
       {
         "command": "csfmt.restartServer",
         "title": "csfmt: Restart Language Server"
+      },
+      {
+        "command": "csfmt.downloadBinary",
+        "title": "csfmt: Download Binary"
       }
     ],
     "configuration": {

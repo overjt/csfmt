@@ -95,9 +95,11 @@ pub struct FormatArgs {
     pub verify_no_changes: bool,
     pub diff: bool,
     pub style: bool,
+    pub fix_naming: bool,
     pub folder: bool,
     pub no_restore: bool,
     pub include_generated: bool,
+    pub include_razor: bool,
     pub severity: Option<MinSeverity>,
     pub report: Option<PathBuf>,
     pub remove_unused_usings: bool,
@@ -115,6 +117,7 @@ pub struct FormatArgs {
 #[derive(Debug, Clone)]
 pub struct LintArgs {
     pub fix: bool,
+    pub fix_naming: bool,
     pub check: bool,
     pub no_naming: bool,
     pub folder: bool,
@@ -225,9 +228,11 @@ fn parse_format_args(args: &[String], default_style: bool) -> Result<Command, St
     let mut verify_no_changes = false;
     let mut diff = false;
     let mut style = default_style;
+    let mut fix_naming = false;
     let mut folder = false;
     let mut no_restore = false;
     let mut include_generated = false;
+    let mut include_razor = false;
     let mut severity = None;
     let mut report = None;
     let mut remove_unused_usings = false;
@@ -252,9 +257,11 @@ fn parse_format_args(args: &[String], default_style: bool) -> Result<Command, St
             "--verify-no-changes" | "--check" => verify_no_changes = true,
             "--diff" => diff = true,
             "--style" => style = true,
+            "--fix-naming" => fix_naming = true,
             "--folder" => folder = true,
             "--no-restore" => no_restore = true,
             "--include-generated" => include_generated = true,
+            "--include-razor" => include_razor = true,
             "--remove-unused-usings" => remove_unused_usings = true,
             "--no-auto-refs" => auto_refs = false,
             "--stdin" => stdin = true,
@@ -349,9 +356,11 @@ fn parse_format_args(args: &[String], default_style: bool) -> Result<Command, St
         verify_no_changes,
         diff,
         style,
+        fix_naming,
         folder,
         no_restore,
         include_generated,
+        include_razor,
         severity,
         report,
         remove_unused_usings,
@@ -369,6 +378,7 @@ fn parse_format_args(args: &[String], default_style: bool) -> Result<Command, St
 
 fn parse_lint_args(args: &[String]) -> Result<Command, String> {
     let mut fix = false;
+    let mut fix_naming = false;
     let mut check = false;
     let mut no_naming = false;
     let mut folder = false;
@@ -387,6 +397,10 @@ fn parse_lint_args(args: &[String]) -> Result<Command, String> {
         match arg {
             "-h" | "--help" => return Ok(Command::Help(Some("lint".to_string()))),
             "--fix" => fix = true,
+            "--fix-naming" => {
+                fix_naming = true;
+                fix = true;
+            }
             "--check" | "--verify-no-changes" => check = true,
             "--no-naming" => no_naming = true,
             "--folder" => folder = true,
@@ -466,6 +480,7 @@ fn parse_lint_args(args: &[String]) -> Result<Command, String> {
 
     Ok(Command::Lint(LintArgs {
         fix,
+        fix_naming,
         check,
         no_naming,
         folder,

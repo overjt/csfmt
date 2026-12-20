@@ -3,10 +3,15 @@ name = "csfmt-lint"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Fast syntactic C# linter and EditorConfig IDE1006 naming rule engine"
+keywords = ["csharp", "linter", "naming", "editorconfig", "dotnet"]
+categories = ["development-tools"]
 
 [dependencies]
-csfmt-config = { path = "../csfmt-config" }
-csfmt-syntax = { path = "../csfmt-syntax" }
+csfmt-config = { version = "0.1.0", path = "../csfmt-config" }
+csfmt-syntax = { version = "0.1.0", path = "../csfmt-syntax" }
 
 [lints]
 workspace = true

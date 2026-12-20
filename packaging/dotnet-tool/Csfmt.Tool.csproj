@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RollForward>Major</RollForward>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>csfmt</ToolCommandName>
+    <PackageId>Csfmt.Tool</PackageId>
+    <Version>0.1.0</Version>
+    <Authors>csfmt contributors</Authors>
+    <PackageLicenseExpression>MIT OR Apache-2.0</PackageLicenseExpression>
+    <Description>Native pure-Rust C# formatter, linter, metadata reader, and LSP server (drop-in replacement for dotnet format).</Description>
+    <PackageProjectUrl>https://github.com/overjt/csfmt</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/overjt/csfmt</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>csharp;formatter;linter;lsp;dotnet-format;editorconfig;rust</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="native/**" Pack="false" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="Exists('native')" />
+  </ItemGroup>
+
+</Project>

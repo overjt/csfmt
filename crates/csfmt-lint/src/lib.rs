@@ -267,6 +267,154 @@ pub fn lint_and_fix(source: &str, config: &LintConfig) -> LintResult {
     }
 }
 
+/// Lints a C# source string with both built-in syntactic rules (`CSL001`–`CSL015`) and
+/// `.editorconfig` naming rules (`IDE1006`), safely applying non-overlapping auto-fixes.
+///
+/// - When `fix_naming == false`, only `CSL001`–`CSL015` auto-fixes are applied, while
+///   combined diagnostics (including `IDE1006` if enabled) are reported.
+/// - When `fix_naming == true`, eligible file-local `IDE1006` violations (private fields,
+///   private methods, private properties, local functions, and eligible private/local
+///   parameters) are also safely renamed atomically across their declaration and references.
+pub fn lint_and_fix_with_options(
+    source: &str,
+    config: &LintConfig,
+    options: &csfmt_config::FormatOptions,
+    fix_naming: bool,
+) -> LintResult {
+    let parsed = parse(source);
+    let root = parsed.syntax();
+
+    if is_auto_generated(root) {
+        return LintResult {
+            diagnostics: Vec::new(),
+            fixed_source: None,
+            applied_fixes: 0,
+        };
+    }
+
+    let line_index = LineIndex::new(source);
+    let suppressions = SuppressionMap::from_syntax(root, source, &line_index);
+    let mut diagnostics = rules::run_rules(root, source, &line_index, config, &suppressions);
+
+    let (mut naming_diagnostics, rename_plans) = if config.is_naming_rule_enabled() {
+        if fix_naming {
+            naming::run_naming_rules_with_renames(
+                root,
+                parsed.errors(),
+                &line_index,
+                options,
+                &suppressions,
+            )
+        } else {
+            (
+                naming::run_naming_rules(root, &line_index, options, &suppressions),
+                Vec::new(),
+            )
+        }
+    } else {
+        (Vec::new(), Vec::new())
+    };
+
+    // 1. Select strictly non-overlapping CSL001–CSL015 fixes greedily in source order.
+    let mut candidate_fixes: Vec<&LintFix> = diagnostics
+        .iter()
+        .filter_map(|d| d.fix.as_ref())
+        .filter(|f| is_valid_edit_range(source, f.range))
+        .collect();
+    candidate_fixes.sort_by_key(|f| (f.range.start, f.range.end));
+
+    let mut selected_edits: Vec<(TextRange, String)> = Vec::with_capacity(candidate_fixes.len());
+    let mut applied_fixes = 0usize;
+
+    for fix in candidate_fixes {
+        let overlaps = selected_edits
+            .last()
+            .is_some_and(|(prev, _)| ranges_overlap(*prev, fix.range));
+        if !overlaps {
+            selected_edits.push((fix.range, fix.replacement.clone()));
+            applied_fixes += 1;
+        }
+    }
+
+    // 2. Atomically accept each IDE1006 rename plan only if ALL of its edits are valid
+    //    and non-overlapping with every already-selected edit and with each other.
+    if fix_naming {
+        for plan in rename_plans {
+            if plan.edits.is_empty() {
+                continue;
+            }
+            let valid_and_disjoint = plan.edits.iter().all(|&r| is_valid_edit_range(source, r))
+                && plan
+                    .edits
+                    .windows(2)
+                    .all(|w| !ranges_overlap(w[0], w[1]))
+                && plan.edits.iter().all(|&edit_range| {
+                    selected_edits
+                        .iter()
+                        .all(|(existing, _)| !ranges_overlap(*existing, edit_range))
+                });
+
+            if !valid_and_disjoint {
+                continue;
+            }
+
+            for edit_range in plan.edits {
+                selected_edits.push((edit_range, plan.new_name.clone()));
+            }
+            if let Some(diag) = naming_diagnostics.get_mut(plan.diag_idx) {
+                diag.fix = Some(LintFix {
+                    description: plan.description,
+                    range: plan.decl_range,
+                    replacement: plan.new_name,
+                });
+            }
+            applied_fixes += 1;
+        }
+    }
+
+    diagnostics.extend(naming_diagnostics);
+    diagnostics.sort_by_key(|d| (d.range.start, d.range.end, d.rule_id));
+
+    if selected_edits.is_empty() {
+        return LintResult {
+            diagnostics,
+            fixed_source: None,
+            applied_fixes: 0,
+        };
+    }
+
+    selected_edits.sort_by_key(|(range, _)| (range.start, range.end));
+    let mut fixed = source.to_string();
+    for (range, replacement) in selected_edits.iter().rev() {
+        fixed.replace_range(range.start..range.end, replacement);
+    }
+
+    LintResult {
+        diagnostics,
+        fixed_source: Some(fixed),
+        applied_fixes,
+    }
+}
+
+fn is_valid_edit_range(source: &str, range: TextRange) -> bool {
+    range.start <= range.end
+        && range.end <= source.len()
+        && source.is_char_boundary(range.start)
+        && source.is_char_boundary(range.end)
+}
+
+fn ranges_overlap(a: TextRange, b: TextRange) -> bool {
+    if a.is_empty() && b.is_empty() {
+        a.start == b.start
+    } else if a.is_empty() {
+        b.start < a.start && a.start < b.end
+    } else if b.is_empty() {
+        a.start < b.start && b.start < a.end
+    } else {
+        a.start < b.end && b.start < a.end
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

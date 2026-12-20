@@ -75,6 +75,29 @@ pub fn discover_workspace_files(
     filter: &FileFilter,
     folder_mode: bool,
 ) -> Result<WorkspaceScan, String> {
+    discover_workspace_files_inner(paths, filter, folder_mode, false, false)
+}
+
+/// Discovers C# (and optional Razor `.razor`/`.cshtml`) source files for formatting commands.
+///
+/// Individual `.razor`/`.cshtml` paths passed explicitly are always included; directories and
+/// workspaces additionally scan `.razor`/`.cshtml` files when `include_razor` is `true`.
+pub fn discover_format_files(
+    paths: &[PathBuf],
+    filter: &FileFilter,
+    folder_mode: bool,
+    include_razor: bool,
+) -> Result<WorkspaceScan, String> {
+    discover_workspace_files_inner(paths, filter, folder_mode, include_razor, true)
+}
+
+fn discover_workspace_files_inner(
+    paths: &[PathBuf],
+    filter: &FileFilter,
+    folder_mode: bool,
+    include_razor: bool,
+    allow_explicit_razor: bool,
+) -> Result<WorkspaceScan, String> {
     let mut file_map: BTreeMap<PathBuf, BTreeSet<PathBuf>> = BTreeMap::new();
     let mut all_globals: BTreeSet<PathBuf> = BTreeSet::new();
     let mut projects_count = 0usize;
@@ -92,13 +115,16 @@ pub fn discover_workspace_files(
                 absorb_discovery(
                     &discovery,
                     filter,
+                    include_razor,
                     &mut file_map,
                     &mut all_globals,
                     &mut projects_count,
                     &mut workspaces,
-                );
+                )?;
                 discoveries.push(discovery);
-            } else if is_cs_file(path) && filter.matches(path) {
+            } else if (is_cs_file(path) || (allow_explicit_razor && is_razor_file(path)))
+                && filter.matches(path)
+            {
                 file_map.entry(path.clone()).or_default();
             }
             continue;
@@ -113,11 +139,12 @@ pub fn discover_workspace_files(
             absorb_discovery(
                 &discovery,
                 filter,
+                include_razor,
                 &mut file_map,
                 &mut all_globals,
                 &mut projects_count,
                 &mut workspaces,
-            );
+            )?;
             discoveries.push(discovery);
         }
     }
@@ -142,11 +169,12 @@ pub fn discover_workspace_files(
 fn absorb_discovery(
     discovery: &WorkspaceDiscovery,
     filter: &FileFilter,
+    include_razor: bool,
     file_map: &mut BTreeMap<PathBuf, BTreeSet<PathBuf>>,
     all_globals: &mut BTreeSet<PathBuf>,
     projects_count: &mut usize,
     workspaces: &mut Vec<(WorkspaceKind, PathBuf)>,
-) {
+) -> Result<(), String> {
     let kind = discovery.kind;
     let root = &discovery.root;
     workspaces.push((kind, root.clone()));
@@ -169,6 +197,17 @@ fn absorb_discovery(
                     }
                 }
             }
+            if include_razor {
+                let mut razor_files = Vec::new();
+                walk_razor_files(&proj.dir, filter, &mut razor_files)
+                    .map_err(|err| format!("error scanning {}: {err}", proj.dir.display()))?;
+                for file in razor_files {
+                    let entry = file_map.entry(file).or_default();
+                    for g in &proj.global_analyzer_config_files {
+                        entry.insert(g.clone());
+                    }
+                }
+            }
         }
     } else {
         for file in &discovery.files {
@@ -182,7 +221,20 @@ fn absorb_discovery(
                 }
             }
         }
+        if include_razor {
+            let mut razor_files = Vec::new();
+            walk_razor_files(root, filter, &mut razor_files)
+                .map_err(|err| format!("error scanning {}: {err}", root.display()))?;
+            for file in razor_files {
+                let entry = file_map.entry(file).or_default();
+                for g in &discovery.global_configs {
+                    entry.insert(g.clone());
+                }
+            }
+        }
     }
+
+    Ok(())
 }
 
 fn format_project_error(err: ProjectError) -> String {
@@ -282,10 +334,50 @@ fn walk_path(path: &Path, filter: &FileFilter, out: &mut Vec<PathBuf>) -> io::Re
     Ok(())
 }
 
+fn walk_razor_files(path: &Path, filter: &FileFilter, out: &mut Vec<PathBuf>) -> io::Result<()> {
+    if path.is_file() {
+        if is_razor_file(path) && filter.matches(path) {
+            out.push(path.to_path_buf());
+        }
+        return Ok(());
+    }
+
+    if path.is_dir() {
+        let mut entries: Vec<PathBuf> = Vec::new();
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            let child = entry.path();
+            if child.is_dir()
+                && let Some(name) = entry.file_name().to_str()
+                && IGNORED_DIRS
+                    .iter()
+                    .any(|ignored| ignored.eq_ignore_ascii_case(name))
+            {
+                continue;
+            }
+            entries.push(child);
+        }
+        entries.sort();
+
+        for child in entries {
+            walk_razor_files(&child, filter, out)?;
+        }
+    }
+
+    Ok(())
+}
+
 fn is_cs_file(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("cs"))
+}
+
+/// Returns `true` if `path` has a `.razor` or `.cshtml` extension (case-insensitive).
+pub fn is_razor_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("razor") || ext.eq_ignore_ascii_case("cshtml"))
 }
 
 fn normalize_for_glob(path: &Path) -> String {

@@ -6,7 +6,10 @@ use csfmt_config::{
 };
 
 use crate::cst::apply_edits;
-use crate::{FormatMode, format_str, format_str_with_mode, non_trivia_tokens_match, unified_diff};
+use crate::{
+    FormatMode, format_razor_str, format_str, format_str_with_mode, non_trivia_tokens_match,
+    unified_diff,
+};
 
 /// Helper for whitespace-mode tests that do not reorder `using` directives:
 /// checks expected output, idempotency, strict token invariance, and `edits` reconstruction.
@@ -3190,4 +3193,683 @@ fn style_ide0003_remove_redundant_this_qualification_and_shadowing_guards() {
     let mut disabled = opts.clone();
     disabled.apply_property("dotnet_diagnostic.IDE0003.severity", "none");
     assert_style(input, input, &disabled);
+}
+
+
+fn assert_razor(input: &str, expected: &str, options: &FormatOptions, mode: FormatMode) {
+    let first = format_razor_str(input, options, mode);
+    assert_eq!(first.formatted, expected, "razor formatted output mismatch");
+    assert_eq!(first.changed, input != expected);
+    assert_eq!(
+        apply_edits(input, first.edits.clone()),
+        first.formatted,
+        "razor edits do not reconstruct formatted output"
+    );
+
+    let second = format_razor_str(&first.formatted, options, mode);
+    assert!(
+        !second.changed,
+        "razor formatter is not idempotent!\nFIRST:\n{}\nSECOND:\n{}",
+        first.formatted, second.formatted
+    );
+    assert_eq!(second.formatted, first.formatted);
+    assert!(second.edits.is_empty());
+}
+
+#[test]
+fn razor_formats_code_and_functions_preserving_html_comments_and_escapes() {
+    let input = concat!(
+        "@page \"/counter\"   \n",
+        "<h1   class=\"title\">Counter: @currentCount</h1>\n",
+        "@* @code { private int ignored=1; } *@\n",
+        "<p>Escaped: @@code { int untouched=0; } and @@functions { void Nope(){} }</p>\n",
+        "<p>Email: user@code { int notDirective=1; }</p>\n",
+        "\n",
+        "@code {\n",
+        "private int currentCount=0;\n",
+        "private void IncrementCount()\n",
+        "{\n",
+        "currentCount++;\n",
+        "}\n",
+        "}\n",
+        "\n",
+        "@functions\n",
+        "{\n",
+        "    string FormatLabel(int n){return $\"Count: {n}\";}\n",
+        "}\n",
+    );
+    let expected = concat!(
+        "@page \"/counter\"   \n",
+        "<h1   class=\"title\">Counter: @currentCount</h1>\n",
+        "@* @code { private int ignored=1; } *@\n",
+        "<p>Escaped: @@code { int untouched=0; } and @@functions { void Nope(){} }</p>\n",
+        "<p>Email: user@code { int notDirective=1; }</p>\n",
+        "\n",
+        "@code {\n",
+        "    private int currentCount = 0;\n",
+        "    private void IncrementCount()\n",
+        "    {\n",
+        "        currentCount++;\n",
+        "    }\n",
+        "}\n",
+        "\n",
+        "@functions\n",
+        "{\n",
+        "    string FormatLabel(int n) { return $\"Count: {n}\"; }\n",
+        "}\n",
+    );
+
+    let opts = FormatOptions::default();
+    assert_razor(input, expected, &opts, FormatMode::Whitespace);
+}
+
+#[test]
+fn razor_balances_braces_across_strings_chars_comments_and_raw_strings() {
+    let input = concat!(
+        "<div>\n",
+        "    @code {\n",
+        "    string a=\"}\";\n",
+        "    string b=\"\\\"}\";\n",
+        "    string c=@\"}\"\"}\";\n",
+        "    string d=\"\"\" } \"\"\";\n",
+        "    string e=$\"val: {a} }} {{\";\n",
+        "    string f=$@\"{\"}\"} \"\" }}\";\n",
+        "    string g=$$\"\"\"{{a}} }\"\"\";\n",
+        "    char h='}';\n",
+        "    // }\n",
+        "    /* } */\n",
+        "    string multi=@\"line1\n",
+        "line2}\";\n",
+        "    }\n",
+        "</div>\n",
+    );
+    let opts = FormatOptions::default();
+    let res = format_razor_str(input, &opts, FormatMode::Whitespace);
+    // Verify the closing `</div>` was never swallowed, all lines indented to base+1,
+    // multiline verbatim continuation untouched, and idempotency holds strictly.
+    assert!(
+        res.formatted.ends_with("    }\n</div>\n"),
+        "unexpected output:\n{}",
+        res.formatted
+    );
+    assert!(res.formatted.contains("        string a = \"}\";\n"));
+    assert!(res.formatted.contains("        string b = \"\\\"}\";\n"));
+    assert!(res.formatted.contains("        string c = @\"}\"\"}\";\n"));
+    assert!(res.formatted.contains("        string d = \"\"\" } \"\"\";\n"));
+    assert!(res.formatted.contains("        string e = $\"val: {a} }} {{\";\n"));
+    assert!(res.formatted.contains("        char h = '}';\n"));
+    assert!(res.formatted.contains("        // }\n"));
+    assert!(res.formatted.contains("        /* } */\n"));
+    assert!(res.formatted.contains("        string multi = @\"line1\nline2}\";\n"));
+    let second = format_razor_str(&res.formatted, &opts, FormatMode::Whitespace);
+    assert!(!second.changed);
+    assert_eq!(second.formatted, res.formatted);
+    assert_eq!(apply_edits(input, res.edits), res.formatted);
+}
+
+#[test]
+fn razor_style_mode_and_crlf_and_empty_blocks() {
+    let input = "<p>@Name</p>\r\n@code { }\r\n@code {\r\n    private int _count=0;\r\n    void Add(int n){_count=_count+n;}\r\n}\r\n";
+    let expected = "<p>@Name</p>\r\n@code { }\r\n@code {\r\n    private int _count = 0;\r\n    private void Add(int n) => _count += n;\r\n}\r\n";
+
+    let mut opts = FormatOptions::default();
+    opts.require_accessibility_modifiers = AccessibilityModifierPreference::Always;
+    opts.prefer_compound_assignment = Some(true);
+    opts.expression_bodied_methods = ExpressionBodyPreference::True;
+    // Component wrapper is `partial`, so `readonly_field` must NOT falsely mark `_count` readonly.
+    opts.readonly_field = Some(true);
+    assert_razor(input, expected, &opts, FormatMode::Style);
+}
+
+#[test]
+fn style_ide0054_ide0074_prefer_compound_assignment_and_guards() {
+    let input = r#"class C
+{
+    private int _field;
+    private string? _text;
+
+    void M(int x, int a, int b, int[] arr, int i, Foo obj)
+    {
+        x = x + 1;
+        x = x - 2;
+        x = x * 3;
+        x = x / 4;
+        x = x % 5;
+        x = x & 6;
+        x = x | 7;
+        x = x ^ 8;
+        x = x << 1;
+        x = x >> 1;
+        x = x + a * b;
+        this._field = this._field + a;
+        obj.Value = obj.Value + 1;
+        _text = _text ?? "default";
+        _text = _text ?? obj.Name ?? "fallback";
+
+        // Guards against false positives (precedence, side effects, initializers, comments):
+        x = x * a + b;
+        x = x + a + b;
+        x = (x + 1) * 2;
+        arr[i] = arr[i] + 1;
+        arr[i++] = arr[i++] + 1;
+        GetObj().Value = GetObj().Value + 1;
+        var f = new Foo { Value = Value + 1 };
+        x = /* keep */ x + 1;
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    private int _field;
+    private string? _text;
+
+    void M(int x, int a, int b, int[] arr, int i, Foo obj)
+    {
+        x += 1;
+        x -= 2;
+        x *= 3;
+        x /= 4;
+        x %= 5;
+        x &= 6;
+        x |= 7;
+        x ^= 8;
+        x <<= 1;
+        x >>= 1;
+        x += a * b;
+        this._field += a;
+        obj.Value += 1;
+        _text ??= "default";
+        _text ??= obj.Name ?? "fallback";
+
+        // Guards against false positives (precedence, side effects, initializers, comments):
+        x = x * a + b;
+        x = x + a + b;
+        x = (x + 1) * 2;
+        arr[i] = arr[i] + 1;
+        arr[i++] = arr[i++] + 1;
+        GetObj().Value = GetObj().Value + 1;
+        var f = new Foo { Value = Value + 1 };
+        x = /* keep */ x + 1;
+    }
+}
+"#;
+    let mut opts = FormatOptions::default();
+    opts.prefer_compound_assignment = Some(true);
+    assert_style(input, expected, &opts);
+
+    // Disabling IDE0054 leaves binary ops untouched while still allowing IDE0074 (`??=`).
+    let mut no_ide0054 = opts.clone();
+    no_ide0054.apply_property("dotnet_diagnostic.IDE0054.severity", "none");
+    let res = format_str_with_mode(
+        "class C\n{\n    void M(int x, string? s)\n    {\n        x = x + 1;\n        s = s ?? \"a\";\n    }\n}\n",
+        &no_ide0054,
+        FormatMode::Style,
+    );
+    assert!(res.formatted.contains("x = x + 1;"));
+    assert!(res.formatted.contains("s ??= \"a\";"));
+
+    // Disabling IDE0074 leaves `??` untouched while still allowing IDE0054 (`+=`).
+    let mut no_ide0074 = opts.clone();
+    no_ide0074.apply_property("dotnet_diagnostic.IDE0074.severity", "none");
+    let res2 = format_str_with_mode(
+        "class C\n{\n    void M(int x, string? s)\n    {\n        x = x + 1;\n        s = s ?? \"a\";\n    }\n}\n",
+        &no_ide0074,
+        FormatMode::Style,
+    );
+    assert!(res2.formatted.contains("x += 1;"));
+    assert!(res2.formatted.contains("s = s ?? \"a\";"));
+
+    // Option `:none` disables both.
+    let mut disabled = FormatOptions::default();
+    disabled.apply_property("csharp_style_prefer_compound_assignment", "true:none");
+    assert_style(input, input, &disabled);
+}
+
+#[test]
+fn style_ide0066_prefer_switch_expression_and_guards() {
+    let input = r#"class C
+{
+    string Describe(int x)
+    {
+        switch (x)
+        {
+            case 0:
+                return "zero";
+            case 1:
+            case 2:
+                return "small";
+            case int n when n > 10:
+                return "big";
+            default:
+                throw new ArgumentOutOfRangeException(nameof(x));
+        }
+    }
+
+    string SumSwitch(int a, int b)
+    {
+        switch (a + b)
+        {
+            default:
+                return "other";
+            case 1:
+                return "one";
+        }
+    }
+
+    // Guards: must NOT convert when sections have break, multiple stmts, empty return, comments, or all throws.
+    int MultiStmt(int x)
+    {
+        switch (x)
+        {
+            case 1:
+                int y = 2;
+                return y;
+            default:
+                return 0;
+        }
+    }
+
+    void VoidReturn(int x)
+    {
+        switch (x)
+        {
+            case 1:
+                return;
+            default:
+                break;
+        }
+    }
+
+    int AllThrow(int x)
+    {
+        switch (x)
+        {
+            case 1:
+                throw new InvalidOperationException();
+            default:
+                throw new ArgumentException();
+        }
+    }
+
+    int WithComment(int x)
+    {
+        switch (x)
+        {
+            // important note
+            case 1:
+                return 1;
+            default:
+                return 2;
+        }
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    string Describe(int x)
+    {
+        return x switch
+        {
+            0 => "zero",
+            1 or 2 => "small",
+            int n when n > 10 => "big",
+            _ => throw new ArgumentOutOfRangeException(nameof(x)),
+        };
+    }
+
+    string SumSwitch(int a, int b)
+    {
+        return (a + b) switch
+        {
+            1 => "one",
+            _ => "other",
+        };
+    }
+
+    // Guards: must NOT convert when sections have break, multiple stmts, empty return, comments, or all throws.
+    int MultiStmt(int x)
+    {
+        switch (x)
+        {
+            case 1:
+                int y = 2;
+                return y;
+            default:
+                return 0;
+        }
+    }
+
+    void VoidReturn(int x)
+    {
+        switch (x)
+        {
+            case 1:
+                return;
+            default:
+                break;
+        }
+    }
+
+    int AllThrow(int x)
+    {
+        switch (x)
+        {
+            case 1:
+                throw new InvalidOperationException();
+            default:
+                throw new ArgumentException();
+        }
+    }
+
+    int WithComment(int x)
+    {
+        switch (x)
+        {
+            // important note
+            case 1:
+                return 1;
+            default:
+                return 2;
+        }
+    }
+}
+"#;
+    let mut opts = FormatOptions::default();
+    opts.prefer_switch_expression = Some(true);
+    assert_style(input, expected, &opts);
+
+    let mut disabled = opts.clone();
+    disabled.apply_property("dotnet_diagnostic.IDE0066.severity", "none");
+    assert_style(input, input, &disabled);
+}
+
+#[test]
+fn style_ide0044_readonly_field_and_guards() {
+    let input = r#"class Service
+{
+    private int _ctorOnly;
+    int _implicitPrivate = 10;
+    private int _mutated;
+    private int _incremented;
+    private int _passedRef;
+    private int _passedIn;
+    private int _capturedInLambda;
+    private int _capturedInLocalFunc;
+    private int _otherInstance;
+    private int _multiOk1, _multiOk2;
+    private int _multiOneBad1, _multiOneBad2;
+    private static int _staticField = 1;
+    private volatile int _volatileField;
+    private const int ConstField = 5;
+    private readonly int _alreadyReadonly = 2;
+    public int PublicField;
+    protected int ProtectedField;
+    private protected int PrivateProtectedField;
+    private unsafe int* _ptr;
+
+    public Service(int a, Service? other)
+    {
+        _ctorOnly = a;
+        this._implicitPrivate = a;
+        _multiOk1 = 1;
+        _multiOk2 = 2;
+        _passedIn = 3;
+        if (other != null)
+        {
+            other._otherInstance = 9;
+        }
+        Action f = () => _capturedInLambda = 4;
+        void Local()
+        {
+            _capturedInLocalFunc = 5;
+        }
+        f();
+        Local();
+    }
+
+    public void Mutate()
+    {
+        _mutated = 1;
+        _incremented++;
+        TakeRef(ref _passedRef);
+        TakeIn(in _passedIn);
+        _multiOneBad2 = 42;
+        var other = new OtherType { _ctorOnly = 99 };
+    }
+}
+
+partial class PartialService
+{
+    private int _notReadonlyBecausePartial = 1;
+}
+
+struct MutableStruct
+{
+    private int _x;
+
+    public void Reset()
+    {
+        this = default;
+    }
+}
+"#;
+    let expected = r#"class Service
+{
+    private readonly int _ctorOnly;
+    readonly int _implicitPrivate = 10;
+    private int _mutated;
+    private int _incremented;
+    private int _passedRef;
+    private readonly int _passedIn;
+    private int _capturedInLambda;
+    private int _capturedInLocalFunc;
+    private int _otherInstance;
+    private readonly int _multiOk1, _multiOk2;
+    private int _multiOneBad1, _multiOneBad2;
+    private static int _staticField = 1;
+    private volatile int _volatileField;
+    private const int ConstField = 5;
+    private readonly int _alreadyReadonly = 2;
+    public int PublicField;
+    protected int ProtectedField;
+    private protected int PrivateProtectedField;
+    private readonly unsafe int* _ptr;
+
+    public Service(int a, Service? other)
+    {
+        _ctorOnly = a;
+        this._implicitPrivate = a;
+        _multiOk1 = 1;
+        _multiOk2 = 2;
+        _passedIn = 3;
+        if (other != null)
+        {
+            other._otherInstance = 9;
+        }
+        Action f = () => _capturedInLambda = 4;
+        void Local()
+        {
+            _capturedInLocalFunc = 5;
+        }
+        f();
+        Local();
+    }
+
+    public void Mutate()
+    {
+        _mutated = 1;
+        _incremented++;
+        TakeRef(ref _passedRef);
+        TakeIn(in _passedIn);
+        _multiOneBad2 = 42;
+        var other = new OtherType { _ctorOnly = 99 };
+    }
+}
+
+partial class PartialService
+{
+    private int _notReadonlyBecausePartial = 1;
+}
+
+struct MutableStruct
+{
+    private int _x;
+
+    public void Reset()
+    {
+        this = default;
+    }
+}
+"#;
+    let mut opts = FormatOptions::default();
+    opts.readonly_field = Some(true);
+    assert_style(input, expected, &opts);
+
+    let mut disabled = opts.clone();
+    disabled.apply_property("dotnet_diagnostic.IDE0044.severity", "none");
+    assert_style(input, input, &disabled);
+
+    let mut disabled_opt = FormatOptions::default();
+    disabled_opt.apply_property("dotnet_style_readonly_field", "true:none");
+    assert_style(input, input, &disabled_opt);
+}
+
+#[test]
+fn style_ide0033_explicit_tuple_names_and_shadowing_guards() {
+    let input = r#"class C
+{
+    public string Format((int X, int Y) point, (int, string Label) partial)
+    {
+        (int Count, string Name) pair = (1, "alpha");
+        var sum = point.Item1 + point.Item2 + pair.Item1;
+        var name = pair.Item2 + partial.Item1 + partial.Item2;
+        var kept = nameof(pair.Item1);
+
+        // Shadowed inside lambda and local function: MUST NOT rewrite!
+        Func<Tuple<int>, int> f = pair => pair.Item1;
+        int Local(Tuple<int> point)
+        {
+            return point.Item1;
+        }
+
+        // Shadowed inside inner block:
+        {
+            var pair = Tuple.Create(99);
+            var shadowed = pair.Item1;
+        }
+
+        // Foreach explicit tuple type:
+        foreach ((int Id, string Title) row in GetRows())
+        {
+            var s = row.Item1 + row.Item2;
+        }
+
+        // Guard: outer `pair` still works after inner block ends, `var` tuple untouched.
+        var implicitTuple = (A: 1, B: 2);
+        return sum + name + kept + pair.Item2 + implicitTuple.Item1 + other.pair.Item1;
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    public string Format((int X, int Y) point, (int, string Label) partial)
+    {
+        (int Count, string Name) pair = (1, "alpha");
+        var sum = point.X + point.Y + pair.Count;
+        var name = pair.Name + partial.Item1 + partial.Label;
+        var kept = nameof(pair.Item1);
+
+        // Shadowed inside lambda and local function: MUST NOT rewrite!
+        Func<Tuple<int>, int> f = pair => pair.Item1;
+        int Local(Tuple<int> point)
+        {
+            return point.Item1;
+        }
+
+        // Shadowed inside inner block:
+        {
+            var pair = Tuple.Create(99);
+            var shadowed = pair.Item1;
+        }
+
+        // Foreach explicit tuple type:
+        foreach ((int Id, string Title) row in GetRows())
+        {
+            var s = row.Id + row.Title;
+        }
+
+        // Guard: outer `pair` still works after inner block ends, `var` tuple untouched.
+        var implicitTuple = (A: 1, B: 2);
+        return sum + name + kept + pair.Name + implicitTuple.Item1 + other.pair.Item1;
+    }
+}
+"#;
+    let mut opts = FormatOptions::default();
+    opts.explicit_tuple_names = Some(true);
+    assert_style(input, expected, &opts);
+
+    let mut disabled = opts.clone();
+    disabled.apply_property("dotnet_diagnostic.IDE0033.severity", "none");
+    assert_style(input, input, &disabled);
+
+    let mut disabled_opt = FormatOptions::default();
+    disabled_opt.apply_property("dotnet_style_explicit_tuple_names", "true:none");
+    assert_style(input, input, &disabled_opt);
+}
+
+
+#[test]
+fn style_new_rules_combined_pipeline_interactions() {
+    let input = r#"class Pipeline
+{
+    int _seed;
+    string? _label;
+
+    public Pipeline(int seed)
+    {
+        _seed = seed;
+    }
+
+    public string Classify((int Score, string Tag) item)
+    {
+        _label = _label != null ? _label : item.Item2;
+        switch (item.Item1 + _seed)
+        {
+            case 0:
+                return _label;
+            default:
+                return item.Item2;
+        }
+    }
+}
+"#;
+    let expected = r#"internal class Pipeline
+{
+    private readonly int _seed;
+    private string? _label;
+
+    public Pipeline(int seed)
+    {
+        _seed = seed;
+    }
+
+    public string Classify((int Score, string Tag) item)
+    {
+        _label ??= item.Tag;
+        return (item.Score + _seed) switch
+        {
+            0 => _label,
+            _ => item.Tag,
+        };
+    }
+}
+"#;
+    let mut opts = FormatOptions::default();
+    opts.require_accessibility_modifiers = AccessibilityModifierPreference::Always;
+    opts.readonly_field = Some(true);
+    opts.coalesce_expression = Some(true);
+    opts.prefer_compound_assignment = Some(true);
+    opts.prefer_switch_expression = Some(true);
+    opts.explicit_tuple_names = Some(true);
+    assert_style(input, expected, &opts);
 }

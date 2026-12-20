@@ -3,19 +3,25 @@ name = "csfmt-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Native pure-Rust drop-in replacement for dotnet format with linter and LSP"
+readme = "../../README.md"
+keywords = ["csharp", "formatter", "linter", "dotnet", "lsp"]
+categories = ["command-line-utilities", "development-tools"]
 
 [[bin]]
 name = "csfmt"
 path = "src/main.rs"
 
 [dependencies]
-csfmt-config = { path = "../csfmt-config" }
-csfmt-format = { path = "../csfmt-format" }
-csfmt-lint = { path = "../csfmt-lint" }
-csfmt-lsp = { path = "../csfmt-lsp" }
-csfmt-metadata = { path = "../csfmt-metadata" }
-csfmt-sema = { path = "../csfmt-sema" }
-csfmt-syntax = { path = "../csfmt-syntax" }
+csfmt-config = { version = "0.1.0", path = "../csfmt-config" }
+csfmt-format = { version = "0.1.0", path = "../csfmt-format" }
+csfmt-lint = { version = "0.1.0", path = "../csfmt-lint" }
+csfmt-lsp = { version = "0.1.0", path = "../csfmt-lsp" }
+csfmt-metadata = { version = "0.1.0", path = "../csfmt-metadata" }
+csfmt-sema = { version = "0.1.0", path = "../csfmt-sema" }
+csfmt-syntax = { version = "0.1.0", path = "../csfmt-syntax" }
 
 [lints]
 workspace = true

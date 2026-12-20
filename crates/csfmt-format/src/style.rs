@@ -5,6 +5,7 @@
 //! - `csharp_style_namespace_declarations` (`IDE0160` / `IDE0161`)
 //! - `csharp_using_directive_placement` (`IDE0065`)
 //! - `dotnet_style_require_accessibility_modifiers` (`IDE0040`)
+//! - `dotnet_style_readonly_field` (`IDE0044`)
 //! - `csharp_preferred_modifier_order` (`IDE0036`)
 //! - `dotnet_style_predefined_type_for_locals_parameters_members` & `..._for_member_access` (`IDE0049`)
 //! - `csharp_style_inlined_variable_declaration` (`IDE0018`)
@@ -12,6 +13,7 @@
 //! - `csharp_style_conditional_delegate_call` (`IDE1005`)
 //! - `csharp_style_prefer_not_pattern` (`IDE0083`)
 //! - `dotnet_style_coalesce_expression` (`IDE0029` / `IDE0030`)
+//! - `csharp_style_prefer_compound_assignment` (`IDE0054` / `IDE0074`)
 //! - `dotnet_style_null_propagation` (`IDE0031`)
 //! - `dotnet_style_object_initializer` (`IDE0017`)
 //! - `dotnet_style_collection_initializer` (`IDE0028`)
@@ -19,12 +21,14 @@
 //! - `csharp_style_pattern_matching_over_as_with_null_check` (`IDE0019`)
 //! - `csharp_style_prefer_index_operator` (`IDE0056`)
 //! - `csharp_style_prefer_range_operator` (`IDE0057`)
+//! - `dotnet_style_explicit_tuple_names` (`IDE0033`)
 //! - `dotnet_style_qualification_for_field`/`property`/`method`/`event` (`IDE0003`)
 //! - `csharp_style_var_when_type_is_apparent` & `csharp_style_var_for_built_in_types` (`IDE0007` / `IDE0008`)
+//! - `csharp_style_prefer_switch_expression` (`IDE0066`)
 //! - `csharp_style_expression_bodied_*` (`IDE0021`..`IDE0027`)
 //! - `csharp_prefer_braces` (`IDE0011`)
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use csfmt_config::{
     AccessibilityModifierPreference, ExpressionBodyPreference, FormatOptions,
@@ -48,6 +52,9 @@ pub(crate) fn apply_style_rules(source: &str, options: &FormatOptions) -> String
     // 3. Require explicit accessibility modifiers (`private` / `internal` / `public`)
     current = apply_require_accessibility_modifiers(&current, options);
 
+    // 3b. Make private fields `readonly` when never reassigned outside constructors (IDE0044)
+    current = apply_readonly_field(&current, options);
+
     // 4. Preferred modifier order (`public static readonly ...`)
     current = apply_preferred_modifier_order(&current, options);
 
@@ -68,6 +75,9 @@ pub(crate) fn apply_style_rules(source: &str, options: &FormatOptions) -> String
 
     // 10. Coalesce expression (`x != null ? x : y` -> `x ?? y`) (IDE0029 / IDE0030)
     current = apply_coalesce_expression(&current, options);
+
+    // 10b. Prefer compound assignment (`x = x + y` -> `x += y`, `x = x ?? y` -> `x ??= y`) (IDE0054 / IDE0074)
+    current = apply_prefer_compound_assignment(&current, options);
 
     // 11. Null propagation (`x != null ? x.Prop : null` -> `x?.Prop`) (IDE0031)
     current = apply_null_propagation(&current, options);
@@ -90,11 +100,17 @@ pub(crate) fn apply_style_rules(source: &str, options: &FormatOptions) -> String
     // 17. Prefer range operator (`s.Substring(start)` -> `s[start..]`) (IDE0057)
     current = apply_prefer_range_operator(&current, options);
 
+    // 17b. Prefer explicit tuple element names (`pair.Item1` -> `pair.Count`) (IDE0033)
+    current = apply_explicit_tuple_names(&current, options);
+
     // 18. Remove redundant `this.` qualification (`this.Name` -> `Name`) (IDE0003)
     current = apply_remove_this_qualification(&current, options);
 
     // 19. `var` vs explicit type preferences (apparent types & built-in types) (IDE0007 / IDE0008)
     current = apply_var_preferences(&current, options);
+
+    // 19b. Prefer switch expression (`switch (x) { case ...: return ...; }` -> `return x switch { ... };`) (IDE0066)
+    current = apply_prefer_switch_expression(&current, options);
 
     // 20. Expression-bodied members (methods, ctors, operators, properties, indexers, accessors) (IDE0021..IDE0027)
     current = apply_expression_bodied_members(&current, options);
@@ -5132,4 +5148,1371 @@ fn tokens_reference_ident(
         }
     }
     false
+}
+
+
+// =============================================================================
+// 22. `csharp_style_prefer_compound_assignment` (IDE0054 / IDE0074)
+// =============================================================================
+
+fn apply_prefer_compound_assignment(source: &str, options: &FormatOptions) -> String {
+    if options.prefer_compound_assignment != Some(true) {
+        return source.to_string();
+    }
+    let allow_binary = !options.is_rule_disabled(
+        "IDE0054",
+        Some("csharp_style_prefer_compound_assignment"),
+    );
+    let allow_coalesce = !options.is_rule_disabled(
+        "IDE0074",
+        Some("csharp_style_prefer_compound_assignment"),
+    );
+    if !allow_binary && !allow_coalesce {
+        return source.to_string();
+    }
+
+    let parsed = csfmt_syntax::parse(source);
+    let root = parsed.syntax();
+    let errors = parsed.errors();
+    let cst = CstIndex::build(root);
+
+    let mut edits = Vec::new();
+
+    for (node_id, node_info) in cst.nodes.iter().enumerate() {
+        if node_info.kind != SyntaxKind::AssignmentExpression
+            || node_info.in_error
+            || node_info.has_error_descendant
+            || node_info.in_preprocessor_token_tree
+        {
+            continue;
+        }
+        if overlaps_any_error(node_info.node.trimmed_range(), errors) {
+            continue;
+        }
+        // Never rewrite object/record/anonymous initializers (`new Foo { X = X + 1 }`).
+        if matches!(
+            cst.parent_kind(node_id),
+            Some(SyntaxKind::InitializerExpression | SyntaxKind::AnonymousObjectCreationExpression)
+        ) {
+            continue;
+        }
+
+        let ch = node_info.node.children();
+        if ch.len() != 3 {
+            continue;
+        }
+        let Some(assign_op) = ch[1].as_token() else {
+            continue;
+        };
+        if assign_op.text != "=" {
+            continue;
+        }
+
+        let lhs = &ch[0];
+        if !is_simple_target_expr(lhs) || lhs.as_token().is_some_and(|t| t.is_keyword("this")) {
+            continue;
+        }
+
+        let Some(rhs_node) = ch[2].as_node() else {
+            continue;
+        };
+        if rhs_node.kind() != SyntaxKind::BinaryExpression {
+            continue;
+        }
+        let bin_ch = rhs_node.children();
+        if bin_ch.len() != 3 {
+            continue;
+        }
+        let Some(bin_op) = bin_ch[1].as_token() else {
+            continue;
+        };
+
+        let is_supported = if bin_op.text == "??" {
+            allow_coalesce
+        } else if matches!(
+            bin_op.text.as_str(),
+            "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | "<<" | ">>" | ">>>"
+        ) {
+            allow_binary
+        } else {
+            false
+        };
+        if !is_supported {
+            continue;
+        }
+
+        let bin_lhs = &bin_ch[0];
+        if !is_simple_target_expr(bin_lhs) {
+            continue;
+        }
+
+        let (Some(lhs_range), Some(bin_lhs_range)) =
+            (element_trimmed_range(lhs), element_trimmed_range(bin_lhs))
+        else {
+            continue;
+        };
+        let (Some(lhs_text), Some(bin_lhs_text)) = (
+            source.get(lhs_range.start..lhs_range.end),
+            source.get(bin_lhs_range.start..bin_lhs_range.end),
+        ) else {
+            continue;
+        };
+        if normalize_ws(lhs_text) != normalize_ws(bin_lhs_text) {
+            continue;
+        }
+
+        // Preserve any comments or preprocessor directives between `=` and the binary operator.
+        let tok_slice = &cst.tokens[node_info.first_tok..node_info.last_tok];
+        let assign_idx = tok_slice
+            .iter()
+            .position(|t| t.token.range == assign_op.range)
+            .map(|rel| node_info.first_tok + rel);
+        let bin_op_idx = tok_slice
+            .iter()
+            .position(|t| t.token.range == bin_op.range)
+            .map(|rel| node_info.first_tok + rel);
+        let (Some(assign_idx), Some(bin_op_idx)) = (assign_idx, bin_op_idx) else {
+            continue;
+        };
+        if assign_idx >= bin_op_idx
+            || has_comments_or_directives_inside_tokens(&cst, assign_idx, bin_op_idx + 1)
+        {
+            continue;
+        }
+
+        edits.push(TextEdit {
+            range: TextRange::new(assign_op.range.start, bin_op.range.end),
+            replacement: format!("{}=", bin_op.text),
+        });
+    }
+
+    apply_edits(source, edits)
+}
+
+// =============================================================================
+// 23. `csharp_style_prefer_switch_expression` (IDE0066)
+// =============================================================================
+
+fn apply_prefer_switch_expression(source: &str, options: &FormatOptions) -> String {
+    if options.prefer_switch_expression != Some(true)
+        || options.is_rule_disabled("IDE0066", Some("csharp_style_prefer_switch_expression"))
+    {
+        return source.to_string();
+    }
+
+    let mut current = source.to_string();
+    for _ in 0..3 {
+        let next = apply_prefer_switch_expression_once(&current, options);
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+    current
+}
+
+fn apply_prefer_switch_expression_once(source: &str, options: &FormatOptions) -> String {
+    let parsed = csfmt_syntax::parse(source);
+    let root = parsed.syntax();
+    let errors = parsed.errors();
+    let cst = CstIndex::build(root);
+    let eol = target_eol(source, options);
+    let indent_unit = options.indent_unit();
+
+    let mut edits = Vec::new();
+
+    for (node_id, node_info) in cst.nodes.iter().enumerate() {
+        if node_info.kind != SyntaxKind::SwitchStatement
+            || node_info.in_error
+            || node_info.has_error_descendant
+            || node_info.in_preprocessor_token_tree
+        {
+            continue;
+        }
+        if overlaps_any_error(node_info.node.trimmed_range(), errors) {
+            continue;
+        }
+        if has_comments_or_directives_inside_tokens(&cst, node_info.first_tok, node_info.last_tok) {
+            continue;
+        }
+
+        if let Some(edit) = try_convert_switch_statement(
+            source,
+            &cst,
+            node_id,
+            eol,
+            &indent_unit,
+        ) {
+            edits.push(edit);
+        }
+    }
+
+    apply_edits(source, edits)
+}
+
+fn try_convert_switch_statement(
+    source: &str,
+    cst: &CstIndex<'_>,
+    node_id: usize,
+    eol: &str,
+    indent_unit: &str,
+) -> Option<TextEdit> {
+    let node = cst.nodes[node_id].node;
+    let (open_paren_idx, close_paren_idx) =
+        cst.delim_pair(node_id, SyntaxKind::OpenParen, SyntaxKind::CloseParen)?;
+    let (_open_brace_idx, close_brace_idx) = cst.brace_pair(node_id)?;
+    let switch_tok = node.first_token()?;
+    let open_paren = cst.tokens[open_paren_idx].token;
+    let close_paren = cst.tokens[close_paren_idx].token;
+    let close_brace = cst.tokens[close_brace_idx].token;
+
+    // Extract governing expression between `(` and `)`.
+    let gov_raw = source
+        .get(open_paren.range.end..close_paren.range.start)?
+        .trim();
+    if gov_raw.is_empty() {
+        return None;
+    }
+
+    let gov_elems: Vec<&SyntaxElement> = node
+        .children()
+        .iter()
+        .filter(|e| {
+            element_trimmed_range(e).is_some_and(|r| {
+                r.start >= open_paren.range.end && r.end <= close_paren.range.start
+            })
+        })
+        .collect();
+    if gov_elems.is_empty() {
+        return None;
+    }
+
+    let needs_parens = !(gov_elems.len() == 1
+        && match gov_elems[0] {
+            SyntaxElement::Token(_) => true,
+            SyntaxElement::Node(n) => matches!(
+                n.kind(),
+                SyntaxKind::MemberAccessExpression
+                    | SyntaxKind::InvocationExpression
+                    | SyntaxKind::ElementAccessExpression
+                    | SyntaxKind::ParenthesizedExpression
+                    | SyntaxKind::TupleExpression
+                    | SyntaxKind::TypeOfExpression
+                    | SyntaxKind::NameOfExpression
+                    | SyntaxKind::DefaultExpression
+            ),
+        });
+    let gov_expr = if needs_parens {
+        format!("({gov_raw})")
+    } else {
+        gov_raw.to_string()
+    };
+
+    // Collect all switch sections; abort if any unexpected node appears inside `{ ... }`.
+    let mut sections = Vec::new();
+    for child_id in cst.direct_child_nodes_iter(node_id) {
+        let cinfo = &cst.nodes[child_id];
+        if cinfo.first_tok > close_paren_idx && cinfo.last_tok <= close_brace_idx {
+            if cinfo.kind != SyntaxKind::SwitchSection {
+                return None;
+            }
+            sections.push(cinfo.node);
+        }
+    }
+    if sections.is_empty() {
+        return None;
+    }
+
+    let mut arms: Vec<(String, String)> = Vec::with_capacity(sections.len());
+    let mut default_arm: Option<(String, String)> = None;
+    let mut has_return = false;
+
+    for section in sections {
+        let mut labels = Vec::new();
+        let mut stmts = Vec::new();
+        for child in section.children() {
+            let SyntaxElement::Node(n) = child else {
+                return None;
+            };
+            if n.kind() == SyntaxKind::SwitchLabel {
+                if !stmts.is_empty() {
+                    return None;
+                }
+                labels.push(n);
+            } else {
+                stmts.push(n);
+            }
+        }
+        if labels.is_empty() || stmts.len() != 1 {
+            return None;
+        }
+
+        let stmt = stmts[0];
+        let arm_value = match stmt.kind() {
+            SyntaxKind::ReturnStatement => {
+                let expr = extract_return_or_throw_expr(source, stmt, "return")?;
+                has_return = true;
+                expr.to_string()
+            }
+            SyntaxKind::ThrowStatement => {
+                let expr = extract_return_or_throw_expr(source, stmt, "throw")?;
+                format!("throw {expr}")
+            }
+            _ => return None,
+        };
+
+        if labels.len() == 1 {
+            let label = labels[0];
+            let first = label.first_token()?;
+            if first.is_keyword("default") {
+                if default_arm.is_some() {
+                    return None;
+                }
+                default_arm = Some(("_".to_string(), arm_value));
+            } else if first.is_keyword("case") {
+                let colon = label.last_token()?;
+                if colon.kind != SyntaxKind::Colon {
+                    return None;
+                }
+                let pat_text = source.get(first.range.end..colon.range.start)?.trim();
+                if pat_text.is_empty() {
+                    return None;
+                }
+                arms.push((pat_text.to_string(), arm_value));
+            } else {
+                return None;
+            }
+        } else {
+            // Multiple consecutive labels: combine with `or` only if every label is a
+            // simple constant pattern without `when` and without `default:`.
+            let mut combined = Vec::with_capacity(labels.len());
+            for label in labels {
+                let ch = label.children();
+                if ch.len() != 3 {
+                    return None;
+                }
+                let first = ch[0].as_token()?;
+                let colon = ch[2].as_token()?;
+                if !first.is_keyword("case") || colon.kind != SyntaxKind::Colon {
+                    return None;
+                }
+                if !is_simple_constant_pattern_elem(&ch[1]) {
+                    return None;
+                }
+                let r = element_trimmed_range(&ch[1])?;
+                let pat_text = source.get(r.start..r.end)?.trim();
+                if pat_text.is_empty() {
+                    return None;
+                }
+                combined.push(pat_text);
+            }
+            arms.push((combined.join(" or "), arm_value));
+        }
+    }
+
+    if !has_return {
+        return None;
+    }
+    if let Some(def) = default_arm {
+        arms.push(def);
+    }
+
+    let mut replacement = format!("return {gov_expr} switch{eol}{{");
+    for (pat, val) in &arms {
+        replacement.push_str(&format!("{eol}{indent_unit}{pat} => {val},"));
+    }
+    replacement.push_str(&format!("{eol}}};"));
+
+    Some(TextEdit {
+        range: TextRange::new(switch_tok.range.start, close_brace.range.end),
+        replacement,
+    })
+}
+
+fn extract_return_or_throw_expr<'a>(
+    source: &'a str,
+    stmt: &SyntaxNode,
+    kw: &str,
+) -> Option<&'a str> {
+    let ch = stmt.children();
+    if ch.len() < 3 {
+        return None;
+    }
+    let first = ch.first()?.as_token()?;
+    let last = ch.last()?.as_token()?;
+    if !first.is_keyword(kw) || last.kind != SyntaxKind::Semicolon {
+        return None;
+    }
+    let expr = source.get(first.range.end..last.range.start)?.trim();
+    (!expr.is_empty()).then_some(expr)
+}
+
+fn is_simple_constant_pattern_elem(elem: &SyntaxElement) -> bool {
+    match elem {
+        SyntaxElement::Token(t) => {
+            matches!(
+                t.kind,
+                SyntaxKind::NumericLiteral
+                    | SyntaxKind::StringLiteral
+                    | SyntaxKind::CharLiteral
+                    | SyntaxKind::Identifier
+                    | SyntaxKind::ContextualKeyword
+            ) && t.text != "_"
+                && t.text != "var"
+                || t.is_keyword("true")
+                || t.is_keyword("false")
+                || t.is_keyword("null")
+        }
+        SyntaxElement::Node(n) => match n.kind() {
+            SyntaxKind::MemberAccessExpression | SyntaxKind::QualifiedName => {
+                n.children().iter().all(|c| match c {
+                    SyntaxElement::Token(t) => is_ident_like(t) || t.kind == SyntaxKind::Dot,
+                    SyntaxElement::Node(_) => is_simple_constant_pattern_elem(c),
+                })
+            }
+            SyntaxKind::PrefixUnaryExpression => {
+                let ch = n.children();
+                ch.len() == 2
+                    && ch[0]
+                        .as_token()
+                        .is_some_and(|t| matches!(t.text.as_str(), "+" | "-"))
+                    && ch[1]
+                        .as_token()
+                        .is_some_and(|t| t.kind == SyntaxKind::NumericLiteral)
+            }
+            SyntaxKind::NameOfExpression => true,
+            _ => false,
+        },
+    }
+}
+
+// =============================================================================
+// 24. `dotnet_style_readonly_field` (IDE0044)
+// =============================================================================
+
+fn apply_readonly_field(source: &str, options: &FormatOptions) -> String {
+    if options.readonly_field != Some(true)
+        || options.is_rule_disabled("IDE0044", Some("dotnet_style_readonly_field"))
+    {
+        return source.to_string();
+    }
+
+    let parsed = csfmt_syntax::parse(source);
+    let root = parsed.syntax();
+    let errors = parsed.errors();
+    let cst = CstIndex::build(root);
+
+    let mut edits = Vec::new();
+
+    for (type_id, type_info) in cst.nodes.iter().enumerate() {
+        if !matches!(
+            type_info.kind,
+            SyntaxKind::ClassDeclaration
+                | SyntaxKind::StructDeclaration
+                | SyntaxKind::RecordDeclaration
+        ) {
+            continue;
+        }
+        if type_info.in_error
+            || type_info.has_error_descendant
+            || type_info.in_preprocessor_token_tree
+            || overlaps_any_error(type_info.node.trimmed_range(), errors)
+        {
+            continue;
+        }
+
+        // Skip `partial` types: other partial parts may mutate private fields.
+        let is_partial = cst
+            .direct_child_tokens_iter(type_id)
+            .any(|ti| cst.tokens[ti].token.is_keyword("partial"));
+        if is_partial {
+            continue;
+        }
+
+        // Skip types containing conditional compilation directives (`#if`/`#elif`/`#else`),
+        // since inactive branches could hide assignments to private fields.
+        if type_has_conditional_preprocessor(&cst, type_info.first_tok, type_info.last_tok) {
+            continue;
+        }
+
+        // Collect candidate private non-readonly, non-const, non-static, non-volatile fields.
+        let mut candidates: Vec<(usize, Vec<String>)> = Vec::new();
+        for child_id in cst.direct_child_nodes_iter(type_id) {
+            if cst.nodes[child_id].kind != SyntaxKind::FieldDeclaration {
+                continue;
+            }
+            if let Some((type_start, names)) = extract_readonly_field_candidate(cst.nodes[child_id].node) {
+                candidates.push((type_start, names));
+            }
+        }
+        if candidates.is_empty() {
+            continue;
+        }
+
+        let type_name = type_declaration_name(type_info.node);
+        let (struct_this_reassigned, mutated) =
+            collect_mutated_fields_in_type(&cst, type_id, type_name);
+        if type_info.kind == SyntaxKind::StructDeclaration && struct_this_reassigned {
+            continue;
+        }
+
+        for (type_start, names) in candidates {
+            if names.iter().all(|name| !mutated.contains(name)) {
+                edits.push(TextEdit {
+                    range: TextRange::new(type_start, type_start),
+                    replacement: "readonly ".to_string(),
+                });
+            }
+        }
+    }
+
+    apply_edits(source, edits)
+}
+
+fn type_has_conditional_preprocessor(
+    cst: &CstIndex<'_>,
+    first_tok: usize,
+    last_tok: usize,
+) -> bool {
+    for entry in &cst.tokens[first_tok..last_tok.min(cst.tokens.len())] {
+        for trivia in entry
+            .token
+            .leading_trivia
+            .iter()
+            .chain(entry.token.trailing_trivia.iter())
+        {
+            if trivia.kind == SyntaxKind::PreprocessorDirective {
+                let dir = trivia
+                    .text
+                    .trim_start()
+                    .trim_start_matches('#')
+                    .trim_start();
+                if dir.starts_with("if") || dir.starts_with("elif") || dir.starts_with("else") {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn type_declaration_name(node: &SyntaxNode) -> Option<&str> {
+    let mut after_type_kw = false;
+    for child in node.children() {
+        if let SyntaxElement::Token(t) = child {
+            if !after_type_kw {
+                if t.is_keyword("class") || t.is_keyword("struct") || t.is_keyword("record") {
+                    after_type_kw = true;
+                }
+            } else if t.is_keyword("class") || t.is_keyword("struct") {
+                // `record class Foo` / `record struct Foo`
+                continue;
+            } else if is_ident_like(t) {
+                return Some(t.text.as_str());
+            } else {
+                return None;
+            }
+        }
+    }
+    None
+}
+
+/// If `field_node` is a private (explicit or implicit) instance field without
+/// `readonly`, `const`, `static`, `volatile`, `ref`, or `fixed`, returns
+/// `(type_start_byte_offset, declarator_names)`.
+fn extract_readonly_field_candidate(field_node: &SyntaxNode) -> Option<(usize, Vec<String>)> {
+    let mut type_start: Option<usize> = None;
+    let mut names = Vec::new();
+    let mut expect_name = false;
+
+    for child in field_node.children() {
+        match child {
+            SyntaxElement::Node(n) if n.kind() == SyntaxKind::AttributeList => continue,
+            SyntaxElement::Token(t)
+                if type_start.is_none() && t.kind.is_keyword() && is_any_modifier_or_event(&t.text) =>
+            {
+                match t.text.as_str() {
+                    "public" | "protected" | "internal" | "file" | "readonly" | "const"
+                    | "static" | "volatile" | "ref" | "fixed" | "event" => return None,
+                    _ => {}
+                }
+            }
+            other if type_start.is_none() => {
+                let r = element_trimmed_range(other)?;
+                type_start = Some(r.start);
+                expect_name = true;
+            }
+            SyntaxElement::Token(t) if expect_name && is_ident_like(t) => {
+                names.push(t.text.clone());
+                expect_name = false;
+            }
+            SyntaxElement::Token(t) if t.kind == SyntaxKind::Comma => {
+                expect_name = true;
+            }
+            _ => {}
+        }
+    }
+
+    let type_start = type_start?;
+    if names.is_empty() {
+        return None;
+    }
+    Some((type_start, names))
+}
+
+fn collect_mutated_fields_in_type(
+    cst: &CstIndex<'_>,
+    type_id: usize,
+    type_name: Option<&str>,
+) -> (bool, HashSet<String>) {
+    let mut mutated = HashSet::new();
+    let mut struct_this_reassigned = false;
+    let type_last_tok = cst.nodes[type_id].last_tok;
+
+    for (offset, node_info) in cst.nodes[type_id + 1..].iter().enumerate() {
+        if node_info.first_tok >= type_last_tok {
+            break;
+        }
+        let node_id = type_id + 1 + offset;
+        let in_ctor = is_in_same_type_instance_ctor(cst, node_id, type_id);
+
+        match node_info.kind {
+            SyntaxKind::AssignmentExpression => {
+                let ch = node_info.node.children();
+                if ch.len() != 3 {
+                    continue;
+                }
+                if cst.parent_kind(node_id) == Some(SyntaxKind::InitializerExpression) {
+                    // Only treat initializer member assignment as a mutation if the initializer
+                    // could target the same type (`new SameType { _x = 1 }`, `new() { ... }`, `with { ... }`).
+                    if initializer_could_target_type(cst, node_id, type_name)
+                        && let Some(tok) = unwrap_parens_elem(&ch[0]).as_token()
+                        && is_ident_like(tok)
+                    {
+                        mutated.insert(tok.text.clone());
+                    }
+                    continue;
+                }
+
+                let mut targets = Vec::new();
+                collect_assignment_targets(&ch[0], &mut targets);
+                for target in targets {
+                    record_target_mutation(
+                        target,
+                        in_ctor,
+                        false,
+                        &mut struct_this_reassigned,
+                        &mut mutated,
+                    );
+                }
+            }
+            SyntaxKind::PrefixUnaryExpression => {
+                let ch = node_info.node.children();
+                if ch.len() == 2
+                    && let Some(op) = ch[0].as_token()
+                {
+                    if matches!(op.text.as_str(), "++" | "--") {
+                        record_target_mutation(
+                            &ch[1],
+                            in_ctor,
+                            false,
+                            &mut struct_this_reassigned,
+                            &mut mutated,
+                        );
+                    } else if matches!(op.text.as_str(), "ref" | "&") {
+                        record_target_mutation(
+                            &ch[1],
+                            in_ctor,
+                            true,
+                            &mut struct_this_reassigned,
+                            &mut mutated,
+                        );
+                    }
+                }
+            }
+            SyntaxKind::PostfixUnaryExpression => {
+                let ch = node_info.node.children();
+                if ch.len() == 2
+                    && ch[1]
+                        .as_token()
+                        .is_some_and(|op| matches!(op.text.as_str(), "++" | "--"))
+                {
+                    record_target_mutation(
+                        &ch[0],
+                        in_ctor,
+                        false,
+                        &mut struct_this_reassigned,
+                        &mut mutated,
+                    );
+                }
+            }
+            SyntaxKind::Argument => {
+                let ch = node_info.node.children();
+                if let Some(mod_pos) = ch
+                    .iter()
+                    .position(|c| c.as_token().is_some_and(|t| t.is_keyword("ref") || t.is_keyword("out")))
+                {
+                    let rest = &ch[mod_pos + 1..];
+                    // Skip `ref readonly expr` and inline `out Type name` declarations.
+                    let is_ref_readonly = rest
+                        .first()
+                        .and_then(|c| c.as_token())
+                        .is_some_and(|t| t.is_keyword("readonly"));
+                    if !is_ref_readonly && rest.len() == 1 {
+                        record_target_mutation(
+                            &rest[0],
+                            in_ctor,
+                            false,
+                            &mut struct_this_reassigned,
+                            &mut mutated,
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    (struct_this_reassigned, mutated)
+}
+
+fn is_in_same_type_instance_ctor(cst: &CstIndex<'_>, node_id: usize, type_id: usize) -> bool {
+    let mut curr = cst.nodes[node_id].parent;
+    while let Some(id) = curr {
+        if id == type_id {
+            return false;
+        }
+        match cst.nodes[id].kind {
+            SyntaxKind::LambdaExpression
+            | SyntaxKind::LocalFunctionStatement
+            | SyntaxKind::ClassDeclaration
+            | SyntaxKind::StructDeclaration
+            | SyntaxKind::RecordDeclaration => return false,
+            SyntaxKind::ConstructorDeclaration => {
+                if cst.nodes[id].parent != Some(type_id) {
+                    return false;
+                }
+                let is_static_ctor = cst
+                    .direct_child_tokens_iter(id)
+                    .any(|ti| cst.tokens[ti].token.is_keyword("static"));
+                return !is_static_ctor;
+            }
+            _ => {}
+        }
+        curr = cst.nodes[id].parent;
+    }
+    false
+}
+
+fn initializer_could_target_type(
+    cst: &CstIndex<'_>,
+    assign_id: usize,
+    type_name: Option<&str>,
+) -> bool {
+    let Some(init_id) = cst.nodes[assign_id].parent else {
+        return true;
+    };
+    let Some(owner_id) = cst.nodes[init_id].parent else {
+        return true;
+    };
+    if cst.nodes[owner_id].kind != SyntaxKind::ObjectCreationExpression {
+        return true;
+    }
+    // In `ObjectCreationExpression`, children are `["new", optional type_elem, ...]`.
+    let ch = cst.nodes[owner_id].node.children();
+    if ch.len() < 2 {
+        return true;
+    }
+    let Some(expected_name) = type_name else {
+        return true;
+    };
+    match &ch[1] {
+        // Target-typed `new() { ... }` or `new { ... }` has `ArgumentList` or `InitializerExpression` here.
+        SyntaxElement::Node(n)
+            if matches!(
+                n.kind(),
+                SyntaxKind::ArgumentList | SyntaxKind::InitializerExpression
+            ) =>
+        {
+            true
+        }
+        SyntaxElement::Token(t) if is_ident_like(t) => t.text == expected_name,
+        SyntaxElement::Node(n) if n.kind() == SyntaxKind::GenericName => {
+            n.first_token().is_none_or(|t| t.text == expected_name)
+        }
+        SyntaxElement::Node(n) if n.kind() == SyntaxKind::QualifiedName => {
+            n.last_token().is_none_or(|t| t.text == expected_name)
+        }
+        _ => true,
+    }
+}
+
+fn collect_assignment_targets<'a>(elem: &'a SyntaxElement, out: &mut Vec<&'a SyntaxElement>) {
+    let unwrapped = unwrap_parens_elem(elem);
+    if let SyntaxElement::Node(n) = unwrapped
+        && n.kind() == SyntaxKind::TupleExpression
+    {
+        for child in n.children() {
+            match child {
+                SyntaxElement::Token(t)
+                    if matches!(
+                        t.kind,
+                        SyntaxKind::OpenParen | SyntaxKind::CloseParen | SyntaxKind::Comma
+                    ) || t.is_keyword("var") => {}
+                other => collect_assignment_targets(other, out),
+            }
+        }
+        return;
+    }
+    out.push(unwrapped);
+}
+
+fn record_target_mutation(
+    elem: &SyntaxElement,
+    in_ctor: bool,
+    always_disqualify: bool,
+    struct_this_reassigned: &mut bool,
+    mutated: &mut HashSet<String>,
+) {
+    let unwrapped = unwrap_parens_elem(elem);
+    match unwrapped {
+        SyntaxElement::Token(t) if t.is_keyword("this") && (!in_ctor || always_disqualify) => {
+            *struct_this_reassigned = true;
+        }
+        SyntaxElement::Token(t) if is_ident_like(t) && (!in_ctor || always_disqualify) => {
+            mutated.insert(t.text.clone());
+        }
+        SyntaxElement::Node(n) if n.kind() == SyntaxKind::MemberAccessExpression => {
+            let ch = n.children();
+            if ch.len() == 3
+                && ch[1].as_token().is_some_and(|t| t.kind == SyntaxKind::Dot)
+                && let Some(member_tok) = ch[2].as_token().filter(|t| is_ident_like(t))
+            {
+                let is_this_recv = unwrap_parens_elem(&ch[0])
+                    .as_token()
+                    .is_some_and(|t| t.is_keyword("this"));
+                // Only `this._field` inside the same type's instance constructor is allowed;
+                // `other._field = ...` is illegal on a `readonly` field even in a constructor!
+                if !is_this_recv || !in_ctor || always_disqualify {
+                    mutated.insert(member_tok.text.clone());
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+// =============================================================================
+// 25. `dotnet_style_explicit_tuple_names` (IDE0033)
+// =============================================================================
+
+type TupleScope = HashMap<String, Option<Vec<Option<String>>>>;
+
+fn apply_explicit_tuple_names(source: &str, options: &FormatOptions) -> String {
+    if options.explicit_tuple_names != Some(true)
+        || options.is_rule_disabled("IDE0033", Some("dotnet_style_explicit_tuple_names"))
+    {
+        return source.to_string();
+    }
+
+    let parsed = csfmt_syntax::parse(source);
+    let root = parsed.syntax();
+    let errors = parsed.errors();
+    let cst = CstIndex::build(root);
+
+    let mut scopes: Vec<TupleScope> = Vec::new();
+    let mut edits = Vec::new();
+
+    if !cst.nodes.is_empty() {
+        visit_tuple_scope(&cst, 0, errors, &mut scopes, &mut edits);
+    }
+
+    apply_edits(source, edits)
+}
+
+fn lookup_tuple_binding<'a>(
+    scopes: &'a [TupleScope],
+    name: &str,
+) -> Option<&'a [Option<String>]> {
+    for scope in scopes.iter().rev() {
+        if let Some(entry) = scope.get(name) {
+            return entry.as_deref();
+        }
+    }
+    None
+}
+
+fn insert_tuple_binding(
+    scopes: &mut [TupleScope],
+    name: String,
+    tuple_names: Option<Vec<Option<String>>>,
+) {
+    if let Some(scope) = scopes.last_mut() {
+        scope.insert(name, tuple_names);
+    }
+}
+
+fn visit_tuple_scope(
+    cst: &CstIndex<'_>,
+    node_id: usize,
+    errors: &[SyntaxError],
+    scopes: &mut Vec<TupleScope>,
+    edits: &mut Vec<TextEdit>,
+) {
+    let info = &cst.nodes[node_id];
+    if info.in_error || info.in_preprocessor_token_tree {
+        return;
+    }
+
+    match info.kind {
+        // Never rewrite `nameof(pair.Item1)` since it changes the string value.
+        SyntaxKind::NameOfExpression => {}
+
+        SyntaxKind::ClassDeclaration
+        | SyntaxKind::StructDeclaration
+        | SyntaxKind::RecordDeclaration => {
+            scopes.push(HashMap::new());
+            register_member_parameters(info.node, scopes);
+            for child_id in cst.direct_child_nodes_iter(node_id) {
+                visit_tuple_scope(cst, child_id, errors, scopes, edits);
+            }
+            scopes.pop();
+        }
+
+        SyntaxKind::MethodDeclaration
+        | SyntaxKind::ConstructorDeclaration
+        | SyntaxKind::OperatorDeclaration
+        | SyntaxKind::IndexerDeclaration
+        | SyntaxKind::LocalFunctionStatement => {
+            scopes.push(HashMap::new());
+            register_member_parameters(info.node, scopes);
+            for child_id in cst.direct_child_nodes_iter(node_id) {
+                if !matches!(
+                    cst.nodes[child_id].kind,
+                    SyntaxKind::ParameterList | SyntaxKind::BracketedParameterList
+                ) {
+                    visit_tuple_scope(cst, child_id, errors, scopes, edits);
+                }
+            }
+            scopes.pop();
+        }
+
+        SyntaxKind::PropertyDeclaration | SyntaxKind::EventDeclaration => {
+            scopes.push(HashMap::new());
+            for child_id in cst.direct_child_nodes_iter(node_id) {
+                visit_tuple_scope(cst, child_id, errors, scopes, edits);
+            }
+            scopes.pop();
+        }
+
+        SyntaxKind::AccessorDeclaration => {
+            scopes.push(HashMap::new());
+            if info.node.child_tokens().any(|t| {
+                t.kind.is_keyword()
+                    && matches!(t.text.as_str(), "set" | "init" | "add" | "remove")
+            }) {
+                insert_tuple_binding(scopes, "value".to_string(), None);
+            }
+            for child_id in cst.direct_child_nodes_iter(node_id) {
+                visit_tuple_scope(cst, child_id, errors, scopes, edits);
+            }
+            scopes.pop();
+        }
+
+        SyntaxKind::LambdaExpression => {
+            scopes.push(HashMap::new());
+            register_lambda_parameters(info.node, scopes);
+            for child_id in cst.direct_child_nodes_iter(node_id) {
+                if cst.nodes[child_id].kind != SyntaxKind::ParameterList {
+                    visit_tuple_scope(cst, child_id, errors, scopes, edits);
+                }
+            }
+            scopes.pop();
+        }
+
+        SyntaxKind::Block | SyntaxKind::SwitchSection => {
+            scopes.push(HashMap::new());
+            for child_id in cst.direct_child_nodes_iter(node_id) {
+                visit_tuple_scope(cst, child_id, errors, scopes, edits);
+            }
+            scopes.pop();
+        }
+
+        SyntaxKind::ForStatement | SyntaxKind::UsingStatement | SyntaxKind::FixedStatement => {
+            scopes.push(HashMap::new());
+            register_header_local_declaration(info.node, scopes);
+            for child_id in cst.direct_child_nodes_iter(node_id) {
+                visit_tuple_scope(cst, child_id, errors, scopes, edits);
+            }
+            scopes.pop();
+        }
+
+        SyntaxKind::ForEachStatement => {
+            scopes.push(HashMap::new());
+            let ch = info.node.children();
+            let in_pos = ch
+                .iter()
+                .position(|c| c.as_token().is_some_and(|t| t.is_keyword("in")));
+
+            // Visit the collection expression before binding the loop variable.
+            let children: Vec<usize> = cst.direct_child_nodes_iter(node_id).collect();
+            let in_range_end = in_pos
+                .and_then(|p| ch[p].as_token())
+                .map(|t| t.range.end);
+            let close_paren_end = cst
+                .delim_pair(node_id, SyntaxKind::OpenParen, SyntaxKind::CloseParen)
+                .map(|(_, c)| cst.tokens[c].token.range.end);
+
+            if let (Some(in_end), Some(cp_end)) = (in_range_end, close_paren_end) {
+                for &child_id in &children {
+                    let r = cst.nodes[child_id].node.trimmed_range();
+                    if r.start >= in_end && r.end <= cp_end {
+                        visit_tuple_scope(cst, child_id, errors, scopes, edits);
+                    }
+                }
+            }
+
+            register_foreach_variable(info.node, scopes);
+
+            if let Some(cp_end) = close_paren_end {
+                for &child_id in &children {
+                    if cst.nodes[child_id].node.trimmed_range().start >= cp_end {
+                        visit_tuple_scope(cst, child_id, errors, scopes, edits);
+                    }
+                }
+            }
+            scopes.pop();
+        }
+
+        SyntaxKind::CatchClause => {
+            scopes.push(HashMap::new());
+            let ch = info.node.children();
+            if let Some(close_p) = ch
+                .iter()
+                .position(|c| c.as_token().is_some_and(|t| t.kind == SyntaxKind::CloseParen))
+                && close_p >= 2
+                && let Some(var_tok) = ch[close_p - 1].as_token().filter(|t| is_ident_like(t))
+            {
+                insert_tuple_binding(scopes, var_tok.text.clone(), None);
+            }
+            for child_id in cst.direct_child_nodes_iter(node_id) {
+                visit_tuple_scope(cst, child_id, errors, scopes, edits);
+            }
+            scopes.pop();
+        }
+
+        SyntaxKind::LocalDeclarationStatement => {
+            // Visit initializer expressions before inserting the new local bindings.
+            for child_id in cst.direct_child_nodes_iter(node_id) {
+                visit_tuple_scope(cst, child_id, errors, scopes, edits);
+            }
+            register_local_declaration_vars(info.node.children(), scopes);
+        }
+
+        SyntaxKind::Argument => {
+            for child_id in cst.direct_child_nodes_iter(node_id) {
+                visit_tuple_scope(cst, child_id, errors, scopes, edits);
+            }
+            // Inline `out Type name` declaration.
+            let ch = info.node.children();
+            if let Some(out_pos) = ch
+                .iter()
+                .position(|c| c.as_token().is_some_and(|t| t.is_keyword("out")))
+                && out_pos + 2 < ch.len()
+                && let Some(var_tok) = ch[out_pos + 2].as_token().filter(|t| is_ident_like(t))
+            {
+                let tuple_names = extract_tuple_elem_names(&ch[out_pos + 1]);
+                insert_tuple_binding(scopes, var_tok.text.clone(), tuple_names);
+            }
+        }
+
+        SyntaxKind::BinaryExpression => {
+            for child_id in cst.direct_child_nodes_iter(node_id) {
+                visit_tuple_scope(cst, child_id, errors, scopes, edits);
+            }
+            // Pattern variable declaration: `x is Type name`
+            let ch = info.node.children();
+            if ch.len() >= 4
+                && ch[1].as_token().is_some_and(|t| t.is_keyword("is"))
+                && let Some(var_tok) = ch.last().and_then(|c| c.as_token()).filter(|t| is_ident_like(t))
+            {
+                let tuple_names = if ch.len() == 4 {
+                    extract_tuple_elem_names(&ch[2])
+                } else {
+                    None
+                };
+                insert_tuple_binding(scopes, var_tok.text.clone(), tuple_names);
+            }
+        }
+
+        SyntaxKind::MemberAccessExpression => {
+            for child_id in cst.direct_child_nodes_iter(node_id) {
+                visit_tuple_scope(cst, child_id, errors, scopes, edits);
+            }
+            let ch = info.node.children();
+            if !overlaps_any_error(info.node.trimmed_range(), errors)
+                && ch.len() == 3
+                && let Some(recv_tok) = ch[0].as_token().filter(|t| is_ident_like(t))
+                && ch[1].as_token().is_some_and(|t| t.kind == SyntaxKind::Dot)
+                && let Some(member_tok) = ch[2].as_token().filter(|t| is_ident_like(t))
+                && let Some(item_idx) = parse_tuple_item_index(&member_tok.text)
+                && let Some(elem_names) = lookup_tuple_binding(scopes, &recv_tok.text)
+                && let Some(Some(explicit_name)) = elem_names.get(item_idx - 1)
+                && explicit_name != &member_tok.text
+            {
+                edits.push(TextEdit {
+                    range: member_tok.range,
+                    replacement: explicit_name.clone(),
+                });
+            }
+        }
+
+        _ => {
+            for child_id in cst.direct_child_nodes_iter(node_id) {
+                visit_tuple_scope(cst, child_id, errors, scopes, edits);
+            }
+        }
+    }
+}
+
+fn register_member_parameters(node: &SyntaxNode, scopes: &mut [TupleScope]) {
+    for child in node.child_nodes() {
+        if matches!(
+            child.kind(),
+            SyntaxKind::ParameterList | SyntaxKind::BracketedParameterList
+        ) {
+            for param in child.child_nodes() {
+                if param.kind() == SyntaxKind::Parameter {
+                    register_parameter(param, scopes);
+                }
+            }
+        }
+    }
+}
+
+fn register_lambda_parameters(lambda: &SyntaxNode, scopes: &mut [TupleScope]) {
+    let mut found_param_list = false;
+    for child in lambda.child_nodes() {
+        if child.kind() == SyntaxKind::ParameterList {
+            found_param_list = true;
+            for param in child.child_nodes() {
+                if param.kind() == SyntaxKind::Parameter {
+                    register_parameter(param, scopes);
+                }
+            }
+        }
+    }
+    if !found_param_list {
+        for child in lambda.children() {
+            if let Some(tok) = child.as_token() {
+                if tok.text == "=>" {
+                    break;
+                }
+                if is_ident_like(tok) && !tok.is_keyword("async") && !tok.is_keyword("static") {
+                    insert_tuple_binding(scopes, tok.text.clone(), None);
+                }
+            }
+        }
+    }
+}
+
+fn register_parameter(param: &SyntaxNode, scopes: &mut [TupleScope]) {
+    let ch = param.children();
+    let end = ch
+        .iter()
+        .position(|c| c.as_token().is_some_and(|t| t.text == "="))
+        .unwrap_or(ch.len());
+    if end == 0 {
+        return;
+    }
+    let Some(name_tok) = ch[end - 1].as_token().filter(|t| is_ident_like(t)) else {
+        return;
+    };
+    let tuple_names = if end >= 2 {
+        extract_tuple_elem_names(&ch[end - 2])
+    } else {
+        None
+    };
+    insert_tuple_binding(scopes, name_tok.text.clone(), tuple_names);
+}
+
+fn register_local_declaration_vars(children: &[SyntaxElement], scopes: &mut [TupleScope]) {
+    let mut ty_elem: Option<&SyntaxElement> = None;
+    let mut expect_name = false;
+
+    for child in children {
+        match child {
+            SyntaxElement::Token(t)
+                if ty_elem.is_none()
+                    && t.kind.is_keyword()
+                    && matches!(t.text.as_str(), "const" | "ref" | "readonly" | "scoped") =>
+            {
+                continue;
+            }
+            other if ty_elem.is_none() => {
+                ty_elem = Some(other);
+                expect_name = true;
+            }
+            SyntaxElement::Token(t) if expect_name && is_ident_like(t) => {
+                let tuple_names = ty_elem.and_then(extract_tuple_elem_names);
+                insert_tuple_binding(scopes, t.text.clone(), tuple_names);
+                expect_name = false;
+            }
+            SyntaxElement::Token(t) if t.kind == SyntaxKind::Comma => {
+                expect_name = true;
+            }
+            SyntaxElement::Token(t) if t.kind == SyntaxKind::Semicolon => {
+                break;
+            }
+            _ => {}
+        }
+    }
+}
+
+fn register_header_local_declaration(node: &SyntaxNode, scopes: &mut [TupleScope]) {
+    let ch = node.children();
+    let Some(open_p) = ch
+        .iter()
+        .position(|c| c.as_token().is_some_and(|t| t.kind == SyntaxKind::OpenParen))
+    else {
+        return;
+    };
+    let header_end = ch[open_p + 1..]
+        .iter()
+        .position(|c| {
+            c.as_token()
+                .is_some_and(|t| matches!(t.kind, SyntaxKind::Semicolon | SyntaxKind::CloseParen))
+        })
+        .map(|rel| open_p + 1 + rel)
+        .unwrap_or(ch.len());
+    let header = &ch[open_p + 1..header_end];
+    // Only register when the header looks like a declaration (`[mods] Type name [= init]`).
+    let mut idx = 0;
+    while idx < header.len()
+        && header[idx].as_token().is_some_and(|t| {
+            t.kind.is_keyword()
+                && matches!(t.text.as_str(), "const" | "ref" | "readonly" | "scoped")
+        })
+    {
+        idx += 1;
+    }
+    if idx + 1 < header.len()
+        && header[idx + 1]
+            .as_token()
+            .is_some_and(is_ident_like)
+    {
+        register_local_declaration_vars(&header[idx..], scopes);
+    }
+}
+
+fn register_foreach_variable(node: &SyntaxNode, scopes: &mut [TupleScope]) {
+    let ch = node.children();
+    let Some(open_p) = ch
+        .iter()
+        .position(|c| c.as_token().is_some_and(|t| t.kind == SyntaxKind::OpenParen))
+    else {
+        return;
+    };
+    let Some(in_pos) = ch[open_p + 1..]
+        .iter()
+        .position(|c| c.as_token().is_some_and(|t| t.is_keyword("in")))
+        .map(|rel| open_p + 1 + rel)
+    else {
+        return;
+    };
+
+    let mut idx = open_p + 1;
+    while idx < in_pos
+        && ch[idx]
+            .as_token()
+            .is_some_and(|t| t.is_keyword("ref") || t.is_keyword("readonly"))
+    {
+        idx += 1;
+    }
+
+    if idx + 1 < in_pos
+        && let Some(var_tok) = ch[in_pos - 1].as_token().filter(|t| is_ident_like(t))
+    {
+        let tuple_names = extract_tuple_elem_names(&ch[idx]);
+        insert_tuple_binding(scopes, var_tok.text.clone(), tuple_names);
+    } else if idx < in_pos {
+        // Deconstruction `foreach (var (a, b) in ...)` or `foreach ((int a, int b) in ...)`:
+        // shadow all bound identifiers so outer tuple names aren't confused.
+        for elem in &ch[idx..in_pos] {
+            if let SyntaxElement::Node(n) = elem {
+                for tok in n.tokens() {
+                    if is_ident_like(tok) && tok.text != "var" {
+                        insert_tuple_binding(scopes, tok.text.clone(), None);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn extract_tuple_elem_names(ty_elem: &SyntaxElement) -> Option<Vec<Option<String>>> {
+    let SyntaxElement::Node(n) = ty_elem else {
+        return None;
+    };
+    if n.kind() != SyntaxKind::TupleType {
+        return None;
+    }
+
+    let ch = n.children();
+    if ch.len() < 4 {
+        return None;
+    }
+    if !ch
+        .first()
+        .and_then(|c| c.as_token())
+        .is_some_and(|t| t.kind == SyntaxKind::OpenParen)
+        || !ch
+            .last()
+            .and_then(|c| c.as_token())
+            .is_some_and(|t| t.kind == SyntaxKind::CloseParen)
+    {
+        return None;
+    }
+
+    let inner = &ch[1..ch.len() - 1];
+    let mut names = Vec::new();
+    let mut current_parts: Vec<&SyntaxElement> = Vec::new();
+
+    for elem in inner {
+        if elem.as_token().is_some_and(|t| t.kind == SyntaxKind::Comma) {
+            names.push(extract_single_tuple_elem_name(&current_parts)?);
+            current_parts.clear();
+        } else {
+            current_parts.push(elem);
+        }
+    }
+    if !current_parts.is_empty() {
+        names.push(extract_single_tuple_elem_name(&current_parts)?);
+    }
+
+    if names.len() >= 2 && names.iter().any(Option::is_some) {
+        Some(names)
+    } else {
+        None
+    }
+}
+
+fn extract_single_tuple_elem_name(parts: &[&SyntaxElement]) -> Option<Option<String>> {
+    match parts.len() {
+        1 => Some(None),
+        2 => {
+            let name_tok = parts[1].as_token().filter(|t| is_ident_like(t))?;
+            Some(Some(name_tok.text.clone()))
+        }
+        _ => None,
+    }
+}
+
+fn parse_tuple_item_index(member_name: &str) -> Option<usize> {
+    let rest = member_name.strip_prefix("Item")?;
+    if rest.is_empty() || rest.starts_with('0') {
+        return None;
+    }
+    let idx = rest.parse::<usize>().ok()?;
+    (idx >= 1).then_some(idx)
 }

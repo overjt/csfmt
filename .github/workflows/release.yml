@@ -46,12 +46,16 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+
+      - name: Ensure Rust target is installed
+        shell: bash
+        run: rustup target add ${{ matrix.target }}
 
       - name: Install Linux aarch64 cross-linker
         if: matrix.target == 'aarch64-unknown-linux-gnu'
@@ -75,15 +79,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          VERSION="${GITHUB_REF_NAME:-dev}"
-          PKG_NAME="csfmt-${VERSION}-${{ matrix.target }}"
+          PKG_NAME="csfmt-${{ matrix.target }}"
           STAGE_DIR="dist/${PKG_NAME}"
 
           mkdir -p "${STAGE_DIR}"
           cp "target/${{ matrix.target }}/release/csfmt" "${STAGE_DIR}/csfmt"
           chmod +x "${STAGE_DIR}/csfmt"
           [ -f README.md ] && cp README.md "${STAGE_DIR}/" || true
-          [ -f LICENSE ] && cp LICENSE "${STAGE_DIR}/" || true
           [ -f LICENSE-MIT ] && cp LICENSE-MIT "${STAGE_DIR}/" || true
           [ -f LICENSE-APACHE ] && cp LICENSE-APACHE "${STAGE_DIR}/" || true
 
@@ -95,13 +97,12 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $version = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "dev" }
-          $pkgName = "csfmt-$version-${{ matrix.target }}"
+          $pkgName = "csfmt-${{ matrix.target }}"
           $stageDir = Join-Path "dist" $pkgName
 
           New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/csfmt.exe" (Join-Path $stageDir "csfmt.exe")
-          foreach ($doc in @("README.md", "LICENSE", "LICENSE-MIT", "LICENSE-APACHE")) {
+          foreach ($doc in @("README.md", "LICENSE-MIT", "LICENSE-APACHE")) {
             if (Test-Path $doc) {
               Copy-Item $doc $stageDir
             }
@@ -119,14 +120,104 @@ jobs:
             dist/*.zip
           if-no-files-found: error
 
-  release:
-    name: Publish GitHub Release
+  pack-dotnet-tool:
+    name: Pack .NET Global Tool
     needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Download compiled release archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: csfmt-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Stage native binaries by RID
+        shell: bash
+        run: |
+          set -euo pipefail
+          NATIVE_ROOT="packaging/dotnet-tool/native"
+          rm -rf "${NATIVE_ROOT}"
+
+          extract_tar() {
+            local archive="$1"
+            local rid="$2"
+            local tmpdir
+            tmpdir="$(mktemp -d)"
+            tar -xzf "${archive}" -C "${tmpdir}"
+            local bin
+            bin="$(find "${tmpdir}" -maxdepth 2 -type f -name csfmt | head -n 1)"
+            if [ -z "${bin}" ]; then
+              echo "error: csfmt binary not found in ${archive}" >&2
+              exit 1
+            fi
+            mkdir -p "${NATIVE_ROOT}/${rid}"
+            cp "${bin}" "${NATIVE_ROOT}/${rid}/csfmt"
+            chmod +x "${NATIVE_ROOT}/${rid}/csfmt"
+            rm -rf "${tmpdir}"
+          }
+
+          extract_tar "artifacts/csfmt-x86_64-unknown-linux-gnu.tar.gz" "linux-x64"
+          extract_tar "artifacts/csfmt-aarch64-unknown-linux-gnu.tar.gz" "linux-arm64"
+          extract_tar "artifacts/csfmt-x86_64-apple-darwin.tar.gz" "osx-x64"
+          extract_tar "artifacts/csfmt-aarch64-apple-darwin.tar.gz" "osx-arm64"
+
+          WIN_TMP="$(mktemp -d)"
+          unzip -q "artifacts/csfmt-x86_64-pc-windows-msvc.zip" -d "${WIN_TMP}"
+          WIN_BIN="$(find "${WIN_TMP}" -maxdepth 2 -type f -name csfmt.exe | head -n 1)"
+          if [ -z "${WIN_BIN}" ]; then
+            echo "error: csfmt.exe not found in artifacts/csfmt-x86_64-pc-windows-msvc.zip" >&2
+            exit 1
+          fi
+          mkdir -p "${NATIVE_ROOT}/win-x64"
+          cp "${WIN_BIN}" "${NATIVE_ROOT}/win-x64/csfmt.exe"
+          rm -rf "${WIN_TMP}"
+
+          ls -lh "${NATIVE_ROOT}"/*/*
+
+      - name: Pack Csfmt.Tool NuGet package
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_NAME:-}" == v* ]]; then
+            TOOL_VERSION="${GITHUB_REF_NAME#v}"
+          else
+            TOOL_VERSION="0.1.0-dev"
+          fi
+
+          dotnet pack packaging/dotnet-tool/Csfmt.Tool.csproj \
+            -c Release \
+            -p:Version="${TOOL_VERSION}" \
+            -o dist/
+
+          ls -lh dist/*.nupkg
+
+      - name: Upload .NET tool package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: csfmt-dotnet-tool
+          path: dist/*.nupkg
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs:
+      - build
+      - pack-dotnet-tool
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
 
     steps:
-      - name: Download all release archives
+      - name: Download all release artifacts
         uses: actions/download-artifact@v4
         with:
           path: dist
@@ -137,7 +228,7 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          sha256sum csfmt-* | sort -k 2 > SHA256SUMS.txt
+          sha256sum csfmt-*.tar.gz csfmt-*.zip Csfmt.Tool.*.nupkg | sort -k 2 > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Create GitHub Release
