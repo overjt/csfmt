@@ -92,6 +92,20 @@ public sealed class Greeter(string name)
     }
 
     #[test]
+    fn commas_of_type_arguments_do_not_make_a_tuple_type() {
+        let kinds = |src: &str| -> Vec<SyntaxKind> {
+            let parsed = parse(src);
+            assert!(parsed.ok(), "unexpected errors in {src}: {:?}", parsed.errors());
+            parsed.syntax().descendants().map(|n| n.kind()).collect()
+        };
+        let cast = kinds("class C { object P(object r) => ((I<T, U>) r).Rule; }");
+        assert!(cast.contains(&SyntaxKind::CastExpression));
+        assert!(!cast.contains(&SyntaxKind::TupleType));
+        let tuple = kinds("class C { void M() { (Dictionary<int, string>, int) x = default; } }");
+        assert!(tuple.contains(&SyntaxKind::TupleType));
+    }
+
+    #[test]
     fn modern_constructs_from_real_code_parse_without_errors() {
         let cases = [
             // Casts and bitwise/shift operators in patterns and case labels

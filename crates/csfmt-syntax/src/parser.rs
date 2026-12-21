@@ -2745,12 +2745,43 @@ impl Parser {
         Some(i)
     }
 
+    /// When the `<` at `idx` opens something shaped like a type argument list (names,
+    /// predefined types, `,`, `.`, `?`, `[]`, `*`, nested lists) closed before `end`, the index
+    /// just past its `>`.
+    fn scan_type_argument_list(&self, idx: usize, end: usize) -> Option<usize> {
+        let mut angle = 0usize;
+        let mut i = idx;
+        while i < end {
+            let tok = self.peek(i)?;
+            match tok.text.as_str() {
+                "<" => angle += 1,
+                ">" => angle -= 1,
+                ">>" => angle = angle.checked_sub(2)?,
+                "," | "." | "?" | "[" | "]" | "*" | "::" => {}
+                _ if matches!(tok.kind, SyntaxKind::Identifier | SyntaxKind::Keyword) => {}
+                _ => return None,
+            }
+            i += 1;
+            if angle == 0 {
+                return Some(i);
+            }
+        }
+        None
+    }
+
     fn paren_range_looks_like_tuple_type(&self, start: usize, end: usize) -> bool {
         let mut has_comma = false;
         let mut depth = 0usize;
         let mut i = start + 1;
         while i + 1 < end {
             if let Some(tok) = self.peek(i) {
+                if tok.text == "<"
+                    && let Some(after) = self.scan_type_argument_list(i, end)
+                {
+                    // Commas of `I<T, U>` do not separate tuple elements.
+                    i = after;
+                    continue;
+                }
                 if tok.text == "?[" {
                     depth += 1;
                 } else {
