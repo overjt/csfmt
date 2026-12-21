@@ -36,89 +36,106 @@ use csfmt_config::{
 };
 use csfmt_syntax::{SyntaxElement, SyntaxError, SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
 
+use crate::changes::ChangeTracker;
 use crate::TextEdit;
 use crate::cst::{CstIndex, apply_edits, overlaps_any_error, target_eol};
 
 /// Applies all enabled syntactic style transformations before whitespace formatting.
-pub(crate) fn apply_style_rules(source: &str, options: &FormatOptions) -> String {
+pub(crate) fn apply_style_rules(
+    source: &str,
+    options: &FormatOptions,
+    mut tracker: Option<&mut ChangeTracker>,
+) -> String {
     let resolved = options.with_roslyn_style_defaults();
     let options = &resolved;
     let mut current = source.to_string();
+    // Runs one rule and records its edits under the rule's diagnostic id.
+    macro_rules! step {
+        ($rule:ident, $id:expr, $desc:expr) => {{
+            let next = $rule(&current, options);
+            if next != current {
+                if let Some(t) = tracker.as_deref_mut() {
+                    t.record_rule(&current, &next, $id, $desc);
+                }
+                current = next;
+            }
+        }};
+    }
 
     // 1. Namespace declaration style (block-scoped <-> file-scoped)
-    current = apply_namespace_declaration_style(&current, options);
+    step!(apply_namespace_declaration_style, "IDE0161", "Convert namespace declaration style.");
 
     // 2. Using directive placement (outside <-> inside namespace)
-    current = apply_using_directive_placement(&current, options);
+    step!(apply_using_directive_placement, "IDE0065", "Fix using directive placement.");
 
     // 3. Require explicit accessibility modifiers (`private` / `internal` / `public`)
-    current = apply_require_accessibility_modifiers(&current, options);
+    step!(apply_require_accessibility_modifiers, "IDE0040", "Add accessibility modifiers.");
 
     // 3b. Make private fields `readonly` when never reassigned outside constructors (IDE0044)
-    current = apply_readonly_field(&current, options);
+    step!(apply_readonly_field, "IDE0044", "Make field readonly.");
 
     // 4. Preferred modifier order (`public static readonly ...`)
-    current = apply_preferred_modifier_order(&current, options);
+    step!(apply_preferred_modifier_order, "IDE0036", "Order modifiers.");
 
     // 5. Predefined type names (`Int32` -> `int`, `String.Empty` -> `string.Empty`) (IDE0049)
-    current = apply_predefined_type_names(&current, options);
+    step!(apply_predefined_type_names, "IDE0049", "Simplify names.");
 
     // 6. Inline `out` variable declarations (`Type x; Foo(out x);` -> `Foo(out Type x);`) (IDE0018)
-    current = apply_inlined_variable_declaration(&current, options);
+    step!(apply_inlined_variable_declaration, "IDE0018", "Inline variable declaration.");
 
     // 7. Throw expressions (`if (x == null) throw ...; _x = x;` -> `_x = x ?? throw ...;`) (IDE0016)
-    current = apply_throw_expression(&current, options);
+    step!(apply_throw_expression, "IDE0016", "Use 'throw' expression.");
 
     // 8. Conditional delegate calls (`if (h != null) h(a);` -> `h?.Invoke(a);`) (IDE1005)
-    current = apply_conditional_delegate_call(&current, options);
+    step!(apply_conditional_delegate_call, "IDE1005", "Delegate invocation can be simplified.");
 
     // 9. Prefer `is not` pattern (`!(x is Foo)` -> `x is not Foo`) (IDE0083)
-    current = apply_prefer_not_pattern(&current, options);
+    step!(apply_prefer_not_pattern, "IDE0083", "Use pattern matching.");
 
     // 10. Coalesce expression (`x != null ? x : y` -> `x ?? y`) (IDE0029 / IDE0030)
-    current = apply_coalesce_expression(&current, options);
+    step!(apply_coalesce_expression, "IDE0029", "Use coalesce expression.");
 
     // 10b. Prefer compound assignment (`x = x + y` -> `x += y`, `x = x ?? y` -> `x ??= y`) (IDE0054 / IDE0074)
-    current = apply_prefer_compound_assignment(&current, options);
+    step!(apply_prefer_compound_assignment, "IDE0054", "Use compound assignment.");
 
     // 11. Null propagation (`x != null ? x.Prop : null` -> `x?.Prop`) (IDE0031)
-    current = apply_null_propagation(&current, options);
+    step!(apply_null_propagation, "IDE0031", "Use null propagation.");
 
     // 12. Object initializer (`var x = new Foo(); x.A = 1;` -> `var x = new Foo { A = 1 };`) (IDE0017)
-    current = apply_object_initializer(&current, options);
+    step!(apply_object_initializer, "IDE0017", "Use object initializers.");
 
     // 13. Collection initializer (`var l = new List<int>(); l.Add(1);` -> `var l = new List<int> { 1 };`) (IDE0028)
-    current = apply_collection_initializer(&current, options);
+    step!(apply_collection_initializer, "IDE0028", "Use collection initializers.");
 
     // 14. Pattern matching over `is` with cast (`if (x is Foo) { var f = (Foo)x; ... }`) (IDE0020 / IDE0038)
-    current = apply_pattern_matching_is_cast(&current, options);
+    step!(apply_pattern_matching_is_cast, "IDE0020", "Use pattern matching.");
 
     // 15. Pattern matching over `as` with null check (`var f = x as Foo; if (f != null)`) (IDE0019)
-    current = apply_pattern_matching_as_null(&current, options);
+    step!(apply_pattern_matching_as_null, "IDE0019", "Use pattern matching.");
 
     // 16. Prefer index operator (`arr[arr.Length - 1]` -> `arr[^1]`) (IDE0056)
-    current = apply_prefer_index_operator(&current, options);
+    step!(apply_prefer_index_operator, "IDE0056", "Use index operator.");
 
     // 17. Prefer range operator (`s.Substring(start)` -> `s[start..]`) (IDE0057)
-    current = apply_prefer_range_operator(&current, options);
+    step!(apply_prefer_range_operator, "IDE0057", "Use range operator.");
 
     // 17b. Prefer explicit tuple element names (`pair.Item1` -> `pair.Count`) (IDE0033)
-    current = apply_explicit_tuple_names(&current, options);
+    step!(apply_explicit_tuple_names, "IDE0033", "Use explicitly provided tuple name.");
 
     // 18. Remove redundant `this.` qualification (`this.Name` -> `Name`) (IDE0003)
-    current = apply_remove_this_qualification(&current, options);
+    step!(apply_remove_this_qualification, "IDE0003", "Remove 'this' qualification.");
 
     // 19. `var` vs explicit type preferences (apparent types & built-in types) (IDE0007 / IDE0008)
-    current = apply_var_preferences(&current, options);
+    step!(apply_var_preferences, "IDE0007", "Use preferred 'var' style.");
 
     // 19b. Prefer switch expression (`switch (x) { case ...: return ...; }` -> `return x switch { ... };`) (IDE0066)
-    current = apply_prefer_switch_expression(&current, options);
+    step!(apply_prefer_switch_expression, "IDE0066", "Convert switch statement to expression.");
 
     // 20. Expression-bodied members (methods, ctors, operators, properties, indexers, accessors) (IDE0021..IDE0027)
-    current = apply_expression_bodied_members(&current, options);
+    step!(apply_expression_bodied_members, "IDE0022", "Use preferred member body style.");
 
     // 21. Prefer braces on control-flow statements (`if`, `else`, `for`, `foreach`, `while`, `do`) (IDE0011)
-    current = apply_prefer_braces(&current, options);
+    step!(apply_prefer_braces, "IDE0011", "Add braces.");
 
     current
 }

@@ -494,8 +494,13 @@ fn whitespace_csproj_no_restore_globalconfig_and_json_report() {
         report_text.contains("\"CharNumber\":"),
         "got:\n{report_text}"
     );
+    // Whitespace fixes use the `dotnet format` id and message shape.
     assert!(
-        report_text.contains("\"DiagnosticId\": \"IDE0055\""),
+        report_text.contains("\"DiagnosticId\": \"WHITESPACE\""),
+        "got:\n{report_text}"
+    );
+    assert!(
+        report_text.contains("\"FormatDescription\": \"Fix whitespace formatting."),
         "got:\n{report_text}"
     );
     assert!(

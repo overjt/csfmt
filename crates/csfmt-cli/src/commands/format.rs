@@ -154,7 +154,8 @@ pub fn run(args: FormatArgs) -> ExitCode {
     let write_to_disk = !args.verify_no_changes && !args.diff;
     let capture_diff = args.diff;
     let capture_sources = args.verbosity.is_detailed();
-    let capture_report = args.report.is_some();
+    // Changes are collected for `--report` and to list them under `--verify-no-changes`.
+    let capture_report = args.report.is_some() || args.verify_no_changes;
     let severity_filter = args.severity;
 
     // Thread-safe shared `.editorconfig` + `.globalconfig` cache across the worker pool.
@@ -319,7 +320,19 @@ pub fn run(args: FormatArgs) -> ExitCode {
             }
 
             if args.verify_no_changes && !args.verbosity.is_quiet() {
-                eprintln!("needs formatting: {}", outcome.path.display());
+                // Same shape as `dotnet format --verify-no-changes` (MSBuild diagnostics),
+                // so CI problem matchers keep working.
+                let shown = outcome.path.display();
+                for change in &outcome.report_changes {
+                    eprintln!(
+                        "{shown}({},{}): error {}: {}",
+                        change.line_number,
+                        change.char_number,
+                        change.diagnostic_id,
+                        change.format_description
+                    );
+                }
+                eprintln!("needs formatting: {shown}");
             } else if args.verbosity.is_detailed() {
                 let verb = if write_to_disk {
                     "formatted"
@@ -779,26 +792,26 @@ fn process_file(
 
         report_changes.extend(renamed_naming_changes);
 
+        if output_encoding != original_encoding {
+            report_changes.push(ReportChange {
+                line_number: 1,
+                char_number: 1,
+                diagnostic_id: "CHARSET".to_string(),
+                format_description: "Fix file encoding.".to_string(),
+            });
+        }
         if result.changed {
+            // Each change carries the `dotnet format` id (WHITESPACE, ENDOFLINE,
+            // FINALNEWLINE, CHARSET, IMPORTS or the IDE rule) at its original position.
             let line_index = LineIndex::new(&working_source);
-            if result.edits.is_empty() {
+            for change in &result.changes {
+                let (line_number, char_number) = line_index.line_col_one_based(change.offset);
                 report_changes.push(ReportChange {
-                    line_number: 1,
-                    char_number: 1,
-                    diagnostic_id: "IDE0055".to_string(),
-                    format_description: "Fix formatting.".to_string(),
+                    line_number,
+                    char_number,
+                    diagnostic_id: change.diagnostic_id.clone(),
+                    format_description: change.description.clone(),
                 });
-            } else {
-                for edit in &result.edits {
-                    let (line_number, char_number) =
-                        line_index.line_col_one_based(edit.range.start);
-                    report_changes.push(ReportChange {
-                        line_number,
-                        char_number,
-                        diagnostic_id: "IDE0055".to_string(),
-                        format_description: "Fix formatting.".to_string(),
-                    });
-                }
             }
         }
 
