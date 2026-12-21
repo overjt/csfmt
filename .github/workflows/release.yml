@@ -386,6 +386,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      id-token: write
 
     steps:
       - name: Checkout repository
@@ -415,24 +416,12 @@ jobs:
           EXT_VERSION="${GITHUB_REF_NAME#v}"
           npm version --no-git-tag-version --allow-same-version "${EXT_VERSION}"
 
-      - name: Publish to Open VSX Registry
+      - name: Publish to Open VSX Registry (OIDC Trusted Publishing)
         working-directory: editors/vscode
-        env:
-          OVSX_PAT: ${{ secrets.OVSX_PAT }}
         shell: bash
         run: |
           set -euo pipefail
-          if [ -z "${OVSX_PAT}" ]; then
-            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-              echo "::error::OVSX_PAT secret is not configured in repository settings."
-              exit 1
-            fi
-            echo "::warning::OVSX_PAT secret is not set; skipping Open VSX publish."
-            exit 0
-          fi
-          PUBLISHER="$(node -p "require('./package.json').publisher")"
-          npx --yes ovsx create-namespace "${PUBLISHER}" || true
-          npx --yes ovsx publish
+          npx --yes ovsx publish --trusted-publishing
 
   update-homebrew:
     name: Update Homebrew Tap
