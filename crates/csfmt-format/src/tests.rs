@@ -4329,3 +4329,44 @@ class C
         assert_eq!(format_str(&res.formatted, &opts).formatted, expected);
     }
 }
+
+#[test]
+fn single_line_blocks_keep_embedded_statements_when_statements_are_not_preserved() {
+    // Expected output captured from `dotnet format whitespace` with
+    // `csharp_preserve_single_line_statements = false`; formatting must be idempotent.
+    let input = r#"using System;
+class C
+{
+    event EventHandler E { add { if (value is not null) Console.WriteLine(); } remove { } }
+    bool P { set { if (value) Console.WriteLine(); } }
+    void M(bool x) { if (x) return; }
+    void N(bool x)
+    {
+        Action a = () => { if (x) Console.WriteLine(); };
+        if (x) { while (x) x = false; }
+        foreach (var c in "ab") Console.WriteLine(c);
+    }
+}
+"#;
+    let expected = r#"using System;
+class C
+{
+    event EventHandler E { add { if (value is not null) Console.WriteLine(); } remove { } }
+    bool P { set { if (value) Console.WriteLine(); } }
+    void M(bool x) { if (x) return; }
+    void N(bool x)
+    {
+        Action a = () => { if (x) Console.WriteLine(); };
+        if (x)
+        { while (x) x = false; }
+        foreach (var c in "ab")
+            Console.WriteLine(c);
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.preserve_single_line_statements = false;
+    let res = format_str(input, &opts);
+    assert_eq!(res.formatted, expected);
+    assert_eq!(format_str(&res.formatted, &opts).formatted, expected);
+}

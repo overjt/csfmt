@@ -560,6 +560,12 @@ fn handle_single_line_statements(
         | SyntaxKind::LockStatement
         | SyntaxKind::UsingStatement
         | SyntaxKind::FixedStatement => {
+            // Inside a preserved single-line block (`add { if (v) F(v); }`) Roslyn leaves
+            // embedded statements on the same line.
+            if options.preserve_single_line_blocks && inside_single_line_brace_container(cst, node_id)
+            {
+                return;
+            }
             let children = cst.direct_child_nodes(node_id);
             for child_id in children {
                 let ck = cst.nodes[child_id].kind;
