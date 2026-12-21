@@ -7,6 +7,7 @@
 use csfmt_config::{FormatOptions, IndentStyle, LabelIndentation};
 use csfmt_syntax::{SyntaxError, SyntaxKind, SyntaxNode, SyntaxToken, SyntaxTrivia};
 
+use crate::indentation_tree::{OriginalLayout, TokenColumns};
 use crate::cst::{
     CstIndex, FrozenInitializers, LineMap, PatternBraces, is_collection_initializer,
     overlaps_any_error,
@@ -20,19 +21,23 @@ pub(crate) fn format_indent(
     root: &SyntaxNode,
     errors: &[SyntaxError],
     options: &FormatOptions,
+    original: &OriginalLayout<'_>,
 ) -> String {
     if source.is_empty() {
         return String::new();
     }
     let cst = CstIndex::build(root);
-    format_indent_with_cst(source, &cst, errors, options)
+    format_indent_with_cst(source, &cst, errors, options, original)
 }
 
+/// `original` is the document before the whitespace passes, whose layout decides where
+/// Roslyn leaves some comments.
 pub(crate) fn format_indent_with_cst<'a>(
     source: &str,
     cst: &CstIndex<'a>,
     errors: &[SyntaxError],
     options: &FormatOptions,
+    original: &OriginalLayout<'_>,
 ) -> String {
     if source.is_empty() {
         return String::new();
@@ -243,6 +248,8 @@ pub(crate) fn format_indent_with_cst<'a>(
             continue;
         }
 
+        // A comment line Roslyn leaves exactly as it is.
+        let mut keeps_comment_text = false;
         let target_cols = match &anchors[line] {
             LineAnchor::Token(tok_idx) if frozen.freezes_line_starting_at(*tok_idx) => {
                 // With `object_collection_array_initializers = false`, Roslyn shifts some braces
@@ -341,7 +348,36 @@ pub(crate) fn format_indent_with_cst<'a>(
                             .and_then(|t| ctx.continued_construct_start_line(t))
                             .filter(|&start| start < line && orig_cols[start] == orig_cols[line])
                             .map(|start| ctx.line_target(start, &line_target_cols));
-                    aligned.or(at_construct_start).unwrap_or(normal)
+                    // Roslyn leaves the comments before a continuation token alone when
+                    // each one sits at the column its indentation tree gives for its
+                    // position (see `indentation_tree`).
+                    let kept = aligned.is_none()
+                        && at_construct_start.is_none()
+                        && orig_cols[line] != normal
+                        && matches!(
+                            trivia.kind,
+                            SyntaxKind::SingleLineComment | SyntaxKind::MultiLineComment
+                        )
+                        && owner_tok.is_some_and(|owner| {
+                            ctx.continued_construct_start_line(owner).is_some()
+                                && original.keeps_comments(
+                                    owner,
+                                    cst.tokens.len(),
+                                    &FormattedColumns {
+                                        cst,
+                                        line_map: &line_map,
+                                        line_target_cols: &line_target_cols,
+                                        first_tok_on_line: &first_tok_on_line,
+                                        tab_width: options.tab_width,
+                                    },
+                                )
+                        });
+                    if kept {
+                        keeps_comment_text = true;
+                        orig_cols[line]
+                    } else {
+                        aligned.or(at_construct_start).unwrap_or(normal)
+                    }
                 }
             }
             LineAnchor::MultilineCommentContinuation { .. } | LineAnchor::None => continue,
@@ -363,7 +399,7 @@ pub(crate) fn format_indent_with_cst<'a>(
                 };
                 keeps_indentation_text(line_map.line_content(line), gap, target_cols, options)
             }
-            _ => false,
+            _ => keeps_comment_text,
         };
         if !keeps_text {
             line_indents[line] = Some(render_indent(target_cols, options));
@@ -1779,4 +1815,33 @@ fn has_top_level_pattern_combinator(cst: &CstIndex<'_>, is_expr: usize) -> bool 
             && tok.kind == SyntaxKind::ContextualKeyword
             && matches!(tok.text.as_str(), "or" | "and")
     })
+}
+
+/// Formatted token columns while the indentation pass runs: lines above the current one
+/// already have their target column.
+struct FormattedColumns<'c, 'a> {
+    cst: &'c CstIndex<'a>,
+    line_map: &'c LineMap<'c>,
+    line_target_cols: &'c [Option<usize>],
+    first_tok_on_line: &'c [Option<usize>],
+    tab_width: usize,
+}
+
+impl TokenColumns for FormattedColumns<'_, '_> {
+    fn column(&self, tok: usize) -> usize {
+        let start = self.cst.tokens[tok].token.range.start;
+        let line = self.line_map.line_of(start);
+        let content = self.line_map.line_content(line);
+        let current = visual_col_at(content, start - self.line_map.starts[line], self.tab_width);
+        let indent_len =
+            content.len() - content.trim_start_matches(csfmt_syntax::is_horizontal_whitespace).len();
+        let current_indent = visual_col_at(content, indent_len, self.tab_width);
+        let target = self.line_target_cols[line].unwrap_or(current_indent);
+        target + current.saturating_sub(current_indent)
+    }
+
+    fn first_on_line(&self, tok: usize) -> usize {
+        let start = self.cst.tokens[tok].token.range.start;
+        self.first_tok_on_line[self.line_map.line_of(start)].unwrap_or(tok)
+    }
 }

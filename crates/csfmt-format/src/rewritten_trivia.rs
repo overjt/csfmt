@@ -18,6 +18,8 @@
 use csfmt_config::FormatOptions;
 use csfmt_syntax::{SyntaxKind, SyntaxToken, SyntaxTrivia};
 
+use crate::indentation_tree::{OriginalLayout, TokenColumns};
+
 /// Applies Roslyn's span rewriting to `after` (the output of the whitespace passes and file
 /// hygiene) for every trivia span that differs from `before` (their input). `newline`
 /// replaces the line breaks of those spans when given. Returns `after` unchanged when the
@@ -42,6 +44,12 @@ pub(crate) fn apply(
     }
 
     let cst = crate::cst::CstIndex::build(after_parse.syntax());
+    let original = OriginalLayout::new(before, options);
+    let columns = OutputColumns {
+        cst: &cst,
+        text: after,
+        tab_width: options.tab_width,
+    };
     let mut out = String::with_capacity(after.len());
     let mut cursor = 0;
     for i in 0..after_tokens.len() {
@@ -62,7 +70,8 @@ pub(crate) fn apply(
         let rewritten = comparable(&old_gap, at_eof) != comparable(&new_gap, at_eof)
             || has_doc_comment_followed_by_directive(&new_gap)
             || continues_trailing_comment(&new_gap, after, after_tokens[i], options.tab_width)
-            || comment_before_continuation(&cst, i, &new_gap, after, options.tab_width);
+            || (comment_before_continuation(&cst, i, &new_gap, after, options.tab_width)
+                && !original.keeps_comments(i, cst.tokens.len(), &columns));
         if !rewritten {
             continue;
         }
@@ -253,6 +262,26 @@ fn has_doc_comment_followed_by_directive(gap: &[SyntaxTrivia]) -> bool {
     })
 }
 
+/// Token columns of the formatted output.
+struct OutputColumns<'c, 'a> {
+    cst: &'c crate::cst::CstIndex<'a>,
+    text: &'c str,
+    tab_width: usize,
+}
+
+impl TokenColumns for OutputColumns<'_, '_> {
+    fn column(&self, tok: usize) -> usize {
+        column(self.text, self.cst.tokens[tok].token.range.start, self.tab_width)
+    }
+
+    fn first_on_line(&self, mut tok: usize) -> usize {
+        while tok > 0 && self.cst.tokens_on_same_line(tok - 1, tok) {
+            tok -= 1;
+        }
+        tok
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,3 +337,4 @@ mod tests {
         );
     }
 }
+

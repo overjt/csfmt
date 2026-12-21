@@ -13,6 +13,7 @@ mod cst;
 mod diff;
 mod hygiene;
 mod indent;
+mod indentation_tree;
 mod interpolation;
 mod newlines;
 mod razor;
@@ -28,6 +29,8 @@ use csfmt_syntax::{SyntaxError, SyntaxKind, SyntaxNode, TextRange};
 pub use changes::FormatChange;
 use changes::ChangeTracker;
 pub use diff::unified_diff;
+#[doc(hidden)]
+pub use indentation_tree::{debug_containing_spans, debug_operations};
 pub use razor::format_razor_str;
 
 /// Formatting mode controlling which passes execute.
@@ -132,6 +135,7 @@ pub fn format_str_with_mode(
 
     // Text before the whitespace passes, to attribute their changes.
     let before_whitespace = current.clone();
+    let original_layout = indentation_tree::OriginalLayout::new(&before_whitespace, options);
 
     // Helper to accept a whitespace pass output while reusing its parse tree.
     let accept_ws_pass = |current: &mut String,
@@ -168,14 +172,14 @@ pub fn format_str_with_mode(
         if next == current {
             let next_sp = spacing::format_spacing_with_cst(&current, &cst, p.errors(), options);
             if next_sp == current {
-                let next_in = indent::format_indent_with_cst(&current, &cst, p.errors(), options);
+                let next_in = indent::format_indent_with_cst(&current, &cst, p.errors(), options, &original_layout);
                 drop(cst);
                 accept_ws_pass(&mut current, &mut cached_parse, next_in);
             } else {
                 drop(cst);
                 accept_ws_pass(&mut current, &mut cached_parse, next_sp);
                 let p2 = cached_parse.get_or_insert_with(|| parse_source(&current, options));
-                let next_in = indent::format_indent(&current, p2.syntax(), p2.errors(), options);
+                let next_in = indent::format_indent(&current, p2.syntax(), p2.errors(), options, &original_layout);
                 accept_ws_pass(&mut current, &mut cached_parse, next_in);
             }
         } else {
@@ -186,14 +190,14 @@ pub fn format_str_with_mode(
             let cst2 = cst::CstIndex::build(p2.syntax());
             let next_sp = spacing::format_spacing_with_cst(&current, &cst2, p2.errors(), options);
             if next_sp == current {
-                let next_in = indent::format_indent_with_cst(&current, &cst2, p2.errors(), options);
+                let next_in = indent::format_indent_with_cst(&current, &cst2, p2.errors(), options, &original_layout);
                 drop(cst2);
                 accept_ws_pass(&mut current, &mut cached_parse, next_in);
             } else {
                 drop(cst2);
                 accept_ws_pass(&mut current, &mut cached_parse, next_sp);
                 let p3 = cached_parse.get_or_insert_with(|| parse_source(&current, options));
-                let next_in = indent::format_indent(&current, p3.syntax(), p3.errors(), options);
+                let next_in = indent::format_indent(&current, p3.syntax(), p3.errors(), options, &original_layout);
                 accept_ws_pass(&mut current, &mut cached_parse, next_in);
             }
         }
