@@ -715,7 +715,7 @@ impl<'a> IndentCtx<'a> {
                                 && has_top_level_pattern_combinator(cst, is_expr)
                         });
                     let extra = if combined { 0 } else { unit };
-                    return self.line_target(header, computed) + extra;
+                    return rel(header, self.line_target(header, computed) + extra);
                 }
                 break;
             }
