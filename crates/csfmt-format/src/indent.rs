@@ -984,12 +984,24 @@ impl<'a> IndentCtx<'a> {
                 }
 
                 if tok_idx > open_idx && tok_idx < close_idx {
-                    // K&R lambda body (`}, y => {`, `.Then(() => {`): one level past the line
-                    // holding `{`, like Roslyn.
+                    // K&R lambda body (`}, y => {`, `.Then(() => {`) or braces on a line that
+                    // starts by closing an earlier argument (`}, n => new {`): one level past
+                    // the line holding `{`, like Roslyn.
+                    let open_line_closes = || {
+                        self.first_tok_on_line[open_line].is_some_and(|t| {
+                            matches!(
+                                cst.tokens[t].token.kind,
+                                SyntaxKind::CloseBrace
+                                    | SyntaxKind::CloseParen
+                                    | SyntaxKind::CloseBracket
+                            )
+                        })
+                    };
                     if open_line < tok_line
                         && !open_starts_line
-                        && kind == SyntaxKind::Block
-                        && cst.parent_kind(node_id) == Some(SyntaxKind::LambdaExpression)
+                        && ((kind == SyntaxKind::Block
+                            && cst.parent_kind(node_id) == Some(SyntaxKind::LambdaExpression))
+                            || open_line_closes())
                         && active_stmt_anchor_line.is_some_and(|l| l < open_line)
                     {
                         cols = self.line_target(open_line, computed);

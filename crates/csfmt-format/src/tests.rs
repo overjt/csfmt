@@ -4821,3 +4821,19 @@ fn tab_indentation_is_measured_and_kept_like_roslyn() {
     options.tab_width = 4;
     assert_eq!(format_str("class C\n{\n\tvoid M(int a,\n#if X\n\t\t[A]\n#endif\n\t\t \tint b)\n\t{\n\t\tif (a == 1\n\t\t \t&& b == 2)\n\t\t\treturn;\n\t\tF(a,\n\t\t    b);\n\t\tF(a,\n\t\t\t\t \tb);\n\t\tF(a,\n\t\t\t\t    \tb);\n\t \tint c = 1;\n\t}\n}\n", &options).formatted, "class C\n{\n\tvoid M(int a,\n#if X\n\t\t[A]\n#endif\n\t\t\tint b)\n\t{\n\t\tif (a == 1\n\t\t \t&& b == 2)\n\t\t\treturn;\n\t\tF(a,\n\t\t\tb);\n\t\tF(a,\n\t\t\t\t \tb);\n\t\tF(a,\n\t\t\t\t\t\tb);\n\t\tint c = 1;\n\t}\n}\n");
 }
+
+#[test]
+fn braces_on_a_line_closing_an_earlier_argument_indent_from_that_line() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401) and ILSpy's settings: the
+    // contents of `}, n => new {` are one level past that line.
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    options.new_line_before_open_brace = csfmt_config::NewLineBeforeOpenBrace::none();
+    options.new_line_before_open_brace.methods = true;
+    options.new_line_before_open_brace.types = true;
+    options.new_line_before_open_brace.control_blocks = true;
+    options.new_line_before_members_in_object_initializers = false;
+    options.new_line_before_members_in_anonymous_types = false;
+    let input = "class C\n{\n\tvoid M()\n\t{\n\t\tT(new {\n\t\t\tx = 0\n\t\t}, n => checked(new {\n\t\t\tx = n.x + 1\n\t\t}));\n\t\tT(new {\n\t\t\tx = 0\n\t\t}, n => new {\n\t\t\tx = n.x + 1\n\t\t});\n\t\tT(1, n => checked(new {\n\t\t\tx = n.x + 1\n\t\t}));\n\t\tT(1, n => (new {\n\t\t\tx = n.x + 1\n\t\t}));\n\t}\n}\n";
+    assert_eq!(format_str(input, &options).formatted, input);
+}
