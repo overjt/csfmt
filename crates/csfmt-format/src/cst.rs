@@ -637,6 +637,12 @@ impl FrozenInitializers {
         self.range_of(tok_idx).is_some()
     }
 
+    /// `true` when token `tok_idx` is the `{` or `}` of an outermost frozen range.
+    pub(crate) fn is_outer_delimiter(&self, tok_idx: usize) -> bool {
+        self.range_of(tok_idx)
+            .is_some_and(|(open, close)| tok_idx == open || tok_idx == close)
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.ranges.is_empty()
     }

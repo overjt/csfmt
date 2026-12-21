@@ -228,7 +228,19 @@ pub(crate) fn format_indent_with_cst<'a>(
         }
 
         let target_cols = match &anchors[line] {
-            LineAnchor::Token(tok_idx) if frozen.freezes_line_starting_at(*tok_idx) => continue,
+            LineAnchor::Token(tok_idx) if frozen.freezes_line_starting_at(*tok_idx) => {
+                // With `object_collection_array_initializers = false`, Roslyn shifts some braces
+                // of a collection or array initializer with their statement (not the contents).
+                let start = (frozen.is_outer_delimiter(*tok_idx)
+                    && reindented_collection_brace(cst, *tok_idx, options))
+                .then(|| ctx.enclosing_construct_start_line(*tok_idx))
+                .flatten();
+                let Some(start) = start else {
+                    continue;
+                };
+                (orig_cols[line] as isize + ctx.line_delta(start, &line_target_cols)).max(0)
+                    as usize
+            }
             LineAnchor::LeadingTrivia {
                 owner_tok: Some(owner),
                 ..
@@ -403,6 +415,12 @@ impl<'a> IndentCtx<'a> {
         ) {
             return None;
         }
+        self.enclosing_construct_start_line(tok_idx)
+    }
+
+    /// The line where the statement or member containing `tok_idx` starts, unless `tok_idx`
+    /// is its first token.
+    fn enclosing_construct_start_line(&self, tok_idx: usize) -> Option<usize> {
         let mut node = Some(self.cst.tokens[tok_idx].parent);
         while let Some(id) = node {
             let n = &self.cst.nodes[id];
@@ -1430,4 +1448,45 @@ fn compute_mid_construct_else_anchors(
     }
 
     anchors
+}
+
+/// `true` for a brace of a collection or array initializer that Roslyn shifts with its
+/// statement (with `object_collection_array_initializers = false`) although it keeps the
+/// contents: the `{`
+/// of `new X() {`, `new[] {`, `new int[] {` and `int[] a = {`, and the `}` of `new int[] {`.
+fn reindented_collection_brace(cst: &CstIndex<'_>, tok_idx: usize, options: &FormatOptions) -> bool {
+    if options
+        .new_line_before_open_brace
+        .object_collection_array_initializers
+    {
+        return false;
+    }
+    let node = cst.tokens[tok_idx].parent;
+    if !is_collection_initializer(cst, node) {
+        return false;
+    }
+    let Some(parent) = cst.nodes[node].parent else {
+        return false;
+    };
+    let parent_kind = cst.nodes[parent].kind;
+    match cst.tokens[tok_idx].token.kind {
+        SyntaxKind::OpenBrace => {
+            matches!(
+                parent_kind,
+                SyntaxKind::ObjectCreationExpression | SyntaxKind::ArrayCreationExpression
+            ) || (tok_idx > 0
+                && cst.tokens[tok_idx - 1].token.text == "="
+                && matches!(
+                    parent_kind,
+                    SyntaxKind::LocalDeclarationStatement | SyntaxKind::FieldDeclaration
+                ))
+        }
+        SyntaxKind::CloseBrace => {
+            parent_kind == SyntaxKind::ArrayCreationExpression
+                && cst
+                    .direct_child_nodes_iter(parent)
+                    .any(|id| cst.nodes[id].kind == SyntaxKind::ArrayType)
+        }
+        _ => false,
+    }
 }

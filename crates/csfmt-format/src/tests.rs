@@ -4676,3 +4676,12 @@ fn final_newline_is_inserted_like_dotnet_format() {
         assert_eq!(format_str(input, &options).formatted, expected);
     }
 }
+
+#[test]
+fn collection_initializer_braces_shift_with_their_statement_without_new_line_before_brace() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401).
+    let mut options = test_options();
+    options.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    assert_eq!(format_str("class C\n{\nvoid M() {\n  var a = new List<int>\n  {\n     1,\n     2\n  };\n  var b = new V\n  {\n     x => x.A(),\n     x => x.B()\n  };\n  var c = new List<int> {\n     1,\n     2\n  };\n  F(new List<int>\n  {\n     1\n  });\n}\n}\n", &options).formatted, "class C {\n    void M() {\n        var a = new List<int>\n        {\n     1,\n     2\n  };\n        var b = new V\n        {\n     x => x.A(),\n     x => x.B()\n  };\n        var c = new List<int> {\n     1,\n     2\n  };\n        F(new List<int>\n        {\n     1\n  });\n    }\n}\n");
+    assert_eq!(format_str("class C {\nvoid M() {\n  var a = new int[]\n  {\n     1\n  };\n  var b = new[]\n  {\n     1\n  };\n  int[] c =\n  {\n     1\n  };\n  var d = new List<int>()\n  {\n     1\n  };\n  var e = new X\n  {\n     A = { 1,\n       2 }\n  };\n}\n}\n", &options).formatted, "class C {\n    void M() {\n        var a = new int[]\n        {\n     1\n        };\n        var b = new[]\n        {\n     1\n  };\n        int[] c =\n        {\n     1\n  };\n        var d = new List<int>()\n        {\n     1\n  };\n        var e = new X {\n            A = { 1,\n       2 }\n        };\n    }\n}\n");
+}
