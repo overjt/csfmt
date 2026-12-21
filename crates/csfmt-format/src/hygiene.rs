@@ -103,6 +103,10 @@ pub(crate) fn apply_file_hygiene(
         let last_orig_eol = line_map.line_eol(num_lines - 1);
         if preserve_eol && !last_orig_eol.is_empty() {
             out.push_str(last_orig_eol);
+        } else if preserve_eol && let Some(newline) = options.rewritten_whitespace_newline {
+            // Like any line break dotnet format adds, an inserted final newline is the
+            // platform newline when `end_of_line` is not configured.
+            out.push_str(newline);
         } else {
             out.push_str(target_eol);
         }

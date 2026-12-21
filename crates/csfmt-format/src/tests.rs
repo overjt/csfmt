@@ -4657,3 +4657,22 @@ fn multi_line_strings_do_not_make_blocks_or_brace_anchors_multi_line() {
     // Verified with `dotnet format whitespace` (SDK 10.0.401).
     assert_eq!(format_str("class C\n{\n    void M([A][B] int p, [A] [B] int q)\n    {\n        for (; i < 3; i++) ;\n        for (; i < 3; i++);\n        while (x) ;\n        while (x);\n        var d = new Dictionary<string, object> { {\"value\", 10} };\n        var e = new Dictionary<string, object> { {\"value\", 10}, { \"b\", 2 } };\n        var f = new int[][] { new[] {1} };\n        var g = new List<int[]> { new[] {1} };\n        Run(() => { Parse(@\"{\n  }\"); }, \"x\");\n        Run(() => { Parse(@\"{\n  }\"); });\n        F(@\"a\nb\", new S\n            {\n                A = 1\n            });\n    }\n}\n", &test_options()).formatted, "class C\n{\n    void M([A][B] int p, [A][B] int q)\n    {\n        for (; i < 3; i++) ;\n        for (; i < 3; i++) ;\n        while (x) ;\n        while (x) ;\n        var d = new Dictionary<string, object> { { \"value\", 10 } };\n        var e = new Dictionary<string, object> { { \"value\", 10 }, { \"b\", 2 } };\n        var f = new int[][] { new[] { 1 } };\n        var g = new List<int[]> { new[] { 1 } };\n        Run(() => { Parse(@\"{\n  }\"); }, \"x\");\n        Run(() => { Parse(@\"{\n  }\"); });\n        F(@\"a\nb\", new S\n        {\n            A = 1\n        });\n    }\n}\n");
 }
+
+#[test]
+fn final_newline_is_inserted_like_dotnet_format() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401) on Unix: the inserted final
+    // newline is the platform newline, and whitespace ending the file is trimmed.
+    let mut options = test_options();
+    options.end_of_line = csfmt_config::EndOfLine::Preserve;
+    options.insert_final_newline = Some(true);
+    options.rewritten_whitespace_newline = Some("\n");
+    let cases = [
+        ("class A\r\n{\r\n}", "class A\r\n{\r\n}\n"),
+        ("class B\r\n{\r\n}    ", "class B\r\n{\r\n}\n"),
+        ("class C\r\n{\r\n}\r\n\r\n", "class C\r\n{\r\n}\r\n\r\n"),
+        ("class D\r\n{\r\n} // c", "class D\r\n{\r\n} // c\n"),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(format_str(input, &options).formatted, expected);
+    }
+}

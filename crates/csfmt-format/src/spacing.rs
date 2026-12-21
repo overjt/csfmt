@@ -43,7 +43,9 @@ pub(crate) fn format_spacing_with_cst(
             });
         if !cst.is_in_error_node(i) && !frozen_before_comment {
             let tok = cst.tokens[i].token;
-            if let Some(ws_range) = trailing_eol_whitespace_range(tok)
+            let at_eof = i + 1 == cst.tokens.len()
+                && cst.eof.is_none_or(|eof| eof.leading_trivia.is_empty());
+            if let Some(ws_range) = trailing_eol_whitespace_range(tok, at_eof)
                 && !overlaps_any_error(ws_range, errors)
             {
                 edits.push(TextEdit {
@@ -103,14 +105,16 @@ pub(crate) fn format_spacing_with_cst(
 
 /// If `tok`'s trailing trivia contains horizontal whitespace directly preceding an `EndOfLine`
 /// (with no comment after the whitespace), returns its byte range so it can be stripped.
-fn trailing_eol_whitespace_range(tok: &SyntaxToken) -> Option<TextRange> {
+fn trailing_eol_whitespace_range(tok: &SyntaxToken, at_eof: bool) -> Option<TextRange> {
     let trivia = &tok.trailing_trivia;
     for (idx, tr) in trivia.iter().enumerate() {
         if tr.kind == SyntaxKind::Whitespace
             && !tr.range.is_empty()
-            && trivia
-                .get(idx + 1)
-                .is_some_and(|next| next.kind == SyntaxKind::EndOfLine)
+            && match trivia.get(idx + 1) {
+                Some(next) => next.kind == SyntaxKind::EndOfLine,
+                // Whitespace that ends the file.
+                None => at_eof,
+            }
             && !trivia[..idx].iter().any(|prev| {
                 matches!(
                     prev.kind,
