@@ -3931,3 +3931,237 @@ fn switch_expression_brace_follows_object_collection_array_initializers() {
     assert!(res.formatted.contains("k switch\n    {"), "got:\n{}", res.formatted);
     assert_ws(input, allman, &test_options());
 }
+
+#[test]
+fn case_label_patterns_and_switch_expression_indentation_match_roslyn() {
+    // Inputs and expected outputs captured from `dotnet format whitespace` (SDK 10.0.401).
+    let opts = test_options();
+    for (input, expected) in [
+        (r#"class C
+{
+    int M(object o, int k)
+    {
+        switch (o)
+        {
+            case int x
+                when x > 0:
+                return 1;
+            case long y
+      when y > 0:
+                return 2;
+            case string s
+                                when s.Length > 0
+                                    && s != "":
+                return 3;
+              case char c when c > 'a'
+                  || c < 'z':
+                return 4;
+        }
+        if (o is string
+            {
+                Length: 3
+            })
+            return 5;
+        if (o is string
+      {
+              Length: 4
+      })
+            return 6;
+        if (o is string { Length: 5 } s2
+            && s2 != null)
+            return 7;
+        var r = o switch
+        {
+            string
+                {
+                    Length: 1
+                } => 1,
+            _ => 0
+        };
+        return k switch
+            {
+                1 => 2,
+                _ => 3
+            };
+    }
+    int N(int k) => k switch
+        {
+            1 => 2,
+            _ => 3
+        };
+    int P(int k)
+        => k switch
+            {
+                1 => 2,
+                _ => 3
+            };
+}
+"#, r#"class C
+{
+    int M(object o, int k)
+    {
+        switch (o)
+        {
+            case int x
+                when x > 0:
+                return 1;
+            case long y
+      when y > 0:
+                return 2;
+            case string s
+                                when s.Length > 0
+                                    && s != "":
+                return 3;
+            case char c when c > 'a'
+                  || c < 'z':
+                return 4;
+        }
+        if (o is string
+            {
+                Length: 3
+            })
+            return 5;
+        if (o is string
+            {
+                Length: 4
+            })
+            return 6;
+        if (o is string { Length: 5 } s2
+            && s2 != null)
+            return 7;
+        var r = o switch
+        {
+            string
+            {
+                Length: 1
+            } => 1,
+            _ => 0
+        };
+        return k switch
+        {
+            1 => 2,
+            _ => 3
+        };
+    }
+    int N(int k) => k switch
+    {
+        1 => 2,
+        _ => 3
+    };
+    int P(int k)
+        => k switch
+        {
+            1 => 2,
+            _ => 3
+        };
+}
+"#),
+        (r#"class C
+{
+    object M(object o, int k)
+    {
+        var b = o is string
+                      {
+         Length: 1
+                      };
+        return o is string
+  {
+      Length: 2
+  };
+    }
+    void N(object o, bool x)
+    {
+        if (o is string {
+                Length: 3
+         })
+            return;
+        if (x &&
+            o is string
+                    {
+                        Length: 4
+                    })
+            return;
+        while (o is string
+{
+Length: 5
+})
+            break;
+        var r = Call(o,
+                    k) switch
+        {
+            1 => 2,
+            _ => 3
+        };
+        var q =
+            k switch
+        {
+            1 => 2,
+            _ => 3
+        };
+    }
+    object Call(object a, int b) => a;
+}
+"#, r#"class C
+{
+    object M(object o, int k)
+    {
+        var b = o is string
+        {
+            Length: 1
+        };
+        return o is string
+        {
+            Length: 2
+        };
+    }
+    void N(object o, bool x)
+    {
+        if (o is string
+            {
+                Length: 3
+            })
+            return;
+        if (x &&
+            o is string
+            {
+                Length: 4
+            })
+            return;
+        while (o is string
+            {
+                Length: 5
+            })
+            break;
+        var r = Call(o,
+                    k) switch
+        {
+            1 => 2,
+            _ => 3
+        };
+        var q =
+            k switch
+            {
+                1 => 2,
+                _ => 3
+            };
+    }
+    object Call(object a, int b) => a;
+}
+"#),
+    ] {
+        let res = format_str(input, &opts);
+        assert_eq!(res.formatted, expected);
+        assert_eq!(format_str(&res.formatted, &opts).formatted, expected);
+    }
+}
+
+#[test]
+fn multiline_property_pattern_brace_follows_initializer_flag() {
+    let input = "class C\n{\n    void N(object o)\n    {\n        var b = o is string\n        {\n            Length: 1\n        };\n    }\n}\n";
+    let mut opts = test_options();
+    assert_ws(input, input, &opts);
+    opts.new_line_before_open_brace =
+        csfmt_config::NewLineBeforeOpenBrace::parse("methods, types, control_blocks").unwrap();
+    let res = format_str(input, &opts);
+    assert!(res.formatted.contains("o is string {\n            Length: 1\n        };"), "{}", res.formatted);
+}

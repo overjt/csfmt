@@ -6,7 +6,7 @@ use csfmt_config::FormatOptions;
 use csfmt_syntax::{SyntaxError, SyntaxKind, TextRange};
 
 use crate::TextEdit;
-use crate::cst::{CstIndex, apply_edits, overlaps_any_error, target_eol};
+use crate::cst::{CstIndex, PatternBraces, apply_edits, overlaps_any_error, target_eol};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GapDirective {
@@ -26,6 +26,22 @@ pub(crate) fn format_newlines_with_cst(
     // Map from `next_tok_idx` -> desired newline directive for the gap `(next_tok_idx - 1, next_tok_idx)`.
     // Using a map prevents duplicate/conflicting edits on the same token boundary.
     let mut directives: BTreeMap<usize, GapDirective> = BTreeMap::new();
+
+    // Multi-line property patterns place `{` per `object_collection_array_initializers`
+    // (Roslyn): on its own line when set, pulled up onto the pattern's line otherwise.
+    for &(open_idx, close_idx) in &PatternBraces::build(cst).pairs {
+        if open_idx == 0 || !cst.has_newline_within(open_idx, close_idx) {
+            continue;
+        }
+        if options
+            .new_line_before_open_brace
+            .object_collection_array_initializers
+        {
+            set_directive(&mut directives, open_idx, GapDirective::EnsureNewline);
+        } else if can_pull_open_brace_onto_prev_line(cst, open_idx) {
+            set_directive(&mut directives, open_idx, GapDirective::RemoveNewline);
+        }
+    }
 
     for node_id in 0..cst.nodes.len() {
         let kind = cst.nodes[node_id].kind;
@@ -238,7 +254,9 @@ fn handle_brace_container(
             && kind == SyntaxKind::Block
             && open_idx > 0
             && cst.tokens_on_same_line(open_idx - 1, open_idx)
-            && cst.parent_kind(node_id).is_some_and(is_embedded_statement_parent)
+            && cst
+                .parent_kind(node_id)
+                .is_some_and(is_embedded_statement_parent)
         {
             set_directive(directives, open_idx, GapDirective::EnsureNewline);
             return;
@@ -436,7 +454,8 @@ fn should_expand_initializer_members(
     ) {
         // Object initializer vs collection initializer: object initializers contain `Prop = val`
         // (`AssignmentExpression`) members.
-        is_object_initializer(cst, node_id) && options.new_line_before_members_in_object_initializers
+        is_object_initializer(cst, node_id)
+            && options.new_line_before_members_in_object_initializers
     } else {
         false
     };

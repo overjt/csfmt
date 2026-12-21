@@ -123,8 +123,12 @@ impl<'a> CstIndex<'a> {
         for child in node.children() {
             match child {
                 SyntaxElement::Node(child_node) => {
-                    let child_id =
-                        self.visit(child_node, Some(node_id), in_error, in_preprocessor_token_tree);
+                    let child_id = self.visit(
+                        child_node,
+                        Some(node_id),
+                        in_error,
+                        in_preprocessor_token_tree,
+                    );
                     if self.nodes[child_id].has_error_descendant {
                         has_error_desc = true;
                     }
@@ -500,4 +504,63 @@ pub(crate) fn overlaps_any_error(range: TextRange, errors: &[csfmt_syntax::Synta
             range.start < e.range.end && e.range.start < range.end
         }
     })
+}
+
+/// Brace pairs of property patterns (`o is T { P: 1 }`, `case { P: { Q: 2 } }:`), which the
+/// parser keeps as flat tokens inside the enclosing expression, arm or label.
+pub(crate) struct PatternBraces {
+    /// `(open, close)` token indices, sorted by `open`.
+    pub(crate) pairs: Vec<(usize, usize)>,
+}
+
+impl PatternBraces {
+    pub(crate) fn build(cst: &CstIndex<'_>) -> Self {
+        let mut pairs = Vec::new();
+        for node_id in 0..cst.nodes.len() {
+            if !is_flat_pattern_holder(cst.nodes[node_id].kind) {
+                continue;
+            }
+            let mut stack = Vec::new();
+            for tok_idx in cst.direct_child_tokens_iter(node_id) {
+                match cst.tokens[tok_idx].token.kind {
+                    SyntaxKind::OpenBrace => stack.push(tok_idx),
+                    SyntaxKind::CloseBrace => {
+                        if let Some(open) = stack.pop() {
+                            pairs.push((open, tok_idx));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        pairs.sort_unstable();
+        Self { pairs }
+    }
+
+    /// The innermost pair whose braces enclose `tok_idx` (or whose `{`/`}` is `tok_idx`).
+    pub(crate) fn innermost(&self, tok_idx: usize) -> Option<(usize, usize)> {
+        let end = self.pairs.partition_point(|&(open, _)| open <= tok_idx);
+        self.pairs[..end]
+            .iter()
+            .rev()
+            .find(|&&(open, close)| open <= tok_idx && tok_idx <= close)
+            .copied()
+    }
+
+    /// The innermost pair strictly enclosing the pair opened at `open_idx`.
+    pub(crate) fn enclosing(&self, open_idx: usize) -> Option<(usize, usize)> {
+        let end = self.pairs.partition_point(|&(open, _)| open < open_idx);
+        self.pairs[..end]
+            .iter()
+            .rev()
+            .find(|&&(open, close)| open < open_idx && open_idx < close)
+            .copied()
+    }
+}
+
+fn is_flat_pattern_holder(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        SyntaxKind::BinaryExpression | SyntaxKind::SwitchExpressionArm | SyntaxKind::SwitchLabel
+    )
 }

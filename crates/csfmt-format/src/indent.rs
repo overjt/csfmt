@@ -7,7 +7,7 @@
 use csfmt_config::{FormatOptions, IndentStyle, LabelIndentation};
 use csfmt_syntax::{SyntaxError, SyntaxKind, SyntaxNode, SyntaxToken, SyntaxTrivia};
 
-use crate::cst::{CstIndex, LineMap, overlaps_any_error};
+use crate::cst::{CstIndex, LineMap, PatternBraces, overlaps_any_error};
 
 /// Computes and applies CST-guided indentation line by line, preserving multiline string
 /// literals untouched and preserving relative indentation inside multiline `/* ... */` comments
@@ -102,11 +102,7 @@ pub(crate) fn format_indent_with_cst<'a>(
                         }
                         if end_line > start_line {
                             let orig_open_cols = orig_cols[start_line];
-                            for slot in anchors
-                                .iter_mut()
-                                .take(end_line + 1)
-                                .skip(start_line + 1)
-                            {
+                            for slot in anchors.iter_mut().take(end_line + 1).skip(start_line + 1) {
                                 *slot = LineAnchor::MultilineCommentContinuation {
                                     open_line: start_line,
                                     orig_open_cols,
@@ -132,11 +128,7 @@ pub(crate) fn format_indent_with_cst<'a>(
                     let end_line = line_map.line_of(trivia.range.end.saturating_sub(1));
                     if end_line > start_line {
                         let orig_open_cols = orig_cols[start_line];
-                        for slot in anchors
-                            .iter_mut()
-                            .take(end_line + 1)
-                            .skip(start_line + 1)
-                        {
+                        for slot in anchors.iter_mut().take(end_line + 1).skip(start_line + 1) {
                             *slot = LineAnchor::MultilineCommentContinuation {
                                 open_line: start_line,
                                 orig_open_cols,
@@ -171,6 +163,7 @@ pub(crate) fn format_indent_with_cst<'a>(
     let mut line_target_cols: Vec<Option<usize>> = vec![None; num_lines];
     let mut line_indents: Vec<Option<String>> = vec![None; num_lines];
 
+    let pattern_braces = PatternBraces::build(cst);
     let ctx = IndentCtx {
         cst,
         line_map: &line_map,
@@ -178,6 +171,7 @@ pub(crate) fn format_indent_with_cst<'a>(
         first_tok_on_line: &first_tok_on_line,
         options,
         unit_cols,
+        pattern_braces: &pattern_braces,
     };
     let mut path_buf: Vec<usize> = Vec::with_capacity(32);
     let mut cont_lines_buf: Vec<usize> = Vec::with_capacity(16);
@@ -312,6 +306,7 @@ struct IndentCtx<'a> {
     first_tok_on_line: &'a [Option<usize>],
     options: &'a FormatOptions,
     unit_cols: usize,
+    pattern_braces: &'a PatternBraces,
 }
 
 impl<'a> IndentCtx<'a> {
@@ -377,6 +372,100 @@ impl<'a> IndentCtx<'a> {
         owner_cols
     }
 
+    /// Indentation of a line starting inside (or at a brace of) a property pattern, matching
+    /// Roslyn: a `{` on its own line aligns with the line that starts its pattern (the
+    /// enclosing statement, switch arm or subpattern), one level deeper inside the
+    /// parentheses of a control-flow header; contents are one level deeper than `{` and
+    /// `}` aligns with `{`.
+    fn property_pattern_indent(
+        &self,
+        tok_idx: usize,
+        tok_line: usize,
+        path: &[usize],
+        computed: &[Option<usize>],
+    ) -> Option<usize> {
+        let cst = self.cst;
+        let line_map = self.line_map;
+        let (open_idx, close_idx) = self.pattern_braces.innermost(tok_idx)?;
+        let open_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
+        let open_starts_line = self.first_tok_on_line[open_line] == Some(open_idx);
+
+        if tok_idx == open_idx {
+            return Some(self.pattern_open_brace_cols(open_idx, path, computed));
+        }
+        if !open_starts_line || open_line >= tok_line {
+            return None;
+        }
+        let brace_cols = self.line_target(open_line, computed);
+        if tok_idx == close_idx {
+            Some(brace_cols)
+        } else {
+            Some(brace_cols + self.unit_cols)
+        }
+    }
+
+    fn pattern_open_brace_cols(
+        &self,
+        open_idx: usize,
+        path: &[usize],
+        computed: &[Option<usize>],
+    ) -> usize {
+        let cst = self.cst;
+        let line_map = self.line_map;
+        let unit = self.unit_cols;
+
+        // Nested property pattern (`Method:\n{`): align with the line where the subpattern
+        // starts, i.e. the first token after the enclosing `{` or the previous `,`.
+        if let Some((outer_open, _)) = self.pattern_braces.enclosing(open_idx) {
+            let mut start = open_idx;
+            let mut depth = 0i32;
+            let mut i = open_idx;
+            while i > outer_open + 1 {
+                i -= 1;
+                match cst.tokens[i].token.kind {
+                    SyntaxKind::CloseBrace | SyntaxKind::CloseParen | SyntaxKind::CloseBracket => {
+                        depth += 1;
+                    }
+                    SyntaxKind::OpenBrace | SyntaxKind::OpenParen | SyntaxKind::OpenBracket => {
+                        depth -= 1;
+                    }
+                    SyntaxKind::Comma if depth == 0 => break,
+                    _ => {}
+                }
+                start = i;
+            }
+            let start_line = line_map.line_of(cst.tokens[start].token.range.start);
+            let open_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
+            if start_line < open_line && self.first_tok_on_line[start_line] == Some(start) {
+                return self.line_target(start_line, computed);
+            }
+            let outer_line = line_map.line_of(cst.tokens[outer_open].token.range.start);
+            return self.line_target(outer_line, computed) + unit;
+        }
+
+        // Inside the parentheses of a control-flow header: one level past the statement.
+        for &node_id in path.iter().rev() {
+            let kind = cst.nodes[node_id].kind;
+            if is_control_flow_body_parent(kind) || kind == SyntaxKind::SwitchStatement {
+                if let Some((open_p, close_p)) =
+                    cst.delim_pair(node_id, SyntaxKind::OpenParen, SyntaxKind::CloseParen)
+                    && open_p < open_idx
+                    && open_idx < close_p
+                {
+                    let header = declaration_header_line(cst, line_map, node_id);
+                    return self.line_target(header, computed) + unit;
+                }
+                break;
+            }
+            if is_continuation_anchor(kind) {
+                let header = declaration_header_line(cst, line_map, node_id);
+                return self.line_target(header, computed);
+            }
+        }
+        let open_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
+        self.orig_cols[open_line]
+    }
+
     /// Computes the CST-driven indentation column (in visual columns) for the token at `tok_idx`
     /// assuming it is the first non-trivia token on its line.
     fn indent_cols_of_token(
@@ -395,6 +484,22 @@ impl<'a> IndentCtx<'a> {
         let tok_line = line_map.line_of(tok.range.start);
         let orig_tok_cols = self.orig_cols[tok_line];
         cst.fill_path_from_root(cst.tokens[tok_idx].parent, path);
+
+        // Roslyn keeps the original indentation of every continuation line of a `case`
+        // label (`case X\n    when cond:`), even when the label itself moves.
+        if let Some(&label) = path
+            .iter()
+            .rev()
+            .find(|&&n| cst.nodes[n].kind == SyntaxKind::SwitchLabel)
+            && tok_idx != cst.nodes[label].first_tok
+            && tok_line > first_token_line(cst, line_map, label)
+        {
+            return orig_tok_cols;
+        }
+
+        if let Some(cols) = self.property_pattern_indent(tok_idx, tok_line, path, computed) {
+            return cols;
+        }
 
         let mut cols: usize = 0;
         // Track lines that already contributed a `+unit` continuation indent so nested constructs
@@ -416,6 +521,18 @@ impl<'a> IndentCtx<'a> {
                 let open_starts_line = self.first_tok_on_line[open_line] == Some(open_idx);
 
                 if tok_idx == open_idx {
+                    // Roslyn aligns a switch expression's `{` with the first token of the
+                    // line where the switch expression (its governing expression) starts.
+                    if kind == SyntaxKind::SwitchExpression && open_starts_line {
+                        let start_line = first_token_line(cst, line_map, node_id);
+                        if start_line < open_line {
+                            let mut cols = self.line_target(start_line, computed);
+                            if options.indent_braces {
+                                cols += unit;
+                            }
+                            return cols;
+                        }
+                    }
                     if let Some(stmt_line) = active_stmt_anchor_line {
                         let owner_start_line = brace_owner_start_line(cst, line_map, path, pos);
                         let orig_stmt = self.orig_cols[stmt_line];
