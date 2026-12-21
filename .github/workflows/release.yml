@@ -11,6 +11,11 @@ on:
         required: false
         default: ""
         type: string
+      publish_vscode:
+        description: "Publish the VS Code extension to Visual Studio Marketplace without rebuilding binaries"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -24,7 +29,7 @@ env:
 jobs:
   build:
     name: Build (${{ matrix.target }})
-    if: github.event_name != 'workflow_dispatch' || inputs.publish_nuget_tag == ''
+    if: github.event_name != 'workflow_dispatch' || (inputs.publish_nuget_tag == '' && !inputs.publish_vscode)
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -300,3 +305,61 @@ jobs:
             --api-key "${{ steps.login.outputs.NUGET_API_KEY }}" \
             --source https://api.nuget.org/v3/index.json \
             --skip-duplicate
+
+  publish-vscode:
+    name: Publish VS Code Extension
+    needs:
+      - publish
+    if: |
+      !failure() && !cancelled() && (
+        (github.event_name == 'workflow_dispatch' && inputs.publish_vscode) ||
+        (startsWith(github.ref, 'refs/tags/v') && needs.publish.result == 'success')
+      )
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+
+      - name: Install extension dependencies
+        working-directory: editors/vscode
+        run: npm ci --no-audit --no-fund
+
+      - name: Verify extension syntax
+        working-directory: editors/vscode
+        run: npm run check
+
+      - name: Sync extension version with release tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: editors/vscode
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXT_VERSION="${GITHUB_REF_NAME#v}"
+          npm version --no-git-tag-version --allow-same-version "${EXT_VERSION}"
+
+      - name: Publish to Visual Studio Marketplace
+        working-directory: editors/vscode
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${VSCE_PAT}" ]; then
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+              echo "::error::VSCE_PAT secret is not configured in repository settings."
+              exit 1
+            fi
+            echo "::warning::VSCE_PAT secret is not set; skipping VS Code Marketplace publish."
+            exit 0
+          fi
+          npx --yes @vscode/vsce publish --pat "${VSCE_PAT}"
