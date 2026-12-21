@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
 
-use csfmt_config::{DiskConfigFs, EditorConfigCache};
+use csfmt_config::{DiskConfigFs, EditorConfigCache, FormatOptions, Severity};
 use csfmt_format::{FormatMode, format_razor_str, format_str_with_mode, unified_diff};
 use csfmt_lint::{
     LintConfig, LintDiagnostic, LintSeverity, lint_and_fix_with_options, lint_naming,
@@ -345,7 +345,8 @@ fn run_stdin(args: &FormatArgs, mode: FormatMode) -> ExitCode {
     let is_razor = is_razor_file(&target_path);
     let resolve_target = absolutize_for_config(&target_path);
     let cache = EditorConfigCache::new();
-    let options = cache.resolve_options(&resolve_target, &DiskConfigFs);
+    let mut options = cache.resolve_options(&resolve_target, &DiskConfigFs);
+    apply_fix_threshold(&mut options, args.severity);
 
     let working = if !is_razor && args.remove_unused_usings && !has_auto_generated_header(&input) {
         let jobs = effective_jobs(args.jobs);
@@ -529,6 +530,8 @@ fn process_file(
         );
         (opts, Vec::new())
     };
+    let mut options = options;
+    apply_fix_threshold(&mut options, severity_filter);
 
     // Optional `--remove-unused-usings` pre-pass (only confident, non-auto-generated `.cs` files).
     let mut removed_usings = 0usize;
@@ -836,4 +839,14 @@ fn has_auto_generated_header(source: &str) -> bool {
             return false;
         }
     }
+}
+
+/// Applies the `--severity` threshold (default `warn`, like `dotnet format`) that decides
+/// which code-style fixes run.
+fn apply_fix_threshold(options: &mut FormatOptions, severity: Option<MinSeverity>) {
+    options.style_fix_threshold = Some(match severity {
+        Some(MinSeverity::Info) => Severity::Suggestion,
+        Some(MinSeverity::Error) => Severity::Error,
+        Some(MinSeverity::Warn) | None => Severity::Warning,
+    });
 }

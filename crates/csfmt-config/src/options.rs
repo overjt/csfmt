@@ -69,7 +69,10 @@ pub enum DeclarationStatementSpacing {
 
 /// Diagnostic severity level from `.editorconfig` `:severity` suffix or
 /// `dotnet_diagnostic.<RULE>.severity`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// Variants are declared from least to most severe so they can be compared
+/// with `<` / `>=` when deciding whether a fix meets a `--severity` threshold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Severity {
     None,
     Silent,
@@ -425,6 +428,19 @@ pub struct FormatOptions {
     // --- Diagnostics & Severities ---
     pub ide0055_severity: Option<Severity>,
     pub severities: BTreeMap<String, Severity>,
+
+    /// `true` when `dotnet_sort_system_directives_first` or
+    /// `dotnet_separate_import_directive_groups` is explicitly configured.
+    /// `dotnet format` only organizes imports in that case.
+    pub import_ordering_configured: bool,
+
+    /// Minimum effective severity a code-style rule must have to be fixed
+    /// (`dotnet format style --severity`, default `warn`).
+    ///
+    /// `None` selects the legacy "apply every configured preference unless its
+    /// severity is `none`" behavior, which is only useful for unit tests that
+    /// exercise a single rewrite in isolation.
+    pub style_fix_threshold: Option<Severity>,
 }
 
 impl Default for FormatOptions {
@@ -523,15 +539,25 @@ impl Default for FormatOptions {
 
             ide0055_severity: None,
             severities: BTreeMap::new(),
+            import_ordering_configured: false,
+            style_fix_threshold: Some(Severity::Warning),
         }
     }
 }
 
 impl FormatOptions {
     /// Returns one indentation unit (`"\t"` for tab style, or `indent_size` spaces).
+    ///
+    /// With `indent_style = tab`, the `indent_size` columns are emitted as tabs of
+    /// `tab_width` columns (plus spaces for any remainder), exactly like Roslyn.
     pub fn indent_unit(&self) -> String {
         match self.indent_style {
-            IndentStyle::Tab => "\t".to_string(),
+            IndentStyle::Tab => {
+                let tab_width = self.tab_width.max(1);
+                let mut unit = "\t".repeat(self.indent_size / tab_width);
+                unit.push_str(&" ".repeat(self.indent_size % tab_width));
+                if unit.is_empty() { "\t".to_string() } else { unit }
+            }
             IndentStyle::Space => " ".repeat(self.indent_size),
         }
     }
@@ -550,19 +576,117 @@ impl FormatOptions {
         self.severities.get(&key).copied()
     }
 
-    /// Returns `true` if a rule is explicitly disabled via either
-    /// `dotnet_diagnostic.<rule_id>.severity = none` or an explicit `:none`
-    /// severity on `option_key` (e.g. `csharp_style_expression_bodied_methods = true:none`).
-    pub fn is_rule_disabled(&self, rule_id: &str, option_key: Option<&str>) -> bool {
-        if self.diagnostic_severity(rule_id) == Some(Severity::None) {
-            return true;
+    /// Resolves the effective severity of a code-style rule the same way Roslyn does:
+    ///
+    /// 1. `dotnet_diagnostic.<RULE>.severity`
+    /// 2. the `:severity` suffix on the rule's option (`csharp_prefer_braces = true:warning`)
+    /// 3. `dotnet_analyzer_diagnostic.category-Style.severity`
+    /// 4. `dotnet_analyzer_diagnostic.severity`
+    /// 5. the rule's built-in default (see [`default_rule_severity`])
+    pub fn effective_rule_severity(&self, rule_id: &str, option_key: Option<&str>) -> Severity {
+        if let Some(sev) = self.diagnostic_severity(rule_id) {
+            return sev;
         }
         if let Some(key) = option_key
-            && self.severity_for(key) == Some(Severity::None)
+            && let Some(sev) = self.severity_for(key)
         {
+            return sev;
+        }
+        if let Some(sev) = self
+            .severities
+            .get("dotnet_analyzer_diagnostic.category-style.severity")
+        {
+            return *sev;
+        }
+        if let Some(sev) = self.severities.get("dotnet_analyzer_diagnostic.severity") {
+            return *sev;
+        }
+        default_rule_severity(rule_id)
+    }
+
+    /// Returns `true` when a code-style rule must not be fixed.
+    ///
+    /// With a [`style_fix_threshold`](Self::style_fix_threshold) (the default), a rule is
+    /// fixed only when its effective severity is at least the threshold, matching
+    /// `dotnet format style --severity <info|warn|error>`. A severity of `none` always
+    /// disables the rule.
+    pub fn is_rule_disabled(&self, rule_id: &str, option_key: Option<&str>) -> bool {
+        let effective = self.effective_rule_severity(rule_id, option_key);
+        if effective == Severity::None {
             return true;
         }
-        false
+        match self.style_fix_threshold {
+            Some(threshold) => effective < threshold,
+            None => {
+                // Legacy mode: only explicit `none` disables a rule.
+                self.diagnostic_severity(rule_id) == Some(Severity::None)
+                    || option_key.is_some_and(|k| self.severity_for(k) == Some(Severity::None))
+            }
+        }
+    }
+
+    /// Returns a copy where every unconfigured code-style preference takes Roslyn's
+    /// default value, so a rule enabled only through `dotnet_diagnostic.<RULE>.severity`
+    /// (or a category/global severity) behaves like it does in `dotnet format`.
+    ///
+    /// Legacy mode (`style_fix_threshold == None`) keeps the options untouched.
+    pub fn with_roslyn_style_defaults(&self) -> FormatOptions {
+        let mut o = self.clone();
+        if o.style_fix_threshold.is_none() {
+            return o;
+        }
+        fn fill(slot: &mut Option<bool>, value: bool) {
+            if slot.is_none() {
+                *slot = Some(value);
+            }
+        }
+        if o.namespace_declarations == NamespaceDeclarationPreference::Preserve {
+            o.namespace_declarations = NamespaceDeclarationPreference::BlockScoped;
+        }
+        if o.using_directive_placement == UsingDirectivePlacement::Preserve {
+            o.using_directive_placement = UsingDirectivePlacement::OutsideNamespace;
+        }
+        if o.require_accessibility_modifiers == AccessibilityModifierPreference::Preserve {
+            o.require_accessibility_modifiers = AccessibilityModifierPreference::ForNonInterfaceMembers;
+        }
+        fill(&mut o.var_when_type_is_apparent, false);
+        fill(&mut o.var_for_built_in_types, false);
+        fill(&mut o.var_elsewhere, false);
+        fill(&mut o.inlined_variable_declaration, true);
+        fill(&mut o.throw_expression, true);
+        fill(&mut o.conditional_delegate_call, true);
+        fill(&mut o.predefined_type_for_locals_parameters_members, true);
+        fill(&mut o.predefined_type_for_member_access, true);
+        fill(&mut o.coalesce_expression, true);
+        fill(&mut o.null_propagation, true);
+        fill(&mut o.object_initializer, true);
+        fill(&mut o.collection_initializer, true);
+        fill(&mut o.pattern_matching_over_is_with_cast_check, true);
+        fill(&mut o.pattern_matching_over_as_with_null_check, true);
+        fill(&mut o.prefer_index_operator, true);
+        fill(&mut o.prefer_range_operator, true);
+        fill(&mut o.prefer_not_pattern, true);
+        fill(&mut o.prefer_compound_assignment, true);
+        fill(&mut o.prefer_switch_expression, true);
+        fill(&mut o.readonly_field, true);
+        fill(&mut o.explicit_tuple_names, true);
+        fill(&mut o.qualification_for_field, false);
+        fill(&mut o.qualification_for_property, false);
+        fill(&mut o.qualification_for_method, false);
+        fill(&mut o.qualification_for_event, false);
+        for (slot, default) in [
+            (&mut o.expression_bodied_methods, ExpressionBodyPreference::False),
+            (&mut o.expression_bodied_constructors, ExpressionBodyPreference::False),
+            (&mut o.expression_bodied_operators, ExpressionBodyPreference::False),
+            (&mut o.expression_bodied_properties, ExpressionBodyPreference::True),
+            (&mut o.expression_bodied_indexers, ExpressionBodyPreference::True),
+            (&mut o.expression_bodied_accessors, ExpressionBodyPreference::True),
+        ] {
+            if *slot == ExpressionBodyPreference::Preserve {
+                *slot = default;
+            }
+        }
+        o
     }
 
     /// Assembles all resolved `dotnet_naming_rule.*` rules in definition order
@@ -587,6 +711,23 @@ impl FormatOptions {
         }
 
         let (val, severity) = split_value_and_severity(value);
+
+        // Handle `dotnet_analyzer_diagnostic.severity` and
+        // `dotnet_analyzer_diagnostic.category-<Category>.severity` entries.
+        if key == "dotnet_analyzer_diagnostic.severity"
+            || (key.starts_with("dotnet_analyzer_diagnostic.category-") && key.ends_with(".severity"))
+        {
+            match Severity::parse(val) {
+                Some(sev) => {
+                    self.severities.insert(key, sev);
+                }
+                None if val.eq_ignore_ascii_case("default") || val.eq_ignore_ascii_case("unset") => {
+                    self.severities.remove(&key);
+                }
+                None => {}
+            }
+            return;
+        }
 
         // Handle `dotnet_diagnostic.<RULE>.severity` entries.
         if let Some(rest) = key.strip_prefix("dotnet_diagnostic.")
@@ -627,7 +768,9 @@ impl FormatOptions {
             },
             "indent_size" => {
                 if val.eq_ignore_ascii_case("tab") {
-                    self.indent_size = self.tab_width;
+                    // Roslyn cannot parse `tab` and uses its default (see
+                    // `ROSLYN_INDENT_SIZE_FOR_TAB`).
+                    self.indent_size = 4;
                 } else if val.eq_ignore_ascii_case("unset") {
                     self.indent_size = 4;
                 } else if let Ok(n) = val.parse::<usize>()
@@ -654,7 +797,15 @@ impl FormatOptions {
                 "crlf" => self.end_of_line = EndOfLine::CrLf,
                 "cr" => self.end_of_line = EndOfLine::Cr,
                 "unset" => self.end_of_line = EndOfLine::Preserve,
-                _ => matched = false,
+                // `dotnet format` treats any other value (`native`, typos, ...) as
+                // `Environment.NewLine` of the machine running the formatter.
+                _ => {
+                    self.end_of_line = if cfg!(windows) {
+                        EndOfLine::CrLf
+                    } else {
+                        EndOfLine::Lf
+                    };
+                }
             },
             "charset" => match val.to_ascii_lowercase().as_str() {
                 "utf-8" => self.charset = Charset::Utf8,
@@ -866,9 +1017,11 @@ impl FormatOptions {
             // --- .NET Using Directives ---
             "dotnet_sort_system_directives_first" => {
                 matched = assign_bool(&mut self.sort_system_directives_first, val);
+                self.import_ordering_configured |= matched;
             }
             "dotnet_separate_import_directive_groups" => {
                 matched = assign_bool(&mut self.separate_import_directive_groups, val);
+                self.import_ordering_configured |= matched;
             }
 
             // --- C# / .NET Syntactic Style (`dotnet format style`) ---
@@ -1055,6 +1208,18 @@ impl FormatOptions {
                 self.severities.remove(&key);
             }
         }
+    }
+}
+
+/// Built-in default severity of the code-style rules `csfmt` can fix, mirroring the
+/// defaults Roslyn ships (`true:suggestion`, `false:silent`, ...). Unknown rules default
+/// to `silent`, which is never fixed by `dotnet format` at its default `warn` threshold.
+pub fn default_rule_severity(rule_id: &str) -> Severity {
+    match rule_id.to_ascii_uppercase().as_str() {
+        "IDE0016" | "IDE0017" | "IDE0018" | "IDE0019" | "IDE0020" | "IDE0028" | "IDE0029"
+        | "IDE0030" | "IDE0031" | "IDE0033" | "IDE0038" | "IDE0044" | "IDE0054" | "IDE0056"
+        | "IDE0057" | "IDE0066" | "IDE0074" | "IDE0083" | "IDE1005" => Severity::Suggestion,
+        _ => Severity::Silent,
     }
 }
 

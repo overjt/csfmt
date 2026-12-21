@@ -37,10 +37,9 @@ pub(crate) fn format_indent_with_cst<'a>(
 
     let line_map = LineMap::new(source);
     let num_lines = line_map.line_count();
-    let unit_cols = match options.indent_style {
-        IndentStyle::Tab => options.tab_width,
-        IndentStyle::Space => options.indent_size,
-    };
+    // Like Roslyn, one indentation level is always `indent_size` columns; with
+    // `indent_style = tab` those columns are then emitted as tabs of `tab_width`.
+    let unit_cols = options.indent_size.max(1);
 
     // 1. Identify lines strictly inside multiline string literals (raw `"""..."""`, verbatim `@"..."`).
     let mut protected_lines = vec![false; num_lines];

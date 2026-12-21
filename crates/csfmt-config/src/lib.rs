@@ -33,7 +33,8 @@ pub use options::{
     AccessibilityModifierPreference, BinaryOperatorSpacing, Charset, DEFAULT_MODIFIER_ORDER,
     DeclarationStatementSpacing, EndOfLine, ExpressionBodyPreference, FormatOptions, IndentStyle,
     LabelIndentation, NamespaceDeclarationPreference, NewLineBeforeOpenBrace, ParenthesesSpacing,
-    PreferBraces, Severity, UsingDirectivePlacement, split_value_and_severity,
+    PreferBraces, Severity, UsingDirectivePlacement, default_rule_severity,
+    split_value_and_severity,
 };
 pub use project::{
     CompileItem, ProjectError, ProjectInfo, SlnProjectEntry, WorkspaceDiscovery, WorkspaceKind,
@@ -260,7 +261,7 @@ pub fn resolve_options_with_globals_and_sources(
     }
 
     if indent_size_is_tab {
-        options.indent_size = options.tab_width;
+        options.indent_size = ROSLYN_INDENT_SIZE_FOR_TAB;
     }
 
     ResolvedConfig { options, sources }
@@ -445,12 +446,19 @@ impl EditorConfigCache {
         }
 
         if indent_size_is_tab {
-            options.indent_size = options.tab_width;
+            options.indent_size = ROSLYN_INDENT_SIZE_FOR_TAB;
         }
 
         ResolvedConfig { options, sources }
     }
 }
+
+/// Indentation size Roslyn (and therefore `dotnet format`) uses for `indent_size = tab`.
+///
+/// The EditorConfig spec says `tab` means "use `tab_width`", but Roslyn cannot parse the
+/// value and falls back to its default of 4 columns on every platform (with `tab_width = 2`
+/// that yields two tabs per level). `csfmt` matches `dotnet format` byte-for-byte here.
+pub const ROSLYN_INDENT_SIZE_FOR_TAB: usize = 4;
 
 fn apply_property_tracked(
     key: &str,
@@ -835,17 +843,25 @@ mod tests {
         opts.indent_size = 2;
         assert_eq!(opts.indent_unit(), "  ");
 
+        // Tab style: `indent_size` columns rendered with `tab_width`-wide tabs.
         opts.indent_style = IndentStyle::Tab;
+        opts.indent_size = 4;
         assert_eq!(opts.indent_unit(), "\t");
+        opts.tab_width = 2;
+        assert_eq!(opts.indent_unit(), "\t\t");
+        opts.indent_size = 2;
+        opts.tab_width = 4;
+        assert_eq!(opts.indent_unit(), "  ");
     }
 
     #[test]
-    fn indent_size_tab_uses_tab_width() {
+    fn indent_size_tab_matches_roslyn_default() {
+        // Roslyn cannot parse `indent_size = tab` and falls back to 4 columns.
         let mut opts = FormatOptions::default();
         opts.apply_property("tab_width", "2");
         opts.apply_property("indent_size", "tab");
-        assert_eq!(opts.indent_size, 2);
-        assert_eq!(opts.indent_unit(), "  ");
+        assert_eq!(opts.indent_size, ROSLYN_INDENT_SIZE_FOR_TAB);
+        assert_eq!(opts.indent_unit(), "    ");
     }
 
     #[test]
@@ -2115,7 +2131,14 @@ EndProject
                 "IDE0021",
                 Some("csharp_style_expression_bodied_constructors")
             ));
-            assert!(!opts.is_rule_disabled(
+            // `true:suggestion` is below `dotnet format`'s default `warn` threshold.
+            assert!(opts.is_rule_disabled(
+                "IDE0017",
+                Some("dotnet_style_object_initializer")
+            ));
+            let mut info = opts.clone();
+            info.style_fix_threshold = Some(Severity::Suggestion);
+            assert!(!info.is_rule_disabled(
                 "IDE0017",
                 Some("dotnet_style_object_initializer")
             ));
@@ -2128,8 +2151,7 @@ EndProject
             let opts = cache.resolve_options(&fv_file, &disk);
             assert_eq!(opts.indent_style, IndentStyle::Tab);
             assert_eq!(opts.tab_width, 2);
-            assert_eq!(opts.indent_size, 2);
-            assert_eq!(opts.indent_unit(), "\t");
+            assert_eq!(opts.indent_size, ROSLYN_INDENT_SIZE_FOR_TAB);
             assert_eq!(opts.end_of_line, EndOfLine::CrLf);
             assert_eq!(opts.var_elsewhere, Some(true));
             assert_eq!(
@@ -2321,20 +2343,61 @@ csharp_style_prefer_index_operator = true:hint
             "IDE0022",
             Some("csharp_style_expression_bodied_methods")
         ));
-        // Without option key, IDE0022 diagnostic itself wasn't set to none
-        assert!(!opts.is_rule_disabled("IDE0022", None));
+        // Without option key, IDE0022 falls back to its `silent` default: below `warn`.
+        assert!(opts.is_rule_disabled("IDE0022", None));
 
         // Disabled via `dotnet_diagnostic.IDE0017.severity = none`
         assert!(opts.is_rule_disabled("IDE0017", None));
         assert!(opts.is_rule_disabled("ide0017", Some("dotnet_style_object_initializer")));
 
-        // Active rules are not disabled
+        // `dotnet_diagnostic.IDE0056.severity = warning` wins over the `:hint` suffix.
         assert!(!opts.is_rule_disabled("IDE0056", Some("csharp_style_prefer_index_operator")));
-        assert!(!opts.is_rule_disabled("IDE0099", None));
+        assert_eq!(
+            opts.effective_rule_severity("IDE0056", Some("csharp_style_prefer_index_operator")),
+            Severity::Warning
+        );
+        // Unknown rules default to `silent`.
+        assert!(opts.is_rule_disabled("IDE0099", None));
+
+        // `--severity info` lowers the threshold; explicit `none` stays disabled.
+        let mut info = opts.clone();
+        info.style_fix_threshold = Some(Severity::Suggestion);
+        assert!(info.is_rule_disabled("IDE0017", Some("dotnet_style_object_initializer")));
+        assert!(!info.is_rule_disabled("IDE0019", None));
+
+        // Legacy mode keeps the old "only `none` disables" behavior.
+        let mut legacy = opts.clone();
+        legacy.style_fix_threshold = None;
+        assert!(!legacy.is_rule_disabled("IDE0022", None));
+        assert!(legacy.is_rule_disabled("IDE0017", None));
     }
 
     #[test]
-    fn indent_size_tab_respects_tab_width_regardless_of_property_order() {
+    fn analyzer_category_and_global_severities_apply_after_rule_settings() {
+        let mut fs = MemoryConfigFs::default();
+        fs.insert(
+            "/repo/.editorconfig",
+            r#"
+root = true
+
+[*.cs]
+dotnet_analyzer_diagnostic.severity = suggestion
+dotnet_analyzer_diagnostic.category-Style.severity = warning
+csharp_prefer_braces = true:silent
+dotnet_sort_system_directives_first = true
+"#,
+        );
+        let opts = resolve_options(Path::new("/repo/Program.cs"), &fs);
+        assert!(opts.import_ordering_configured);
+        // Option suffix wins over the category severity.
+        assert!(opts.is_rule_disabled("IDE0011", Some("csharp_prefer_braces")));
+        // Category severity wins over the global severity and the rule default.
+        assert_eq!(opts.effective_rule_severity("IDE0019", None), Severity::Warning);
+        assert!(!opts.is_rule_disabled("IDE0019", None));
+    }
+
+    #[test]
+    fn indent_size_tab_is_order_independent() {
         // Order 1: FluentValidation style (`tab_width` before `indent_size = tab`)
         let mut fs = MemoryConfigFs::default();
         fs.insert(
@@ -2355,8 +2418,9 @@ indent_size = tab
         let opts1 = resolve_options(Path::new("/repo/Validator.cs"), &fs);
         assert_eq!(opts1.indent_style, IndentStyle::Tab);
         assert_eq!(opts1.tab_width, 2);
-        assert_eq!(opts1.indent_size, 2);
-        assert_eq!(opts1.indent_unit(), "\t");
+        // Matches `dotnet format`: two 2-column tabs per indentation level.
+        assert_eq!(opts1.indent_size, ROSLYN_INDENT_SIZE_FOR_TAB);
+        assert_eq!(opts1.indent_unit(), "\t\t");
 
         // Order 2: `indent_size = tab` before `tab_width = 2`
         let mut fs2 = MemoryConfigFs::default();
@@ -2374,8 +2438,8 @@ tab_width = 2
         let opts2 = resolve_options(Path::new("/repo/Validator.cs"), &fs2);
         assert_eq!(opts2.indent_style, IndentStyle::Tab);
         assert_eq!(opts2.tab_width, 2);
-        assert_eq!(opts2.indent_size, 2);
-        assert_eq!(opts2.indent_unit(), "\t");
+        assert_eq!(opts2.indent_size, ROSLYN_INDENT_SIZE_FOR_TAB);
+        assert_eq!(opts2.indent_unit(), "\t\t");
 
         // Order 3: child overrides `indent_size` back to explicit integer
         fs2.insert("/repo/sub/.editorconfig", "[*.cs]\nindent_size = 6\n");

@@ -226,7 +226,7 @@ fn whitespace_include_exclude_and_style_flags() {
     let dir = TempDir::new("filters");
     dir.write(
         ".editorconfig",
-        "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\ncsharp_style_namespace_declarations = file_scoped\n",
+        "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\ncsharp_style_namespace_declarations = file_scoped:warning\n",
     );
     let keep = dir.write(
         "src/Keep.cs",
@@ -549,9 +549,9 @@ indent_size = 4
 end_of_line = lf
 insert_final_newline = true
 dotnet_sort_system_directives_first = true
-csharp_style_var_when_type_is_apparent = true
-csharp_style_expression_bodied_methods = true
-csharp_prefer_braces = true
+csharp_style_var_when_type_is_apparent = true:warning
+csharp_style_expression_bodied_methods = true:warning
+csharp_prefer_braces = true:warning
 "#,
     );
     let file = dir.write(

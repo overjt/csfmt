@@ -41,6 +41,8 @@ use crate::cst::{CstIndex, apply_edits, overlaps_any_error, target_eol};
 
 /// Applies all enabled syntactic style transformations before whitespace formatting.
 pub(crate) fn apply_style_rules(source: &str, options: &FormatOptions) -> String {
+    let resolved = options.with_roslyn_style_defaults();
+    let options = &resolved;
     let mut current = source.to_string();
 
     // 1. Namespace declaration style (block-scoped <-> file-scoped)
@@ -2973,7 +2975,65 @@ fn apply_predefined_type_names(source: &str, options: &FormatOptions) -> String 
         }
     }
 
+    // A CLR name that the file itself declares as a type, type parameter, or using alias
+    // (`class String {}`, `void M<Int32>()`, `using Int32 = MyInt;`) does not bind to the
+    // `System` type, so rewriting it to the keyword would change the program.
+    let declared = file_declared_type_names(&cst);
+    if !declared.is_empty() {
+        edits.retain(|e| !declared.contains(&source[e.range.start..e.range.end]));
+    }
+
     apply_edits(source, edits)
+}
+
+/// Collects type, type-parameter, and using-alias names declared anywhere in the file.
+fn file_declared_type_names(cst: &CstIndex<'_>) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for (node_id, info) in cst.nodes.iter().enumerate() {
+        match info.kind {
+            SyntaxKind::ClassDeclaration
+            | SyntaxKind::StructDeclaration
+            | SyntaxKind::RecordDeclaration
+            | SyntaxKind::InterfaceDeclaration
+            | SyntaxKind::EnumDeclaration
+            | SyntaxKind::DelegateDeclaration => {
+                for tok_idx in cst.direct_child_tokens_iter(node_id) {
+                    let tok = cst.tokens[tok_idx].token;
+                    if tok.kind == SyntaxKind::Identifier {
+                        names.insert(tok.text.trim_start_matches('@').to_string());
+                    }
+                }
+            }
+            SyntaxKind::TypeParameterList => {
+                for tok in &cst.tokens[info.first_tok..info.last_tok] {
+                    if tok.token.kind == SyntaxKind::Identifier {
+                        names.insert(tok.token.text.trim_start_matches('@').to_string());
+                    }
+                }
+            }
+            SyntaxKind::UsingDirective => {
+                let toks = &cst.tokens[info.first_tok..info.last_tok];
+                if let Some(eq) = toks.iter().position(|t| t.token.text == "=")
+                    && eq >= 1
+                    && toks[eq - 1].token.kind == SyntaxKind::Identifier
+                {
+                    let alias = toks[eq - 1].token.text.trim_start_matches('@');
+                    // `using String = System.String;` still binds to the System type.
+                    let target: String = toks[eq + 1..]
+                        .iter()
+                        .map(|t| t.token.text.as_str())
+                        .filter(|t| *t != ";")
+                        .collect();
+                    let target = target.trim_start_matches("global::");
+                    if target != format!("System.{alias}") {
+                        names.insert(alias.to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    names
 }
 
 fn is_inside_excluded_predefined_context(cst: &CstIndex<'_>, mut node_id: usize) -> bool {
@@ -4904,6 +4964,17 @@ fn is_shadowed_in_enclosing_scope(cst: &CstIndex<'_>, ma_id: usize, name: &str) 
         curr = cst.nodes[id].parent;
     }
 
+    // Without a semantic model we cannot tell whether a bare `name` inside the enclosing
+    // member binds to the field or to a local declared by any of the many C# constructs
+    // that introduce locals (`case int name:`, recursive patterns, deconstruction, query
+    // range variables, `using var`, `for` loops, ...). Any unqualified occurrence of the
+    // identifier therefore blocks the rewrite.
+    if let Some(member_id) = enclosing_member_id
+        && member_has_unqualified_identifier(cst, member_id, name)
+    {
+        return true;
+    }
+
     // Check all local declarations, foreach vars, catch vars, inline `out Type name`, and pattern vars
     // inside the enclosing member body.
     if let Some(member_id) = enclosing_member_id {
@@ -4976,6 +5047,27 @@ fn is_shadowed_in_enclosing_scope(cst: &CstIndex<'_>, ma_id: usize, name: &str) 
         }
     }
 
+    false
+}
+
+/// Returns `true` when `name` appears inside the member as an identifier that is not the
+/// right-hand side of a member access (`x.name`, `x?.name`, `x->name`, `x::name`).
+fn member_has_unqualified_identifier(cst: &CstIndex<'_>, member_id: usize, name: &str) -> bool {
+    let node = &cst.nodes[member_id];
+    let mut prev: Option<&SyntaxToken> = None;
+    for info in &cst.tokens[node.first_tok..node.last_tok] {
+        let tok = info.token;
+        if is_ident_like(tok)
+            && tok.text.trim_start_matches('@') == name
+            && !prev.is_some_and(|p| {
+                p.kind == SyntaxKind::Dot
+                    || (p.kind == SyntaxKind::Operator && matches!(p.text.as_str(), "?." | "->" | "::"))
+            })
+        {
+            return true;
+        }
+        prev = Some(tok);
+    }
     false
 }
 

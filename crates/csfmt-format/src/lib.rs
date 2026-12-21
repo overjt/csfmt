@@ -98,12 +98,16 @@ pub fn format_str_with_mode(
             cached_parse = None;
         }
 
-        // Pass 1 (Style mode only): Using directives sorting & grouping.
-        let p = cached_parse.get_or_insert_with(|| csfmt_syntax::parse(&current));
-        let next = usings::format_usings(&current, p.syntax(), p.errors(), options);
-        if next != current {
-            current = next;
-            cached_parse = None;
+        // Pass 1 (Style mode only): Using directives sorting & grouping. Like
+        // `dotnet format`, imports are only organized when an import-ordering option
+        // is explicitly configured (legacy mode always organizes them).
+        if options.import_ordering_configured || options.style_fix_threshold.is_none() {
+            let p = cached_parse.get_or_insert_with(|| csfmt_syntax::parse(&current));
+            let next = usings::format_usings(&current, p.syntax(), p.errors(), options);
+            if next != current {
+                current = next;
+                cached_parse = None;
+            }
         }
     }
 
