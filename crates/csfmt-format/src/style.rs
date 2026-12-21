@@ -146,7 +146,7 @@ fn apply_namespace_declaration_style(source: &str, options: &FormatOptions) -> S
 }
 
 fn convert_to_file_scoped_namespace(source: &str, options: &FormatOptions) -> String {
-    let parsed = csfmt_syntax::parse(source);
+    let parsed = crate::parse_source(source, options);
     if !parsed.ok() {
         return source.to_string();
     }
@@ -278,7 +278,7 @@ fn convert_to_file_scoped_namespace(source: &str, options: &FormatOptions) -> St
 }
 
 fn convert_to_block_scoped_namespace(source: &str, options: &FormatOptions) -> String {
-    let parsed = csfmt_syntax::parse(source);
+    let parsed = crate::parse_source(source, options);
     if !parsed.ok() {
         return source.to_string();
     }
@@ -356,7 +356,7 @@ fn apply_using_directive_placement(source: &str, options: &FormatOptions) -> Str
 }
 
 fn move_usings_outside_namespace(source: &str, options: &FormatOptions) -> String {
-    let parsed = csfmt_syntax::parse(source);
+    let parsed = crate::parse_source(source, options);
     if !parsed.ok() {
         return source.to_string();
     }
@@ -470,7 +470,7 @@ fn move_usings_outside_namespace(source: &str, options: &FormatOptions) -> Strin
 }
 
 fn move_usings_inside_namespace(source: &str, options: &FormatOptions) -> String {
-    let parsed = csfmt_syntax::parse(source);
+    let parsed = crate::parse_source(source, options);
     if !parsed.ok() {
         return source.to_string();
     }
@@ -629,7 +629,7 @@ fn apply_require_accessibility_modifiers(source: &str, options: &FormatOptions) 
         | AccessibilityModifierPreference::Preserve => return source.to_string(),
     };
 
-    let parsed = csfmt_syntax::parse(source);
+    let parsed = crate::parse_source(source, options);
     let root = parsed.syntax();
     let errors = parsed.errors();
     let cst = CstIndex::build(root);
@@ -846,7 +846,7 @@ fn apply_preferred_modifier_order(source: &str, options: &FormatOptions) -> Stri
         return source.to_string();
     }
 
-    let parsed = csfmt_syntax::parse(source);
+    let parsed = crate::parse_source(source, options);
     let root = parsed.syntax();
     let errors = parsed.errors();
     let cst = CstIndex::build(root);
@@ -991,7 +991,7 @@ fn apply_inlined_variable_declaration(source: &str, options: &FormatOptions) -> 
         return source.to_string();
     }
 
-    let parsed = csfmt_syntax::parse(source);
+    let parsed = crate::parse_source(source, options);
     let root = parsed.syntax();
     let errors = parsed.errors();
     let cst = CstIndex::build(root);
@@ -1198,7 +1198,7 @@ fn apply_throw_expression(source: &str, options: &FormatOptions) -> String {
         return source.to_string();
     }
 
-    let parsed = csfmt_syntax::parse(source);
+    let parsed = crate::parse_source(source, options);
     let root = parsed.syntax();
     let errors = parsed.errors();
     let cst = CstIndex::build(root);
@@ -1435,7 +1435,7 @@ fn apply_conditional_delegate_call(source: &str, options: &FormatOptions) -> Str
         return source.to_string();
     }
 
-    let parsed = csfmt_syntax::parse(source);
+    let parsed = crate::parse_source(source, options);
     let root = parsed.syntax();
     let errors = parsed.errors();
     let cst = CstIndex::build(root);
@@ -1573,7 +1573,7 @@ fn apply_var_preferences(source: &str, options: &FormatOptions) -> String {
         return source.to_string();
     }
 
-    let parsed = csfmt_syntax::parse(source);
+    let parsed = crate::parse_source(source, options);
     let root = parsed.syntax();
     let errors = parsed.errors();
     let cst = CstIndex::build(root);
@@ -1910,7 +1910,7 @@ fn apply_expression_bodied_top_members(
     eff_properties: ExpressionBodyPreference,
     eff_indexers: ExpressionBodyPreference,
 ) -> String {
-    let parsed = csfmt_syntax::parse(source);
+    let parsed = crate::parse_source(source, options);
     let root = parsed.syntax();
     let errors = parsed.errors();
     let cst = CstIndex::build(root);
@@ -2220,7 +2220,7 @@ fn apply_expression_bodied_accessors(
         return source.to_string();
     }
 
-    let parsed = csfmt_syntax::parse(source);
+    let parsed = crate::parse_source(source, options);
     let root = parsed.syntax();
     let errors = parsed.errors();
     let cst = CstIndex::build(root);
@@ -2462,7 +2462,7 @@ fn apply_prefer_braces(source: &str, options: &FormatOptions) -> String {
     // Iteratively wrap innermost braceless control-flow bodies first so nested statements
     // like `if (a) if (b) Foo();` wrap cleanly without overlapping edits.
     for _ in 0..16 {
-        let parsed = csfmt_syntax::parse(&current);
+        let parsed = crate::parse_source(&current, options);
         let root = parsed.syntax();
         let errors = parsed.errors();
         let cst = CstIndex::build(root);
@@ -2711,7 +2711,7 @@ fn apply_predefined_type_names(source: &str, options: &FormatOptions) -> String 
         return source.to_string();
     }
 
-    let parsed = csfmt_syntax::parse(source);
+    let parsed = crate::parse_source(source, options);
     let root = parsed.syntax();
     let errors = parsed.errors();
     let cst = CstIndex::build(root);
@@ -3183,7 +3183,7 @@ fn apply_prefer_not_pattern(source: &str, options: &FormatOptions) -> String {
 
     let mut current = source.to_string();
     for _ in 0..8 {
-        let next = apply_prefer_not_pattern_once(&current);
+        let next = apply_prefer_not_pattern_once(&current, options);
         if next == current {
             break;
         }
@@ -3192,8 +3192,8 @@ fn apply_prefer_not_pattern(source: &str, options: &FormatOptions) -> String {
     current
 }
 
-fn apply_prefer_not_pattern_once(source: &str) -> String {
-    let parsed = csfmt_syntax::parse(source);
+fn apply_prefer_not_pattern_once(source: &str, options: &FormatOptions) -> String {
+    let parsed = crate::parse_source(source, options);
     let root = parsed.syntax();
     let errors = parsed.errors();
     let cst = CstIndex::build(root);
@@ -3355,7 +3355,7 @@ fn apply_coalesce_expression(source: &str, options: &FormatOptions) -> String {
 
     let mut current = source.to_string();
     for _ in 0..8 {
-        let next = apply_coalesce_expression_once(&current);
+        let next = apply_coalesce_expression_once(&current, options);
         if next == current {
             break;
         }
@@ -3364,8 +3364,8 @@ fn apply_coalesce_expression(source: &str, options: &FormatOptions) -> String {
     current
 }
 
-fn apply_coalesce_expression_once(source: &str) -> String {
-    let parsed = csfmt_syntax::parse(source);
+fn apply_coalesce_expression_once(source: &str, options: &FormatOptions) -> String {
+    let parsed = crate::parse_source(source, options);
     let root = parsed.syntax();
     let errors = parsed.errors();
     let cst = CstIndex::build(root);
@@ -3458,7 +3458,7 @@ fn apply_null_propagation(source: &str, options: &FormatOptions) -> String {
 
     let mut current = source.to_string();
     for _ in 0..8 {
-        let next = apply_null_propagation_once(&current);
+        let next = apply_null_propagation_once(&current, options);
         if next == current {
             break;
         }
@@ -3467,8 +3467,8 @@ fn apply_null_propagation(source: &str, options: &FormatOptions) -> String {
     current
 }
 
-fn apply_null_propagation_once(source: &str) -> String {
-    let parsed = csfmt_syntax::parse(source);
+fn apply_null_propagation_once(source: &str, options: &FormatOptions) -> String {
+    let parsed = crate::parse_source(source, options);
     let root = parsed.syntax();
     let errors = parsed.errors();
     let cst = CstIndex::build(root);
@@ -3727,7 +3727,7 @@ fn apply_object_initializer(source: &str, options: &FormatOptions) -> String {
         return source.to_string();
     }
 
-    let parsed = csfmt_syntax::parse(source);
+    let parsed = crate::parse_source(source, options);
     let root = parsed.syntax();
     let errors = parsed.errors();
     let cst = CstIndex::build(root);
@@ -3864,7 +3864,7 @@ fn apply_collection_initializer(source: &str, options: &FormatOptions) -> String
         return source.to_string();
     }
 
-    let parsed = csfmt_syntax::parse(source);
+    let parsed = crate::parse_source(source, options);
     let root = parsed.syntax();
     let errors = parsed.errors();
     let cst = CstIndex::build(root);
@@ -4031,7 +4031,7 @@ fn apply_pattern_matching_is_cast(source: &str, options: &FormatOptions) -> Stri
         return source.to_string();
     }
 
-    let parsed = csfmt_syntax::parse(source);
+    let parsed = crate::parse_source(source, options);
     let root = parsed.syntax();
     let errors = parsed.errors();
     let cst = CstIndex::build(root);
@@ -4219,7 +4219,7 @@ fn apply_pattern_matching_as_null(source: &str, options: &FormatOptions) -> Stri
         return source.to_string();
     }
 
-    let parsed = csfmt_syntax::parse(source);
+    let parsed = crate::parse_source(source, options);
     let root = parsed.syntax();
     let errors = parsed.errors();
     let cst = CstIndex::build(root);
@@ -4391,7 +4391,7 @@ fn apply_prefer_index_operator(source: &str, options: &FormatOptions) -> String 
 
     let mut current = source.to_string();
     for _ in 0..8 {
-        let next = apply_prefer_index_operator_once(&current);
+        let next = apply_prefer_index_operator_once(&current, options);
         if next == current {
             break;
         }
@@ -4400,8 +4400,8 @@ fn apply_prefer_index_operator(source: &str, options: &FormatOptions) -> String 
     current
 }
 
-fn apply_prefer_index_operator_once(source: &str) -> String {
-    let parsed = csfmt_syntax::parse(source);
+fn apply_prefer_index_operator_once(source: &str, options: &FormatOptions) -> String {
+    let parsed = crate::parse_source(source, options);
     let root = parsed.syntax();
     let errors = parsed.errors();
     let cst = CstIndex::build(root);
@@ -4533,7 +4533,7 @@ fn apply_prefer_range_operator(source: &str, options: &FormatOptions) -> String 
 
     let mut current = source.to_string();
     for _ in 0..8 {
-        let next = apply_prefer_range_operator_once(&current);
+        let next = apply_prefer_range_operator_once(&current, options);
         if next == current {
             break;
         }
@@ -4542,8 +4542,8 @@ fn apply_prefer_range_operator(source: &str, options: &FormatOptions) -> String 
     current
 }
 
-fn apply_prefer_range_operator_once(source: &str) -> String {
-    let parsed = csfmt_syntax::parse(source);
+fn apply_prefer_range_operator_once(source: &str, options: &FormatOptions) -> String {
+    let parsed = crate::parse_source(source, options);
     let root = parsed.syntax();
     let errors = parsed.errors();
     let cst = CstIndex::build(root);
@@ -4689,7 +4689,7 @@ fn apply_remove_this_qualification(source: &str, options: &FormatOptions) -> Str
         return source.to_string();
     }
 
-    let parsed = csfmt_syntax::parse(source);
+    let parsed = crate::parse_source(source, options);
     let root = parsed.syntax();
     let errors = parsed.errors();
     let cst = CstIndex::build(root);
@@ -5263,7 +5263,7 @@ fn apply_prefer_compound_assignment(source: &str, options: &FormatOptions) -> St
         return source.to_string();
     }
 
-    let parsed = csfmt_syntax::parse(source);
+    let parsed = crate::parse_source(source, options);
     let root = parsed.syntax();
     let errors = parsed.errors();
     let cst = CstIndex::build(root);
@@ -5404,7 +5404,7 @@ fn apply_prefer_switch_expression(source: &str, options: &FormatOptions) -> Stri
 }
 
 fn apply_prefer_switch_expression_once(source: &str, options: &FormatOptions) -> String {
-    let parsed = csfmt_syntax::parse(source);
+    let parsed = crate::parse_source(source, options);
     let root = parsed.syntax();
     let errors = parsed.errors();
     let cst = CstIndex::build(root);
@@ -5689,7 +5689,7 @@ fn apply_readonly_field(source: &str, options: &FormatOptions) -> String {
         return source.to_string();
     }
 
-    let parsed = csfmt_syntax::parse(source);
+    let parsed = crate::parse_source(source, options);
     let root = parsed.syntax();
     let errors = parsed.errors();
     let cst = CstIndex::build(root);
@@ -6107,7 +6107,7 @@ fn apply_explicit_tuple_names(source: &str, options: &FormatOptions) -> String {
         return source.to_string();
     }
 
-    let parsed = csfmt_syntax::parse(source);
+    let parsed = crate::parse_source(source, options);
     let root = parsed.syntax();
     let errors = parsed.errors();
     let cst = CstIndex::build(root);

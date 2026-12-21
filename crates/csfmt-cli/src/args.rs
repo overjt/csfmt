@@ -122,6 +122,9 @@ pub struct FormatArgs {
     pub binarylog: Option<PathBuf>,
     /// `true` when no workspace argument was given (the current directory is searched).
     pub implicit_workspace: bool,
+    /// `--define`: extra preprocessor symbols, added to the project's symbols (and the
+    /// only symbols for `--stdin`, folders and loose files).
+    pub define: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -293,6 +296,7 @@ fn parse_format_args(args: &[String], default_style: bool) -> Result<Command, St
     let mut diagnostics = Vec::new();
     let mut exclude_diagnostics = Vec::new();
     let mut binarylog = None;
+    let mut define = Vec::new();
 
     let help_topic = if default_style { "style" } else { "format" };
 
@@ -321,6 +325,10 @@ fn parse_format_args(args: &[String], default_style: bool) -> Result<Command, St
             "--exclude-diagnostics" => {
                 let vals = next_values(args, &mut i, "--exclude-diagnostics")?;
                 push_diagnostic_ids(&mut exclude_diagnostics, &vals);
+            }
+            "--define" | "-d" => {
+                let val = next_value(args, &mut i, arg)?;
+                push_symbols(&mut define, val);
             }
             "--binarylog" | "--binary-log" | "--bl" => {
                 let val = next_value(args, &mut i, arg)?;
@@ -374,6 +382,9 @@ fn parse_format_args(args: &[String], default_style: bool) -> Result<Command, St
                     &mut exclude_diagnostics,
                     &[other["--exclude-diagnostics=".len()..].to_string()],
                 );
+            }
+            other if other.starts_with("--define=") => {
+                push_symbols(&mut define, &other["--define=".len()..]);
             }
             other if other.starts_with("--binarylog=") => {
                 binarylog = Some(PathBuf::from(&other["--binarylog=".len()..]));
@@ -450,7 +461,17 @@ fn parse_format_args(args: &[String], default_style: bool) -> Result<Command, St
         exclude_diagnostics,
         binarylog,
         implicit_workspace,
+        define,
     }))
+}
+
+/// Adds `;`/`,`-separated preprocessor symbols, skipping duplicates.
+fn push_symbols(out: &mut Vec<String>, raw: &str) {
+    for symbol in raw.split([';', ',']).map(str::trim).filter(|s| !s.is_empty()) {
+        if !out.iter().any(|s| s == symbol) {
+            out.push(symbol.to_string());
+        }
+    }
 }
 
 fn parse_lint_args(args: &[String]) -> Result<Command, String> {

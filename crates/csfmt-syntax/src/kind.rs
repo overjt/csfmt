@@ -8,6 +8,9 @@ pub enum SyntaxKind {
     MultiLineComment,
     XmlDocComment,
     PreprocessorDirective,
+    /// Source lines inside an inactive `#if`/`#elif`/`#else` branch (only produced when
+    /// parsing with a known set of preprocessor symbols, like Roslyn's disabled text).
+    DisabledText,
 
     // --- Tokens: Literals & Identifiers ---
     Identifier,
@@ -161,6 +164,7 @@ impl SyntaxKind {
                 | Self::MultiLineComment
                 | Self::XmlDocComment
                 | Self::PreprocessorDirective
+                | Self::DisabledText
         )
     }
 

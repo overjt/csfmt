@@ -93,7 +93,27 @@ pub(crate) fn format_newlines_with_cst(
 
         // 3. `csharp_preserve_single_line_statements = false`: split multiple statements on one line.
         if !options.preserve_single_line_statements {
-            handle_single_line_statements(cst, node_id, &mut directives);
+            handle_single_line_statements(cst, node_id, options, &mut directives);
+        }
+
+        // 3b. Roslyn always puts consecutive `using` directives on separate lines.
+        if matches!(
+            kind,
+            SyntaxKind::CompilationUnit
+                | SyntaxKind::NamespaceDeclaration
+                | SyntaxKind::FileScopedNamespaceDeclaration
+        ) {
+            let children = cst.direct_child_nodes(node_id);
+            for window in children.windows(2) {
+                if cst.nodes[window[0]].kind == SyntaxKind::UsingDirective
+                    && cst.nodes[window[1]].kind == SyntaxKind::UsingDirective
+                {
+                    let next_tok = cst.nodes[window[1]].first_tok;
+                    if next_tok > 0 && next_tok < cst.tokens.len() {
+                        set_directive(&mut directives, next_tok, GapDirective::EnsureNewline);
+                    }
+                }
+            }
         }
 
         // 4. `csharp_new_line_between_query_expression_clauses`.
@@ -200,11 +220,29 @@ fn handle_brace_container(
     }
 
     // Preserve single-line blocks when configured (e.g., `public int X { get; set; }`,
-    // `public void Foo() { }`, `new Foo { A = 1 }`).
-    let preserve_single =
-        is_single_line && options.preserve_single_line_blocks && !expand_initializer;
+    // `public void Foo() { }`, `new Foo { A = 1 }`). With
+    // `csharp_preserve_single_line_statements = false` Roslyn still expands a one-line
+    // `switch` statement.
+    let kind = cst.nodes[node_id].kind;
+    let preserve_single = is_single_line
+        && options.preserve_single_line_blocks
+        && !expand_initializer
+        && (kind != SyntaxKind::SwitchStatement || options.preserve_single_line_statements);
 
     if preserve_single {
+        // With `csharp_preserve_single_line_statements = false`, a one-line block that follows
+        // a control-flow header on the same line moves to its own line (`if (x)\n{ a(); }`)
+        // while its contents stay on one line.
+        if !options.preserve_single_line_statements
+            && want_newline
+            && kind == SyntaxKind::Block
+            && open_idx > 0
+            && cst.tokens_on_same_line(open_idx - 1, open_idx)
+            && cst.parent_kind(node_id).is_some_and(is_embedded_statement_parent)
+        {
+            set_directive(directives, open_idx, GapDirective::EnsureNewline);
+            return;
+        }
         // Still allow K&R (`want_newline == false`) to pull a next-line single-line block up if appropriate,
         // otherwise leave single-line blocks untouched.
         if !want_newline && open_idx > 0 && can_pull_open_brace_onto_prev_line(cst, open_idx) {
@@ -231,6 +269,9 @@ fn handle_brace_container(
     // Ensure non-empty multi-line blocks have newlines after `{` and before `}`.
     if open_idx + 1 < close_idx {
         set_directive(directives, open_idx + 1, GapDirective::EnsureNewline);
+        set_directive(directives, close_idx, GapDirective::EnsureNewline);
+    } else if kind == SyntaxKind::Block && open_idx + 1 == close_idx {
+        // An empty block that is not preserved on one line becomes `{` / `}` on two lines.
         set_directive(directives, close_idx, GapDirective::EnsureNewline);
     }
 }
@@ -282,8 +323,10 @@ fn brace_newline_setting(
             }
         },
 
-        // 4. switch statement & switch expression
-        SyntaxKind::SwitchStatement | SyntaxKind::SwitchExpression => Some(flags.control_blocks),
+        // 4. switch statement (`control_blocks`) & switch expression. Roslyn governs the
+        //    switch expression brace with `object_collection_array_initializers`.
+        SyntaxKind::SwitchStatement => Some(flags.control_blocks),
+        SyntaxKind::SwitchExpression => Some(flags.object_collection_array_initializers),
 
         // 5. Block: disambiguate by parent node
         SyntaxKind::Block => match parent_kind {
@@ -419,33 +462,63 @@ fn should_expand_initializer_members(
     has_multiple_members || already_multiline
 }
 
+fn is_embedded_statement_parent(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        SyntaxKind::IfStatement
+            | SyntaxKind::ElseClause
+            | SyntaxKind::ForStatement
+            | SyntaxKind::ForEachStatement
+            | SyntaxKind::WhileStatement
+            | SyntaxKind::DoStatement
+            | SyntaxKind::UsingStatement
+            | SyntaxKind::LockStatement
+            | SyntaxKind::FixedStatement
+    )
+}
+
+/// `csharp_preserve_single_line_statements = false`, matching Roslyn: statements (and
+/// `switch` labels) sharing a line are split, except inside a preserved single-line
+/// block. Member declarations and accessors are never split by this option.
 fn handle_single_line_statements(
     cst: &CstIndex<'_>,
     node_id: usize,
+    options: &FormatOptions,
     directives: &mut BTreeMap<usize, GapDirective>,
 ) {
     let kind = cst.nodes[node_id].kind;
     match kind {
+        SyntaxKind::SwitchStatement => {
+            let sections: Vec<usize> = cst
+                .direct_child_nodes_iter(node_id)
+                .filter(|&c| cst.nodes[c].kind == SyntaxKind::SwitchSection)
+                .collect();
+            for &section in sections.iter().skip(1) {
+                let first = cst.nodes[section].first_tok;
+                if first > 0 && first < cst.tokens.len() {
+                    set_directive(directives, first, GapDirective::EnsureNewline);
+                }
+            }
+        }
         SyntaxKind::Block
         | SyntaxKind::SwitchSection
         | SyntaxKind::CompilationUnit
         | SyntaxKind::NamespaceDeclaration
-        | SyntaxKind::FileScopedNamespaceDeclaration
-        | SyntaxKind::AccessorList => {
+        | SyntaxKind::FileScopedNamespaceDeclaration => {
+            if kind == SyntaxKind::Block
+                && options.preserve_single_line_blocks
+                && cst
+                    .brace_pair(node_id)
+                    .is_some_and(|(open, close)| !cst.has_newline_within(open, close))
+            {
+                return;
+            }
             let children = cst.direct_child_nodes(node_id);
             for window in children.windows(2) {
                 let first_k = cst.nodes[window[0]].kind;
                 let second_k = cst.nodes[window[1]].kind;
-                let is_stmt_pair = (first_k.is_statement()
-                    || first_k == SyntaxKind::SwitchLabel
-                    || first_k == SyntaxKind::UsingDirective
-                    || first_k == SyntaxKind::AccessorDeclaration
-                    || first_k.is_member_declaration())
-                    && (second_k.is_statement()
-                        || second_k == SyntaxKind::SwitchLabel
-                        || second_k == SyntaxKind::UsingDirective
-                        || second_k == SyntaxKind::AccessorDeclaration
-                        || second_k.is_member_declaration());
+                let is_stmt_pair = (first_k.is_statement() || first_k == SyntaxKind::SwitchLabel)
+                    && (second_k.is_statement() || second_k == SyntaxKind::SwitchLabel);
                 if is_stmt_pair {
                     let next_tok = cst.nodes[window[1]].first_tok;
                     if next_tok > 0 && next_tok < cst.tokens.len() {

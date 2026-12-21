@@ -6,6 +6,7 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 use crate::glob::GlobPattern;
+use crate::symbols::{DefineConstantsAssignment, project_symbols};
 
 /// Visual Studio solution folder type GUID (excluded when enumerating `.csproj` entries).
 const SOLUTION_FOLDER_GUID: &str = "{2150E333-8FDC-42A3-9474-1A3956D46DE8}";
@@ -47,6 +48,9 @@ pub struct ProjectInfo {
     pub nullable: Option<String>,
     pub implicit_usings: Option<String>,
     pub define_constants: Vec<String>,
+    /// Preprocessor symbols `dotnet format` parses this project's documents with: the
+    /// first target framework in `Debug|AnyCPU` (see [`crate::symbols`]).
+    pub preprocessor_symbols: Vec<String>,
     pub default_item_excludes: Vec<String>,
     pub compile_includes: Vec<CompileItem>,
     pub compile_removes: Vec<String>,
@@ -291,6 +295,7 @@ struct ProjectEvaluator {
     nullable: Option<String>,
     implicit_usings: Option<String>,
     define_constants: Vec<String>,
+    define_constants_assignments: Vec<DefineConstantsAssignment>,
     default_item_excludes: Vec<String>,
     compile_includes: Vec<CompileItem>,
     compile_removes: Vec<String>,
@@ -334,6 +339,7 @@ impl ProjectEvaluator {
             nullable: None,
             implicit_usings: None,
             define_constants: Vec::new(),
+            define_constants_assignments: Vec::new(),
             default_item_excludes: Vec::new(),
             compile_includes: Vec::new(),
             compile_removes: Vec::new(),
@@ -384,6 +390,8 @@ impl ProjectEvaluator {
             .unwrap_or_else(|| PathBuf::from("."));
 
         let mut tag_stack: Vec<String> = Vec::new();
+        // `Condition` attribute of each open element, parallel to `tag_stack`.
+        let mut cond_stack: Vec<Option<String>> = Vec::new();
         let mut text_buf = String::new();
 
         for event in events {
@@ -417,6 +425,7 @@ impl ProjectEvaluator {
                         }
                     }
 
+                    cond_stack.push(find_attr(&attrs, "Condition").map(str::to_string));
                     tag_stack.push(tag);
                     text_buf.clear();
                 }
@@ -465,6 +474,18 @@ impl ProjectEvaluator {
                             .is_some_and(|parent| parent.eq_ignore_ascii_case("PropertyGroup"));
 
                     if in_property_group && !value.is_empty() {
+                        if tag.eq_ignore_ascii_case("DefineConstants") {
+                            let in_otherwise = tag_stack
+                                .iter()
+                                .any(|t| t.eq_ignore_ascii_case("Otherwise"));
+                            if !in_otherwise {
+                                self.define_constants_assignments
+                                    .push(DefineConstantsAssignment {
+                                        raw: value.to_string(),
+                                        conditions: cond_stack.iter().flatten().cloned().collect(),
+                                    });
+                            }
+                        }
                         self.apply_property_tag(&tag, value, &file_dir);
                     }
 
@@ -474,6 +495,7 @@ impl ProjectEvaluator {
                         .rposition(|open| open.eq_ignore_ascii_case(&tag))
                     {
                         tag_stack.truncate(pos);
+                        cond_stack.truncate(pos);
                     }
                     text_buf.clear();
                 }
@@ -641,6 +663,12 @@ impl ProjectEvaluator {
     fn finish(mut self) -> ProjectInfo {
         self.global_analyzer_config_files.sort();
         self.global_analyzer_config_files.dedup();
+        let preprocessor_symbols = project_symbols(
+            self.sdk_style,
+            self.target_frameworks.first().map(String::as_str),
+            &self.define_constants_assignments,
+            &self.props,
+        );
 
         ProjectInfo {
             name: self.name,
@@ -654,6 +682,7 @@ impl ProjectEvaluator {
             nullable: self.nullable,
             implicit_usings: self.implicit_usings,
             define_constants: self.define_constants,
+            preprocessor_symbols,
             default_item_excludes: self.default_item_excludes,
             compile_includes: self.compile_includes,
             compile_removes: self.compile_removes,

@@ -1451,3 +1451,128 @@ fn style_ide0005_removes_unused_usings_when_enabled_by_severity() {
     assert!(!after.contains("System.Text"), "got:\n{after}");
     assert!(after.contains("using System;"), "got:\n{after}");
 }
+
+#[test]
+fn only_active_preprocessor_branches_are_formatted_like_dotnet_format() {
+    // Expected outputs captured from `dotnet format whitespace` (SDK 10.0.401): `--folder`
+    // has no symbols; a project uses its first target framework in Debug plus
+    // `DefineConstants`. Inactive branches (including their `#region`s) are untouched.
+    let source = r#"namespace N
+{
+    class C
+    {
+#if NET8_0
+          void A( ) { }
+#elif NETSTANDARD2_0
+          void B( ) { }
+#else
+          void Z( ) { }
+#endif
+#if DEBUG
+          void D( ) { }
+#endif
+#if MYSYM
+          void M( ) { }
+#endif
+#if NET6_0_OR_GREATER
+          void G( ) { }
+#endif
+#if NET8_0_OR_GREATER
+#region R
+          void H( ) { }
+#endregion
+#endif
+          void Always( ) { }
+    }
+}
+"#;
+    let folder_expected = r#"namespace N
+{
+    class C
+    {
+#if NET8_0
+          void A( ) { }
+#elif NETSTANDARD2_0
+          void B( ) { }
+#else
+        void Z() { }
+#endif
+#if DEBUG
+          void D( ) { }
+#endif
+#if MYSYM
+          void M( ) { }
+#endif
+#if NET6_0_OR_GREATER
+          void G( ) { }
+#endif
+#if NET8_0_OR_GREATER
+#region R
+          void H( ) { }
+#endregion
+#endif
+        void Always() { }
+    }
+}
+"#;
+    let project_expected = r#"namespace N
+{
+    class C
+    {
+#if NET8_0
+          void A( ) { }
+#elif NETSTANDARD2_0
+        void B() { }
+#else
+          void Z( ) { }
+#endif
+#if DEBUG
+        void D() { }
+#endif
+#if MYSYM
+        void M() { }
+#endif
+#if NET6_0_OR_GREATER
+          void G( ) { }
+#endif
+#if NET8_0_OR_GREATER
+#region R
+          void H( ) { }
+#endregion
+#endif
+        void Always() { }
+    }
+}
+"#;
+    let csproj = r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>netstandard2.0;net8.0</TargetFrameworks>
+    <DefineConstants>$(DefineConstants);MYSYM</DefineConstants>
+  </PropertyGroup>
+</Project>
+"#;
+    let editorconfig = "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\n";
+
+    let folder = TempDir::new("pp_folder");
+    folder.write(".editorconfig", editorconfig);
+    let file = folder.write("A.cs", source);
+    let out = run_csfmt(&["whitespace", folder.path().to_str().unwrap(), "--folder"]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(fs::read_to_string(&file).unwrap(), folder_expected);
+
+    let project = TempDir::new("pp_project");
+    project.write(".editorconfig", editorconfig);
+    let file = project.write("A.cs", source);
+    let csproj_path = project.write("P.csproj", csproj);
+    let out = run_csfmt(&["whitespace", csproj_path.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(fs::read_to_string(&file).unwrap(), project_expected);
+
+    // `--define` adds symbols (here on top of the empty folder set).
+    let defined = TempDir::new("pp_define");
+    defined.write(".editorconfig", editorconfig);
+    let file = defined.write("A.cs", "class C\n{\n#if FOO\n      int a;\n#endif\n}\n");
+    let out = run_csfmt(&["whitespace", defined.path().to_str().unwrap(), "--folder", "--define", "FOO"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "class C\n{\n#if FOO\n    int a;\n#endif\n}\n");
+}

@@ -462,11 +462,41 @@ fn preserves_single_line_blocks_when_enabled_and_expands_when_disabled() {
     let mut opts_expand = test_options();
     opts_expand.preserve_single_line_blocks = false;
     opts_expand.preserve_single_line_statements = false;
-    let expected_expanded = "public class Foo\n{\n    public int X\n    {\n        get;\n        set;\n    }\n    public void Empty()\n    {\n    }\n}\n";
-    let res = format_str(input, &opts_expand);
-    // Note: Empty() `{ }` has no inner tokens, wait: let's check both properties and non-empty block!
-    assert!(res.formatted.contains("public int X\n    {\n        get;\n"));
-    let _ = expected_expanded;
+    // Verified against `dotnet format whitespace`: accessors stay on one line, the empty
+    // method body is split into `{` / `}`.
+    let expected_expanded = "public class Foo\n{\n    public int X\n    {\n        get; set;\n    }\n    public void Empty()\n    {\n    }\n}\n";
+    assert_ws(input, expected_expanded, &opts_expand);
+}
+
+#[test]
+fn preserve_single_line_statements_false_matches_roslyn() {
+    // Expected output produced by `dotnet format whitespace` (SDK 10.0.401).
+    let input = "using System; using System.Text;\nnamespace N\n{\n    class C { int a; int b; }\n    class D\n    {\n        int P { get; set; }\n        int Q { get { return 1; } set { } }\n        int x; int y;\n        void M(int k)\n        {\n            int i = 0; int j = 1;\n            switch (k) { case 1: i++; break; case 2: case 3: j++; break; }\n            if (k > 0) { i++; j++; }\n            while (k > 0) k--;\n            for (;;) { break; }\n            System.Action f = () => { i++; j++; };\n        }\n    }\n}\n";
+    let expected = "using System;\nusing System.Text;\nnamespace N\n{\n    class C { int a; int b; }\n    class D\n    {\n        int P { get; set; }\n        int Q { get { return 1; } set { } }\n        int x; int y;\n        void M(int k)\n        {\n            int i = 0;\n            int j = 1;\n            switch (k)\n            {\n                case 1:\n                    i++;\n                    break;\n                case 2:\n                case 3:\n                    j++;\n                    break;\n            }\n            if (k > 0)\n            { i++; j++; }\n            while (k > 0)\n                k--;\n            for (; ; )\n            { break; }\n            System.Action f = () => { i++; j++; };\n        }\n    }\n}\n";
+    let mut opts = test_options();
+    opts.preserve_single_line_statements = false;
+    let res = format_str(input, &opts);
+    assert_eq!(res.formatted, expected);
+    assert_eq!(format_str(&res.formatted, &opts).formatted, expected);
+
+    // Default options: only the `using` split and `for (; ; )` spacing change.
+    let res = format_str(input, &test_options());
+    assert!(res.formatted.starts_with("using System;\nusing System.Text;\n"));
+    assert!(res.formatted.contains("for (; ; ) { break; }"));
+    assert!(res.formatted.contains("int i = 0; int j = 1;"));
+}
+
+#[test]
+fn block_comment_continuation_lines_are_untouched_when_comment_does_not_move() {
+    let mut opts = test_options();
+    opts.indent_style = IndentStyle::Tab;
+    let input = "/*\n\tCopyright (c) 2015\n\t  second line\n*/\nclass C\n{\n\tint x;\n}\n";
+    assert_ws(input, input, &opts);
+
+    // When the comment moves, continuation lines shift by the same delta.
+    let input = "class C\n{\n        /* a\n           b */\n    int x;\n}\n";
+    let expected = "class C\n{\n    /* a\n       b */\n    int x;\n}\n";
+    assert_ws(input, expected, &test_options());
 }
 
 #[test]
@@ -3882,4 +3912,22 @@ fn style_new_rules_combined_pipeline_interactions() {
     opts.prefer_switch_expression = Some(true);
     opts.explicit_tuple_names = Some(true);
     assert_style(input, expected, &opts);
+}
+
+#[test]
+fn switch_expression_brace_follows_object_collection_array_initializers() {
+    // Verified against `dotnet format whitespace` with each brace flag on its own.
+    let input = "class C\n{\n    int Q(int k) => k switch {\n        1 => 2,\n        _ => 3\n    };\n}\n";
+    let allman = "class C\n{\n    int Q(int k) => k switch\n    {\n        1 => 2,\n        _ => 3\n    };\n}\n";
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = csfmt_config::NewLineBeforeOpenBrace::parse(
+        "methods, types, control_blocks, local_functions",
+    )
+    .unwrap();
+    assert_ws(input, input, &opts);
+    opts.new_line_before_open_brace =
+        csfmt_config::NewLineBeforeOpenBrace::parse("object_collection_array_initializers").unwrap();
+    let res = format_str(input, &opts);
+    assert!(res.formatted.contains("k switch\n    {"), "got:\n{}", res.formatted);
+    assert_ws(input, allman, &test_options());
 }

@@ -77,6 +77,7 @@ struct FileSettings {
     remove_unused_usings: bool,
     diagnostics: Vec<String>,
     exclude_diagnostics: Vec<String>,
+    define: Vec<String>,
 }
 
 struct WorkItem {
@@ -186,6 +187,7 @@ pub fn run(args: FormatArgs) -> ExitCode {
         remove_unused_usings: args.remove_unused_usings,
         diagnostics: args.diagnostics.clone(),
         exclude_diagnostics: args.exclude_diagnostics.clone(),
+        define: args.define.clone(),
     };
 
     // Optional semantic index for unused using removal.
@@ -431,6 +433,7 @@ fn run_stdin(args: &FormatArgs, mode: FormatMode) -> ExitCode {
     let cache = EditorConfigCache::new();
     let mut options = cache.resolve_options(&resolve_target, &DiskConfigFs);
     configure_fix_options(&mut options, args.severity, &args.diagnostics, &args.exclude_diagnostics);
+    options.preprocessor_symbols = Some(args.define.clone());
     if args.include_generated {
         options.generated_code = Some(false);
     }
@@ -630,6 +633,15 @@ fn process_file(
         &settings.diagnostics,
         &settings.exclude_diagnostics,
     );
+    // Like Roslyn, only the active `#if` branches (for the owning project's symbols) are
+    // formatted; inactive branches are left untouched.
+    let mut symbols = item.file.preprocessor_symbols.clone();
+    for extra in &settings.define {
+        if !symbols.contains(extra) {
+            symbols.push(extra.clone());
+        }
+    }
+    options.preprocessor_symbols = Some(symbols);
     if settings.include_generated {
         options.generated_code = Some(false);
     }

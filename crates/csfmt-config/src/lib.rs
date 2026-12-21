@@ -19,6 +19,7 @@ pub mod naming;
 pub mod options;
 pub mod project;
 pub mod references;
+pub mod symbols;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

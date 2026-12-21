@@ -273,16 +273,20 @@ pub(crate) fn format_indent_with_cst<'a>(
             orig_open_cols,
         } = anchors[line]
         {
-            let target_open = line_indents[open_line]
-                .as_deref()
-                .unwrap_or_else(|| leading_ws_slice(line_map.line_content(open_line)));
-            let orig_line_cols = orig_cols[line];
-            let extra = orig_line_cols.saturating_sub(orig_open_cols);
-            let body = content.trim_start_matches([' ', '\t']);
-            out.push_str(target_open);
-            for _ in 0..extra {
-                out.push(' ');
+            // Like Roslyn, continuation lines of a `/* ... */` comment keep their exact
+            // text when the comment's first line does not move; otherwise every line is
+            // shifted by the same column delta (re-rendered with the configured indent style).
+            let target_open_cols = line_target_cols[open_line].unwrap_or(orig_open_cols);
+            let delta = target_open_cols as isize - orig_open_cols as isize;
+            if delta == 0 {
+                out.push_str(content);
+                out.push_str(eol);
+                continue;
             }
+            let orig_line_cols = orig_cols[line];
+            let new_cols = (orig_line_cols as isize + delta).max(0) as usize;
+            let body = content.trim_start_matches([' ', '\t']);
+            out.push_str(&render_indent(new_cols, options));
             out.push_str(body);
             out.push_str(eol);
             continue;
@@ -917,13 +921,6 @@ fn brace_owner_start_line(
         return declaration_header_line(cst, line_map, parent_id);
     }
     declaration_header_line(cst, line_map, node_id)
-}
-
-fn leading_ws_slice(line: &str) -> &str {
-    let end = line
-        .find(|c: char| c != ' ' && c != '\t')
-        .unwrap_or(line.len());
-    &line[..end]
 }
 
 fn leading_ws_cols(line: &str, tab_width: usize) -> usize {

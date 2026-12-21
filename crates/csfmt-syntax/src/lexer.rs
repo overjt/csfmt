@@ -10,7 +10,19 @@ const MAX_INTERPOLATION_DEPTH: usize = 32;
 /// - Everything on subsequent lines before the next token attaches as `leading_trivia`
 ///   of the next token (or the terminal `Eof` token).
 pub fn tokenize(source: &str) -> Vec<SyntaxToken> {
+    tokenize_with_symbols(source, None)
+}
+
+/// Tokenizes C# source like [`tokenize`], optionally evaluating preprocessor
+/// conditionals against a set of defined symbols.
+///
+/// With `Some(symbols)`, `#if`/`#elif`/`#else`/`#endif` are evaluated exactly like the C#
+/// compiler (honoring `#define`/`#undef`), and every line of an inactive branch is
+/// emitted as [`SyntaxKind::DisabledText`] trivia instead of tokens. With `None`, all
+/// branches are tokenized (the historical behavior used for whole-file analysis).
+pub fn tokenize_with_symbols(source: &str, symbols: Option<&[String]>) -> Vec<SyntaxToken> {
     let mut lexer = Lexer::new(source);
+    lexer.pp = symbols.map(|s| Preprocessor::new(s.iter().cloned().collect()));
     let mut tokens = Vec::new();
 
     loop {
@@ -51,6 +63,192 @@ struct Lexer<'a> {
     bytes: &'a [u8],
     pos: usize,
     at_line_start: bool,
+    pp: Option<Preprocessor>,
+}
+
+/// One open `#if` group.
+#[derive(Debug, Clone, Copy)]
+struct ConditionalFrame {
+    /// Whether the enclosing region is active.
+    parent_active: bool,
+    /// Whether some branch of this group has already been taken.
+    taken: bool,
+    /// Whether the current branch is active.
+    active: bool,
+}
+
+/// Evaluates preprocessor conditionals the way the C# compiler does.
+#[derive(Debug, Clone)]
+struct Preprocessor {
+    symbols: std::collections::HashSet<String>,
+    stack: Vec<ConditionalFrame>,
+}
+
+impl Preprocessor {
+    fn new(symbols: std::collections::HashSet<String>) -> Self {
+        Self {
+            symbols,
+            stack: Vec::new(),
+        }
+    }
+
+    fn active(&self) -> bool {
+        self.stack.last().is_none_or(|f| f.active)
+    }
+
+    /// Updates the conditional state for one directive line (text starting at `#`).
+    fn process(&mut self, directive: &str) {
+        let body = directive.trim_start_matches('#').trim_start();
+        let keyword_end = body
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(body.len());
+        let keyword = &body[..keyword_end];
+        let rest = strip_directive_comment(&body[keyword_end..]);
+        match keyword {
+            "if" => {
+                let parent_active = self.active();
+                let value = parent_active && self.eval(rest);
+                self.stack.push(ConditionalFrame {
+                    parent_active,
+                    taken: value,
+                    active: value,
+                });
+            }
+            "elif" => {
+                let value_needed = self
+                    .stack
+                    .last()
+                    .is_some_and(|f| f.parent_active && !f.taken);
+                let value = value_needed && self.eval(rest);
+                if let Some(frame) = self.stack.last_mut() {
+                    frame.active = value;
+                    frame.taken |= value;
+                }
+            }
+            "else" => {
+                if let Some(frame) = self.stack.last_mut() {
+                    frame.active = frame.parent_active && !frame.taken;
+                    frame.taken = true;
+                }
+            }
+            "endif" => {
+                self.stack.pop();
+            }
+            "define" if self.active() => {
+                if let Some(name) = rest.split_whitespace().next() {
+                    self.symbols.insert(name.to_string());
+                }
+            }
+            "undef" if self.active() => {
+                if let Some(name) = rest.split_whitespace().next() {
+                    self.symbols.remove(name);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn eval(&self, expr: &str) -> bool {
+        let tokens = tokenize_pp_expression(expr);
+        let mut pos = 0;
+        let value = self.eval_or(&tokens, &mut pos);
+        value.unwrap_or(false)
+    }
+
+    fn eval_or(&self, t: &[String], pos: &mut usize) -> Option<bool> {
+        let mut value = self.eval_and(t, pos)?;
+        while t.get(*pos).is_some_and(|s| s == "||") {
+            *pos += 1;
+            let rhs = self.eval_and(t, pos)?;
+            value = value || rhs;
+        }
+        Some(value)
+    }
+
+    fn eval_and(&self, t: &[String], pos: &mut usize) -> Option<bool> {
+        let mut value = self.eval_equality(t, pos)?;
+        while t.get(*pos).is_some_and(|s| s == "&&") {
+            *pos += 1;
+            let rhs = self.eval_equality(t, pos)?;
+            value = value && rhs;
+        }
+        Some(value)
+    }
+
+    fn eval_equality(&self, t: &[String], pos: &mut usize) -> Option<bool> {
+        let mut value = self.eval_unary(t, pos)?;
+        while let Some(op) = t.get(*pos).filter(|s| *s == "==" || *s == "!=") {
+            let is_eq = op == "==";
+            *pos += 1;
+            let rhs = self.eval_unary(t, pos)?;
+            value = if is_eq { value == rhs } else { value != rhs };
+        }
+        Some(value)
+    }
+
+    fn eval_unary(&self, t: &[String], pos: &mut usize) -> Option<bool> {
+        let tok = t.get(*pos)?;
+        *pos += 1;
+        match tok.as_str() {
+            "!" => self.eval_unary(t, pos).map(|v| !v),
+            "(" => {
+                let value = self.eval_or(t, pos)?;
+                if t.get(*pos).is_some_and(|s| s == ")") {
+                    *pos += 1;
+                }
+                Some(value)
+            }
+            "true" => Some(true),
+            "false" => Some(false),
+            name => Some(self.symbols.contains(name)),
+        }
+    }
+}
+
+/// Removes a trailing `// comment` from a directive's argument text.
+fn strip_directive_comment(text: &str) -> &str {
+    match text.find("//") {
+        Some(idx) => text[..idx].trim(),
+        None => text.trim(),
+    }
+}
+
+fn tokenize_pp_expression(expr: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let chars: Vec<char> = expr.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_whitespace() {
+            i += 1;
+        } else if c == '(' || c == ')' {
+            out.push(c.to_string());
+            i += 1;
+        } else if (c == '&' || c == '|' || c == '=') && chars.get(i + 1) == Some(&c) {
+            out.push(format!("{c}{c}"));
+            i += 2;
+        } else if c == '!' && chars.get(i + 1) == Some(&'=') {
+            out.push("!=".to_string());
+            i += 2;
+        } else if c == '!' {
+            out.push("!".to_string());
+            i += 1;
+        } else {
+            let start = i;
+            while i < chars.len()
+                && !chars[i].is_whitespace()
+                && !matches!(chars[i], '(' | ')' | '!' | '&' | '|' | '=')
+            {
+                i += 1;
+            }
+            if i == start {
+                i += 1;
+                continue;
+            }
+            out.push(chars[start..i].iter().collect());
+        }
+    }
+    out
 }
 
 impl<'a> Lexer<'a> {
@@ -60,6 +258,7 @@ impl<'a> Lexer<'a> {
             bytes: src.as_bytes(),
             pos: 0,
             at_line_start: true,
+            pp: None,
         }
     }
 
@@ -120,6 +319,16 @@ impl<'a> Lexer<'a> {
         let start = self.pos;
         let b = self.peek()?;
 
+        // Inactive preprocessor branch: every line up to the next directive is disabled text.
+        if allow_preprocessor
+            && self.at_line_start
+            && self.pp.as_ref().is_some_and(|pp| !pp.active())
+            && !self.line_starts_with_conditional_directive()
+        {
+            self.skip_disabled_lines();
+            return Some(self.make_trivia(SyntaxKind::DisabledText, start));
+        }
+
         // UTF-8 BOM (\u{FEFF}) at start of file (or anywhere as invisible whitespace)
         if b == 0xEF && self.peek_n(1) == Some(0xBB) && self.peek_n(2) == Some(0xBF) {
             self.pos += 3;
@@ -179,10 +388,51 @@ impl<'a> Lexer<'a> {
         if allow_preprocessor && self.at_line_start && b == b'#' {
             self.skip_to_eol();
             self.at_line_start = false;
+            if let Some(pp) = self.pp.as_mut() {
+                pp.process(&self.src[start..self.pos]);
+            }
             return Some(self.make_trivia(SyntaxKind::PreprocessorDirective, start));
         }
 
         None
+    }
+
+    /// Returns `true` when the current line is an `#if`/`#elif`/`#else`/`#endif` directive.
+    /// Inside an inactive branch every other directive (`#region`, `#pragma`, ...) is
+    /// disabled text, as in Roslyn.
+    fn line_starts_with_conditional_directive(&self) -> bool {
+        let rest = self
+            .rest()
+            .trim_start_matches(|c: char| is_horizontal_whitespace(c) || c == '\u{feff}');
+        let Some(body) = rest.strip_prefix('#') else {
+            return false;
+        };
+        let body = body.trim_start_matches(|c: char| is_horizontal_whitespace(c));
+        let keyword_end = body
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(body.len());
+        matches!(&body[..keyword_end], "if" | "elif" | "else" | "endif")
+    }
+
+    /// Consumes whole lines (including their line breaks) until the next line that starts
+    /// with a conditional preprocessor directive, or the end of input.
+    fn skip_disabled_lines(&mut self) {
+        loop {
+            self.skip_to_eol();
+            if self.is_eof() {
+                break;
+            }
+            // Consume the line break.
+            if self.peek() == Some(b'\r') && self.peek_n(1) == Some(b'\n') {
+                self.pos += 2;
+            } else {
+                self.advance_char();
+            }
+            self.at_line_start = true;
+            if self.is_eof() || self.line_starts_with_conditional_directive() {
+                break;
+            }
+        }
     }
 
     fn skip_to_eol(&mut self) {

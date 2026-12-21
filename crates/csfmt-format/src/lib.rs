@@ -65,7 +65,7 @@ pub fn format_str_with_mode(
     options: &FormatOptions,
     mode: FormatMode,
 ) -> FormatResult {
-    let initial_parse = csfmt_syntax::parse(source);
+    let initial_parse = parse_source(source, options);
 
     if options.generated_code != Some(false) && is_auto_generated(initial_parse.syntax()) {
         return FormatResult {
@@ -102,7 +102,7 @@ pub fn format_str_with_mode(
         // `dotnet format`, imports are only organized when an import-ordering option
         // is explicitly configured (legacy mode always organizes them).
         if options.import_ordering_configured || options.style_fix_threshold.is_none() {
-            let p = cached_parse.get_or_insert_with(|| csfmt_syntax::parse(&current));
+            let p = cached_parse.get_or_insert_with(|| parse_source(&current, options));
             let next = usings::format_usings(&current, p.syntax(), p.errors(), options);
             if next != current {
                 current = next;
@@ -124,7 +124,7 @@ pub fn format_str_with_mode(
             *cached_parse = None;
             return true;
         }
-        let next_parsed = csfmt_syntax::parse(&next);
+        let next_parsed = parse_source(&next, options);
         let matches = cached_parse
             .as_ref()
             .is_some_and(|prev| syntax_tokens_match(prev.syntax(), next_parsed.syntax()));
@@ -140,7 +140,7 @@ pub fn format_str_with_mode(
     // Pass 2, 3, 4a: Newlines, horizontal spacing, and contextual indentation.
     // Reuse the built `CstIndex` across consecutive passes whenever a pass produces no changes.
     {
-        let p = cached_parse.get_or_insert_with(|| csfmt_syntax::parse(&current));
+        let p = cached_parse.get_or_insert_with(|| parse_source(&current, options));
         let cst = cst::CstIndex::build(p.syntax());
         let next = newlines::format_newlines_with_cst(&current, &cst, p.errors(), options);
         if next == current {
@@ -152,7 +152,7 @@ pub fn format_str_with_mode(
             } else {
                 drop(cst);
                 accept_ws_pass(&mut current, &mut cached_parse, next_sp);
-                let p2 = cached_parse.get_or_insert_with(|| csfmt_syntax::parse(&current));
+                let p2 = cached_parse.get_or_insert_with(|| parse_source(&current, options));
                 let next_in = indent::format_indent(&current, p2.syntax(), p2.errors(), options);
                 accept_ws_pass(&mut current, &mut cached_parse, next_in);
             }
@@ -160,7 +160,7 @@ pub fn format_str_with_mode(
             drop(cst);
             accept_ws_pass(&mut current, &mut cached_parse, next);
 
-            let p2 = cached_parse.get_or_insert_with(|| csfmt_syntax::parse(&current));
+            let p2 = cached_parse.get_or_insert_with(|| parse_source(&current, options));
             let cst2 = cst::CstIndex::build(p2.syntax());
             let next_sp = spacing::format_spacing_with_cst(&current, &cst2, p2.errors(), options);
             if next_sp == current {
@@ -170,7 +170,7 @@ pub fn format_str_with_mode(
             } else {
                 drop(cst2);
                 accept_ws_pass(&mut current, &mut cached_parse, next_sp);
-                let p3 = cached_parse.get_or_insert_with(|| csfmt_syntax::parse(&current));
+                let p3 = cached_parse.get_or_insert_with(|| parse_source(&current, options));
                 let next_in = indent::format_indent(&current, p3.syntax(), p3.errors(), options);
                 accept_ws_pass(&mut current, &mut cached_parse, next_in);
             }
@@ -179,7 +179,7 @@ pub fn format_str_with_mode(
 
     // Pass 4b: Final file hygiene (trailing whitespace, EOL, final newline, BOM/charset).
     let formatted = {
-        let p = cached_parse.get_or_insert_with(|| csfmt_syntax::parse(&current));
+        let p = cached_parse.get_or_insert_with(|| parse_source(&current, options));
         let next = hygiene::apply_file_hygiene(
             &current,
             original_had_bom,
@@ -191,7 +191,7 @@ pub fn format_str_with_mode(
         if body_next == current || mode == FormatMode::Style {
             next
         } else {
-            let next_parsed = csfmt_syntax::parse(&next);
+            let next_parsed = parse_source(&next, options);
             if syntax_tokens_match(p.syntax(), next_parsed.syntax()) {
                 next
             } else if original_had_bom {
@@ -216,6 +216,12 @@ pub fn format_str_with_mode(
         syntax_errors,
         edits,
     }
+}
+
+/// Parses `source` with the configured preprocessor symbols (see
+/// [`FormatOptions::preprocessor_symbols`]).
+pub(crate) fn parse_source(source: &str, options: &FormatOptions) -> csfmt_syntax::Parse {
+    csfmt_syntax::parse_with_symbols(source, options.preprocessor_symbols.as_deref())
 }
 
 /// Returns `true` when Roslyn's generated-code heuristics classify `path` as generated

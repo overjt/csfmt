@@ -99,6 +99,9 @@ fn absolute_for_filter(path: &Path) -> String {
 pub struct DiscoveredFile {
     pub path: PathBuf,
     pub global_configs: Vec<PathBuf>,
+    /// Preprocessor symbols of the first owning project (its first target framework in
+    /// `Debug`), or empty for folder workspaces and loose files, like `dotnet format`.
+    pub preprocessor_symbols: Vec<String>,
 }
 
 /// Summary of a workspace discovery pass across one or more CLI targets.
@@ -147,10 +150,7 @@ fn discover_workspace_files_inner(
     include_razor: bool,
     allow_explicit_razor: bool,
 ) -> Result<WorkspaceScan, String> {
-    let mut file_map: BTreeMap<PathBuf, BTreeSet<PathBuf>> = BTreeMap::new();
-    let mut all_globals: BTreeSet<PathBuf> = BTreeSet::new();
-    let mut projects_count = 0usize;
-    let mut workspaces: Vec<(WorkspaceKind, PathBuf)> = Vec::new();
+    let mut acc = ScanAccumulator::default();
     let mut discoveries: Vec<WorkspaceDiscovery> = Vec::new();
 
     for path in paths {
@@ -161,20 +161,12 @@ fn discover_workspace_files_inner(
         if path.is_file() {
             if is_workspace_file(path) {
                 let discovery = WorkspaceTarget::discover(path).map_err(format_project_error)?;
-                absorb_discovery(
-                    &discovery,
-                    filter,
-                    include_razor,
-                    &mut file_map,
-                    &mut all_globals,
-                    &mut projects_count,
-                    &mut workspaces,
-                )?;
+                absorb_discovery(&discovery, filter, include_razor, &mut acc)?;
                 discoveries.push(discovery);
             } else if (is_cs_file(path) || (allow_explicit_razor && is_razor_file(path)))
                 && filter.matches(path)
             {
-                file_map.entry(path.clone()).or_default();
+                acc.file_map.entry(path.clone()).or_default();
             }
             continue;
         }
@@ -185,22 +177,22 @@ fn discover_workspace_files_inner(
             } else {
                 WorkspaceTarget::discover(path).map_err(format_project_error)?
             };
-            absorb_discovery(
-                &discovery,
-                filter,
-                include_razor,
-                &mut file_map,
-                &mut all_globals,
-                &mut projects_count,
-                &mut workspaces,
-            )?;
+            absorb_discovery(&discovery, filter, include_razor, &mut acc)?;
             discoveries.push(discovery);
         }
     }
 
+    let ScanAccumulator {
+        file_map,
+        mut symbol_map,
+        all_globals,
+        projects_count,
+        workspaces,
+    } = acc;
     let files = file_map
         .into_iter()
         .map(|(path, globals)| DiscoveredFile {
+            preprocessor_symbols: symbol_map.remove(&path).unwrap_or_default(),
             path,
             global_configs: globals.into_iter().collect(),
         })
@@ -215,15 +207,31 @@ fn discover_workspace_files_inner(
     })
 }
 
+/// State collected across all CLI targets during discovery.
+#[derive(Default)]
+struct ScanAccumulator {
+    /// File -> `.globalconfig` files of its owning projects.
+    file_map: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
+    /// File -> preprocessor symbols of its first owning project.
+    symbol_map: BTreeMap<PathBuf, Vec<String>>,
+    all_globals: BTreeSet<PathBuf>,
+    projects_count: usize,
+    workspaces: Vec<(WorkspaceKind, PathBuf)>,
+}
+
 fn absorb_discovery(
     discovery: &WorkspaceDiscovery,
     filter: &FileFilter,
     include_razor: bool,
-    file_map: &mut BTreeMap<PathBuf, BTreeSet<PathBuf>>,
-    all_globals: &mut BTreeSet<PathBuf>,
-    projects_count: &mut usize,
-    workspaces: &mut Vec<(WorkspaceKind, PathBuf)>,
+    acc: &mut ScanAccumulator,
 ) -> Result<(), String> {
+    let ScanAccumulator {
+        file_map,
+        symbol_map,
+        all_globals,
+        projects_count,
+        workspaces,
+    } = acc;
     let kind = discovery.kind;
     let root = &discovery.root;
     workspaces.push((kind, root.clone()));
@@ -240,6 +248,9 @@ fn absorb_discovery(
             }
             for file in &proj.files {
                 if filter.matches(file) {
+                    symbol_map
+                        .entry(file.clone())
+                        .or_insert_with(|| proj.preprocessor_symbols.clone());
                     let entry = file_map.entry(file.clone()).or_default();
                     for g in &proj.global_analyzer_config_files {
                         entry.insert(g.clone());

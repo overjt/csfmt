@@ -12,7 +12,7 @@ mod parser;
 mod tree;
 
 pub use kind::SyntaxKind;
-pub use lexer::tokenize;
+pub use lexer::{tokenize, tokenize_with_symbols};
 pub use line_index::{LineCol, LineIndex};
 pub use tree::{
     Descendants, SyntaxElement, SyntaxError, SyntaxNode, SyntaxToken, SyntaxTrivia, TextRange,
@@ -44,8 +44,18 @@ impl Parse {
 }
 
 /// Parses a C# source string into a lossless CST.
+///
+/// Every preprocessor branch is parsed as code (see [`parse_with_symbols`] to evaluate
+/// `#if` directives like the compiler does).
 pub fn parse(source: &str) -> Parse {
-    let tokens = lexer::tokenize(source);
+    parse_with_symbols(source, None)
+}
+
+/// Parses a C# source string, optionally evaluating `#if` / `#elif` / `#else` against
+/// `symbols` the way Roslyn does: inactive branches become [`SyntaxKind::DisabledText`]
+/// trivia, so the tree only contains the active code. The tree stays lossless.
+pub fn parse_with_symbols(source: &str, symbols: Option<&[String]>) -> Parse {
+    let tokens = lexer::tokenize_with_symbols(source, symbols);
     let (root, errors) = parser::parse_compilation_unit(tokens);
     Parse { root, errors }
 }
@@ -78,6 +88,35 @@ public sealed class Greeter(string name)
         assert_eq!(parsed.syntax().text(), src);
         assert_eq!(parsed.syntax().kind(), SyntaxKind::CompilationUnit);
         assert!(parsed.ok(), "unexpected errors: {:?}", parsed.errors());
+    }
+
+    #[test]
+    fn inactive_preprocessor_branches_become_disabled_text() {
+        let src = "class C\n{\n#if NET8_0 && !LEGACY\n    void A() { }\n#elif LEGACY\n    void B( {\n#else\n    void C() { }\n#endif\n}\n";
+        // No symbols: only the `#else` branch is active, the broken `B(` is disabled text.
+        let parsed = parse_with_symbols(src, Some(&[]));
+        assert_eq!(parsed.syntax().text(), src);
+        assert!(parsed.ok(), "{:?}", parsed.errors());
+        let idents: Vec<String> = parsed
+            .syntax()
+            .tokens()
+            .filter(|t| t.kind == SyntaxKind::Identifier)
+            .map(|t| t.text.clone())
+            .collect();
+        assert_eq!(idents, ["C", "C"]);
+
+        let syms = vec!["NET8_0".to_string()];
+        let parsed = parse_with_symbols(src, Some(&syms));
+        assert!(parsed.ok());
+        assert!(parsed.syntax().tokens().any(|t| t.text == "A"));
+        assert!(!parsed.syntax().tokens().any(|t| t.text == "B"));
+
+        // `#define` inside the file and nested groups.
+        let src = "#define X\n#if X\n#if Y\nint a;\n#else\nint b;\n#endif\n#endif\nclass D { }\n";
+        let parsed = parse_with_symbols(src, Some(&[]));
+        assert_eq!(parsed.syntax().text(), src);
+        assert!(parsed.syntax().tokens().any(|t| t.text == "b"));
+        assert!(!parsed.syntax().tokens().any(|t| t.text == "a"));
     }
 
     #[test]

@@ -262,6 +262,19 @@ fn desired_spacing(
         }
         return bool_space(options.space_between_parentheses.expressions);
     }
+    // `for (;;)`: Roslyn keeps a space after the second header semicolon before `)` only
+    // when all three sections are empty (`for (; ; )`); `for (int i = 0; ;)` and
+    // `for (var i = 0; i < n;)` get none.
+    if prev.kind == SyntaxKind::Semicolon
+        && prev_pk == SyntaxKind::ForStatement
+        && next.kind == SyntaxKind::CloseParen
+        && next_pk == SyntaxKind::ForStatement
+        && i > 1
+        && cst.tokens[i - 1].token.kind == SyntaxKind::Semicolon
+        && cst.tokens[i - 2].token.kind == SyntaxKind::OpenParen
+    {
+        return bool_space(options.space_after_semicolon_in_for_statement);
+    }
     if (prev.kind == SyntaxKind::OpenParen && is_control_flow_header_node(prev_pk))
         || (next.kind == SyntaxKind::CloseParen && is_control_flow_header_node(next_pk))
     {
