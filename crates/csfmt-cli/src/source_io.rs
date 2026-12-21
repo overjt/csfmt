@@ -70,7 +70,7 @@ fn decode_utf16(bytes: &[u8], from: fn([u8; 2]) -> u16) -> Result<String, String
     if !bytes.len().is_multiple_of(2) {
         return Err("invalid UTF-16 file (odd number of bytes)".to_string());
     }
-    let units = bytes.chunks_exact(2).map(|c| from([c[0], c[1]]));
+    let units = bytes.as_chunks::<2>().0.iter().map(|&pair| from(pair));
     char::decode_utf16(units)
         .collect::<Result<String, _>>()
         .map_err(|err| format!("invalid UTF-16 file: {err}"))

@@ -1615,8 +1615,10 @@ fn utf16_and_legacy_encoded_files_are_formatted_and_keep_their_encoding() {
     let utf16_out = fs::read(&utf16_path).unwrap();
     assert_eq!(&utf16_out[..2], &[0xFF, 0xFE]);
     let units: Vec<u16> = utf16_out[2..]
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&pair| u16::from_le_bytes(pair))
         .collect();
     assert_eq!(String::from_utf16(&units).unwrap(), expected);
 
