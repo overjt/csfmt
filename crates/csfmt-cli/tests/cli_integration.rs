@@ -316,11 +316,12 @@ fn lint_list_rules_json_filtering_and_fix() {
     ]);
     assert_eq!(only_check.status.code(), Some(2));
 
-    // `--fix` repairs CSL004, CSL006, and CSL009 cleanly and exits 0.
+    // `--fix` repairs CSL004 and CSL009 cleanly and exits 0; CSL006 (local time -> UTC)
+    // changes behavior, so it is only offered as an editor code action.
     let fixed = run_csfmt(&["lint", "--fix", dir.path().to_str().unwrap()]);
     assert_eq!(fixed.status.code(), Some(0));
     let fixed_src = fs::read_to_string(&sample).unwrap();
-    assert!(fixed_src.contains("DateTime.UtcNow"), "got:\n{fixed_src}");
+    assert!(fixed_src.contains("DateTime.Now"), "got:\n{fixed_src}");
     assert!(fixed_src.contains("throw;"), "got:\n{fixed_src}");
     assert!(!fixed_src.contains("throw ex;"), "got:\n{fixed_src}");
     assert_eq!(fixed_src.matches("using System;").count(), 1);

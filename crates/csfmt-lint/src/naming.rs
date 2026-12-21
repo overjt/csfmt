@@ -5484,19 +5484,20 @@ public class Report {
     }
 }
 "#;
-        // fix_naming = false: applies CSL009, CSL006, CSL013 ONLY; still reports IDE1006.
+        // fix_naming = false: applies CSL009, CSL013 ONLY; still reports IDE1006 and CSL006
+        // (whose fix changes behavior and is never auto-applied).
         let no_naming = lint_and_fix_with_options(src, &LintConfig::default(), &opts, false);
-        assert_eq!(no_naming.applied_fixes, 3);
+        assert_eq!(no_naming.applied_fixes, 2);
         let ids: Vec<&str> = no_naming.diagnostics.iter().map(|d| d.rule_id).collect();
         assert_eq!(ids, vec!["CSL009", "IDE1006", "CSL006", "CSL013"]);
         let fixed_no_naming = no_naming.fixed_source.unwrap();
         assert!(fixed_no_naming.contains("private int count;"));
-        assert!(fixed_no_naming.contains("DateTime.UtcNow"));
+        assert!(fixed_no_naming.contains("DateTime.Now"));
         assert!(fixed_no_naming.contains("return $\"{count} at {now}\";"));
 
-        // fix_naming = true: applies CSL009, CSL006, CSL013 AND IDE1006 in one pass!
+        // fix_naming = true: applies CSL009, CSL013 AND IDE1006 in one pass!
         let with_naming = lint_and_fix_with_options(src, &LintConfig::default(), &opts, true);
-        assert_eq!(with_naming.applied_fixes, 4);
+        assert_eq!(with_naming.applied_fixes, 3);
         let fixed_with_naming = with_naming.fixed_source.unwrap();
         let expected = r#"using System;
 
@@ -5504,7 +5505,7 @@ public class Report {
     private int _count;
 
     public string Render() {
-        var now = DateTime.UtcNow;
+        var now = DateTime.Now;
         return $"{_count} at {now}";
     }
 }
@@ -5514,7 +5515,8 @@ public class Report {
         // Complete idempotency across all rules (CSL + IDE1006).
         let rerun =
             lint_and_fix_with_options(&fixed_with_naming, &LintConfig::default(), &opts, true);
-        assert!(rerun.diagnostics.is_empty(), "leftover: {:?}", rerun.diagnostics);
+        let leftover: Vec<&str> = rerun.diagnostics.iter().map(|d| d.rule_id).collect();
+        assert_eq!(leftover, vec!["CSL006"]);
         assert_eq!(rerun.applied_fixes, 0);
         assert!(rerun.fixed_source.is_none());
     }

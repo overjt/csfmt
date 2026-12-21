@@ -137,6 +137,15 @@ pub struct LintResult {
     pub applied_fixes: usize,
 }
 
+/// Rules whose fix changes behavior and therefore is offered (as an editor code action)
+/// but never applied by `--fix`: `CSL006` turns local time into UTC.
+const MANUAL_ONLY_FIXES: &[&str] = &["CSL006"];
+
+/// Whether `--fix` may apply this diagnostic's fix without review.
+pub fn is_auto_applicable(diagnostic: &LintDiagnostic) -> bool {
+    diagnostic.fix.is_some() && !MANUAL_ONLY_FIXES.contains(&diagnostic.rule_id)
+}
+
 /// Returns static descriptors for all built-in lint rules.
 pub fn all_rules() -> &'static [RuleDescriptor] {
     rules::ALL_RULES
@@ -217,8 +226,18 @@ pub fn lint_str_with_options(
 pub fn lint_and_fix(source: &str, config: &LintConfig) -> LintResult {
     let diagnostics = lint_str(source, config);
 
+    // Never rewrite code the parser did not fully understand.
+    if !parse(source).errors().is_empty() {
+        return LintResult {
+            diagnostics,
+            fixed_source: None,
+            applied_fixes: 0,
+        };
+    }
+
     let mut candidate_fixes: Vec<&LintFix> = diagnostics
         .iter()
+        .filter(|d| is_auto_applicable(d))
         .filter_map(|d| d.fix.as_ref())
         .filter(|f| {
             f.range.start <= f.range.end
@@ -315,9 +334,21 @@ pub fn lint_and_fix_with_options(
         (Vec::new(), Vec::new())
     };
 
+    // Never rewrite code the parser did not fully understand.
+    if !parsed.errors().is_empty() {
+        diagnostics.extend(naming_diagnostics);
+        diagnostics.sort_by_key(|d| (d.range.start, d.range.end, d.rule_id));
+        return LintResult {
+            diagnostics,
+            fixed_source: None,
+            applied_fixes: 0,
+        };
+    }
+
     // 1. Select strictly non-overlapping CSL001–CSL015 fixes greedily in source order.
     let mut candidate_fixes: Vec<&LintFix> = diagnostics
         .iter()
+        .filter(|d| is_auto_applicable(d))
         .filter_map(|d| d.fix.as_ref())
         .filter(|f| is_valid_edit_range(source, f.range))
         .collect();
@@ -624,6 +655,34 @@ class C {
         assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
     }
 
+    #[test]
+    fn csl003_ignores_result_and_wait_on_non_task_receivers() {
+        let src = r#"
+class C {
+    void M(ActionExecutedContext context, SemaphoreSlim gate, ValidationResult validation) {
+        var r = context.Result;
+        var ok = validation.Result;
+        gate.Wait();
+        _event.Wait(100);
+        process.Wait();
+        var parsed = Parse(x).Result;
+    }
+    void N(ValueTask<int> pending) {
+        var task = LoadAsync();
+        var a = task.Result;
+        var b = pending.Result;
+        var c = _loadTask.Result;
+        var d = tcs.Task.Result;
+        Task.WhenAll(tasks).Wait();
+        tasks[0].Wait();
+    }
+}
+"#;
+        let diags = lint_str(src, &only_rule("CSL003"));
+        let lines: Vec<usize> = diags.iter().map(|d| d.line).collect();
+        assert_eq!(lines, vec![13, 14, 15, 16, 17, 18], "{diags:?}");
+    }
+
     // =========================================================================
     // CSL004: no-throw-ex
     // =========================================================================
@@ -750,7 +809,7 @@ class C {
     // =========================================================================
 
     #[test]
-    fn csl006_flags_datetime_now_and_autofixes_to_utc_now() {
+    fn csl006_flags_datetime_now_and_offers_but_never_auto_applies_utc_now() {
         let src = r#"class C {
     void M() {
         var a = DateTime.Now;
@@ -762,16 +821,21 @@ class C {
         let res = lint_and_fix(src, &only_rule("CSL006"));
         assert_eq!(res.diagnostics.len(), 3);
         assert_eq!(res.diagnostics[0].severity, LintSeverity::Info);
-        assert_eq!(res.applied_fixes, 3);
+        // Local time -> UTC changes behavior: the fix is a code action only.
+        assert_eq!(res.applied_fixes, 0);
+        assert!(res.fixed_source.is_none());
+        assert!(res.diagnostics.iter().all(|d| !is_auto_applicable(d)));
+        let fix = res.diagnostics[0].fix.as_ref().expect("code action fix");
+        assert_eq!(fix.replacement, "UtcNow");
+    }
 
-        let fixed = res.fixed_source.unwrap();
-        assert!(fixed.contains("var a = DateTime.UtcNow;"));
-        assert!(fixed.contains("var b = System.DateTime.UtcNow;"));
-        assert!(fixed.contains("var c = global::System.DateTime.UtcNow;"));
-
-        let second = lint_and_fix(&fixed, &only_rule("CSL006"));
-        assert!(second.diagnostics.is_empty());
-        assert_eq!(second.applied_fixes, 0);
+    #[test]
+    fn fixes_are_not_applied_to_files_with_syntax_errors() {
+        let src = "class C {\n    void M() {\n        try { } catch (Exception ex) { throw ex; }\n        int x = (;\n    }\n}\n";
+        let res = lint_and_fix(src, &only_rule("CSL004"));
+        assert_eq!(res.diagnostics.len(), 1);
+        assert_eq!(res.applied_fixes, 0);
+        assert!(res.fixed_source.is_none());
     }
 
     #[test]
@@ -1253,15 +1317,16 @@ class NotGen {
         // Check 1-indexed line & column on CRLF input
         assert_eq!((res.diagnostics[0].line, res.diagnostics[0].column), (2, 1));
         assert_eq!((res.diagnostics[3].line, res.diagnostics[3].column), (8, 13));
-        assert_eq!(res.applied_fixes, 4);
+        // CSL006 (local time -> UTC) is reported but never auto-applied.
+        assert_eq!(res.applied_fixes, 3);
 
         let fixed = res.fixed_source.expect("expected fixed source");
-        let expected = "using System;\r\nclass C {\r\n    void M(int n) {\r\n        try {\r\n            var s = $\"{n} at {DateTime.UtcNow}\";\r\n        } catch (Exception ex) {\r\n            throw;\r\n        }\r\n    }\r\n}\r\n";
+        let expected = "using System;\r\nclass C {\r\n    void M(int n) {\r\n        try {\r\n            var s = $\"{n} at {DateTime.Now}\";\r\n        } catch (Exception ex) {\r\n            throw;\r\n        }\r\n    }\r\n}\r\n";
         assert_eq!(fixed, expected);
 
         // Idempotency check
         let rerun = lint_and_fix(&fixed, &LintConfig::default());
-        assert!(rerun.diagnostics.is_empty(), "leftover: {:?}", rerun.diagnostics);
+        assert_eq!(rule_ids(&rerun.diagnostics), vec!["CSL006"]);
         assert_eq!(rerun.applied_fixes, 0);
         assert!(rerun.fixed_source.is_none());
     }
@@ -1277,14 +1342,14 @@ class NotGen {
 "#;
         let res = lint_and_fix(src, &LintConfig::default());
         assert_eq!(rule_ids(&res.diagnostics), vec!["CSL006", "CSL013", "CSL013"]);
-        assert_eq!(res.applied_fixes, 3);
+        assert_eq!(res.applied_fixes, 2);
         let fixed = res.fixed_source.unwrap();
-        assert!(fixed.contains(r#"var a = $"{DateTime.UtcNow}";"#), "fixed:\n{fixed}");
+        assert!(fixed.contains(r#"var a = $"{DateTime.Now}";"#), "fixed:\n{fixed}");
         assert!(
             fixed.contains(r#"var b = $"outer {$"inner {x}"}";"#),
             "fixed:\n{fixed}"
         );
-        assert!(lint_str(&fixed, &LintConfig::default()).is_empty());
+        assert_eq!(rule_ids(&lint_str(&fixed, &LintConfig::default())), vec!["CSL006"]);
     }
 
     #[test]
@@ -1322,10 +1387,13 @@ class NotGen {
 
     #[test]
     fn resilient_on_empty_unicode_and_malformed_inputs() {
-        let unicode_src = "class C {\n    void M() {\n        var msg = \"héllo 🚀\";\n        var t = DateTime.Now;\n    }\n}\n";
+        let unicode_src = "class C {\n    void M() {\n        var msg = \"héllo 🚀\";\n        var t = n.ToString();\n    }\n}\n";
         let res = lint_and_fix(unicode_src, &LintConfig::default());
+        assert_eq!(res.applied_fixes, 0);
+        let interpolated = "class C {\n    void M() {\n        var msg = $\"héllo 🚀 {n.ToString()}\";\n    }\n}\n";
+        let res = lint_and_fix(interpolated, &LintConfig::default());
         assert_eq!(res.applied_fixes, 1);
-        assert!(res.fixed_source.unwrap().contains("DateTime.UtcNow"));
+        assert!(res.fixed_source.unwrap().contains("$\"héllo 🚀 {n}\""));
 
         for malformed in ["", "   \n\t", "class { ??? \"unterminated", "catch ( { throw ex"] {
             let _ = lint_and_fix(malformed, &LintConfig::default());
