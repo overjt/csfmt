@@ -561,9 +561,13 @@ impl<'a> IndentCtx<'a> {
             let start_line = line_map.line_of(cst.tokens[element_start].token.range.start);
             // (Not when the newline pass just created the start line: it has no indentation.)
             if start_line > open_line && start_line < tok_line && self.orig_cols[start_line] > 0 {
+                // Roslyn shifts it with the line where the whole pattern starts (the switch
+                // arm or `is` expression), not with the subpattern's own line.
+                let holder = cst.tokens[open_idx].parent;
+                let anchor = first_token_line(cst, line_map, holder);
                 return Some(
-                    (self.orig_cols[tok_line] as isize + self.line_delta(start_line, computed))
-                        .max(0) as usize,
+                    (self.orig_cols[tok_line] as isize + self.line_delta(anchor, computed)).max(0)
+                        as usize,
                 );
             }
         }

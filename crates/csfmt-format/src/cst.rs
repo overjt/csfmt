@@ -76,6 +76,35 @@ impl<'a> CstIndex<'a> {
 
         index.tok_nl_prefix = tok_nl_prefix;
         index.gap_nl_prefix = gap_nl_prefix;
+
+        // A flat pattern holder (`p is A { } or B { }`) can hold several separate brace
+        // pairs: its first `{` and last `}` are then not a pair.
+        for node_id in 0..index.nodes.len() {
+            if !is_flat_pattern_holder(index.nodes[node_id].kind) {
+                continue;
+            }
+            let Some((open, close)) = index.nodes[node_id].brace_pair else {
+                continue;
+            };
+            let mut depth = 0usize;
+            let mut matched_close = None;
+            for tok_idx in index.direct_child_tokens_iter(node_id) {
+                match index.tokens[tok_idx].token.kind {
+                    SyntaxKind::OpenBrace if tok_idx >= open => depth += 1,
+                    SyntaxKind::CloseBrace if depth > 0 => {
+                        depth -= 1;
+                        if depth == 0 {
+                            matched_close = Some(tok_idx);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if matched_close != Some(close) {
+                index.nodes[node_id].brace_pair = None;
+            }
+        }
         index
     }
 
