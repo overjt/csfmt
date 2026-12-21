@@ -607,8 +607,8 @@ fn is_flat_pattern_holder(kind: SyntaxKind) -> bool {
 /// `int[] a = {\n...}`, `Items = {\n...}`) and collection expressions (`[\n a,  b\n]`).
 /// Roslyn applies no whitespace formatting inside them: indentation, spacing and line
 /// breaks between the delimiters (and the gap before the opening one) are left exactly
-/// as written. Object initializers and anonymous types are
-/// formatted normally.
+/// as written. Nested object initializers (`Data = {\n...}`) too; other object
+/// initializers and anonymous types are formatted normally.
 pub(crate) struct FrozenInitializers {
     /// Outermost `(open, close)` brace token indices, sorted by `open`.
     ranges: Vec<(usize, usize)>,
@@ -620,7 +620,12 @@ impl FrozenInitializers {
         for node_id in 0..cst.nodes.len() {
             let pair = if cst.nodes[node_id].kind == SyntaxKind::CollectionExpression {
                 cst.delim_pair(node_id, SyntaxKind::OpenBracket, SyntaxKind::CloseBracket)
-            } else if is_collection_initializer(cst, node_id) {
+            } else if is_collection_initializer(cst, node_id)
+                || (cst.nodes[node_id].kind == SyntaxKind::InitializerExpression
+                    && cst.parent_kind(node_id) == Some(SyntaxKind::AssignmentExpression))
+            {
+                // (A nested object initializer, `Items = {\n a = 1\n}`, is not formatted
+                // either.)
                 cst.brace_pair(node_id)
             } else {
                 None

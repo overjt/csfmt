@@ -4837,3 +4837,17 @@ fn braces_on_a_line_closing_an_earlier_argument_indent_from_that_line() {
     let input = "class C\n{\n\tvoid M()\n\t{\n\t\tT(new {\n\t\t\tx = 0\n\t\t}, n => checked(new {\n\t\t\tx = n.x + 1\n\t\t}));\n\t\tT(new {\n\t\t\tx = 0\n\t\t}, n => new {\n\t\t\tx = n.x + 1\n\t\t});\n\t\tT(1, n => checked(new {\n\t\t\tx = n.x + 1\n\t\t}));\n\t\tT(1, n => (new {\n\t\t\tx = n.x + 1\n\t\t}));\n\t}\n}\n";
     assert_eq!(format_str(input, &options).formatted, input);
 }
+
+#[test]
+fn multi_line_nested_object_initializers_are_not_formatted() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): like a collection
+    // initializer, a multi-line `Data = { ... }` keeps its whitespace; a one-line one is
+    // formatted.
+    let cases = [
+        ("class C\n{\n    void M()\n    {\n        var d = new Data\n        {\n            A = 1,\n            MoreData =\n          {\n              a = 1,\n                b = 2\n          },\n            Other = {\n              c = 3,\n                 d = 4\n                },\n              List = { 1,\n       2 },\n        };\n        X(Y(), new Data {\n            a = 1,\n            MoreData = {\n              a = 2,\n              More = {\n                    b = 3\n                }\n          }\n        });\n    }\n}\n", "class C\n{\n    void M()\n    {\n        var d = new Data\n        {\n            A = 1,\n            MoreData =\n          {\n              a = 1,\n                b = 2\n          },\n            Other = {\n              c = 3,\n                 d = 4\n                },\n            List = { 1,\n       2 },\n        };\n        X(Y(), new Data\n        {\n            a = 1,\n            MoreData = {\n              a = 2,\n              More = {\n                    b = 3\n                }\n          }\n        });\n    }\n}\n"),
+        ("class C\n{\n    void M()\n    {\n        var d = new Data\n        {\n            One = {a=1,b=2},\n            More =\n          {\n              a=1 ,\n                b = F(1,2)\n          },\n            Nested = { Inner =\n                    { x = 1 } },\n            Lambda = {\n                  f = () => {\n                    return 1;\n                  },\n                   g = new List<int> { 1 }\n            },\n        };\n        d = new() { More = {\n               a = 1 } };\n    }\n}\n", "class C\n{\n    void M()\n    {\n        var d = new Data\n        {\n            One = { a = 1, b = 2 },\n            More =\n          {\n              a=1 ,\n                b = F(1,2)\n          },\n            Nested = { Inner =\n                    { x = 1 } },\n            Lambda = {\n                  f = () => {\n                    return 1;\n                  },\n                   g = new List<int> { 1 }\n            },\n        };\n        d = new()\n        {\n            More = {\n               a = 1 }\n        };\n    }\n}\n"),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(format_str(input, &test_options()).formatted, expected);
+    }
+}
