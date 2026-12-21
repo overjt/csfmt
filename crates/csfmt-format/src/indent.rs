@@ -621,8 +621,8 @@ impl<'a> IndentCtx<'a> {
         // contain `tok_idx` do not count as separators of this pattern.
         let mut start = open_idx + 1;
         let mut depth = 0i32;
-        for i in open_idx + 1..tok_idx {
-            match self.cst.tokens[i].token.kind {
+        for (i, entry) in self.cst.tokens[..tok_idx].iter().enumerate().skip(open_idx + 1) {
+            match entry.token.kind {
                 SyntaxKind::OpenBrace | SyntaxKind::OpenParen | SyntaxKind::OpenBracket => {
                     depth += 1;
                 }
