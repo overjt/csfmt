@@ -12,7 +12,10 @@ mod parser;
 mod tree;
 
 pub use kind::SyntaxKind;
-pub use lexer::{InterpolationHole, interpolation_holes, tokenize, tokenize_with_symbols};
+pub use lexer::{
+    InterpolationHole, interpolation_holes, is_horizontal_whitespace, tokenize,
+    tokenize_with_symbols,
+};
 pub use parser::{DEFAULT_STACK_BUDGET, set_thread_stack_budget};
 pub use line_index::{LineCol, LineIndex};
 pub use tree::{

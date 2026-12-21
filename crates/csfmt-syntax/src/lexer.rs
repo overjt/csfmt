@@ -1230,7 +1230,9 @@ impl<'a> Lexer<'a> {
     }
 }
 
-fn is_horizontal_whitespace(ch: char) -> bool {
+/// Whether `ch` is C# horizontal whitespace (space, tab, vertical tab, form feed or a
+/// Unicode `Zs` character such as U+00A0).
+pub fn is_horizontal_whitespace(ch: char) -> bool {
     matches!(ch, ' ' | '\t' | '\x0B' | '\x0C' | '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}')
 }
 

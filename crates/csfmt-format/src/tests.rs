@@ -4851,3 +4851,16 @@ fn multi_line_nested_object_initializers_are_not_formatted() {
         assert_eq!(format_str(input, &test_options()).formatted, expected);
     }
 }
+
+#[test]
+fn indentation_after_comments_and_unicode_whitespace_is_measured_like_roslyn() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): U+00A0 is indentation; after
+    // a comment, indentation at the right column that suits the indent style is kept;
+    // after plain whitespace U+00A0 takes no column.
+    assert_eq!(format_str("class C\n{\n    /// <summary>a</summary>\n    void A() { }\n\n    void B() { }\n\n    // c\n    void D() { }\n\n    /// <summary>e</summary>\n  void E() { }\n    void F()\n    {\n        G(1,\n            2);\n    }\n}\n", &test_options()).formatted, "class C\n{\n    /// <summary>a</summary>\n    void A() { }\n\n    void B() { }\n\n    // c\n    void D() { }\n\n    /// <summary>e</summary>\n    void E() { }\n    void F()\n    {\n        G(1,\n 2);\n    }\n}\n");
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    options.indent_size = 4;
+    options.tab_width = 4;
+    assert_eq!(format_str("class C\n{\n\tvoid M()\n\t{\n\t\t// a\n        int a = 1;\n\t\t// b\n\t  int b = 1;\n\t\t// c\n\t \tint c = 1;\n#if X\n\t\tint d = 1;\n#endif\n\t\t// e\n\t    int e = 1;\n\t}\n}\n", &options).formatted, "class C\n{\n\tvoid M()\n\t{\n\t\t// a\n\t\tint a = 1;\n\t\t// b\n\t\tint b = 1;\n\t\t// c\n\t\tint c = 1;\n#if X\n\t\tint d = 1;\n#endif\n\t\t// e\n\t\tint e = 1;\n\t}\n}\n");
+}

@@ -83,7 +83,7 @@ pub(crate) fn format_indent_with_cst<'a>(
     let mut orig_cols: Vec<usize> = (0..num_lines)
         .map(|l| {
             let content = line_map.line_content(l);
-            let indent = content.len() - content.trim_start_matches([' ', '\t']).len();
+            let indent = content.len() - content.trim_start_matches(csfmt_syntax::is_horizontal_whitespace).len();
             visual_col_at(content, indent, options.tab_width)
         })
         .collect();
@@ -348,13 +348,23 @@ pub(crate) fn format_indent_with_cst<'a>(
         };
 
         line_target_cols[line] = Some(target_cols);
-        let keeps_text = matches!(anchors[line], LineAnchor::Token(_))
-            && keeps_indentation_text(
-                line_map.line_content(line),
-                line > 0 && line_map.line_content(line - 1).trim_start().starts_with("///"),
-                target_cols,
-                options,
-            );
+        let keeps_text = match anchors[line] {
+            LineAnchor::Token(tok_idx) => {
+                let gap = if line > 0
+                    && line_map.line_content(line - 1).trim_start().starts_with("///")
+                {
+                    IndentGap::BelowDocComment
+                } else if cst.tokens[tok_idx].token.leading_trivia.iter().any(|t| {
+                    !matches!(t.kind, SyntaxKind::Whitespace | SyntaxKind::EndOfLine)
+                }) {
+                    IndentGap::AfterTrivia
+                } else {
+                    IndentGap::Whitespace
+                };
+                keeps_indentation_text(line_map.line_content(line), gap, target_cols, options)
+            }
+            _ => false,
+        };
         if !keeps_text {
             line_indents[line] = Some(render_indent(target_cols, options));
         }
@@ -399,7 +409,7 @@ pub(crate) fn format_indent_with_cst<'a>(
             }
             let orig_line_cols = orig_cols[line];
             let new_cols = (orig_line_cols as isize + delta).max(0) as usize;
-            let body = content.trim_start_matches([' ', '\t']);
+            let body = content.trim_start_matches(csfmt_syntax::is_horizontal_whitespace);
             out.push_str(&render_indent(new_cols, options));
             out.push_str(body);
             out.push_str(eol);
@@ -407,7 +417,7 @@ pub(crate) fn format_indent_with_cst<'a>(
         }
 
         if let Some(ref target_indent) = line_indents[line] {
-            let body = content.trim_start_matches([' ', '\t']);
+            let body = content.trim_start_matches(csfmt_syntax::is_horizontal_whitespace);
             out.push_str(target_indent);
             out.push_str(body);
         } else {
@@ -1511,34 +1521,67 @@ fn brace_owner_start_line(
     declaration_header_line(cst, line_map, node_id)
 }
 
+/// What precedes a token line's indentation since the previous token.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IndentGap {
+    /// Only whitespace and line breaks.
+    Whitespace,
+    /// A `///` comment on the line above.
+    BelowDocComment,
+    /// Comments or directives.
+    AfterTrivia,
+}
+
 /// Whether Roslyn leaves a token line's indentation text alone for `target_cols`:
-/// - right below a `///` comment, when it reaches that column (tab stops), tabs included;
-/// - with tab indentation, when it measures that column and has fewer spaces than a tab
-///   (`\t\t \t` stays; `\t    ` becomes `\t\t`).
+/// - right below a `///` comment, when it reaches that column (tab stops), whatever it holds;
+/// - after other comments or directives, when it reaches that column and suits the indent
+///   style (no tab with spaces; with tabs, no space before a tab and fewer spaces than a
+///   tab);
+/// - after plain whitespace with tab indentation, when it measures that column and has fewer
+///   spaces than a tab (`\t\t \t` stays; `\t    ` becomes `\t\t`).
 fn keeps_indentation_text(
     line: &str,
-    below_doc_comment: bool,
+    gap: IndentGap,
     target_cols: usize,
     options: &FormatOptions,
 ) -> bool {
-    let indent = &line[..line.len() - line.trim_start_matches([' ', '\t']).len()];
-    if below_doc_comment {
-        return visual_col_at(line, indent.len(), options.tab_width) == target_cols;
+    let indent_len =
+        line.len() - line.trim_start_matches(csfmt_syntax::is_horizontal_whitespace).len();
+    let indent = &line[..indent_len];
+    let reaches_target = || visual_col_at(line, indent_len, options.tab_width) == target_cols;
+    match gap {
+        IndentGap::BelowDocComment => reaches_target(),
+        IndentGap::AfterTrivia => {
+            let suits_style = match options.indent_style {
+                IndentStyle::Space => !indent.contains('\t'),
+                IndentStyle::Tab => {
+                    indent.bytes().all(|b| b == b' ' || b == b'\t')
+                        && !indent.contains(" \t")
+                        && indent.bytes().filter(|&b| b == b' ').count() < options.tab_width
+                }
+            };
+            suits_style && reaches_target()
+        }
+        IndentGap::Whitespace => {
+            let spaces = indent.bytes().filter(|&b| b == b' ').count();
+            options.indent_style == IndentStyle::Tab
+                && indent.bytes().all(|b| b == b' ' || b == b'\t')
+                && spaces < options.tab_width
+                && leading_ws_cols(line, options.tab_width) == target_cols
+        }
     }
-    let spaces = indent.bytes().filter(|&b| b == b' ').count();
-    options.indent_style == IndentStyle::Tab
-        && spaces < options.tab_width
-        && leading_ws_cols(line, options.tab_width) == target_cols
 }
 
 /// A line's indentation as Roslyn measures whitespace between tokens: every tab counts
-/// `tab_width` columns, wherever it sits.
+/// `tab_width` columns, wherever it sits, and other whitespace than spaces none.
 fn leading_ws_cols(line: &str, tab_width: usize) -> usize {
     let mut cols = 0;
     for ch in line.chars() {
         match ch {
             ' ' => cols += 1,
             '\t' => cols += tab_width,
+            // Other whitespace (U+00A0...) takes no column for Roslyn's measure.
+            c if csfmt_syntax::is_horizontal_whitespace(c) => {}
             _ => break,
         }
     }
