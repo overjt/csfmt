@@ -15,7 +15,7 @@ mod hygiene;
 mod indent;
 mod newlines;
 mod razor;
-mod rewritten_newlines;
+mod rewritten_trivia;
 mod suppression;
 mod spacing;
 mod style;
@@ -241,18 +241,22 @@ pub fn format_str_with_mode(
         formatted
     };
 
-    // Without `end_of_line`, Roslyn writes the line breaks of the whitespace it rewrites
-    // with the platform newline (see `rewritten_newlines`).
-    let formatted = match options.rewritten_whitespace_newline {
-        Some(newline) if options.end_of_line == EndOfLine::Preserve => {
-            let (bom, body) = match formatted.strip_prefix('\u{feff}') {
-                Some(body) => ("\u{feff}", body),
-                None => ("", formatted.as_str()),
-            };
-            let rewritten = rewritten_newlines::apply(&before_whitespace, body, newline, options);
+    // Spans Roslyn rewrites lose directive trailing whitespace and, without `end_of_line`,
+    // get the platform newline (see `rewritten_trivia`).
+    let formatted = {
+        let newline = options
+            .rewritten_whitespace_newline
+            .filter(|_| options.end_of_line == EndOfLine::Preserve);
+        let (bom, body) = match formatted.strip_prefix('\u{feff}') {
+            Some(body) => ("\u{feff}", body),
+            None => ("", formatted.as_str()),
+        };
+        if newline.is_some() || body.contains('#') {
+            let rewritten = rewritten_trivia::apply(&before_whitespace, body, newline, options);
             format!("{bom}{rewritten}")
+        } else {
+            formatted
         }
-        _ => formatted,
     };
 
     let changed = formatted != source;

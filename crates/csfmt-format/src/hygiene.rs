@@ -23,9 +23,6 @@ pub(crate) fn apply_file_hygiene(
     // Mark lines whose content or trailing EOL sits strictly inside a multiline StringLiteral,
     // and lines ending with a single-line or XML doc comment (Roslyn does not trim comment text).
     let mut protected_content_end = vec![false; num_lines];
-    // Roslyn always trims trailing whitespace after a preprocessor directive (but never
-    // inside disabled text).
-    let mut directive_line = vec![false; num_lines];
     for tok in root.tokens() {
         if tok.kind == SyntaxKind::StringLiteral && !tok.range.is_empty() {
             let start_line = line_map.line_of(tok.range.start);
@@ -39,9 +36,6 @@ pub(crate) fn apply_file_hygiene(
             }
         }
         for trivia in tok.leading_trivia.iter().chain(tok.trailing_trivia.iter()) {
-            if trivia.kind == SyntaxKind::PreprocessorDirective && !trivia.range.is_empty() {
-                directive_line[line_map.line_of(trivia.range.start)] = true;
-            }
             if matches!(
                 trivia.kind,
                 SyntaxKind::SingleLineComment | SyntaxKind::XmlDocComment
@@ -77,14 +71,12 @@ pub(crate) fn apply_file_hygiene(
         out.push('\u{feff}');
     }
 
-    for line in 0..num_lines {
+    for (line, &protected_end) in protected_content_end.iter().enumerate() {
         let content = line_map.line_content(line);
         let orig_eol = line_map.line_eol(line);
         let is_last = line + 1 == num_lines;
 
-        let cleaned = if (options.trim_trailing_whitespace || directive_line[line])
-            && !protected_content_end[line]
-        {
+        let cleaned = if options.trim_trailing_whitespace && !protected_end {
             content.trim_end_matches([' ', '\t'])
         } else {
             content

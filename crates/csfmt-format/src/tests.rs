@@ -4530,3 +4530,13 @@ fn comment_lines_continuing_a_trailing_comment_and_closing_parens_match_roslyn()
     assert_eq!(result.formatted, expected);
     assert_eq!(format_str(expected, &test_options()).formatted, expected);
 }
+
+#[test]
+fn whitespace_only_lines_of_inactive_branches_are_kept() {
+    // Verified with `dotnet format whitespace --folder` (no symbols defined).
+    let input = "#if NOPE\nclass C\n{\n    void M()\n    {\n        F();\n        \n    }\n}\n#endif\nclass D\n{\n    void M()\n    {\n        F();\n        \n    }\n}\n";
+    let expected = "#if NOPE\nclass C\n{\n    void M()\n    {\n        F();\n        \n    }\n}\n#endif\nclass D\n{\n    void M()\n    {\n        F();\n\n    }\n}\n";
+    let mut options = test_options();
+    options.preprocessor_symbols = Some(Vec::new());
+    assert_eq!(format_str(input, &options).formatted, expected);
+}

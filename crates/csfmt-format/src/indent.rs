@@ -46,6 +46,19 @@ pub(crate) fn format_indent_with_cst<'a>(
 
     // 1. Identify lines strictly inside multiline string literals (raw `"""..."""`, verbatim `@"..."`).
     let mut protected_lines = vec![false; num_lines];
+    // Lines of inactive `#if` branches are left exactly as they are, whitespace-only lines
+    // included (Roslyn never formats disabled text).
+    for entry in cst.tokens.iter().map(|e| e.token).chain(cst.eof) {
+        for trivia in &entry.leading_trivia {
+            if trivia.kind == SyntaxKind::DisabledText && !trivia.range.is_empty() {
+                let start_line = line_map.line_of(trivia.range.start);
+                let end_line = line_map.line_of(trivia.range.end - 1);
+                for slot in &mut protected_lines[start_line..=end_line] {
+                    *slot = true;
+                }
+            }
+        }
+    }
     for entry in &cst.tokens {
         if entry.token.kind == SyntaxKind::StringLiteral && !entry.token.range.is_empty() {
             let start_line = line_map.line_of(entry.token.range.start);
