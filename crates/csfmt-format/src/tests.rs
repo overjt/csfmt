@@ -4557,3 +4557,14 @@ fn implicit_array_ranks_and_empty_statements_are_spaced_like_roslyn() {
     let expected = "class C\n{\n    int[,,] b = new int[,,] { };\n    object f = new[, ,] { };\n    void M()\n    {\n        var b = 2; ;\n        for (; ; ) { }\n    }\n}\n";
     assert_eq!(format_str(input, &test_options()).formatted, expected);
 }
+
+#[test]
+fn kr_lambda_bodies_are_indented_from_the_brace_line() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401).
+    let mut options = test_options();
+    options.new_line_before_open_brace = csfmt_config::NewLineBeforeOpenBrace::none();
+    let input = "class C {\n    void M() {\n        F(x => {\n            G();\n        }, y => {\n            H();\n        });\n        validator.RuleFor(x => x.Forename).NotNull()\n            .DependentRules(() => {\n                validator.RuleFor(x => x.Address).NotNull();\n            });\n        When((x) => x.Id > 0,\n            () => {\n                RuleFor(x => x.Forename).NotEmpty();\n            }\n        );\n    }\n}\n";
+    let expected = "class C {\n    void M() {\n        F(x => {\n            G();\n        }, y => {\n            H();\n        });\n        validator.RuleFor(x => x.Forename).NotNull()\n            .DependentRules(() => {\n                validator.RuleFor(x => x.Address).NotNull();\n            });\n        When((x) => x.Id > 0,\n            () => {\n                RuleFor(x => x.Forename).NotEmpty();\n            }\n        );\n    }\n}\n";
+    assert_eq!(format_str(input, &options).formatted, expected);
+    assert_eq!(format_str(expected, &options).formatted, expected);
+}

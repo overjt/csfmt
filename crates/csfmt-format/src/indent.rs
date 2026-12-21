@@ -760,6 +760,22 @@ impl<'a> IndentCtx<'a> {
                 }
 
                 if tok_idx > open_idx && tok_idx < close_idx {
+                    // K&R lambda body (`}, y => {`, `.Then(() => {`): one level past the line
+                    // holding `{`, like Roslyn.
+                    if open_line < tok_line
+                        && !open_starts_line
+                        && kind == SyntaxKind::Block
+                        && cst.parent_kind(node_id) == Some(SyntaxKind::LambdaExpression)
+                        && active_stmt_anchor_line.is_some_and(|l| l < open_line)
+                    {
+                        cols = self.line_target(open_line, computed);
+                        if options.indent_block_contents {
+                            cols += unit;
+                        }
+                        active_stmt_anchor_line = None;
+                        cont_lines.clear();
+                        continue;
+                    }
                     if open_line < tok_line && open_starts_line {
                         let brace_col = self.line_target(open_line, computed);
                         cols = if options.indent_braces {
