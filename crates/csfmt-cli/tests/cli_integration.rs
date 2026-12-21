@@ -1569,7 +1569,7 @@ fn only_active_preprocessor_branches_are_formatted_like_dotnet_format() {
   </PropertyGroup>
 </Project>
 "#;
-    let editorconfig = "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\n";
+    let editorconfig = "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\nend_of_line = lf\n";
 
     let folder = TempDir::new("pp_folder");
     folder.write(".editorconfig", editorconfig);
