@@ -214,6 +214,57 @@ pub(crate) fn format_newlines_with_cst(
         }
     }
 
+    // `dotnet_separate_import_directive_groups` is a formatting option in Roslyn: adjacent
+    // using directives of different groups get a blank line between them (unless a comment
+    // or directive sits between them).
+    if options.separate_import_directive_groups {
+        let mut usings: Vec<usize> = (0..cst.nodes.len())
+            .filter(|&id| cst.nodes[id].kind == SyntaxKind::UsingDirective)
+            .collect();
+        usings.sort_by_key(|&id| cst.nodes[id].first_tok);
+        // Roslyn separates nothing in a list whose groups are not contiguous
+        // (`Bar`, `Foo`, `Bar.X`).
+        let mut ungrouped_parents = std::collections::HashSet::new();
+        let mut seen: Vec<(Option<usize>, (u8, String))> = Vec::new();
+        for &id in &usings {
+            let parent = cst.nodes[id].parent;
+            let key = using_group(cst, id);
+            let same_as_last = seen.last().is_some_and(|(p, k)| *p == parent && *k == key);
+            if !same_as_last && seen.iter().any(|(p, k)| *p == parent && *k == key) {
+                ungrouped_parents.insert(parent);
+            }
+            seen.push((parent, key));
+        }
+        for pair in usings.windows(2) {
+            if ungrouped_parents.contains(&cst.nodes[pair[0]].parent) {
+                continue;
+            }
+            let (a, b) = (&cst.nodes[pair[0]], &cst.nodes[pair[1]]);
+            // `last_tok` is exclusive.
+            if a.parent != b.parent || a.last_tok != b.first_tok {
+                continue;
+            }
+            let (prev, next) = (a.last_tok - 1, b.first_tok);
+            if cst.has_comment_or_directive_between(prev, next)
+                || frozen.freezes_gap_before(next)
+                || using_group(cst, pair[0]) == using_group(cst, pair[1])
+            {
+                continue;
+            }
+            let gap = TextRange::new(
+                cst.tokens[prev].token.range.end,
+                cst.tokens[next].token.range.start,
+            );
+            let line_breaks = source[gap.start..gap.end].matches('\n').count();
+            if line_breaks == 1 {
+                edits.push(TextEdit {
+                    range: gap,
+                    replacement: format!("{eol}{eol}"),
+                });
+            }
+        }
+    }
+
     // A block comment that starts a line does not keep a structural token (statement,
     // member, brace, `else`, attribute) on that line: Roslyn moves the token to the next line
     // (`/*note*/ F();` becomes `/*note*/` + `F();`).
@@ -684,6 +735,34 @@ fn lambda_brace_line_indent<'s>(cst: &CstIndex<'_>, source: &'s str, brace_idx: 
         .take_while(|b| *b == b' ' || *b == b'\t')
         .count();
     Some(&source[line_start..line_start + indent_len])
+}
+
+/// The group of a using directive for `dotnet_separate_import_directive_groups`: its form
+/// (plain, `static` or alias) and, except for aliases, the first segment of its name.
+fn using_group(cst: &CstIndex<'_>, node_id: usize) -> (u8, String) {
+    let node = &cst.nodes[node_id];
+    let texts: Vec<&str> = (node.first_tok..node.last_tok)
+        .map(|i| cst.tokens[i].token.text.as_str())
+        .collect();
+    let mut i = 0;
+    if texts.first() == Some(&"global") {
+        i += 1;
+    }
+    i += 1; // `using`
+    let mut form = 0;
+    if texts.get(i) == Some(&"static") {
+        form = 1;
+        i += 1;
+    } else if texts.get(i + 1) == Some(&"=") {
+        // Aliases form a single group.
+        return (2, String::new());
+    }
+    let mut first = texts.get(i).copied().unwrap_or("").to_string();
+    if texts.get(i + 1) == Some(&"::") {
+        first.push_str("::");
+        first.push_str(texts.get(i + 2).copied().unwrap_or(""));
+    }
+    (form, first)
 }
 
 /// When `token`'s leading trivia ends with block comments that start a line and are

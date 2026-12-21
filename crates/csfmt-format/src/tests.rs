@@ -4584,3 +4584,24 @@ fn nullable_class_constraint_has_no_space_before_question_mark() {
     let expected = "class C\n{\n    void B<T>() where T : class? { }\n}\n";
     assert_eq!(format_str(input, &test_options()).formatted, expected);
 }
+
+#[test]
+fn using_groups_are_separated_in_whitespace_mode_when_configured() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401).
+    let mut options = test_options();
+    options.separate_import_directive_groups = true;
+    let input = "using System;\nusing System.IO;\nusing Foo;\nusing static System.Math;\n// c\nusing Qux;\n";
+    let expected = "using System;\nusing System.IO;\n\nusing Foo;\n\nusing static System.Math;\n// c\nusing Qux;\n";
+    assert_eq!(format_str(input, &options).formatted, expected);
+}
+
+#[test]
+fn using_groups_are_not_separated_for_aliases_or_ungrouped_lists() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401).
+    let mut options = test_options();
+    options.separate_import_directive_groups = true;
+    let aliases = "using C = Conversion;\nusing dynamic = Test.Dynamic;\n";
+    assert_eq!(format_str(aliases, &options).formatted, aliases);
+    let ungrouped = "using Bar;\nusing Foo;\nusing Bar.X;\n";
+    assert_eq!(format_str(ungrouped, &options).formatted, ungrouped);
+}
