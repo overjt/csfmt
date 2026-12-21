@@ -1576,3 +1576,53 @@ fn only_active_preprocessor_branches_are_formatted_like_dotnet_format() {
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(fs::read_to_string(&file).unwrap(), "class C\n{\n#if FOO\n    int a;\n#endif\n}\n");
 }
+
+#[test]
+fn utf16_and_legacy_encoded_files_are_formatted_and_keep_their_encoding() {
+    let dir = TempDir::new("encodings");
+    dir.write(".editorconfig", "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\n");
+    let messy = "class C{\n// caf\u{e9} \u{20ac}\nint x=1;}\n";
+    let expected = "class C\n{\n    // caf\u{e9} \u{20ac}\n    int x = 1;\n}\n";
+
+    let utf16: Vec<u8> = [0xFF, 0xFE]
+        .into_iter()
+        .chain(messy.encode_utf16().flat_map(u16::to_le_bytes))
+        .collect();
+    let utf16_path = dir.path().join("Utf16.cs");
+    fs::write(&utf16_path, &utf16).unwrap();
+    // `é` and `€` in Windows-1252 (not valid UTF-8).
+    let legacy = messy.replace('\u{e9}', "\u{1}").replace('\u{20ac}', "\u{2}");
+    let legacy: Vec<u8> = legacy
+        .bytes()
+        .map(|b| match b {
+            1 => 0xE9,
+            2 => 0x80,
+            b => b,
+        })
+        .collect();
+    let legacy_path = dir.path().join("Legacy.cs");
+    fs::write(&legacy_path, &legacy).unwrap();
+
+    let out = run_csfmt(&["whitespace", dir.path().to_str().unwrap(), "--folder"]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let utf16_out = fs::read(&utf16_path).unwrap();
+    assert_eq!(&utf16_out[..2], &[0xFF, 0xFE]);
+    let units: Vec<u16> = utf16_out[2..]
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    assert_eq!(String::from_utf16(&units).unwrap(), expected);
+
+    let legacy_out = fs::read(&legacy_path).unwrap();
+    assert!(legacy_out.contains(&0xE9) && legacy_out.contains(&0x80));
+    assert!(String::from_utf8_lossy(&legacy_out).starts_with("class C\n{\n    // caf"));
+
+    // No temporary files are left behind by the atomic writes.
+    let names: Vec<String> = fs::read_dir(dir.path())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(names.iter().all(|n| !n.contains("csfmt-tmp")), "{names:?}");
+}

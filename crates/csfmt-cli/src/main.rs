@@ -4,6 +4,7 @@
 mod args;
 mod commands;
 mod parallel;
+mod source_io;
 mod util;
 mod walker;
 
@@ -12,6 +13,12 @@ use std::process::ExitCode;
 use crate::args::{Command, parse_args};
 
 fn main() -> ExitCode {
+    // Syntax trees of deeply nested code are walked recursively; run on a thread with a
+    // large stack (the main thread only has 1 MiB on Windows).
+    parallel::run_with_large_stack(run_cli)
+}
+
+fn run_cli() -> ExitCode {
     match parse_args(std::env::args().skip(1).collect()) {
         Ok(Command::Format(args)) => commands::format::run(args),
         Ok(Command::Lint(args)) => commands::lint::run(args),

@@ -19,7 +19,8 @@ use csfmt_sema::{UnusedUsing, WorkspaceIndex};
 use csfmt_syntax::LineIndex;
 
 use crate::args::{FormatArgs, MinSeverity};
-use crate::parallel::{effective_jobs, parallel_map};
+use crate::parallel::{catch_panic, effective_jobs, parallel_map};
+use crate::source_io::{SourceText, encode, read_source, target_encoding, write_atomic};
 use crate::util::{absolutize_for_config, discover_auto_refs, json_escape, load_assemblies};
 use crate::walker::{DiscoveredFile, discover_format_files, is_razor_file};
 
@@ -82,7 +83,7 @@ struct FileSettings {
 
 struct WorkItem {
     file: DiscoveredFile,
-    preloaded: Option<Result<String, String>>,
+    preloaded: Option<Result<SourceText, String>>,
     uri: String,
 }
 
@@ -223,9 +224,8 @@ pub fn run(args: FormatArgs) -> ExitCode {
                 );
             }
 
-            let read_results: Vec<Result<String, String>> = parallel_map(&scan.files, jobs, |f| {
-                fs::read_to_string(&f.path).map_err(|err| format!("failed to read: {err}"))
-            });
+            let read_results: Vec<Result<SourceText, String>> =
+                parallel_map(&scan.files, jobs, |f| read_source(&f.path));
 
             let mut items = Vec::with_capacity(scan.files.len());
             for (file, res) in scan.files.into_iter().zip(read_results) {
@@ -233,7 +233,7 @@ pub fn run(args: FormatArgs) -> ExitCode {
                 if !is_razor_file(&file.path)
                     && let Ok(ref src) = res
                 {
-                    index.add_source_file(uri.clone(), src.as_str());
+                    index.add_source_file(uri.clone(), src.text.as_str());
                 }
                 items.push(WorkItem {
                     file,
@@ -260,7 +260,16 @@ pub fn run(args: FormatArgs) -> ExitCode {
         };
 
     let outcomes = parallel_map(&work_items, jobs, |item| {
-        process_file(item, &settings, &config_cache, sema_index.as_deref())
+        // A bug triggered by one file must not abort (or silently drop) the whole run.
+        catch_panic(|| process_file(item, &settings, &config_cache, sema_index.as_deref()))
+            .unwrap_or_else(|panic| {
+                let mut outcome =
+                    FileFormatOutcome::unchanged(&item.file.path, &absolutize_for_config(&item.file.path));
+                outcome.error = Some(format!(
+                    "internal error while formatting (file left unchanged): {panic}"
+                ));
+                outcome
+            })
     });
 
     let mut changed_count = 0usize;
@@ -573,7 +582,7 @@ fn process_file(
     let is_razor = is_razor_file(file);
     let abs = absolutize_for_config(file);
 
-    let original_source = match &item.preloaded {
+    let original = match &item.preloaded {
         Some(Ok(s)) => s.clone(),
         Some(Err(err)) => {
             return FileFormatOutcome {
@@ -590,25 +599,17 @@ fn process_file(
                 syntax_error_skip: None,
             };
         }
-        None => match fs::read_to_string(file) {
+        None => match read_source(file) {
             Ok(s) => s,
             Err(err) => {
-                return FileFormatOutcome {
-                    path: file.clone(),
-                    abs_path: abs,
-                    changed: false,
-                    removed_usings: 0,
-                    skipped_auto_generated: false,
-                    diff: None,
-                    config_sources: Vec::new(),
-                    naming_diagnostics: Vec::new(),
-                    report_changes: Vec::new(),
-                    error: Some(format!("failed to read: {err}")),
-                    syntax_error_skip: None,
-                };
+                let mut outcome = FileFormatOutcome::unchanged(file, &abs);
+                outcome.error = Some(err);
+                return outcome;
             }
         },
     };
+    let original_encoding = original.encoding;
+    let original_source = original.text;
 
     let fs_adapter = DiskConfigFs;
     let (options, config_sources) = if capture_sources {
@@ -752,7 +753,9 @@ fn process_file(
     }
 
     let final_text = result.formatted;
-    let changed = final_text != original_source;
+    // `charset` may also require re-encoding an otherwise unchanged file.
+    let output_encoding = target_encoding(original_encoding, options.charset);
+    let changed = final_text != original_source || output_encoding != original_encoding;
 
     let naming_diagnostics = if !is_razor && mode == FormatMode::Style {
         filter_naming_diags(lint_naming(&final_text, &options), severity_filter)
@@ -818,7 +821,7 @@ fn process_file(
 
     if write_to_disk
         && changed
-        && let Err(err) = fs::write(file, &final_text)
+        && let Err(err) = write_atomic(file, &encode(&final_text, output_encoding))
     {
         return FileFormatOutcome {
             path: file.clone(),

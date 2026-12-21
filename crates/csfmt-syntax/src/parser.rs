@@ -2,7 +2,11 @@ use std::collections::VecDeque;
 
 use crate::{SyntaxElement, SyntaxError, SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
 
-const MAX_RECURSION_DEPTH: usize = 96;
+const MAX_RECURSION_DEPTH: usize = 1_000;
+/// Longest chain of binary/postfix operators folded into one expression tree. Deeper trees
+/// would exhaust the stack in recursive tree walks, so (like Roslyn's CS8078 "expression
+/// is too long or complex") the expression is reported as an error instead.
+const MAX_EXPRESSION_CHAIN: usize = 20_000;
 
 /// Parses a token stream into a lossless C# `CompilationUnit` CST and any syntax errors.
 pub(crate) fn parse_compilation_unit(tokens: Vec<SyntaxToken>) -> (SyntaxNode, Vec<SyntaxError>) {
@@ -2648,7 +2652,13 @@ impl Parser {
         let mut lhs = self.parse_prefix_or_primary();
 
         // Postfix & infix loop
+        let mut chain_len = 0usize;
         loop {
+            chain_len += 1;
+            if chain_len > MAX_EXPRESSION_CHAIN {
+                self.error("expression is too long or complex to format");
+                break;
+            }
             // Postfix operators (highest precedence, ~30)
             if min_bp <= 28 {
                 if self.at(SyntaxKind::Dot)

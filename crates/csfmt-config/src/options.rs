@@ -45,6 +45,12 @@ pub enum Charset {
     Preserve,
     Utf8,
     Utf8Bom,
+    /// `latin1` (written with the Windows-1252 code page).
+    Latin1,
+    /// `utf-16le` (written with a byte order mark).
+    Utf16Le,
+    /// `utf-16be` (written with a byte order mark).
+    Utf16Be,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -849,6 +855,9 @@ impl FormatOptions {
             "charset" => match val.to_ascii_lowercase().as_str() {
                 "utf-8" => self.charset = Charset::Utf8,
                 "utf-8-bom" => self.charset = Charset::Utf8Bom,
+                "latin1" => self.charset = Charset::Latin1,
+                "utf-16le" => self.charset = Charset::Utf16Le,
+                "utf-16be" => self.charset = Charset::Utf16Be,
                 "unset" => self.charset = Charset::Preserve,
                 _ => matched = false,
             },

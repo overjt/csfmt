@@ -53,9 +53,11 @@ pub(crate) fn apply_file_hygiene(
         }
     }
 
+    // A UTF-8 byte order mark is emitted as a leading `U+FEFF`; other encodings get theirs
+    // (if any) from the writer.
     let emit_bom = match options.charset {
         Charset::Utf8Bom => true,
-        Charset::Utf8 => false,
+        Charset::Utf8 | Charset::Latin1 | Charset::Utf16Le | Charset::Utf16Be => false,
         Charset::Preserve => original_had_bom,
     };
 
