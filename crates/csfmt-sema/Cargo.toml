@@ -9,8 +9,8 @@ keywords = ["csharp", "semantic", "analyzer", "dotnet", "csfmt"]
 categories = ["development-tools", "compilers"]
 
 [dependencies]
-csfmt-metadata = { version = "0.1.1", path = "../csfmt-metadata" }
-csfmt-syntax = { version = "0.1.1", path = "../csfmt-syntax" }
+csfmt-metadata = { version = "0.1.2", path = "../csfmt-metadata" }
+csfmt-syntax = { version = "0.1.2", path = "../csfmt-syntax" }
 
 [lints]
 workspace = true

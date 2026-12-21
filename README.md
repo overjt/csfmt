@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/overjt/csfmt/main/assets/icon.png" alt="csfmt logo" width="128" height="128" />
+</p>
+
 # `csfmt` — Native Rust Replacement for `dotnet format`
 
 A zero-dependency, 100% pure-Rust C# 1–14 & Razor formatter, linter, `.dll` ECMA-335 metadata reader, semantic analyzer, and LSP 3.17 server designed as a drop-in replacement for `dotnet format` (`.editorconfig`, `.globalconfig`, `.sln`, `.slnx`, `.csproj`, `Directory.Build.props`, `Directory.Build.targets`).
@@ -114,7 +118,7 @@ See [`.pre-commit-hooks.yaml`](https://github.com/overjt/csfmt/blob/main/.pre-co
 ```yaml
 repos:
   - repo: https://github.com/overjt/csfmt
-    rev: v0.1.1
+    rev: v0.1.2
     hooks:
       - id: csfmt-whitespace
       - id: csfmt-lint

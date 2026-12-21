@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "csfmt-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "csfmt-config",
  "csfmt-format",
@@ -17,11 +17,11 @@ dependencies = [
 
 [[package]]
 name = "csfmt-config"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "csfmt-format"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "csfmt-config",
  "csfmt-syntax",
@@ -29,7 +29,7 @@ dependencies = [
 
 [[package]]
 name = "csfmt-lint"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "csfmt-config",
  "csfmt-syntax",
@@ -37,7 +37,7 @@ dependencies = [
 
 [[package]]
 name = "csfmt-lsp"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "csfmt-config",
  "csfmt-format",
@@ -48,11 +48,11 @@ dependencies = [
 
 [[package]]
 name = "csfmt-metadata"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "csfmt-sema"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "csfmt-metadata",
  "csfmt-syntax",
@@ -60,4 +60,4 @@ dependencies = [
 
 [[package]]
 name = "csfmt-syntax"
-version = "0.1.1"
+version = "0.1.2"
