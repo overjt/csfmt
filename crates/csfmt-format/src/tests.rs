@@ -4605,3 +4605,10 @@ fn using_groups_are_not_separated_for_aliases_or_ungrouped_lists() {
     let ungrouped = "using Bar;\nusing Foo;\nusing Bar.X;\n";
     assert_eq!(format_str(ungrouped, &options).formatted, ungrouped);
 }
+
+#[test]
+fn comment_whitespace_lines_and_frozen_trailing_spaces_match_roslyn() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401).
+    assert_eq!(format_str("class C\n{\n    /* a\n        \n       b */\n    object M()\n    {\n        return F(new[] { \n            1,\n            2\n        });\n    }\n}\n", &test_options()).formatted, "class C\n{\n    /* a\n        \n       b */\n    object M()\n    {\n        return F(new[] {\n            1,\n            2\n        });\n    }\n}\n");
+    assert_eq!(format_str("class C\n{\n    object M()\n    {\n        return F(new[] { \n            // note\n            1,\n            2\n        });\n    }\n    object N()\n    {\n        return F(1, \n            // note\n            2);\n    }\n}\n", &test_options()).formatted, "class C\n{\n    object M()\n    {\n        return F(new[] { \n            // note\n            1,\n            2\n        });\n    }\n    object N()\n    {\n        return F(1,\n            // note\n            2);\n    }\n}\n");
+}

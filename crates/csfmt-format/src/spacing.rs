@@ -31,7 +31,17 @@ pub(crate) fn format_spacing_with_cst(
     for i in 0..cst.tokens.len() {
         // Roslyn always strips trailing horizontal whitespace immediately after a code token
         // before an end-of-line (without touching trailing whitespace inside comments).
-        if !cst.is_in_error_node(i) {
+        // (Inside a multi-line collection initializer, Roslyn keeps it when a comment follows.)
+        let frozen_before_comment = frozen.freezes_gap_before(i + 1)
+            && cst.tokens.get(i + 1).is_some_and(|next| {
+                next.token.leading_trivia.iter().any(|t| {
+                    matches!(
+                        t.kind,
+                        SyntaxKind::SingleLineComment | SyntaxKind::MultiLineComment
+                    )
+                })
+            });
+        if !cst.is_in_error_node(i) && !frozen_before_comment {
             let tok = cst.tokens[i].token;
             if let Some(ws_range) = trailing_eol_whitespace_range(tok)
                 && !overlaps_any_error(ws_range, errors)

@@ -321,6 +321,10 @@ pub(crate) fn format_indent_with_cst<'a>(
         }
 
         if content.trim().is_empty() {
+            // Whitespace-only lines inside a `/* */` comment are comment text: kept.
+            if matches!(anchors[line], LineAnchor::MultilineCommentContinuation { .. }) {
+                out.push_str(content);
+            }
             // Blank line: emit empty content (trailing whitespace on blank lines removed).
             out.push_str(eol);
             continue;
