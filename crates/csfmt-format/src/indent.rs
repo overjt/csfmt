@@ -764,6 +764,15 @@ impl<'a> IndentCtx<'a> {
                         && open_starts_line
                     {
                         let start_line = first_token_line(cst, line_map, anchor_node);
+                        // The body of a lambda is not an indentation block for Roslyn: a
+                        // switch expression there keeps its braces where they were.
+                        if kind == SyntaxKind::SwitchExpression
+                            && start_line < open_line
+                            && cst.parent_kind(node_id) == Some(SyntaxKind::LambdaExpression)
+                        {
+                            let delta = self.line_delta(start_line, computed);
+                            return (orig_tok_cols as isize + delta).max(0) as usize;
+                        }
                         if start_line < open_line {
                             let mut cols = self.line_target(start_line, computed);
                             if options.indent_braces {
