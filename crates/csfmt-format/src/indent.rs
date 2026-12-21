@@ -542,9 +542,7 @@ impl<'a> IndentCtx<'a> {
         // A nested pattern opened at the end of a line (`Method: {`): its contents are one
         // level past that line, and `}` aligns with it.
         if !open_starts_line {
-            if self.pattern_braces.enclosing(open_idx).is_none() {
-                return None;
-            }
+            self.pattern_braces.enclosing(open_idx)?;
             let line_cols = self.line_target(open_line, computed);
             return Some(if tok_idx == close_idx {
                 line_cols
