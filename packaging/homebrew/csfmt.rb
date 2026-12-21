@@ -1,30 +1,30 @@
 class Csfmt < Formula
   desc "Native pure-Rust C# formatter, linter, metadata reader, and LSP server"
   homepage "https://github.com/overjt/csfmt"
-  version "0.1.0"
+  version "0.1.1"
   license any_of: ["MIT", "Apache-2.0"]
 
   on_macos do
     on_arm do
-      url "https://github.com/overjt/csfmt/releases/download/v0.1.0/csfmt-aarch64-apple-darwin.tar.gz"
-      sha256 "358281921f51c40122b0fb27eaad01fecf14e5caff355404dae4370cb808de27"
+      url "https://github.com/overjt/csfmt/releases/download/v0.1.1/csfmt-aarch64-apple-darwin.tar.gz"
+      sha256 "25ee4316362204d5021357e13f7ea0152f4d2d926a4783f7dbbd7b6ac1546f6d"
     end
 
     on_intel do
-      url "https://github.com/overjt/csfmt/releases/download/v0.1.0/csfmt-x86_64-apple-darwin.tar.gz"
-      sha256 "4763415631b8e9279ea52b8fb3e330b83454894cae043ad0bcec0519f3499912"
+      url "https://github.com/overjt/csfmt/releases/download/v0.1.1/csfmt-x86_64-apple-darwin.tar.gz"
+      sha256 "9439dc6734a8b86762cb906521a1e8cc7d2510350e41ee3150c2911624846c66"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/overjt/csfmt/releases/download/v0.1.0/csfmt-aarch64-unknown-linux-gnu.tar.gz"
-      sha256 "abaf3a4baa9160eb6f77e5f2d2b0bae25f588d6a509f6e807726d5d5560004ef"
+      url "https://github.com/overjt/csfmt/releases/download/v0.1.1/csfmt-aarch64-unknown-linux-gnu.tar.gz"
+      sha256 "4b903e18d732f1e0d094a32fd1fa605cb0370c094ea8a2296499c30de51780b6"
     end
 
     on_intel do
-      url "https://github.com/overjt/csfmt/releases/download/v0.1.0/csfmt-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "707c640a4e46b9f0969dc2f3273016cca863583cc0868c8d848ed1a0075c615e"
+      url "https://github.com/overjt/csfmt/releases/download/v0.1.1/csfmt-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "d8ecf0450a36bc5f14580bc58aa992c069ae7bad4e962ce90b594a5f32f5d500"
     end
   end
 
