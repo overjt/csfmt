@@ -4809,3 +4809,15 @@ fn query_continuations_keep_their_column_shifted_with_the_query() {
     // Verified with `dotnet format whitespace` (SDK 10.0.401).
     assert_eq!(format_str("class C\n{\n  void M()\n  {\n      var query = from rule in Rules\n          from ruleset in rule.RuleSets\n          group rule by ruleset\n          into grp\n          select grp;\n      var q2 = from r in Rules\n                 group r by r.A into g\n                   where g.Any()\n                 select g;\n      var q3 = from r in Rules\n               select r\n                into x\n                  select x;\n  }\n}\n", &test_options()).formatted, "class C\n{\n    void M()\n    {\n        var query = from rule in Rules\n                    from ruleset in rule.RuleSets\n                    group rule by ruleset\n            into grp\n                    select grp;\n        var q2 = from r in Rules\n                 group r by r.A into g\n                 where g.Any()\n                 select g;\n        var q3 = from r in Rules\n                 select r\n                  into x\n                 select x;\n    }\n}\n");
 }
+
+#[test]
+fn tab_indentation_is_measured_and_kept_like_roslyn() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401), indent_style = tab: after
+    // plain whitespace every tab counts a full tab width and indentation reaching the right
+    // column with fewer spaces than a tab is kept; after a directive tab stops are used.
+    let mut options = test_options();
+    options.indent_style = csfmt_config::IndentStyle::Tab;
+    options.indent_size = 4;
+    options.tab_width = 4;
+    assert_eq!(format_str("class C\n{\n\tvoid M(int a,\n#if X\n\t\t[A]\n#endif\n\t\t \tint b)\n\t{\n\t\tif (a == 1\n\t\t \t&& b == 2)\n\t\t\treturn;\n\t\tF(a,\n\t\t    b);\n\t\tF(a,\n\t\t\t\t \tb);\n\t\tF(a,\n\t\t\t\t    \tb);\n\t \tint c = 1;\n\t}\n}\n", &options).formatted, "class C\n{\n\tvoid M(int a,\n#if X\n\t\t[A]\n#endif\n\t\t\tint b)\n\t{\n\t\tif (a == 1\n\t\t \t&& b == 2)\n\t\t\treturn;\n\t\tF(a,\n\t\t\tb);\n\t\tF(a,\n\t\t\t\t \tb);\n\t\tF(a,\n\t\t\t\t\t\tb);\n\t\tint c = 1;\n\t}\n}\n");
+}

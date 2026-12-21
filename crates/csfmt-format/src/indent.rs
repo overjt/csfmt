@@ -78,9 +78,14 @@ pub(crate) fn format_indent_with_cst<'a>(
         .iter()
         .any(|e| e.message.contains("unclosed") || e.message.contains("expected '}'"));
 
-    // Precompute original leading indentation columns for every line.
-    let orig_cols: Vec<usize> = (0..num_lines)
-        .map(|l| leading_ws_cols(line_map.line_content(l), options.tab_width))
+    // Precompute original leading indentation columns for every line (tab stops; token lines
+    // after plain whitespace are measured again below, like Roslyn).
+    let mut orig_cols: Vec<usize> = (0..num_lines)
+        .map(|l| {
+            let content = line_map.line_content(l);
+            let indent = content.len() - content.trim_start_matches([' ', '\t']).len();
+            visual_col_at(content, indent, options.tab_width)
+        })
         .collect();
 
     // 2. Map every line to its starting token or trivia anchor, and record multiline `/* ... */` comments.
@@ -167,6 +172,17 @@ pub(crate) fn format_indent_with_cst<'a>(
     }
     if let Some(eof) = cst.eof {
         record_leading_trivia(&mut anchors, eof, None);
+    }
+    // Roslyn measures the indentation of a token after plain whitespace counting `tab_width`
+    // columns for every tab; after comments or directives it uses tab stops.
+    for (line, anchor) in anchors.iter().enumerate() {
+        if let LineAnchor::Token(tok_idx) = *anchor
+            && cst.tokens[tok_idx].token.leading_trivia.iter().all(|t| {
+                matches!(t.kind, SyntaxKind::Whitespace | SyntaxKind::EndOfLine)
+            })
+        {
+            orig_cols[line] = leading_ws_cols(line_map.line_content(line), options.tab_width);
+        }
     }
 
     // Original column of a `//` comment that ends a line after code (`x = 0; // note`).
@@ -332,12 +348,13 @@ pub(crate) fn format_indent_with_cst<'a>(
         };
 
         line_target_cols[line] = Some(target_cols);
-        // Roslyn keeps the indentation of a token line right below a `///` comment when it
-        // already reaches the right column, whatever its tabs and spaces.
         let keeps_text = matches!(anchors[line], LineAnchor::Token(_))
-            && orig_cols[line] == target_cols
-            && line > 0
-            && line_map.line_content(line - 1).trim_start().starts_with("///");
+            && keeps_indentation_text(
+                line_map.line_content(line),
+                line > 0 && line_map.line_content(line - 1).trim_start().starts_with("///"),
+                target_cols,
+                options,
+            );
         if !keeps_text {
             line_indents[line] = Some(render_indent(target_cols, options));
         }
@@ -1482,14 +1499,34 @@ fn brace_owner_start_line(
     declaration_header_line(cst, line_map, node_id)
 }
 
-/// The column reached by a line's indentation (tabs advance to the next tab stop).
+/// Whether Roslyn leaves a token line's indentation text alone for `target_cols`:
+/// - right below a `///` comment, when it reaches that column (tab stops), tabs included;
+/// - with tab indentation, when it measures that column and has fewer spaces than a tab
+///   (`\t\t \t` stays; `\t    ` becomes `\t\t`).
+fn keeps_indentation_text(
+    line: &str,
+    below_doc_comment: bool,
+    target_cols: usize,
+    options: &FormatOptions,
+) -> bool {
+    let indent = &line[..line.len() - line.trim_start_matches([' ', '\t']).len()];
+    if below_doc_comment {
+        return visual_col_at(line, indent.len(), options.tab_width) == target_cols;
+    }
+    let spaces = indent.bytes().filter(|&b| b == b' ').count();
+    options.indent_style == IndentStyle::Tab
+        && spaces < options.tab_width
+        && leading_ws_cols(line, options.tab_width) == target_cols
+}
+
+/// A line's indentation as Roslyn measures whitespace between tokens: every tab counts
+/// `tab_width` columns, wherever it sits.
 fn leading_ws_cols(line: &str, tab_width: usize) -> usize {
-    let tab_width = tab_width.max(1);
     let mut cols = 0;
     for ch in line.chars() {
         match ch {
             ' ' => cols += 1,
-            '\t' => cols += tab_width - cols % tab_width,
+            '\t' => cols += tab_width,
             _ => break,
         }
     }
