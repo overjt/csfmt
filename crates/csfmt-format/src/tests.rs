@@ -4479,3 +4479,32 @@ class C { }
         assert_eq!(format_str(&res.formatted, &opts).formatted, expected);
     }
 }
+
+#[test]
+fn end_of_line_normalizes_line_breaks_inside_strings_like_dotnet_format() {
+    // `dotnet format` rewrites every line break when `end_of_line` is set (verbatim and raw
+    // strings, comments and disabled text included).
+    let input = r#"class C
+{
+    string a = @"x
+  y";
+    string b = """
+        raw
+        """;
+    /* c
+       d */
+#if NOPE
+    int q;
+#endif
+    string e = $@"{1}
+  z";
+}
+"#;
+    let mut opts = test_options();
+    opts.end_of_line = csfmt_config::EndOfLine::CrLf;
+    let res = format_str(input, &opts);
+    assert_eq!(res.formatted, input.replace('\n', "\r\n"));
+    // Unset `end_of_line` preserves them.
+    let mixed = "class C\n{\r\n    string a = @\"x\n  y\";\r\n}\r\n";
+    assert_eq!(format_str(mixed, &test_options()).formatted, mixed);
+}

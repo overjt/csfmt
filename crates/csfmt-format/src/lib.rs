@@ -274,7 +274,7 @@ fn syntax_tokens_match(a: &SyntaxNode, b: &SyntaxNode) -> bool {
     loop {
         match (ia.next(), ib.next()) {
             (Some(ta), Some(tb)) => {
-                if ta.kind != tb.kind || ta.text != tb.text {
+                if ta.kind != tb.kind || !same_text_modulo_line_endings(&ta.text, &tb.text) {
                     return false;
                 }
             }
@@ -282,6 +282,17 @@ fn syntax_tokens_match(a: &SyntaxNode, b: &SyntaxNode) -> bool {
             _ => return false,
         }
     }
+}
+
+/// Compares token texts treating `\r\n`, `\r` and `\n` as equal: like `dotnet format`,
+/// `end_of_line` normalizes every line break, including those inside multi-line string
+/// literals.
+fn same_text_modulo_line_endings(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let normalize = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n");
+    (a.contains(['\r', '\n']) || b.contains(['\r', '\n'])) && normalize(a) == normalize(b)
 }
 
 /// Returns `true` if `before` and `after` parse into the exact same sequence of

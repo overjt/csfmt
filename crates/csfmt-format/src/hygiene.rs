@@ -23,7 +23,6 @@ pub(crate) fn apply_file_hygiene(
     // Mark lines whose content or trailing EOL sits strictly inside a multiline StringLiteral,
     // and lines ending with a single-line or XML doc comment (Roslyn does not trim comment text).
     let mut protected_content_end = vec![false; num_lines];
-    let mut protected_eol = vec![false; num_lines];
     // Roslyn always trims trailing whitespace after a preprocessor directive (but never
     // inside disabled text).
     let mut directive_line = vec![false; num_lines];
@@ -33,10 +32,9 @@ pub(crate) fn apply_file_hygiene(
             let end_line = line_map.line_of(tok.range.end.saturating_sub(1));
             if end_line > start_line {
                 // Every line before `end_line` ends inside the string literal: do not trim
-                // its trailing spaces or change its EOL!
-                for line in start_line..end_line {
-                    protected_content_end[line] = true;
-                    protected_eol[line] = true;
+                // its trailing spaces.
+                for slot in &mut protected_content_end[start_line..end_line] {
+                    *slot = true;
                 }
             }
         }
@@ -92,7 +90,9 @@ pub(crate) fn apply_file_hygiene(
         out.push_str(cleaned);
 
         if !is_last {
-            if preserve_eol || protected_eol[line] {
+            // Like `dotnet format` (a plain text pass), `end_of_line` applies to every line
+            // break, including those inside multi-line string literals.
+            if preserve_eol {
                 out.push_str(orig_eol);
             } else {
                 out.push_str(target_eol);
