@@ -617,22 +617,21 @@ impl<'a> IndentCtx<'a> {
     /// First token of the subpattern of the property pattern opened at `open_idx` that
     /// contains `tok_idx` (the token after the enclosing `{` or the previous `,`).
     fn pattern_element_start(&self, open_idx: usize, tok_idx: usize) -> usize {
-        let mut start = tok_idx;
+        // Scan forward so that commas inside nested `[...]`/`(...)`/`{...}` groups that
+        // contain `tok_idx` do not count as separators of this pattern.
+        let mut start = open_idx + 1;
         let mut depth = 0i32;
-        let mut i = tok_idx;
-        while i > open_idx + 1 {
-            i -= 1;
+        for i in open_idx + 1..tok_idx {
             match self.cst.tokens[i].token.kind {
-                SyntaxKind::CloseBrace | SyntaxKind::CloseParen | SyntaxKind::CloseBracket => {
+                SyntaxKind::OpenBrace | SyntaxKind::OpenParen | SyntaxKind::OpenBracket => {
                     depth += 1;
                 }
-                SyntaxKind::OpenBrace | SyntaxKind::OpenParen | SyntaxKind::OpenBracket => {
+                SyntaxKind::CloseBrace | SyntaxKind::CloseParen | SyntaxKind::CloseBracket => {
                     depth -= 1;
                 }
-                SyntaxKind::Comma if depth == 0 => break,
+                SyntaxKind::Comma if depth == 0 => start = i + 1,
                 _ => {}
             }
-            start = i;
         }
         start
     }
@@ -691,6 +690,10 @@ impl<'a> IndentCtx<'a> {
         // Inside the parentheses of a control-flow header: one level past the statement.
         for &node_id in path.iter().rev() {
             let kind = cst.nodes[node_id].kind;
+            if kind == SyntaxKind::SwitchLabel && !label_when_precedes(cst, node_id, open_idx) {
+                let label_line = first_token_line(cst, line_map, node_id);
+                return self.line_target(label_line, computed);
+            }
             if is_control_flow_body_parent(kind) || kind == SyntaxKind::SwitchStatement {
                 if let Some((open_p, close_p)) =
                     cst.delim_pair(node_id, SyntaxKind::OpenParen, SyntaxKind::CloseParen)
@@ -752,6 +755,12 @@ impl<'a> IndentCtx<'a> {
             .find(|&&n| cst.nodes[n].kind == SyntaxKind::SwitchLabel)
             && tok_idx != cst.nodes[label].first_tok
             && tok_line > first_token_line(cst, line_map, label)
+            // (Except a property pattern opened on its own line: it aligns with `case`.)
+            && !self.pattern_braces.innermost(tok_idx).is_some_and(|(open, _)| {
+                let open_line = line_map.line_of(cst.tokens[open].token.range.start);
+                self.first_tok_on_line[open_line] == Some(open)
+                    && !label_when_precedes(cst, label, open)
+            })
         {
             return orig_tok_cols;
         }
@@ -1543,4 +1552,11 @@ fn reindented_collection_brace(cst: &CstIndex<'_>, tok_idx: usize, options: &For
         }
         _ => false,
     }
+}
+
+/// `true` when the `when` of case label `label` comes before token `tok_idx`.
+fn label_when_precedes(cst: &CstIndex<'_>, label: usize, tok_idx: usize) -> bool {
+    cst.direct_child_tokens_iter(label)
+        .take_while(|&t| t < tok_idx)
+        .any(|t| cst.tokens[t].token.is_keyword("when"))
 }
