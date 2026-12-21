@@ -1306,7 +1306,7 @@ fn style_only_fixes_rules_at_or_above_severity_threshold() {
     let dir = TempDir::new("sev_gate");
     dir.write(
         ".editorconfig",
-        "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\ncsharp_prefer_braces = true:suggestion\n",
+        "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\nend_of_line = lf\ncsharp_prefer_braces = true:suggestion\n",
     );
     let file = dir.write("A.cs", BRACELESS_SRC);
 
@@ -1586,7 +1586,12 @@ fn only_active_preprocessor_branches_are_formatted_like_dotnet_format() {
 #[test]
 fn utf16_and_legacy_encoded_files_are_formatted_and_keep_their_encoding() {
     let dir = TempDir::new("encodings");
-    dir.write(".editorconfig", "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\n");
+    // `end_of_line` pins the line breaks of rewritten whitespace (the platform newline
+    // otherwise, like `dotnet format`).
+    dir.write(
+        ".editorconfig",
+        "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\nend_of_line = lf\n",
+    );
     let messy = "class C{\n// caf\u{e9} \u{20ac}\nint x=1;}\n";
     let expected = "class C\n{\n    // caf\u{e9} \u{20ac}\n    int x = 1;\n}\n";
 
@@ -1633,4 +1638,21 @@ fn utf16_and_legacy_encoded_files_are_formatted_and_keep_their_encoding() {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     assert!(names.iter().all(|n| !n.contains("csfmt-tmp")), "{names:?}");
+}
+
+#[test]
+fn rewritten_whitespace_uses_the_platform_newline_without_end_of_line() {
+    // Like `dotnet format` (Roslyn writes `Environment.NewLine`): in a CRLF file formatted
+    // on macOS/Linux, only the reformatted spans get LF; on Windows nothing changes.
+    let dir = TempDir::new("platform_newline");
+    dir.write(".editorconfig", "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\n");
+    let file = dir.write("A.cs", "class C\r\n{\r\n    int a;\r\n      int b;\r\n    int c;\r\n}\r\n");
+    let out = run_csfmt(&["whitespace", dir.path().to_str().unwrap(), "--folder"]);
+    assert_eq!(out.status.code(), Some(0));
+    let expected = if cfg!(windows) {
+        "class C\r\n{\r\n    int a;\r\n    int b;\r\n    int c;\r\n}\r\n"
+    } else {
+        "class C\r\n{\r\n    int a;\n    int b;\r\n    int c;\r\n}\r\n"
+    };
+    assert_eq!(fs::read_to_string(&file).unwrap(), expected);
 }
