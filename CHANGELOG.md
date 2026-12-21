@@ -37,7 +37,7 @@ decisions about *what* to change, the same output, and CI-compatible reporting.
 ### Whitespace parity
 
 Byte-for-byte parity with `dotnet format whitespace` across 10 open-source repositories
-(12,335 files) went from 89.4% to 99.8%. Highlights:
+(12,335 files) went from 89.4% to 99.97% (8 of the 10 at 100%). Highlights:
 
 - `csharp_preserve_single_line_statements = false` follows Roslyn (statements and switch
   sections split; accessors, members and single-line blocks kept).
@@ -66,6 +66,20 @@ Byte-for-byte parity with `dotnet format whitespace` across 10 open-source repos
   whitespace ending the file is trimmed.
 - `indent_size = tab`, tabs rendered with `tab_width`, and unknown `end_of_line` values behave like
   Roslyn.
+- Expressions inside interpolated string holes are formatted (`{a+b}` → `{a + b}`,
+  `{x , 5}` → `{x,5}`), with multi-line holes indented from the line holding the string.
+- Indentation is measured like Roslyn: tabs count a full tab width after plain whitespace and
+  advance to the next tab stop after comments and directives; indentation that already reaches
+  the right column is kept where Roslyn keeps it (below `///` comments, after comments with a
+  matching style, `\t\t \t` with tab indentation); U+00A0 and other Unicode spaces count as
+  indentation.
+- Multi-line nested object initializers (`Data = {\n...}`) are left untouched like collection
+  initializers; query continuations (`into g`) keep their column; lambda parameters after an
+  attribute list, braces on a line closing an earlier argument (`}, n => new {`), list and
+  property patterns nested in subpatterns or after an `is` on a header continuation line are
+  indented like Roslyn.
+- Spans with a comment line before a continuation token get the platform newline when
+  `end_of_line` is not set, like Roslyn's regenerated trivia.
 
 ### Style rule safety
 

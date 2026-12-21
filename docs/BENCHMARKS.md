@@ -25,15 +25,15 @@ are in-sample numbers. The Roslyn repository was used only to measure parser cov
 | :--- | ---: | ---: | ---: | :---: | ---: | ---: | ---: |
 | Polly | 803 | 803 (100.0%) | 0 | yes | 105 ms | 2,631 ms | 25x |
 | Humanizer *(C# 14)* | 737 | 737 (100.0%) | 0 | yes | 152 ms | 4,205 ms | 28x |
-| Newtonsoft.Json | 951 | 950 (99.9%) | 1 | yes | 129 ms | 2,867 ms | 22x |
-| Serilog | 823 | 821 (99.8%) | 0 | yes | 69 ms | 1,936 ms | 28x |
-| Dapper | 165 | 163 (98.8%) | 1 | yes | 59 ms | 1,420 ms | 24x |
-| FluentValidation | 219 | 216 (98.6%) | 2 | yes | 38 ms | 1,331 ms | 35x |
+| Newtonsoft.Json | 951 | 951 (100.0%) | 0 | yes | 129 ms | 2,867 ms | 22x |
+| Serilog | 823 | 823 (100.0%) | 0 | yes | 69 ms | 1,936 ms | 28x |
+| Dapper | 165 | 165 (100.0%) | 0 | yes | 59 ms | 1,420 ms | 24x |
+| FluentValidation | 219 | 218 (99.5%) | 1 | yes | 38 ms | 1,331 ms | 35x |
 | MediatR | 160 | 160 (100.0%) | 0 | yes | 34 ms | 1,102 ms | 32x |
 | AutoMapper | 520 | 520 (100.0%) | 0 | yes | 71 ms | 2,081 ms | 29x |
-| ILSpy | 1,961 | 1,957 (99.8%) | 4 | yes | 244 ms | 7,111 ms | 29x |
-| EF Core | 5,996 | 5,984 (99.8%) | 8 | yes | 1,048 ms | 15,435 ms | 15x |
-| **Total** | **12,335** | **12,311 (99.81%)** | **16 (0.13%)** | **yes** | **1.95 s** | **40.1 s** | **21x** |
+| ILSpy | 1,961 | 1,961 (100.0%) | 0 | yes | 244 ms | 7,111 ms | 29x |
+| EF Core | 5,996 | 5,993 (99.9%) | 3 | yes | 1,048 ms | 15,435 ms | 15x |
+| **Total** | **12,335** | **12,331 (99.97%)** | **4 (0.03%)** | **yes** | **1.95 s** | **40.1 s** | **21x** |
 
 Times are wall-clock for `--verify-no-changes` on the formatted tree (best of three runs for
 `csfmt`, one run for `dotnet format`). Peak memory (`/usr/bin/time -l`): Serilog 25 MiB vs
@@ -41,12 +41,15 @@ Times are wall-clock for `--verify-no-changes` on the formatted tree (best of th
 
 ### Known differences
 
-The remaining 24 files differ in rare constructs, mostly:
+The remaining 4 files hit Roslyn behaviors that do not follow from the syntax:
 
-- deeply nested property and list patterns spread over several lines (EF Core, ILSpy);
-- anonymous types and query expressions nested in lambdas or initializers (ILSpy);
-- tab indentation after a documentation comment, which Roslyn sometimes leaves alone;
-- `#if` branches inside a type's base list, and attributes on a lambda on their own line.
+- 3 EF Core query tests with a comment line before a query clause inside a lambda argument:
+  Roslyn keeps the comment's column or aligns it with the clause depending on where the member
+  sits in its type (the first and last members of a type behave differently from the others),
+  which looks like an artifact of how Roslyn partitions trivia formatting;
+- 1 FluentValidation test that combines `indent_size = tab`, `tab_width = 2` and K&R braces
+  joined onto nested lambdas: Roslyn shifts the innermost `.DependentRules(...)` line by a
+  delta that matches neither its statement nor the lambda that contains it.
 
 Line endings follow Roslyn: without `end_of_line`, the whitespace both tools rewrite gets the
 platform newline, so results on a CRLF file depend on the operating system for both. Set
