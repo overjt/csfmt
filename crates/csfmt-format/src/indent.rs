@@ -1168,6 +1168,45 @@ impl<'a> IndentCtx<'a> {
                 }
             }
 
+            // A line continuing a query clause that starts its own line shifts with that
+            // clause (`from o in xs.Where(...)\n      .OrderBy(...)`), like Roslyn.
+            if kind == SyntaxKind::QueryExpression
+                && let Some(clause_id) = next_child_on_path
+                && cst.nodes[clause_id].kind == SyntaxKind::QueryClause
+                && tok_idx != cst.nodes[clause_id].first_tok
+                && path[pos + 1..]
+                    .iter()
+                    .find(|&&id| {
+                        matches!(
+                            cst.nodes[id].kind,
+                            SyntaxKind::Block
+                                | SyntaxKind::InitializerExpression
+                                | SyntaxKind::AnonymousObjectCreationExpression
+                                | SyntaxKind::SwitchExpression
+                                | SyntaxKind::QueryExpression
+                        )
+                    })
+                    .is_none_or(|&id| {
+                        // The braces of a lambda block in the clause shift with it too.
+                        cst.nodes[id].kind == SyntaxKind::Block
+                            && cst.parent_kind(id) == Some(SyntaxKind::LambdaExpression)
+                            && cst
+                                .brace_pair(id)
+                                .is_some_and(|(open, close)| tok_idx == open || tok_idx == close)
+                    })
+            {
+                let clause_first = cst.nodes[clause_id].first_tok;
+                let clause_line = line_map.line_of(cst.tokens[clause_first].token.range.start);
+                let from_line = first_token_line(cst, line_map, node_id);
+                if clause_line > from_line
+                    && clause_line < tok_line
+                    && self.first_tok_on_line[clause_line] == Some(clause_first)
+                {
+                    return (orig_tok_cols as isize + self.line_delta(clause_line, computed)).max(0)
+                        as usize;
+                }
+            }
+
             // -----------------------------------------------------------------
             // 8. Record active statement / member declaration / initializer-item / attribute anchor line
             // -----------------------------------------------------------------
