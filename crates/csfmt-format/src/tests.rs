@@ -4549,3 +4549,11 @@ fn property_pattern_braces_and_continuations_match_roslyn() {
     assert_eq!(format_str(input, &test_options()).formatted, expected);
     assert_eq!(format_str(expected, &test_options()).formatted, expected);
 }
+
+#[test]
+fn implicit_array_ranks_and_empty_statements_are_spaced_like_roslyn() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401).
+    let input = "class C\n{\n    int[, ,] b = new int[, ,] { };\n    object f = new[,,] { };\n    void M()\n    {\n        var b = 2;;\n        for (;;) { }\n    }\n}\n";
+    let expected = "class C\n{\n    int[,,] b = new int[,,] { };\n    object f = new[, ,] { };\n    void M()\n    {\n        var b = 2; ;\n        for (; ; ) { }\n    }\n}\n";
+    assert_eq!(format_str(input, &test_options()).formatted, expected);
+}
