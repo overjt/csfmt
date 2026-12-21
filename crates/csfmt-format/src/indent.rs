@@ -751,6 +751,21 @@ impl<'a> IndentCtx<'a> {
                             first_token_line(cst, line_map, is_expr) < open_line
                                 && has_top_level_pattern_combinator(cst, is_expr)
                         });
+                    if !combined
+                        && let Some(&is_expr) = path
+                            .iter()
+                            .rev()
+                            .take_while(|&&id| id != node_id)
+                            .find(|&&id| is_is_pattern_expression(cst, id))
+                    {
+                        // An `is` on a continuation line of the header (`&& x is T\n{`):
+                        // the brace aligns with that line.
+                        let is_line = first_token_line(cst, line_map, is_expr);
+                        let open_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
+                        if is_line > header && is_line < open_line {
+                            return rel(is_line, self.line_target(is_line, computed));
+                        }
+                    }
                     let extra = if combined { 0 } else { unit };
                     return rel(header, self.line_target(header, computed) + extra);
                 }
