@@ -254,6 +254,13 @@ pub(crate) fn format_indent_with_cst<'a>(
                 if let Some(pre_if_line) = mid_construct_else_anchor[line] {
                     (orig_cols[line] as isize + ctx.line_delta(pre_if_line, &line_target_cols))
                         .max(0) as usize
+                } else if let Some(start) = follows_lambda_attributes(cst, *tok_idx)
+                    .then(|| ctx.enclosing_construct_start_line(*tok_idx))
+                    .flatten()
+                {
+                    // Roslyn puts a lambda's parameters (or modifiers) starting a line after
+                    // its attribute lists at the level of the enclosing statement.
+                    ctx.line_target(start, &line_target_cols)
                 } else {
                     ctx.indent_cols_of_token(
                         *tok_idx,
@@ -1505,6 +1512,23 @@ fn starts_with_else_or_elif_directive(cst: &CstIndex<'_>, node_id: usize) -> boo
 /// (where the code token immediately before `#if` did not terminate a statement/block,
 /// such as `=>`, `:`, `)`, `?`, `,`, or an operator). For such lines, returns the line
 /// number of the pre-`#if` anchor token so indentation preserves its relative offset.
+/// Whether `tok_idx` is the first token after the attribute lists of a lambda.
+fn follows_lambda_attributes(cst: &CstIndex<'_>, tok_idx: usize) -> bool {
+    let Some(prev) = tok_idx.checked_sub(1) else {
+        return false;
+    };
+    if cst.tokens[prev].token.kind != SyntaxKind::CloseBracket {
+        return false;
+    }
+    let attributes = cst.tokens[prev].parent;
+    if cst.nodes[attributes].kind != SyntaxKind::AttributeList {
+        return false;
+    }
+    cst.nodes[attributes].parent.is_some_and(|lambda| {
+        cst.nodes[lambda].kind == SyntaxKind::LambdaExpression && tok_idx < cst.nodes[lambda].last_tok
+    })
+}
+
 fn compute_mid_construct_else_anchors(
     cst: &CstIndex<'_>,
     line_map: &LineMap<'_>,
