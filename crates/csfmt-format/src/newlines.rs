@@ -659,6 +659,23 @@ fn handle_single_line_statements(
 ) {
     let kind = cst.nodes[node_id].kind;
     match kind {
+        // `lbl: F();` → the statement goes below its label (not in a one-line block).
+        SyntaxKind::LabeledStatement => {
+            let in_one_line_block = cst.nodes[node_id].parent.is_some_and(|parent| {
+                cst.nodes[parent].kind == SyntaxKind::Block
+                    && options.preserve_single_line_blocks
+                    && cst
+                        .brace_pair(parent)
+                        .is_some_and(|(open, close)| !cst.has_newline_within(open, close))
+            });
+            if let Some(stmt) = cst
+                .direct_child_nodes_iter(node_id)
+                .find(|&c| cst.nodes[c].kind.is_statement())
+                && !in_one_line_block
+            {
+                set_directive(directives, cst.nodes[stmt].first_tok, GapDirective::EnsureNewline);
+            }
+        }
         SyntaxKind::SwitchStatement => {
             let sections: Vec<usize> = cst
                 .direct_child_nodes_iter(node_id)

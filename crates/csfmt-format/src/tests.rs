@@ -4701,3 +4701,11 @@ fn one_line_queries_are_kept_without_preserve_single_line_statements() {
     options.preserve_single_line_statements = false;
     assert_eq!(format_str("class C\n{\n    void M()\n    {\n        var b = from x in xs let y = x where y select y;\n        var c = from x in xs select x;\n        F(from x in xs where x select x);\n        var d = from x in xs\n            where x select x;\n        if (a) { var e = from x in xs where x select x; }\n    }\n}\n", &options).formatted, "class C\n{\n    void M()\n    {\n        var b = from x in xs let y = x where y select y;\n        var c = from x in xs select x;\n        F(from x in xs where x select x);\n        var d = from x in xs\n                where x\n                select x;\n        if (a)\n        { var e = from x in xs where x select x; }\n    }\n}\n");
 }
+
+#[test]
+fn labeled_statements_are_split_without_preserve_single_line_statements() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401).
+    let mut options = test_options();
+    options.preserve_single_line_statements = false;
+    assert_eq!(format_str("class C\n{\n    void M(int t)\n    {\n        a: F();\n        b:;\n        c: if (x) F();\n        switch (t)\n        {\n            case 1:\n                F();\n                d:;\n            case 2: G(); break;\n        }\n        e: { F(); }\n    }\n}\n", &options).formatted, "class C\n{\n    void M(int t)\n    {\n    a:\n        F();\n    b:\n        ;\n    c:\n        if (x)\n            F();\n        switch (t)\n        {\n            case 1:\n                F();\n            d:\n                ;\n            case 2:\n                G();\n                break;\n        }\n    e:\n        { F(); }\n    }\n}\n");
+}
