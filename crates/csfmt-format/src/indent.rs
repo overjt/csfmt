@@ -574,6 +574,37 @@ impl<'a> IndentCtx<'a> {
         Some(brace_cols + self.unit_cols)
     }
 
+    /// The unmatched `[` that encloses token `idx`, if it is the innermost open group.
+    fn enclosing_open_bracket(&self, idx: usize) -> Option<usize> {
+        let mut depth = 0i32;
+        for i in (0..idx).rev() {
+            match self.cst.tokens[i].token.kind {
+                SyntaxKind::CloseBrace | SyntaxKind::CloseParen | SyntaxKind::CloseBracket => {
+                    depth += 1;
+                }
+                SyntaxKind::OpenBrace | SyntaxKind::OpenParen => {
+                    if depth == 0 {
+                        return None;
+                    }
+                    depth -= 1;
+                }
+                SyntaxKind::OpenBracket => {
+                    if depth == 0 {
+                        return Some(i);
+                    }
+                    depth -= 1;
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn starts_line(&self, idx: usize) -> bool {
+        let line = self.line_map.line_of(self.cst.tokens[idx].token.range.start);
+        self.first_tok_on_line[line] == Some(idx)
+    }
+
     /// Whether the token at `idx` is inside the brackets of a list pattern.
     fn in_list_pattern(&self, idx: usize) -> bool {
         let tokens = &self.cst.tokens;
@@ -681,7 +712,13 @@ impl<'a> IndentCtx<'a> {
             let start_line = line_map.line_of(cst.tokens[start].token.range.start);
             let open_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
             if start_line < open_line && self.first_tok_on_line[start_line] == Some(start) {
-                return rel(start_line, self.line_target(start_line, computed));
+                // Kept relative only under a list `[` that starts its own line
+                // (`Sources:\n[\n    {`), aligned when the `[` ends the subpattern's line.
+                let aligned = self.line_target(start_line, computed);
+                return match self.enclosing_open_bracket(open_idx) {
+                    Some(bracket) if self.starts_line(bracket) => rel(start_line, aligned),
+                    _ => aligned,
+                };
             }
             let outer_line = line_map.line_of(cst.tokens[outer_open].token.range.start);
             return rel(outer_line, self.line_target(outer_line, computed) + unit);
