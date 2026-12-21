@@ -4792,3 +4792,14 @@ fn indentation_below_doc_comments_is_kept_when_it_reaches_the_right_column() {
     // tab stop, and right below a `///` comment indentation at the right column is kept.
     assert_eq!(format_str("class C\n{\n    /// <summary>a</summary>\n\tvoid A() { }\n\n    /// <summary>b</summary>\n\t\tvoid B() { }\n\n    // c\n\tvoid D() { }\n\n    /// <summary>f</summary>\n  \t  void F() { }\n\n    /// <summary>g</summary>\n  \tvoid G() { }\n\n    /// <summary>h</summary>\n\t    void H() { }\n    void E()\n    {\n        /// x\n\t\tint y = 1;\n    }\n}\n", &test_options()).formatted, "class C\n{\n    /// <summary>a</summary>\n\tvoid A() { }\n\n    /// <summary>b</summary>\n    void B() { }\n\n    // c\n    void D() { }\n\n    /// <summary>f</summary>\n    void F() { }\n\n    /// <summary>g</summary>\n  \tvoid G() { }\n\n    /// <summary>h</summary>\n    void H() { }\n    void E()\n    {\n        /// x\n\t\tint y = 1;\n    }\n}\n");
 }
+
+#[test]
+fn spans_with_a_comment_before_a_continuation_token_get_the_platform_newline() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401) on Unix: Roslyn regenerates
+    // the span of a comment line before a token continuing its statement, unless the
+    // comment sits where the statement starts.
+    let mut options = test_options();
+    options.end_of_line = csfmt_config::EndOfLine::Preserve;
+    options.rewritten_whitespace_newline = Some("\n");
+    assert_eq!(format_str("class C\r\n{\r\n    void M()\r\n    {\r\n        var x = a\r\n            // c\r\n            + b;\r\n        var y = a\r\n        // d\r\n            + b;\r\n        F(1,\r\n            // e\r\n            2);\r\n        F(1,\r\n          // h\r\n          2);\r\n        var z =\r\n            // i\r\n            3;\r\n    }\r\n}\r\n", &options).formatted, "class C\r\n{\r\n    void M()\r\n    {\r\n        var x = a\n            // c\n            + b;\r\n        var y = a\r\n        // d\r\n            + b;\r\n        F(1,\n            // e\n            2);\r\n        F(1,\n          // h\n          2);\r\n        var z =\n            // i\n            3;\r\n    }\r\n}\r\n");
+}

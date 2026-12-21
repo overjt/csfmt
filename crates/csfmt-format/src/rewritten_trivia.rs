@@ -41,6 +41,7 @@ pub(crate) fn apply(
         return after.to_string();
     }
 
+    let cst = crate::cst::CstIndex::build(after_parse.syntax());
     let mut out = String::with_capacity(after.len());
     let mut cursor = 0;
     for i in 0..after_tokens.len() {
@@ -60,7 +61,8 @@ pub(crate) fn apply(
         let old_gap = gap(&before_tokens);
         let rewritten = comparable(&old_gap, at_eof) != comparable(&new_gap, at_eof)
             || has_doc_comment_followed_by_directive(&new_gap)
-            || continues_trailing_comment(&new_gap, after, after_tokens[i], options.tab_width);
+            || continues_trailing_comment(&new_gap, after, after_tokens[i], options.tab_width)
+            || comment_before_continuation(&cst, i, &new_gap, after, options.tab_width);
         if !rewritten {
             continue;
         }
@@ -129,6 +131,71 @@ fn has_message(directive: &str) -> bool {
         .unwrap_or(text.len());
     matches!(&text[..keyword_len], "region" | "endregion" | "error" | "warning")
         && !text[keyword_len..].trim().is_empty()
+}
+
+fn column(text: &str, offset: usize, tab_width: usize) -> usize {
+    let tab_width = tab_width.max(1);
+    let line_start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+    text[line_start..offset]
+        .chars()
+        .fold(0, |col, c| if c == '\t' { col + tab_width - col % tab_width } else { col + 1 })
+}
+
+/// A comment line before a token that continues its statement or member (not a closing
+/// delimiter), away from the column where that construct starts: Roslyn always regenerates
+/// such a span.
+fn comment_before_continuation(
+    cst: &crate::cst::CstIndex<'_>,
+    tok_idx: usize,
+    gap: &[SyntaxTrivia],
+    text: &str,
+    tab_width: usize,
+) -> bool {
+    let Some(entry) = cst.tokens.get(tok_idx) else {
+        return false;
+    };
+    if matches!(
+        entry.token.kind,
+        SyntaxKind::CloseBrace | SyntaxKind::CloseParen | SyntaxKind::CloseBracket
+    ) {
+        return false;
+    }
+    let mut node = Some(entry.parent);
+    let construct = loop {
+        let Some(id) = node else {
+            return false;
+        };
+        let n = &cst.nodes[id];
+        if n.kind.is_statement() || n.kind.is_member_declaration() {
+            if n.first_tok == tok_idx {
+                return false;
+            }
+            break n;
+        }
+        node = n.parent;
+    };
+    let start = cst.tokens[construct.first_tok].token.range.start;
+    let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
+    let indent_end = line_start
+        + text[line_start..]
+            .bytes()
+            .take_while(|b| *b == b' ' || *b == b'\t')
+            .count();
+    let start_col = column(text, indent_end, tab_width);
+    let mut at_line_start = false;
+    for trivia in gap {
+        match trivia.kind {
+            SyntaxKind::EndOfLine => at_line_start = true,
+            SyntaxKind::Whitespace => {}
+            SyntaxKind::SingleLineComment | SyntaxKind::MultiLineComment
+                if at_line_start && column(text, trivia.range.start, tab_width) != start_col =>
+            {
+                return true;
+            }
+            _ => at_line_start = false,
+        }
+    }
+    false
 }
 
 /// A `//` comment line aligned with a trailing `//` comment right above it (and not with
