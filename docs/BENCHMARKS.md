@@ -24,16 +24,16 @@ are in-sample numbers. The Roslyn repository was used only to measure parser cov
 | Repository | Files | Byte-identical to `dotnet format` | Flagged by `--check` on dotnet output | Idempotent | `csfmt` | `dotnet format` | Speedup |
 | :--- | ---: | ---: | ---: | :---: | ---: | ---: | ---: |
 | Polly | 803 | 803 (100.0%) | 0 | yes | 105 ms | 2,631 ms | 25x |
-| Humanizer *(C# 14)* | 737 | 736 (99.9%) | 1 | yes | 152 ms | 4,205 ms | 28x |
-| Newtonsoft.Json | 951 | 939 (98.7%) | 11 | yes | 129 ms | 2,867 ms | 22x |
+| Humanizer *(C# 14)* | 737 | 737 (100.0%) | 0 | yes | 152 ms | 4,205 ms | 28x |
+| Newtonsoft.Json | 951 | 945 (99.4%) | 5 | yes | 129 ms | 2,867 ms | 22x |
 | Serilog | 823 | 821 (99.8%) | 0 | yes | 69 ms | 1,936 ms | 28x |
-| Dapper | 165 | 142 (86.1%) | 4 | yes | 59 ms | 1,420 ms | 24x |
+| Dapper | 165 | 161 (97.6%) | 1 | yes | 59 ms | 1,420 ms | 24x |
 | FluentValidation | 219 | 212 (96.8%) | 4 | yes | 38 ms | 1,331 ms | 35x |
 | MediatR | 160 | 160 (100.0%) | 0 | yes | 34 ms | 1,102 ms | 32x |
-| AutoMapper | 520 | 512 (98.5%) | 6 | yes | 71 ms | 2,081 ms | 29x |
-| ILSpy | 1,961 | 1,913 (97.6%) | 42 | yes | 244 ms | 7,111 ms | 29x |
-| EF Core | 5,996 | 5,942 (99.1%) | 48 | yes | 1,048 ms | 15,435 ms | 15x |
-| **Total** | **12,335** | **12,180 (98.74%)** | **116 (0.94%)** | **yes** | **1.95 s** | **40.1 s** | **21x** |
+| AutoMapper | 520 | 517 (99.4%) | 1 | yes | 71 ms | 2,081 ms | 29x |
+| ILSpy | 1,961 | 1,933 (98.6%) | 22 | yes | 244 ms | 7,111 ms | 29x |
+| EF Core | 5,996 | 5,971 (99.6%) | 20 | yes | 1,048 ms | 15,435 ms | 15x |
+| **Total** | **12,335** | **12,260 (99.39%)** | **53 (0.43%)** | **yes** | **1.95 s** | **40.1 s** | **21x** |
 
 Times are wall-clock for `--verify-no-changes` on the formatted tree (best of three runs for
 `csfmt`, one run for `dotnet format`). Peak memory (`/usr/bin/time -l`): Serilog 25 MiB vs
@@ -41,27 +41,28 @@ Times are wall-clock for `--verify-no-changes` on the formatted tree (best of th
 
 ### Known differences
 
-- **Dapper (CRLF files, no `end_of_line`):** when Roslyn rewrites the whitespace between two
-  tokens it emits the platform newline, so on macOS/Linux a CRLF file comes out with a few LF
-  line breaks wherever something was reformatted. `csfmt` keeps the file's line endings. Set
-  `end_of_line` in `.editorconfig` to get identical results on every platform.
-- **Comment alignment and lambda braces:** a handful of files differ in the column of trailing
-  comments continued on the next line, and in K&R lambda braces converted to Allman style.
-- **Preprocessor directives inside declarations:** Roslyn does not trim trailing whitespace on a
-  directive placed between the parts of a declaration (`bool P\n#if X ... #endif`); `csfmt`
-  does.
+The remaining 75 files differ in rare constructs, mostly:
+
+- deeply nested property and list patterns spread over several lines (EF Core, ILSpy);
+- tab indentation after a documentation comment, which Roslyn sometimes leaves alone;
+- spacing inside `new[, ,]` and between two `;` after a raw string;
+- single-line lambdas containing a multi-line verbatim string.
+
+Line endings follow Roslyn: without `end_of_line`, the whitespace both tools rewrite gets the
+platform newline, so results on a CRLF file depend on the operating system for both. Set
+`end_of_line` in `.editorconfig` to get identical results on every platform.
 
 ## 2. Parser coverage (`csfmt parse-check`)
 
 Every file of every corpus round-trips losslessly (the concrete syntax tree reproduces the
-source byte for byte). Files with syntax errors are not formatted by default (use
-`--allow-syntax-errors`), so parser coverage directly limits what gets formatted.
+source byte for byte). Like `dotnet format`, files with syntax errors are formatted around the
+errors (whitespace only; `--skip-syntax-errors` leaves them untouched).
 
-| Corpus | Files | Lossless | Files skipped for syntax errors (`whitespace --folder`) |
+| Corpus | Files | Lossless | Files with syntax errors (`whitespace --folder`) |
 | :--- | ---: | :---: | ---: |
 | Polly, Humanizer, Newtonsoft.Json, Serilog, Dapper, FluentValidation, MediatR, AutoMapper | 4,378 | 100% | 0 |
-| ILSpy | 1,961 | 100% | 1 (an intentionally invalid IL test case) |
-| EF Core | 5,996 | 100% | 2 (a script fragment, and a member whose only active `#if` branch is `#error`) |
+| ILSpy | 1,961 | 100% | 1 (an intentionally invalid IL test case; output identical to `dotnet format`) |
+| EF Core | 5,996 | 100% | 2 (a script fragment, and a member whose only active `#if` branch is `#error`; both identical to `dotnet format`) |
 | Roslyn (1,782-file subset, parser coverage only) | 1,782 | 100% | 0 |
 
 `parse-check` itself parses every `#if` branch (it has no symbols), so it reports a few more

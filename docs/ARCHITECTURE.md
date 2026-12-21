@@ -71,6 +71,9 @@ flowchart LR
      statement and block preservation, case labels and patterns, initializers (multi-line
      collection initializers are left untouched, like Roslyn), comment continuation lines,
      final newline, line endings and BOM/charset.
+   - Roslyn's side effects when it rewrites the trivia between two tokens
+     (`rewritten_trivia.rs`: directive trailing whitespace, the platform newline without
+     `end_of_line`) and `#pragma warning disable format` regions (`suppression.rs`).
    - Style passes for 27 Roslyn IDE rules plus using ordering, each gated by its effective
      severity and `--severity`.
    - Every change is attributed to a `dotnet format` diagnostic id (`WHITESPACE`, `ENDOFLINE`,
@@ -92,7 +95,7 @@ flowchart LR
    - `dotnet format` compatible options (`--verify-no-changes`, `--report`, `--severity`,
      `--diagnostics`, `--exclude-diagnostics`, `--include`/`--exclude`, `--folder`,
      `--include-generated`, `--no-restore`, `--binarylog`) plus `--define`,
-     `--allow-syntax-errors`, `--diff` and `--stdin`.
+     `--skip-syntax-errors`, `--diff` and `--stdin`.
    - Files are processed in parallel on 64 MiB stacks; a panic in one file is reported as an
      error for that file; writes are atomic (temporary file + rename).
    - Sources are decoded like Roslyn (UTF-8/UTF-16 byte order marks, UTF-8, then Windows-1252)

@@ -251,7 +251,20 @@ pub fn format_str_with_mode(
             Some(body) => ("\u{feff}", body),
             None => ("", formatted.as_str()),
         };
-        if newline.is_some() || body.contains('#') {
+        // The pass parses twice: run it only when it can change something, i.e. when a
+        // directive has trailing whitespace or some line break differs from `newline`.
+        let directive_with_trailing_whitespace = body.contains('#')
+            && body
+                .lines()
+                .any(|l| l.trim_start().starts_with('#') && l.ends_with([' ', '\t']));
+        let other_line_breaks = newline.is_some_and(|nl| {
+            if nl == "\n" {
+                body.contains('\r')
+            } else {
+                body.matches('\n').count() != body.matches(nl).count() || body.contains("\r\r")
+            }
+        });
+        if directive_with_trailing_whitespace || other_line_breaks {
             let rewritten = rewritten_trivia::apply(&before_whitespace, body, newline, options);
             format!("{bom}{rewritten}")
         } else {
