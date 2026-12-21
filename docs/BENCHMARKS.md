@@ -32,33 +32,36 @@ are in-sample numbers. The Roslyn repository was used only to measure parser cov
 | MediatR | 160 | 160 (100.0%) | 0 | yes | 34 ms | 1,102 ms | 32x |
 | AutoMapper | 520 | 520 (100.0%) | 0 | yes | 71 ms | 2,081 ms | 29x |
 | ILSpy | 1,961 | 1,961 (100.0%) | 0 | yes | 244 ms | 7,111 ms | 29x |
-| EF Core | 5,996 | 5,993 (99.9%) | 3 | yes | 1,048 ms | 15,435 ms | 15x |
-| **Total** | **12,335** | **12,331 (99.97%)** | **4 (0.03%)** | **yes** | **1.95 s** | **40.1 s** | **21x** |
+| EF Core | 5,996 | 5,996 (100.0%) | 0 | yes | 1,048 ms | 15,435 ms | 15x |
+| **Total** | **12,335** | **12,334 (99.99%)** | **1 (0.01%)** | **yes** | **1.95 s** | **40.1 s** | **21x** |
 
 Times are wall-clock for `--verify-no-changes` on the formatted tree (best of three runs for
 `csfmt`, one run for `dotnet format`). Peak memory (`/usr/bin/time -l`): Serilog 25 MiB vs
 271 MiB, EF Core 348 MiB vs 2,003 MiB.
 
-### Known differences
+### Roslyn's interval tree
 
-The remaining 4 files come from how Roslyn looks up the indentation that applies at a
-position. `FormattingContext` keeps indentation and anchor operations in AVL interval trees,
-and `ContextMutableIntervalTree.GetSmallestContainingIntervalWorker` walks one spine of the
-tree instead of checking every candidate. Depending on the tree's shape (every operation in
-the file and the order they were inserted), it can return an interval that is not the smallest
-one, and Roslyn then indents from that wrong base:
+Where Roslyn leaves a comment line before a continuation token depends on how it looks up the
+indentation that applies at a position. `FormattingContext` keeps its indentation operations
+in an AVL interval tree, and `ContextMutableIntervalTree.GetSmallestContainingIntervalWorker`
+walks one spine of the tree instead of checking every candidate. Depending on the tree's shape
+(every operation in the file), it can return an interval that is not the smallest one: with
+six identical members holding a comment before a query clause, Roslyn aligns the comments of
+members 1, 3, 5 and 6 and keeps the others where they are.
 
-- 3 EF Core query tests with a comment line before a query clause inside a lambda argument.
-  With six identical members in a type, Roslyn aligns the comments of members 1, 3, 5 and 6
-  and keeps the others where they are (the same with any processor count, so this is not a
-  threading effect). The output depends on the operations of the whole file, not on the
-  syntax around the comment.
-- 1 FluentValidation test (`indent_size = tab`, `tab_width = 2`, K&R braces joined onto nested
-  lambdas). Roslyn shifts the innermost `.DependentRules(...)` line by the method's delta
-  instead of its statement's, so it ends up left of the statement it continues.
+`csfmt` reproduces this: it builds the same indent block operations as Roslyn's rules
+(checked against Roslyn's own operations on all 12,335 files: identical spans on every file
+without syntax errors), inserts them into the same tree and runs the same search. The tree is
+only built for files with such a comment line.
 
-Reproducing these would mean reimplementing Roslyn's full set of formatting operations and
-its interval tree only to copy the lookup's mistakes, so `csfmt` keeps the regular result.
+### Known difference
+
+1 FluentValidation test (`indent_size = tab`, `tab_width = 2`, K&R braces joined onto nested
+lambdas). When braces move onto the previous line, Roslyn's anchor phase and its propagation
+of indentation changes through relative operations shift the innermost
+`.DependentRules(...)` line by the method's delta instead of its statement's, so it ends up
+left of the statement it continues. Reproducing it would mean reimplementing those phases of
+Roslyn's formatting engine, so `csfmt` keeps the regular result.
 
 Line endings follow Roslyn: without `end_of_line`, the whitespace both tools rewrite gets the
 platform newline, so results on a CRLF file depend on the operating system for both. Set

@@ -37,7 +37,7 @@ decisions about *what* to change, the same output, and CI-compatible reporting.
 ### Whitespace parity
 
 Byte-for-byte parity with `dotnet format whitespace` across 10 open-source repositories
-(12,335 files) went from 89.4% to 99.97% (8 of the 10 at 100%). Highlights:
+(12,335 files) went from 89.4% to 99.99% (9 of the 10 at 100%). Highlights:
 
 - `csharp_preserve_single_line_statements = false` follows Roslyn (statements and switch
   sections split; accessors, members and single-line blocks kept).
@@ -73,6 +73,9 @@ Byte-for-byte parity with `dotnet format whitespace` across 10 open-source repos
   the right column is kept where Roslyn keeps it (below `///` comments, after comments with a
   matching style, `\t\t \t` with tab indentation); U+00A0 and other Unicode spaces count as
   indentation.
+- Comment lines before a continuation token stay where Roslyn leaves them: `csfmt` builds
+  Roslyn's indent block operations and interval tree and runs its (heuristic) search, which
+  can miss the smallest interval and make Roslyn keep a comment it would otherwise align.
 - Multi-line nested object initializers (`Data = {\n...}`) are left untouched like collection
   initializers; query continuations (`into g`) keep their column; lambda parameters after an
   attribute list, braces on a line closing an earlier argument (`}, n => new {`), list and
