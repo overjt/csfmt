@@ -41,15 +41,24 @@ Times are wall-clock for `--verify-no-changes` on the formatted tree (best of th
 
 ### Known differences
 
-The remaining 4 files hit Roslyn behaviors that do not follow from the syntax:
+The remaining 4 files come from how Roslyn looks up the indentation that applies at a
+position. `FormattingContext` keeps indentation and anchor operations in AVL interval trees,
+and `ContextMutableIntervalTree.GetSmallestContainingIntervalWorker` walks one spine of the
+tree instead of checking every candidate. Depending on the tree's shape (every operation in
+the file and the order they were inserted), it can return an interval that is not the smallest
+one, and Roslyn then indents from that wrong base:
 
-- 3 EF Core query tests with a comment line before a query clause inside a lambda argument:
-  Roslyn keeps the comment's column or aligns it with the clause depending on where the member
-  sits in its type (the first and last members of a type behave differently from the others),
-  which looks like an artifact of how Roslyn partitions trivia formatting;
-- 1 FluentValidation test that combines `indent_size = tab`, `tab_width = 2` and K&R braces
-  joined onto nested lambdas: Roslyn shifts the innermost `.DependentRules(...)` line by a
-  delta that matches neither its statement nor the lambda that contains it.
+- 3 EF Core query tests with a comment line before a query clause inside a lambda argument.
+  With six identical members in a type, Roslyn aligns the comments of members 1, 3, 5 and 6
+  and keeps the others where they are (the same with any processor count, so this is not a
+  threading effect). The output depends on the operations of the whole file, not on the
+  syntax around the comment.
+- 1 FluentValidation test (`indent_size = tab`, `tab_width = 2`, K&R braces joined onto nested
+  lambdas). Roslyn shifts the innermost `.DependentRules(...)` line by the method's delta
+  instead of its statement's, so it ends up left of the statement it continues.
+
+Reproducing these would mean reimplementing Roslyn's full set of formatting operations and
+its interval tree only to copy the lookup's mistakes, so `csfmt` keeps the regular result.
 
 Line endings follow Roslyn: without `end_of_line`, the whitespace both tools rewrite gets the
 platform newline, so results on a CRLF file depend on the operating system for both. Set
