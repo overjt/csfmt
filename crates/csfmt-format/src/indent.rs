@@ -7,7 +7,10 @@
 use csfmt_config::{FormatOptions, IndentStyle, LabelIndentation};
 use csfmt_syntax::{SyntaxError, SyntaxKind, SyntaxNode, SyntaxToken, SyntaxTrivia};
 
-use crate::cst::{CstIndex, LineMap, PatternBraces, overlaps_any_error};
+use crate::cst::{
+    CstIndex, FrozenInitializers, LineMap, PatternBraces, is_collection_initializer,
+    overlaps_any_error,
+};
 
 /// Computes and applies CST-guided indentation line by line, preserving multiline string
 /// literals untouched and preserving relative indentation inside multiline `/* ... */` comments
@@ -164,6 +167,7 @@ pub(crate) fn format_indent_with_cst<'a>(
     let mut line_indents: Vec<Option<String>> = vec![None; num_lines];
 
     let pattern_braces = PatternBraces::build(cst);
+    let frozen = FrozenInitializers::build(cst);
     let ctx = IndentCtx {
         cst,
         line_map: &line_map,
@@ -194,6 +198,11 @@ pub(crate) fn format_indent_with_cst<'a>(
         }
 
         let target_cols = match &anchors[line] {
+            LineAnchor::Token(tok_idx) if frozen.freezes_line_starting_at(*tok_idx) => continue,
+            LineAnchor::LeadingTrivia {
+                owner_tok: Some(owner),
+                ..
+            } if frozen.freezes_inside(*owner) => continue,
             LineAnchor::Token(tok_idx) => {
                 if cst.is_in_error_node(*tok_idx)
                     || cst.is_in_preprocessor_token_tree(cst.tokens[*tok_idx].parent)
@@ -522,9 +531,22 @@ impl<'a> IndentCtx<'a> {
 
                 if tok_idx == open_idx {
                     // Roslyn aligns a switch expression's `{` with the first token of the
-                    // line where the switch expression (its governing expression) starts.
-                    if kind == SyntaxKind::SwitchExpression && open_starts_line {
-                        let start_line = first_token_line(cst, line_map, node_id);
+                    // line where the switch expression (its governing expression) starts,
+                    // and the `{` of an object initializer or anonymous type with the line
+                    // where the owning expression starts.
+                    let anchor_node = match kind {
+                        SyntaxKind::SwitchExpression => Some(node_id),
+                        SyntaxKind::InitializerExpression
+                            if !is_collection_initializer(cst, node_id) =>
+                        {
+                            cst.nodes[node_id].parent
+                        }
+                        _ => None,
+                    };
+                    if let Some(anchor_node) = anchor_node
+                        && open_starts_line
+                    {
+                        let start_line = first_token_line(cst, line_map, anchor_node);
                         if start_line < open_line {
                             let mut cols = self.line_target(start_line, computed);
                             if options.indent_braces {

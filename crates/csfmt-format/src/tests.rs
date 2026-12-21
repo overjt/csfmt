@@ -4165,3 +4165,167 @@ fn multiline_property_pattern_brace_follows_initializer_flag() {
     let res = format_str(input, &opts);
     assert!(res.formatted.contains("o is string {\n            Length: 1\n        };"), "{}", res.formatted);
 }
+
+#[test]
+fn multiline_collection_initializers_and_expressions_are_left_untouched() {
+    // Expected outputs captured from `dotnet format whitespace` (SDK 10.0.401): Roslyn does
+    // not touch indentation, spacing or line breaks inside multi-line collection/array
+    // initializers and collection expressions, but normalizes object initializers and
+    // anonymous types.
+    let opts = test_options();
+    for (input, expected) in [
+        (r#"using System;
+using System.Collections.Generic;
+class P { public int A; public List<int> L; public P Inner; }
+class C
+{
+  void M()
+  {
+    var a = new List<int> {
+1,
+          2
+  };
+    var b = new P {
+  A = 1,
+            L = new List<int> {
+      3
+            }
+    };
+    var c = new List<int>
+  {
+1,
+          2
+      };
+    var d = new P
+    {
+  A = 1,
+            Inner = new P
+                {
+      A = 2
+            }
+    };
+    int[] e = {
+ 1,
+     2 };
+    var f = new[] {
+ 1,
+     2 };
+    var g = new { 
+  A = 1,
+      B = 2
+      };
+    Action h = () => {
+  Console.WriteLine();
+    };
+  }
+  void Foo(Action<int> a, Action<int> b) { }
+}
+"#, r#"using System;
+using System.Collections.Generic;
+class P { public int A; public List<int> L; public P Inner; }
+class C
+{
+    void M()
+    {
+        var a = new List<int> {
+1,
+          2
+  };
+        var b = new P
+        {
+            A = 1,
+            L = new List<int> {
+      3
+            }
+        };
+        var c = new List<int>
+  {
+1,
+          2
+      };
+        var d = new P
+        {
+            A = 1,
+            Inner = new P
+            {
+                A = 2
+            }
+        };
+        int[] e = {
+ 1,
+     2 };
+        var f = new[] {
+ 1,
+     2 };
+        var g = new
+        {
+            A = 1,
+            B = 2
+        };
+        Action h = () =>
+        {
+            Console.WriteLine();
+        };
+    }
+    void Foo(Action<int> a, Action<int> b) { }
+}
+"#),
+        (r#"using System.Collections.Generic;
+class C
+{
+    void M(int a, int b)
+    {
+        List<int> x = [
+     a,   b,
+                 a ,b
+  ];
+        List<int> y =
+      [
+  a,b
+         ];
+        List<int> z = [a,   b];
+        List<int> w = [ ..x,  ..y ];
+        Foo(
+        [
+            a,  b
+        ]);
+        int[][] q = [
+            [a,  b],
+              [b]
+        ];
+    }
+    void Foo(List<int> l) { }
+}
+"#, r#"using System.Collections.Generic;
+class C
+{
+    void M(int a, int b)
+    {
+        List<int> x = [
+     a,   b,
+                 a ,b
+  ];
+        List<int> y =
+      [
+  a,b
+         ];
+        List<int> z = [a, b];
+        List<int> w = [.. x, .. y];
+        Foo(
+        [
+            a,  b
+        ]);
+        int[][] q = [
+            [a,  b],
+              [b]
+        ];
+    }
+    void Foo(List<int> l) { }
+}
+"#),
+    ] {
+        let res = format_str(input, &opts);
+        assert_eq!(res.formatted, expected);
+        assert_eq!(format_str(&res.formatted, &opts).formatted, expected);
+    }
+}

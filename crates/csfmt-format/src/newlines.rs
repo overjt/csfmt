@@ -6,7 +6,9 @@ use csfmt_config::FormatOptions;
 use csfmt_syntax::{SyntaxError, SyntaxKind, TextRange};
 
 use crate::TextEdit;
-use crate::cst::{CstIndex, PatternBraces, apply_edits, overlaps_any_error, target_eol};
+use crate::cst::{
+    CstIndex, FrozenInitializers, PatternBraces, apply_edits, overlaps_any_error, target_eol,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GapDirective {
@@ -154,9 +156,13 @@ pub(crate) fn format_newlines_with_cst(
         }
     }
 
+    let frozen = FrozenInitializers::build(cst);
     let mut edits = Vec::new();
     for (next_idx, directive) in directives {
         if next_idx == 0 || next_idx >= cst.tokens.len() {
+            continue;
+        }
+        if frozen.freezes_inside(next_idx) {
             continue;
         }
         let prev_idx = next_idx - 1;

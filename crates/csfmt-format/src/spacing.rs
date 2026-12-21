@@ -4,7 +4,7 @@ use csfmt_config::{BinaryOperatorSpacing, DeclarationStatementSpacing, FormatOpt
 use csfmt_syntax::{SyntaxError, SyntaxKind, SyntaxToken, TextRange};
 
 use crate::TextEdit;
-use crate::cst::{CstIndex, apply_edits, overlaps_any_error};
+use crate::cst::{CstIndex, FrozenInitializers, apply_edits, overlaps_any_error};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SpaceAction {
@@ -26,6 +26,7 @@ pub(crate) fn format_spacing_with_cst(
     }
 
     let mut edits = Vec::new();
+    let frozen = FrozenInitializers::build(cst);
 
     for i in 0..cst.tokens.len() {
         // Roslyn always strips trailing horizontal whitespace immediately after a code token
@@ -49,6 +50,9 @@ pub(crate) fn format_spacing_with_cst(
 
         // Only adjust spacing between tokens on the same line with no comments/directives between them.
         if !cst.tokens_on_same_line(i, j) || cst.has_comment_or_directive_between(i, j) {
+            continue;
+        }
+        if !frozen.is_empty() && frozen.freezes_gap_before(j) {
             continue;
         }
         if cst.is_in_error_node(i) || cst.is_in_error_node(j) {

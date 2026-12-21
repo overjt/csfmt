@@ -564,3 +564,100 @@ fn is_flat_pattern_holder(kind: SyntaxKind) -> bool {
         SyntaxKind::BinaryExpression | SyntaxKind::SwitchExpressionArm | SyntaxKind::SwitchLabel
     )
 }
+
+/// Multi-line collection and array initializers (`new List<int> {\n 1,2\n}`,
+/// `int[] a = {\n...}`, `Items = {\n...}`) and collection expressions (`[\n a,  b\n]`).
+/// Roslyn applies no whitespace formatting inside them: indentation, spacing and line
+/// breaks between the delimiters (and the gap before the opening one) are left exactly
+/// as written. Object initializers and anonymous types are
+/// formatted normally.
+pub(crate) struct FrozenInitializers {
+    /// Outermost `(open, close)` brace token indices, sorted by `open`.
+    ranges: Vec<(usize, usize)>,
+}
+
+impl FrozenInitializers {
+    pub(crate) fn build(cst: &CstIndex<'_>) -> Self {
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        for node_id in 0..cst.nodes.len() {
+            let pair = if cst.nodes[node_id].kind == SyntaxKind::CollectionExpression {
+                cst.delim_pair(node_id, SyntaxKind::OpenBracket, SyntaxKind::CloseBracket)
+            } else if is_collection_initializer(cst, node_id) {
+                cst.brace_pair(node_id)
+            } else {
+                None
+            };
+            let Some((open, close)) = pair else {
+                continue;
+            };
+            if cst.has_newline_within(open, close) {
+                ranges.push((open, close));
+            }
+        }
+        ranges.sort_unstable();
+        // Keep only outermost ranges (nested ones are covered).
+        let mut outer: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+        for r in ranges {
+            if outer.last().is_none_or(|&(_, close)| r.0 > close) {
+                outer.push(r);
+            }
+        }
+        Self { ranges: outer }
+    }
+
+    fn range_of(&self, tok_idx: usize) -> Option<(usize, usize)> {
+        let end = self.ranges.partition_point(|&(open, _)| open <= tok_idx);
+        end.checked_sub(1)
+            .map(|i| self.ranges[i])
+            .filter(|&(_, close)| tok_idx <= close)
+    }
+
+    /// `true` when the gap before token `next_idx` must not be touched.
+    pub(crate) fn freezes_gap_before(&self, next_idx: usize) -> bool {
+        self.range_of(next_idx).is_some()
+    }
+
+    /// `true` when token `tok_idx` lies after a frozen `{` (up to and including its `}`).
+    pub(crate) fn freezes_inside(&self, tok_idx: usize) -> bool {
+        self.range_of(tok_idx).is_some_and(|(open, _)| tok_idx > open)
+    }
+
+    /// `true` when a line starting with token `tok_idx` keeps its original indentation:
+    /// any token after `{` up to and including `}`, or the `{` itself.
+    pub(crate) fn freezes_line_starting_at(&self, tok_idx: usize) -> bool {
+        self.range_of(tok_idx).is_some()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.ranges.is_empty()
+    }
+}
+
+/// `true` for an `InitializerExpression` that Roslyn classifies as a collection, array or
+/// complex-element initializer (not an object initializer or anonymous type).
+pub(crate) fn is_collection_initializer(cst: &CstIndex<'_>, node_id: usize) -> bool {
+    if cst.nodes[node_id].kind != SyntaxKind::InitializerExpression {
+        return false;
+    }
+    let parent = cst.parent_kind(node_id);
+    if matches!(
+        parent,
+        Some(SyntaxKind::AnonymousObjectCreationExpression | SyntaxKind::WithExpression)
+    ) {
+        return false;
+    }
+    let mut has_children = cst.direct_child_tokens_iter(node_id).any(|t| {
+        !matches!(
+            cst.tokens[t].token.kind,
+            SyntaxKind::OpenBrace | SyntaxKind::CloseBrace
+        )
+    });
+    for child in cst.direct_child_nodes_iter(node_id) {
+        has_children = true;
+        if cst.nodes[child].kind == SyntaxKind::AssignmentExpression {
+            return false;
+        }
+    }
+    // `new T { }` is an (empty) object initializer.
+    has_children || parent != Some(SyntaxKind::ObjectCreationExpression)
+}
