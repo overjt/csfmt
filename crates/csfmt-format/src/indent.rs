@@ -701,7 +701,21 @@ impl<'a> IndentCtx<'a> {
                     && open_idx < close_p
                 {
                     let header = declaration_header_line(cst, line_map, node_id);
-                    return self.line_target(header, computed) + unit;
+                    // A pattern combined with `or`/`and` that starts its own line aligns
+                    // with the statement itself.
+                    let combined = path
+                        .iter()
+                        .rev()
+                        .take_while(|&&id| id != node_id)
+                        .find(|&&id| is_is_pattern_expression(cst, id))
+                        .is_some_and(|&is_expr| {
+                            let open_line =
+                                line_map.line_of(cst.tokens[open_idx].token.range.start);
+                            first_token_line(cst, line_map, is_expr) < open_line
+                                && has_top_level_pattern_combinator(cst, is_expr)
+                        });
+                    let extra = if combined { 0 } else { unit };
+                    return self.line_target(header, computed) + extra;
                 }
                 break;
             }
@@ -717,7 +731,9 @@ impl<'a> IndentCtx<'a> {
                 {
                     let is_line = first_token_line(cst, line_map, is_expr);
                     let open_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
-                    if is_line > header && is_line < open_line {
+                    // (A pattern combined with `or`/`and` aligns with the statement instead.)
+                    let combined = has_top_level_pattern_combinator(cst, is_expr);
+                    if is_line > header && is_line < open_line && !combined {
                         return rel(is_line, self.line_target(is_line, computed));
                     }
                 }
@@ -1559,4 +1575,23 @@ fn label_when_precedes(cst: &CstIndex<'_>, label: usize, tok_idx: usize) -> bool
     cst.direct_child_tokens_iter(label)
         .take_while(|&t| t < tok_idx)
         .any(|t| cst.tokens[t].token.is_keyword("when"))
+}
+
+/// `true` when the flat pattern of `is_expr` combines patterns with `or`/`and` outside any
+/// braces, brackets or parentheses (`x is { A: 1 } or { B: 2 }`).
+fn has_top_level_pattern_combinator(cst: &CstIndex<'_>, is_expr: usize) -> bool {
+    let mut depth = 0i32;
+    cst.direct_child_tokens_iter(is_expr).any(|t| {
+        let tok = cst.tokens[t].token;
+        match tok.kind {
+            SyntaxKind::OpenBrace | SyntaxKind::OpenParen | SyntaxKind::OpenBracket => depth += 1,
+            SyntaxKind::CloseBrace | SyntaxKind::CloseParen | SyntaxKind::CloseBracket => {
+                depth -= 1;
+            }
+            _ => {}
+        }
+        depth == 0
+            && tok.kind == SyntaxKind::ContextualKeyword
+            && matches!(tok.text.as_str(), "or" | "and")
+    })
 }
