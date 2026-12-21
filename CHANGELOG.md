@@ -37,7 +37,7 @@ decisions about *what* to change, the same output, and CI-compatible reporting.
 ### Whitespace parity
 
 Byte-for-byte parity with `dotnet format whitespace` across 10 open-source repositories
-(12,335 files) went from 89.4% to 99.4%. Highlights:
+(12,335 files) went from 89.4% to 99.8%. Highlights:
 
 - `csharp_preserve_single_line_statements = false` follows Roslyn (statements and switch
   sections split; accessors, members and single-line blocks kept).
@@ -52,6 +52,18 @@ Byte-for-byte parity with `dotnet format whitespace` across 10 open-source repos
   continue, even at column 0; comment lines continuing a trailing comment stay aligned with it.
 - Lambda braces moved to their own line align with the line where the lambda starts.
 - Whitespace-only lines in inactive `#if` branches are kept.
+- `dotnet_separate_import_directive_groups` adds the blank line between using groups in
+  whitespace mode, like Roslyn.
+- Comment lines before a switch's `}` or a continuation token, `case` sections that start with a
+  block, nested K&R property patterns, switch expressions used as lambda bodies, one-line
+  object initializers after a multi-line `new`, and collection initializer braces under
+  K&R settings are indented like Roslyn.
+- `[A][B]` attribute lists, `for (...) ;`, `P(1)` positional patterns, `( >= 5, _)` switch arms
+  and complex element initializers are spaced like Roslyn; a one-line query is never split.
+- With `csharp_preserve_single_line_statements = false`, a label's statement goes on its own
+  line.
+- An inserted final newline uses the platform newline when `end_of_line` is not set, and
+  whitespace ending the file is trimmed.
 - `indent_size = tab`, tabs rendered with `tab_width`, and unknown `end_of_line` values behave like
   Roslyn.
 

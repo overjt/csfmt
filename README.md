@@ -7,7 +7,7 @@
 A zero-dependency, 100% pure-Rust C# 1–14 & Razor formatter, linter, `.dll` ECMA-335 metadata reader, semantic analyzer, and LSP 3.17 server designed as a drop-in replacement for `dotnet format` (`.editorconfig`, `.globalconfig`, `.sln`, `.slnx`, `.csproj`, `Directory.Build.props`, `Directory.Build.targets`).
 
 - **~21x faster than `dotnet format whitespace`** on **12,335 real-world C# files** from 10 open-source repositories (Polly, Humanizer, Newtonsoft.Json, Serilog, Dapper, FluentValidation, MediatR, AutoMapper, ILSpy, EF Core): **1.95 s vs 40.1 s**, with 5–10x less memory.
-- **99.4% of files byte-identical to `dotnet format whitespace`** on those repositories, idempotent on all of them (see [the methodology and known differences](https://github.com/overjt/csfmt/blob/main/docs/BENCHMARKS.md)).
+- **99.8% of files byte-identical to `dotnet format whitespace`** on those repositories, idempotent on all of them (see [the methodology and known differences](https://github.com/overjt/csfmt/blob/main/docs/BENCHMARKS.md)).
 - **Single binary**, `unsafe_code = "forbid"`, **0 external Rust crates** (`std` only), no .NET SDK or MSBuild required for formatting or linting.
 - **Lossless C# 1–14 parser** (including C# 14 `extension(...)` blocks) with `#if` evaluation, plus Razor (`.razor` / `.cshtml`) `@code`/`@functions` formatting.
 - **Zero-config reference discovery**: reads `obj/project.assets.json` and the installed .NET reference packs (CLI and LSP) for safe unused `using` removal (`IDE0005`, extension-method aware) and BCL hover.
@@ -22,15 +22,15 @@ Measured on Apple Silicon (`osx-arm64`), `rustc 1.95.0 --release` vs `.NET SDK 1
 | :--- | ---: | ---: | ---: | ---: | ---: | :---: |
 | Polly | 803 | 100.0% | 105 ms | 2,631 ms | 25x | yes |
 | Humanizer *(C# 14)* | 737 | 100.0% | 152 ms | 4,205 ms | 28x | yes |
-| Newtonsoft.Json | 951 | 99.4% | 129 ms | 2,867 ms | 22x | yes |
+| Newtonsoft.Json | 951 | 99.9% | 129 ms | 2,867 ms | 22x | yes |
 | Serilog | 823 | 99.8% | 69 ms | 1,936 ms | 28x | yes |
-| Dapper | 165 | 97.6% | 59 ms | 1,420 ms | 24x | yes |
-| FluentValidation | 219 | 96.8% | 38 ms | 1,331 ms | 35x | yes |
+| Dapper | 165 | 98.8% | 59 ms | 1,420 ms | 24x | yes |
+| FluentValidation | 219 | 98.6% | 38 ms | 1,331 ms | 35x | yes |
 | MediatR | 160 | 100.0% | 34 ms | 1,102 ms | 32x | yes |
-| AutoMapper | 520 | 99.4% | 71 ms | 2,081 ms | 29x | yes |
-| ILSpy | 1,961 | 98.6% | 244 ms | 7,111 ms | 29x | yes |
-| EF Core | 5,996 | 99.6% | 1,048 ms | 15,435 ms | 15x | yes |
-| **Total** | **12,335** | **99.39%** | **1.95 s** | **40.1 s** | **21x** | **yes** |
+| AutoMapper | 520 | 100.0% | 71 ms | 2,081 ms | 29x | yes |
+| ILSpy | 1,961 | 99.8% | 244 ms | 7,111 ms | 29x | yes |
+| EF Core | 5,996 | 99.8% | 1,048 ms | 15,435 ms | 15x | yes |
+| **Total** | **12,335** | **99.81%** | **1.95 s** | **40.1 s** | **21x** | **yes** |
 
 These repositories were used during development, so the numbers are in-sample. Details in [docs/BENCHMARKS.md](https://github.com/overjt/csfmt/blob/main/docs/BENCHMARKS.md).
 
@@ -40,7 +40,7 @@ These repositories were used during development, so the numbers are in-sample. D
 
 | Capability | `csfmt` | Notes |
 | :--- | :---: | :--- |
-| **`whitespace` (IDE0055 + `.editorconfig`)** | 99.4% byte parity | Indentation, brace newlines, spacing, single-line preservation, EOL, BOM/charset, final newline; generated code skipped like `dotnet format` |
+| **`whitespace` (IDE0055 + `.editorconfig`)** | 99.8% byte parity | Indentation, brace newlines, spacing, single-line preservation, EOL, BOM/charset, final newline; generated code skipped like `dotnet format` |
 | **Preprocessor (`#if`)** | Same as `dotnet format` | Only active branches are formatted: no symbols in folder mode; first target framework + `DefineConstants` + SDK symbols for projects; `--define` adds symbols |
 | **`.sln` / `.slnx` / `.csproj` / `.globalconfig`** | Full | SDK-style & legacy projects, `Directory.Build.props` / `Directory.Build.targets` inheritance, `<Compile Include/Remove>`, `<GlobalAnalyzerConfigFiles>` |
 | **Razor (`.razor` / `.cshtml`)** | Full | Lossless formatting of `@code { ... }` and `@functions { ... }` blocks while preserving HTML/Razor markup byte-for-byte (`--include-razor` for workspace/folder scans, automatic for explicit files & `--stdin --assume-filename`) |
