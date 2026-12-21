@@ -1255,7 +1255,14 @@ impl<'a> IndentCtx<'a> {
                             options.tab_width,
                         );
                         let delta = self.line_delta(from_line, computed);
-                        return (from_orig_col as isize + delta).max(0) as usize;
+                        // A query continuation (`into g`) keeps its column, shifted with
+                        // the query's first line, like Roslyn.
+                        let col = if cst.tokens[tok_idx].token.text == "into" {
+                            self.orig_cols[tok_line]
+                        } else {
+                            from_orig_col
+                        };
+                        return (col as isize + delta).max(0) as usize;
                     }
                 }
             }
