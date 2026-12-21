@@ -1,0 +1,183 @@
+//! Whitespace inside the holes of interpolated strings (`$"{a+b}"` → `$"{a + b}"`).
+//!
+//! Roslyn formats the expressions of interpolation holes like any other code: whitespace
+//! around the expression is removed (`{ x }` → `{x}`), the alignment loses its spaces
+//! (`{x , 5}` → `{x,5}`), the format text is left alone, and lines of a multi-line hole
+//! are indented from the line where the string starts. The lexer keeps an interpolated
+//! string as a single token, so each hole expression is formatted on its own inside a small
+//! wrapper document and spliced back.
+
+use csfmt_config::FormatOptions;
+use csfmt_syntax::{SyntaxKind, SyntaxNode, interpolation_holes};
+
+use crate::cst::{CstIndex, FrozenInitializers, LineMap, apply_edits};
+use crate::{FormatMode, TextEdit, format_str_with_mode, non_trivia_tokens_match};
+
+/// Wrapper around a hole expression; the expression starts a statement at two levels.
+const PREFIX: &str = "class __C\n{\n    void __M()\n    {\n        __h = ";
+const SUFFIX: &str = ";\n    }\n}\n";
+
+pub(crate) fn format_holes(source: &str, root: &SyntaxNode, options: &FormatOptions) -> String {
+    let has_candidates = root.tokens().any(|t| is_interpolated_string(&t.text));
+    if !has_candidates {
+        return source.to_string();
+    }
+    let cst = CstIndex::build(root);
+    let frozen = FrozenInitializers::build(&cst);
+    let line_map = LineMap::new(source);
+    let suppressed = crate::suppression::suppressed_ranges(root);
+
+    let mut edits = Vec::new();
+    for (idx, entry) in cst.tokens.iter().enumerate() {
+        let tok = entry.token;
+        if tok.kind != SyntaxKind::StringLiteral
+            || !is_interpolated_string(&tok.text)
+            || cst.nodes[entry.parent].in_error
+            || frozen.freezes_inside(idx)
+            || suppressed
+                .iter()
+                .any(|&(start, end)| start <= tok.range.start && tok.range.start < end)
+        {
+            continue;
+        }
+        let line = line_map.line_of(tok.range.start);
+        let line_text = &source[line_map.starts[line]..line_map.content_ends[line]];
+        let base_cols = indentation_cols(line_text, options.tab_width);
+        if let Some(text) = format_string_holes(&tok.text, base_cols, options)
+            && text != tok.text
+        {
+            edits.push(TextEdit {
+                range: tok.range,
+                replacement: text,
+            });
+        }
+    }
+    if edits.is_empty() {
+        return source.to_string();
+    }
+    apply_edits(source, edits)
+}
+
+fn is_interpolated_string(text: &str) -> bool {
+    text.starts_with('$') || text.starts_with("@$")
+}
+
+/// The token text with every top-level hole formatted (`None` when nothing changes).
+fn format_string_holes(text: &str, base_cols: usize, options: &FormatOptions) -> Option<String> {
+    let holes = interpolation_holes(text);
+    if holes.is_empty() {
+        return None;
+    }
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    let mut changed = false;
+    for hole in holes {
+        let expression = &text[hole.start..hole.expression_end];
+        let tail = &text[hole.expression_end..hole.close];
+        let Some(new_expression) = format_expression(expression, base_cols, newline, options)
+        else {
+            continue;
+        };
+        let new_tail = format_tail(tail);
+        out.push_str(&text[last..hole.start]);
+        out.push_str(&new_expression);
+        out.push_str(&new_tail);
+        last = hole.close;
+        changed |= new_expression != expression || new_tail != tail;
+    }
+    out.push_str(&text[last..]);
+    changed.then_some(out)
+}
+
+/// `,5:N2` keeps its format text; spaces around the alignment are removed.
+fn format_tail(tail: &str) -> String {
+    let Some(alignment) = tail.strip_prefix(',') else {
+        return tail.to_string();
+    };
+    match alignment.find(':') {
+        Some(colon) => format!(",{}{}", alignment[..colon].trim(), &alignment[colon..]),
+        None => format!(",{}", alignment.trim()),
+    }
+}
+
+/// The formatted hole expression, or `None` to leave the hole alone.
+fn format_expression(
+    expression: &str,
+    base_cols: usize,
+    newline: &str,
+    options: &FormatOptions,
+) -> Option<String> {
+    let trimmed = expression.trim();
+    // Comments (and anything that could hide one) are left alone, like empty holes.
+    if trimmed.is_empty() || trimmed.contains("//") || trimmed.contains("/*") {
+        return None;
+    }
+    let single_line = !trimmed.contains('\n');
+    let mut inner = options.clone();
+    inner.end_of_line = csfmt_config::EndOfLine::Lf;
+    inner.insert_final_newline = Some(true);
+    inner.rewritten_whitespace_newline = None;
+    inner.generated_code = Some(false);
+    // Continuation lines enter the wrapper shifted like the line holding the string, so
+    // the formatter sees the same relative layout as in place.
+    let statement_cols = 2 * inner.indent_size.max(1) as isize;
+    let delta = statement_cols - base_cols as isize;
+    let body = shift_lines(&trimmed.replace("\r\n", "\n"), delta, "\n", &inner)?;
+    let wrapped = format!("{PREFIX}{body}{SUFFIX}");
+    if !csfmt_syntax::parse(&wrapped).ok() {
+        return None;
+    }
+    let formatted = format_str_with_mode(&wrapped, &inner, FormatMode::Whitespace).formatted;
+    if !non_trivia_tokens_match(&wrapped, &formatted) {
+        return None;
+    }
+    let body = formatted.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?;
+    if single_line {
+        // A one-line expression stays on one line.
+        return (!body.contains('\n')).then(|| body.to_string());
+    }
+    shift_lines(body, -delta, newline, &inner)
+}
+
+/// Shifts the lines after the first of a hole expression by `delta` columns, except lines
+/// that start inside a multi-line token; `None` if a line would move left of column 0.
+fn shift_lines(body: &str, delta: isize, newline: &str, options: &FormatOptions) -> Option<String> {
+    let wrapper = format!("{PREFIX}{body}{SUFFIX}");
+    let parsed = csfmt_syntax::parse(&wrapper);
+    let tokens = parsed.syntax().tokens().map(|t| t.range).collect::<Vec<_>>();
+    let inside_token = |pos: usize| tokens.iter().any(|r| r.start < pos && pos < r.end);
+
+    let mut out = String::with_capacity(body.len());
+    let mut pos = PREFIX.len();
+    for (i, line) in body.split('\n').enumerate() {
+        if i > 0 {
+            out.push_str(newline);
+            if !inside_token(pos) && !line.trim().is_empty() {
+                let cols = indentation_cols(line, options.tab_width) as isize + delta;
+                if cols < 0 {
+                    return None;
+                }
+                out.push_str(&crate::indent::render_indent(cols as usize, options));
+                out.push_str(line.trim_start_matches([' ', '\t']));
+                pos += line.len() + 1;
+                continue;
+            }
+        }
+        out.push_str(line);
+        pos += line.len() + 1;
+    }
+    Some(out)
+}
+
+fn indentation_cols(line: &str, tab_width: usize) -> usize {
+    let mut cols = 0;
+    for c in line.chars() {
+        match c {
+            ' ' => cols += 1,
+            '\t' => cols += tab_width.max(1) - cols % tab_width.max(1),
+            _ => break,
+        }
+    }
+    cols
+}

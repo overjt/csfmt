@@ -13,6 +13,109 @@ pub fn tokenize(source: &str) -> Vec<SyntaxToken> {
     tokenize_with_symbols(source, None)
 }
 
+/// A top-level interpolation hole of an interpolated string token (`$"..{x,5:N2}.."`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InterpolationHole {
+    /// Offset just after the opening brace(s).
+    pub start: usize,
+    /// Offset where the expression ends: the alignment `,`, the format `:` or the closing
+    /// brace(s).
+    pub expression_end: usize,
+    /// Offset of the closing brace(s).
+    pub close: usize,
+}
+
+/// The top-level interpolation holes of the text of an interpolated string token, with
+/// offsets into `text`. Returns nothing for other tokens.
+pub fn interpolation_holes(text: &str) -> Vec<InterpolationHole> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    let mut dollars = 0;
+    let mut verbatim = false;
+    loop {
+        match bytes.get(i) {
+            Some(b'$') => dollars += 1,
+            Some(b'@') => verbatim = true,
+            _ => break,
+        }
+        i += 1;
+    }
+    let mut holes = Vec::new();
+    if dollars == 0 {
+        return holes;
+    }
+    let quotes = bytes[i..].iter().take_while(|&&b| b == b'"').count();
+    let mut lexer = Lexer::new(text);
+    if quotes >= 3 && !verbatim {
+        lexer.pos = i + quotes;
+        while !lexer.is_eof() {
+            if lexer.peek() == Some(b'{') {
+                let run_start = lexer.pos;
+                while lexer.peek() == Some(b'{') {
+                    lexer.pos += 1;
+                }
+                if lexer.pos - run_start >= dollars {
+                    let start = lexer.pos;
+                    let (expression_end, close) = lexer.lex_raw_interpolation_hole(dollars, 1);
+                    holes.push(InterpolationHole { start, expression_end, close });
+                }
+                continue;
+            }
+            if lexer.peek() == Some(b'"') {
+                let run_start = lexer.pos;
+                while lexer.peek() == Some(b'"') {
+                    lexer.pos += 1;
+                }
+                if lexer.pos - run_start >= quotes {
+                    break;
+                }
+            } else {
+                lexer.advance_char();
+            }
+        }
+        return holes;
+    }
+    if dollars != 1 || quotes == 0 {
+        return holes;
+    }
+    lexer.pos = i + 1;
+    while let Some(b) = lexer.peek() {
+        if b == b'{' {
+            if lexer.peek_n(1) == Some(b'{') {
+                lexer.pos += 2;
+            } else {
+                lexer.pos += 1;
+                let start = lexer.pos;
+                let (expression_end, close) = lexer.lex_interpolated_hole(verbatim, 1);
+                holes.push(InterpolationHole { start, expression_end, close });
+            }
+        } else if b == b'}' {
+            lexer.pos += if lexer.peek_n(1) == Some(b'}') { 2 } else { 1 };
+        } else if verbatim {
+            if b == b'"' {
+                lexer.pos += 1;
+                if lexer.peek() == Some(b'"') {
+                    lexer.pos += 1;
+                } else {
+                    break;
+                }
+            } else {
+                lexer.advance_char();
+            }
+        } else if b == b'\\' {
+            lexer.pos += 1;
+            if lexer.peek().is_some_and(|n| n != b'\r' && n != b'\n') {
+                lexer.advance_char();
+            }
+        } else if b == b'"' || b == b'\r' || b == b'\n' {
+            break;
+        } else {
+            lexer.advance_char();
+        }
+    }
+    holes
+}
+
 /// Tokenizes C# source like [`tokenize`], optionally evaluating preprocessor
 /// conditionals against a set of defined symbols.
 ///
@@ -814,10 +917,14 @@ impl<'a> Lexer<'a> {
         true
     }
 
-    fn lex_raw_interpolation_hole(&mut self, dollar_count: usize, depth: usize) {
+    /// Scans a raw interpolation hole after its opening braces. Returns the offset where the
+    /// expression ends (alignment `,`, format `:` or closing braces) and the offset of the
+    /// closing braces.
+    fn lex_raw_interpolation_hole(&mut self, dollar_count: usize, depth: usize) -> (usize, usize) {
         let mut brace_depth: usize = 0;
         let mut paren_depth: usize = 0;
         let mut bracket_depth: usize = 0;
+        let mut expr_end: Option<usize> = None;
 
         while !self.is_eof() {
             if depth < MAX_INTERPOLATION_DEPTH
@@ -849,6 +956,10 @@ impl<'a> Lexer<'a> {
                     brace_depth += 1;
                     self.pos += 1;
                 }
+                Some(b',') if brace_depth == 0 && paren_depth == 0 && bracket_depth == 0 => {
+                    expr_end.get_or_insert(self.pos);
+                    self.pos += 1;
+                }
                 Some(b':')
                     if brace_depth == 0
                         && paren_depth == 0
@@ -856,6 +967,7 @@ impl<'a> Lexer<'a> {
                         && self.peek_n(1) != Some(b':') =>
                 {
                     // Format specifier inside raw interpolated string: scan until closing `}` run
+                    let expr_end = *expr_end.get_or_insert(self.pos);
                     self.pos += 1;
                     while !self.is_eof() {
                         if self.peek() == Some(b'}') {
@@ -864,13 +976,13 @@ impl<'a> Lexer<'a> {
                                 self.pos += 1;
                             }
                             if self.pos - run_start == dollar_count {
-                                return;
+                                return (expr_end, run_start);
                             }
                         } else {
                             self.advance_char();
                         }
                     }
-                    return;
+                    return (expr_end, self.pos);
                 }
                 Some(b'}') => {
                     if brace_depth > 0 {
@@ -882,8 +994,9 @@ impl<'a> Lexer<'a> {
                             count += 1;
                         }
                         if count == dollar_count {
+                            let close = self.pos;
                             self.pos += dollar_count;
-                            return;
+                            return (expr_end.unwrap_or(close), close);
                         }
                         self.pos += 1;
                     } else {
@@ -895,6 +1008,7 @@ impl<'a> Lexer<'a> {
                 }
             }
         }
+        (expr_end.unwrap_or(self.pos), self.pos)
     }
 
     fn try_lex_string(&mut self, depth: usize) -> bool {
@@ -1003,10 +1117,13 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn lex_interpolated_hole(&mut self, is_verbatim: bool, depth: usize) {
+    /// Scans an interpolation hole after its `{`. Returns the offset where the expression
+    /// ends (alignment `,`, format `:` or `}`) and the offset of the closing `}`.
+    fn lex_interpolated_hole(&mut self, is_verbatim: bool, depth: usize) -> (usize, usize) {
         let mut brace_depth: usize = 1;
         let mut paren_depth: usize = 0;
         let mut bracket_depth: usize = 0;
+        let mut expr_end: Option<usize> = None;
 
         while !self.is_eof() {
             if depth < MAX_INTERPOLATION_DEPTH
@@ -1038,11 +1155,16 @@ impl<'a> Lexer<'a> {
                     brace_depth += 1;
                     self.pos += 1;
                 }
+                Some(b',') if brace_depth == 1 && paren_depth == 0 && bracket_depth == 0 => {
+                    expr_end.get_or_insert(self.pos);
+                    self.pos += 1;
+                }
                 Some(b'}') => {
+                    let close = self.pos;
                     self.pos += 1;
                     brace_depth -= 1;
                     if brace_depth == 0 {
-                        return;
+                        return (expr_end.unwrap_or(close), close);
                     }
                 }
                 Some(b':')
@@ -1052,18 +1174,20 @@ impl<'a> Lexer<'a> {
                         && self.peek_n(1) != Some(b':') =>
                 {
                     // Format specifier clause `:...}`
+                    let expr_end = *expr_end.get_or_insert(self.pos);
                     self.pos += 1;
                     while let Some(fb) = self.peek() {
                         if fb == b'}' {
+                            let close = self.pos;
                             self.pos += 1;
-                            return;
+                            return (expr_end, close);
                         } else if is_verbatim {
                             if fb == b'"' {
                                 if self.peek_n(1) == Some(b'"') {
                                     self.pos += 2;
                                 } else {
                                     // Unclosed format clause hitting closing quote
-                                    return;
+                                    return (expr_end, self.pos);
                                 }
                             } else {
                                 self.advance_char();
@@ -1077,18 +1201,19 @@ impl<'a> Lexer<'a> {
                                 self.advance_char();
                             }
                         } else if fb == b'"' || fb == b'\r' || fb == b'\n' {
-                            return;
+                            return (expr_end, self.pos);
                         } else {
                             self.advance_char();
                         }
                     }
-                    return;
+                    return (expr_end, self.pos);
                 }
                 _ => {
                     self.advance_char();
                 }
             }
         }
+        (expr_end.unwrap_or(self.pos), self.pos)
     }
 
     fn try_consume_utf8_suffix(&mut self) {

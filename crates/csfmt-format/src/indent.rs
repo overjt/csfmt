@@ -1332,7 +1332,7 @@ impl<'a> IndentCtx<'a> {
     }
 }
 
-fn render_indent(cols: usize, options: &FormatOptions) -> String {
+pub(crate) fn render_indent(cols: usize, options: &FormatOptions) -> String {
     match options.indent_style {
         IndentStyle::Space => " ".repeat(cols),
         IndentStyle::Tab => {

@@ -12,7 +12,7 @@ mod parser;
 mod tree;
 
 pub use kind::SyntaxKind;
-pub use lexer::{tokenize, tokenize_with_symbols};
+pub use lexer::{InterpolationHole, interpolation_holes, tokenize, tokenize_with_symbols};
 pub use parser::{DEFAULT_STACK_BUDGET, set_thread_stack_budget};
 pub use line_index::{LineCol, LineIndex};
 pub use tree::{
@@ -89,6 +89,32 @@ public sealed class Greeter(string name)
         assert_eq!(parsed.syntax().text(), src);
         assert_eq!(parsed.syntax().kind(), SyntaxKind::CompilationUnit);
         assert!(parsed.ok(), "unexpected errors: {:?}", parsed.errors());
+    }
+
+    #[test]
+    fn interpolation_holes_are_found_with_their_expression_end() {
+        let holes = |text: &str| -> Vec<(String, String)> {
+            interpolation_holes(text)
+                .iter()
+                .map(|h| {
+                    (
+                        text[h.start..h.expression_end].to_string(),
+                        text[h.expression_end..h.close].to_string(),
+                    )
+                })
+                .collect()
+        };
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(
+            holes(r#"$"a {x+1} {{b}} {F(a, b),5:N2} {(c ? 1 : 2)}""#),
+            vec![pair("x+1", ""), pair("F(a, b)", ",5:N2"), pair("(c ? 1 : 2)", "")]
+        );
+        assert_eq!(holes(r#"$@"{a}"" {$"{b}"}""#), vec![pair("a", ""), pair("$\"{b}\"", "")]);
+        assert_eq!(
+            holes("$$\"\"\"{x} {{y}} {{{z}}}\"\"\""),
+            vec![pair("y", ""), pair("z", "")]
+        );
+        assert!(holes(r#""{x}""#).is_empty());
     }
 
     #[test]

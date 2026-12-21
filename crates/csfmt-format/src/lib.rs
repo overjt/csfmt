@@ -13,6 +13,7 @@ mod cst;
 mod diff;
 mod hygiene;
 mod indent;
+mod interpolation;
 mod newlines;
 mod razor;
 mod rewritten_trivia;
@@ -34,7 +35,8 @@ pub use razor::format_razor_str;
 pub enum FormatMode {
     /// Whitespace-only formatting (`dotnet format whitespace` / IDE0055):
     /// newline/wrapping rules, horizontal token spacing, contextual indentation,
-    /// and file hygiene. Never mutates non-trivia token text or reorders `using` directives.
+    /// and file hygiene. Never reorders `using` directives or changes token text, except
+    /// for the whitespace inside the expression holes of interpolated strings.
     #[default]
     Whitespace,
     /// Syntactic style formatting (`dotnet format style` subset + `using` sorting)
@@ -194,6 +196,16 @@ pub fn format_str_with_mode(
                 let next_in = indent::format_indent(&current, p3.syntax(), p3.errors(), options);
                 accept_ws_pass(&mut current, &mut cached_parse, next_in);
             }
+        }
+    }
+
+    // Pass 4c: Expressions inside interpolated string holes.
+    {
+        let p = cached_parse.get_or_insert_with(|| parse_source(&current, options));
+        let next = interpolation::format_holes(&current, p.syntax(), options);
+        if next != current {
+            current = next;
+            cached_parse = None;
         }
     }
 
