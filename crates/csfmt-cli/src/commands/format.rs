@@ -48,6 +48,8 @@ struct FileFormatOutcome {
     error: Option<String>,
     /// Set when the file was left untouched because it has syntax errors.
     syntax_error_skip: Option<String>,
+    /// Set when the file has syntax errors and was formatted around them.
+    syntax_error_note: Option<String>,
 }
 
 impl FileFormatOutcome {
@@ -64,6 +66,7 @@ impl FileFormatOutcome {
             report_changes: Vec::new(),
             error: None,
             syntax_error_skip: None,
+            syntax_error_note: None,
         }
     }
 }
@@ -77,7 +80,7 @@ struct FileSettings {
     capture_diff: bool,
     capture_sources: bool,
     capture_report: bool,
-    allow_syntax_errors: bool,
+    skip_syntax_errors: bool,
     include_generated: bool,
     remove_unused_usings: bool,
     diagnostics: Vec<String>,
@@ -188,7 +191,7 @@ pub fn run(args: FormatArgs) -> ExitCode {
         capture_diff,
         capture_sources,
         capture_report,
-        allow_syntax_errors: args.allow_syntax_errors,
+        skip_syntax_errors: args.skip_syntax_errors,
         include_generated: args.include_generated,
         remove_unused_usings: args.remove_unused_usings,
         diagnostics: args.diagnostics.clone(),
@@ -297,11 +300,20 @@ pub fn run(args: FormatArgs) -> ExitCode {
             syntax_skipped_count += 1;
             if !args.verbosity.is_quiet() {
                 eprintln!(
-                    "warning: {}: not formatted, {reason} (use --allow-syntax-errors to format anyway)",
+                    "warning: {}: not formatted, {reason} (--skip-syntax-errors)",
                     outcome.path.display()
                 );
             }
             continue;
+        }
+
+        if let Some(summary) = &outcome.syntax_error_note
+            && !args.verbosity.is_quiet()
+        {
+            eprintln!(
+                "warning: {}: {summary}; formatted around them (--skip-syntax-errors leaves such files untouched)",
+                outcome.path.display()
+            );
         }
 
         if outcome.skipped_auto_generated {
@@ -615,6 +627,7 @@ fn process_file(
                 report_changes: Vec::new(),
                 error: Some(err.clone()),
                 syntax_error_skip: None,
+                syntax_error_note: None,
             };
         }
         None => match read_source(file) {
@@ -742,16 +755,19 @@ fn process_file(
         format_str_with_mode(&working_source, &options, mode)
     };
 
-    if !settings.allow_syntax_errors
-        && let Some(first) = result.syntax_errors.first()
-    {
+    let syntax_error_summary = result.syntax_errors.first().map(|first| {
         let (line, col) = LineIndex::new(&working_source).line_col_one_based(first.range.start);
-        let mut outcome = FileFormatOutcome::unchanged(file, &abs);
-        outcome.syntax_error_skip = Some(format!(
+        format!(
             "{} syntax error(s), first at {line}:{col}: {}",
             result.syntax_errors.len(),
             first.message
-        ));
+        )
+    });
+    if settings.skip_syntax_errors
+        && let Some(summary) = syntax_error_summary
+    {
+        let mut outcome = FileFormatOutcome::unchanged(file, &abs);
+        outcome.syntax_error_skip = Some(summary);
         return outcome;
     }
 
@@ -768,6 +784,7 @@ fn process_file(
             report_changes: Vec::new(),
             error: None,
             syntax_error_skip: None,
+            syntax_error_note: None,
         };
     }
 
@@ -854,6 +871,7 @@ fn process_file(
             report_changes,
             error: Some(format!("failed to write: {err}")),
             syntax_error_skip: None,
+            syntax_error_note: None,
         };
     }
 
@@ -869,6 +887,7 @@ fn process_file(
         report_changes,
         error: None,
         syntax_error_skip: None,
+        syntax_error_note: syntax_error_summary,
     }
 }
 

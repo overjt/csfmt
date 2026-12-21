@@ -1350,21 +1350,33 @@ fn diagnostics_and_exclude_diagnostics_filter_fixes() {
 }
 
 #[test]
-fn files_with_syntax_errors_are_skipped_unless_allowed() {
+fn files_with_syntax_errors_are_formatted_around_them_unless_skipped() {
     let dir = TempDir::new("syntax_skip");
     dir.write(".editorconfig", "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\n");
     let broken = "class C\n{\n      void M( {\n  int x =   1;\n   }\n}\n";
     let file = dir.write("Broken.cs", broken);
 
-    let out = run_csfmt(&["whitespace", dir.path().to_str().unwrap(), "--folder"]);
+    let out = run_csfmt(&["whitespace", dir.path().to_str().unwrap(), "--folder", "--skip-syntax-errors"]);
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(fs::read_to_string(&file).unwrap(), broken);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("syntax error"), "stderr: {stderr}");
+    assert!(stderr.contains("not formatted"), "stderr: {stderr}");
 
+    // Like `dotnet format`, the default formats what it can (never changing a token).
+    let out = run_csfmt(&["whitespace", dir.path().to_str().unwrap(), "--folder"]);
+    assert_eq!(out.status.code(), Some(0));
+    let formatted = fs::read_to_string(&file).unwrap();
+    assert_ne!(formatted, broken);
+    assert_eq!(
+        formatted.split_whitespace().collect::<String>(),
+        broken.split_whitespace().collect::<String>()
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("formatted around them"), "stderr: {stderr}");
+
+    // `--allow-syntax-errors` is still accepted.
     let out = run_csfmt(&["whitespace", dir.path().to_str().unwrap(), "--folder", "--allow-syntax-errors"]);
     assert_eq!(out.status.code(), Some(0));
-    assert_ne!(fs::read_to_string(&file).unwrap(), broken);
 }
 
 #[test]

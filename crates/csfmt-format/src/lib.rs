@@ -16,6 +16,7 @@ mod indent;
 mod newlines;
 mod razor;
 mod rewritten_newlines;
+mod suppression;
 mod spacing;
 mod style;
 mod usings;
@@ -104,7 +105,9 @@ pub fn format_str_with_mode(
     };
 
     // Pass 5 (runs first when `Style` mode is active): syntactic style rewrites + using sorting.
-    if mode == FormatMode::Style {
+    // Not on trees with syntax errors: only the whitespace passes, whose output must keep
+    // every token, run on those.
+    if mode == FormatMode::Style && syntax_errors.is_empty() {
         let next = style::apply_style_rules(&current, options, Some(&mut tracker));
         if next != current {
             current = next;
@@ -217,6 +220,25 @@ pub fn format_str_with_mode(
                 current
             }
         }
+    };
+
+    // `#pragma warning disable format` regions keep their original whitespace.
+    let formatted = if before_whitespace.contains("pragma") {
+        let ranges =
+            suppression::suppressed_ranges(parse_source(&before_whitespace, options).syntax());
+        if ranges.is_empty() {
+            formatted
+        } else {
+            let (bom, body) = match formatted.strip_prefix('\u{feff}') {
+                Some(body) => ("\u{feff}", body),
+                None => ("", formatted.as_str()),
+            };
+            let restored =
+                suppression::restore_suppressed(&before_whitespace, body, &ranges, options);
+            format!("{bom}{restored}")
+        }
+    } else {
+        formatted
     };
 
     // Without `end_of_line`, Roslyn writes the line breaks of the whitespace it rewrites

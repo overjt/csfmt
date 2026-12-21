@@ -112,8 +112,9 @@ pub struct FormatArgs {
     pub filter: FileFilter,
     pub verbosity: Verbosity,
     pub paths: Vec<PathBuf>,
-    /// Format files even when they contain syntax errors (skipped by default).
-    pub allow_syntax_errors: bool,
+    /// `--skip-syntax-errors`: leave files with syntax errors untouched (by default they are
+    /// formatted around the errors, like `dotnet format`).
+    pub skip_syntax_errors: bool,
     /// `--diagnostics`: only fix these diagnostic IDs (empty = all).
     pub diagnostics: Vec<String>,
     /// `--exclude-diagnostics`: never fix these diagnostic IDs.
@@ -292,7 +293,7 @@ fn parse_format_args(args: &[String], default_style: bool) -> Result<Command, St
     let mut filter = FileFilter::default();
     let mut verbosity = Verbosity::Normal;
     let mut paths = Vec::new();
-    let mut allow_syntax_errors = false;
+    let mut skip_syntax_errors = false;
     let mut diagnostics = Vec::new();
     let mut exclude_diagnostics = Vec::new();
     let mut binarylog = None;
@@ -317,7 +318,9 @@ fn parse_format_args(args: &[String], default_style: bool) -> Result<Command, St
             "--remove-unused-usings" => remove_unused_usings = true,
             "--no-auto-refs" => auto_refs = false,
             "--stdin" => stdin = true,
-            "--allow-syntax-errors" => allow_syntax_errors = true,
+            "--skip-syntax-errors" => skip_syntax_errors = true,
+            // Formatting around syntax errors is the default now; kept for compatibility.
+            "--allow-syntax-errors" => {}
             "--diagnostics" => {
                 let vals = next_values(args, &mut i, "--diagnostics")?;
                 push_diagnostic_ids(&mut diagnostics, &vals);
@@ -456,7 +459,7 @@ fn parse_format_args(args: &[String], default_style: bool) -> Result<Command, St
         filter,
         verbosity,
         paths,
-        allow_syntax_errors,
+        skip_syntax_errors,
         diagnostics,
         exclude_diagnostics,
         binarylog,

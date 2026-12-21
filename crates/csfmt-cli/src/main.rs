@@ -68,7 +68,7 @@ fn print_help(topic: Option<&str>) {
                      --severity <info|warn|error>    Minimum severity of style/naming fixes (with --style; default warn)\n\
                      --report <PATH>                 Write dotnet-format-compatible JSON report to PATH\n\
                      -d, --define <SYMBOLS>          Extra preprocessor symbols for #if (added to the project's)\n\
-                     --allow-syntax-errors           Also format files with syntax errors (skipped by default)\n\
+                     --skip-syntax-errors            Leave files with syntax errors untouched (default: format around them)\n\
                      --binarylog <PATH>              Accepted for dotnet format compatibility (no MSBuild log)\n\
                      --remove-unused-usings          Safely remove confident unused `using` directives before formatting\n\
                      --ref <DLL_PATH>                Load referenced .NET assembly for --remove-unused-usings (repeatable)\n\
@@ -103,7 +103,7 @@ fn print_help(topic: Option<&str>) {
                      --exclude-diagnostics <IDS>     Never fix these diagnostic IDs\n\
                      --report <PATH>                 Write dotnet-format-compatible JSON report to PATH\n\
                      -d, --define <SYMBOLS>          Extra preprocessor symbols for #if (added to the project's)\n\
-                     --allow-syntax-errors           Also format files with syntax errors (skipped by default)\n\
+                     --skip-syntax-errors            Leave files with syntax errors untouched (default: format around them)\n\
                      --binarylog <PATH>              Accepted for dotnet format compatibility (no MSBuild log)\n\
                      --remove-unused-usings          Safely remove confident unused `using` directives before formatting\n\
                      --ref <DLL_PATH>                Load referenced .NET assembly for --remove-unused-usings (repeatable)\n\
