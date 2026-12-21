@@ -2,7 +2,7 @@
   "name": "csfmt",
   "displayName": "csfmt — C# Formatter, Linter & LSP",
   "description": "Fast, native Rust C# formatter, linter, and Language Server (.editorconfig, CSL*, IDE1006, unused usings, go-to-definition, references, hover).",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "publisher": "OverJT",
   "icon": "icon.png",
   "galleryBanner": {

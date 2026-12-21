@@ -1257,3 +1257,32 @@ public class StyleCounter
         String::from_utf8_lossy(&style_recheck.stderr)
     );
 }
+
+#[test]
+fn lsp_accepts_stdio_flag_and_answers_initialize_handshake() {
+    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#;
+    let shutdown = r#"{"jsonrpc":"2.0","id":2,"method":"shutdown"}"#;
+    let exit = r#"{"jsonrpc":"2.0","method":"exit"}"#;
+    let payload = format!(
+        "Content-Length: {}\r\n\r\n{}Content-Length: {}\r\n\r\n{}Content-Length: {}\r\n\r\n{}",
+        init.len(),
+        init,
+        shutdown.len(),
+        shutdown,
+        exit.len(),
+        exit,
+    );
+
+    let out = run_csfmt_with_stdin(&["lsp", "--stdio"], &payload);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "expected `csfmt lsp --stdio` to exit 0; stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("documentFormattingProvider") && stdout.contains("Content-Length:"),
+        "expected LSP initialize response on stdout:\n{stdout}"
+    );
+}

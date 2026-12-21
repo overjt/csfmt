@@ -6,7 +6,7 @@ const https = require('https');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
 const vscode = require('vscode');
-const { LanguageClient, TransportKind } = require('vscode-languageclient/node');
+const { LanguageClient } = require('vscode-languageclient/node');
 
 const RELEASE_BASE_URL = 'https://github.com/overjt/csfmt/releases/latest/download';
 
@@ -455,7 +455,6 @@ async function startClient(context, options = {}) {
   const serverOptions = {
     command: commandPath,
     args: ['lsp'],
-    transport: TransportKind.stdio,
   };
 
   configWatcher = vscode.workspace.createFileSystemWatcher('**/{.editorconfig,.globalconfig}');

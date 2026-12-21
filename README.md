@@ -118,7 +118,7 @@ See [`.pre-commit-hooks.yaml`](https://github.com/overjt/csfmt/blob/main/.pre-co
 ```yaml
 repos:
   - repo: https://github.com/overjt/csfmt
-    rev: v0.1.2
+    rev: v0.1.3
     hooks:
       - id: csfmt-whitespace
       - id: csfmt-lint

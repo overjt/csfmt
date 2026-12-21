@@ -726,11 +726,21 @@ fn parse_check_sema_args(args: &[String]) -> Result<Command, String> {
 }
 
 fn parse_lsp_args(args: &[String]) -> Result<Command, String> {
-    if let Some(arg) = args.first() {
-        match arg.as_str() {
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
             "-h" | "--help" => return Ok(Command::Help(Some("lsp".to_string()))),
+            "--stdio" => {}
+            "--clientProcessId" => {
+                // Standard LSP client option passed by some editors; advance past the PID value.
+                if i + 1 < args.len() {
+                    i += 1;
+                }
+            }
+            arg if arg.starts_with("--clientProcessId=") => {}
             other => return Err(format!("unknown argument '{other}' for `lsp`")),
         }
+        i += 1;
     }
     Ok(Command::Lsp)
 }

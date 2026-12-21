@@ -175,9 +175,13 @@ fn print_help(topic: Option<&str>) {
         }
         Some("lsp") => {
             println!(
-                "csfmt lsp\n\
+                "csfmt lsp [--stdio]\n\
                  \n\
-                 Start the JSON-RPC 2.0 Language Server over stdio."
+                 Start the JSON-RPC 2.0 Language Server over stdio.\n\
+                 \n\
+                 OPTIONS:\n\
+                     --stdio       Use stdio transport (default; accepted for LSP client compatibility)\n\
+                     -h, --help    Print help"
             );
         }
         _ => {
