@@ -4370,3 +4370,112 @@ class C
     assert_eq!(res.formatted, expected);
     assert_eq!(format_str(&res.formatted, &opts).formatted, expected);
 }
+
+#[test]
+fn blank_line_after_file_scoped_namespace_and_single_line_else_match_roslyn() {
+    // Expected outputs captured from `dotnet format whitespace` (SDK 10.0.401).
+    let opts = test_options();
+    for (input, expected) in [
+        (r#"namespace A;
+class C { }
+"#, r#"namespace A;
+
+class C { }
+"#),
+        (r#"namespace A;
+using System;
+class C { }
+"#, r#"namespace A;
+
+using System;
+class C { }
+"#),
+        (r#"namespace A;
+// comment
+class C { }
+"#, r#"namespace A;
+// comment
+class C { }
+"#),
+        (r#"namespace A;
+
+
+class C { }
+"#, r#"namespace A;
+
+
+class C { }
+"#),
+        (r#"namespace A;
+#if X
+class C { }
+#endif
+"#, r#"namespace A;
+#if X
+class C { }
+#endif
+"#),
+        (r#"namespace A; class C { }
+"#, r#"namespace A; class C { }
+"#),
+        (r#"namespace A;
+/// <summary>x</summary>
+class C { }
+"#, r#"namespace A;
+/// <summary>x</summary>
+class C { }
+"#),
+        (r#"namespace A;
+[System.Obsolete]
+class C { }
+"#, r#"namespace A;
+
+[System.Obsolete]
+class C { }
+"#),
+        (r#"namespace A;
+"#, r#"namespace A;
+"#),
+        (r#"class C
+{
+    void M(bool a)
+    {
+        if (a) M(a); else M(!a);
+        if (a)
+            M(a); else M(!a);
+        if (a) { M(a); } else M(!a);
+        if (a) { M(a); } else { M(!a); }
+        if (a)
+        {
+            M(a);
+        } else M(!a);
+        try { M(a); } catch { M(a); } finally { M(a); }
+        if (a) M(a); else if (!a) M(!a); else M(a);
+    }
+}
+"#, r#"class C
+{
+    void M(bool a)
+    {
+        if (a) M(a); else M(!a);
+        if (a)
+            M(a);
+        else M(!a);
+        if (a) { M(a); } else M(!a);
+        if (a) { M(a); } else { M(!a); }
+        if (a)
+        {
+            M(a);
+        }
+        else M(!a);
+        try { M(a); } catch { M(a); } finally { M(a); }
+        if (a) M(a); else if (!a) M(!a); else M(a);
+    }
+}
+"#),
+    ] {
+        let res = format_str(input, &opts);
+        assert_eq!(res.formatted, expected, "input:\n{input}");
+        assert_eq!(format_str(&res.formatted, &opts).formatted, expected);
+    }
+}

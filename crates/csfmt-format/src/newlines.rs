@@ -43,6 +43,10 @@ pub(crate) fn format_newlines_with_cst(
         } else if can_pull_open_brace_onto_prev_line(cst, open_idx) {
             set_directive(&mut directives, open_idx, GapDirective::RemoveNewline);
         }
+        if open_idx + 1 < close_idx {
+            set_directive(&mut directives, open_idx + 1, GapDirective::EnsureNewline);
+            set_directive(&mut directives, close_idx, GapDirective::EnsureNewline);
+        }
     }
 
     for node_id in 0..cst.nodes.len() {
@@ -61,11 +65,17 @@ pub(crate) fn format_newlines_with_cst(
             SyntaxKind::ElseClause => {
                 let first = cst.nodes[node_id].first_tok;
                 if first > 0 && first < cst.tokens.len() {
+                    // `if (a) F(); else G();` written on one line stays on one line.
+                    let single_line_if = options.preserve_single_line_statements
+                        && cst.nodes[node_id].parent.is_some_and(|if_id| {
+                            !cst.has_newline_within(cst.nodes[if_id].first_tok, first)
+                        });
                     if options.new_line_before_else {
-                        if !(options.preserve_single_line_blocks
-                            && cst.tokens_on_same_line(first - 1, first)
-                            && (preceded_by_single_line_block(cst, first)
-                                || inside_single_line_brace_container(cst, node_id)))
+                        if !single_line_if
+                            && !(options.preserve_single_line_blocks
+                                && cst.tokens_on_same_line(first - 1, first)
+                                && (preceded_by_single_line_block(cst, first)
+                                    || inside_single_line_brace_container(cst, node_id)))
                         {
                             set_directive(&mut directives, first, GapDirective::EnsureNewline);
                         }
@@ -158,11 +168,11 @@ pub(crate) fn format_newlines_with_cst(
 
     let frozen = FrozenInitializers::build(cst);
     let mut edits = Vec::new();
-    for (next_idx, directive) in directives {
+    for (&next_idx, &directive) in &directives {
         if next_idx == 0 || next_idx >= cst.tokens.len() {
             continue;
         }
-        if frozen.freezes_inside(next_idx) {
+        if frozen.freezes_gap_before(next_idx) {
             continue;
         }
         let prev_idx = next_idx - 1;
@@ -195,6 +205,46 @@ pub(crate) fn format_newlines_with_cst(
                 }
             }
         }
+    }
+
+    // Roslyn separates a file-scoped namespace from the code that directly follows it on
+    // the next line with one blank line (not when a comment or directive comes first).
+    for node_id in 0..cst.nodes.len() {
+        if cst.nodes[node_id].kind != SyntaxKind::FileScopedNamespaceDeclaration {
+            continue;
+        }
+        let Some(semi) = cst
+            .direct_child_tokens_iter(node_id)
+            .find(|&t| cst.tokens[t].token.kind == SyntaxKind::Semicolon)
+        else {
+            continue;
+        };
+        let next = semi + 1;
+        if next >= cst.tokens.len()
+            || cst.tokens[next].token.kind == SyntaxKind::Eof
+            || cst.is_in_error_node(next)
+            || cst.tokens_on_same_line(semi, next)
+            || cst.has_comment_or_directive_between(semi, next)
+            || directives.contains_key(&next)
+        {
+            continue;
+        }
+        let gap = TextRange::new(cst.tokens[semi].token.range.end, cst.tokens[next].token.range.start);
+        let gap_text = &source[gap.start..gap.end];
+        let line_breaks = gap_text.matches('\n').count()
+            + gap_text.matches('\r').count()
+            - gap_text.matches("\r\n").count();
+        if line_breaks != 1 || overlaps_any_error(gap, errors) {
+            continue;
+        }
+        let indent = gap_text
+            .rsplit(['\n', '\r'])
+            .next()
+            .unwrap_or_default();
+        edits.push(TextEdit {
+            range: gap,
+            replacement: format!("{eol}{eol}{indent}"),
+        });
     }
 
     apply_edits(source, edits)
