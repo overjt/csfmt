@@ -356,7 +356,9 @@ fn handle_brace_container(
         return;
     };
 
-    let is_single_line = !cst.has_newline_within(open_idx, close_idx);
+    // Like Roslyn, a line break inside a token (a multi-line string) does not make the
+    // block multi-line.
+    let is_single_line = !cst.has_line_break_between(open_idx, close_idx);
     let expand_initializer = should_expand_initializer_members(cst, node_id, options);
 
     // If this is an object or anonymous type initializer whose members should be on separate lines,

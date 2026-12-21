@@ -245,6 +245,15 @@ impl<'a> CstIndex<'a> {
             || self.gap_nl_prefix[end_tok] > self.gap_nl_prefix[start_tok]
     }
 
+    /// Like [`Self::has_newline_within`], but ignores line breaks inside tokens (multi-line
+    /// string literals): only the trivia between `start_tok` and `end_tok` counts.
+    pub fn has_line_break_between(&self, start_tok: usize, end_tok: usize) -> bool {
+        if start_tok >= end_tok || end_tok >= self.tokens.len() {
+            return false;
+        }
+        self.gap_nl_prefix[end_tok] > self.gap_nl_prefix[start_tok]
+    }
+
     /// Returns `true` if token `tok_idx` is inside a `SyntaxKind::Error` node (O(1)).
     pub fn is_in_error_node(&self, tok_idx: usize) -> bool {
         self.nodes[self.tokens[tok_idx].parent].in_error

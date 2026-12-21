@@ -386,17 +386,13 @@ fn desired_spacing(
     if prev_is_index_or_array_bracket || next_is_index_or_array_close {
         return bool_space(options.space_between_square_brackets);
     }
-    // Adjacent attribute lists `[Attr1][Attr2]`: Roslyn preserves 0 or 1 space between them.
+    // Adjacent attribute lists on one line are written `[Attr1][Attr2]`.
     if prev.kind == SyntaxKind::CloseBracket
         && prev_pk == SyntaxKind::AttributeList
         && next.kind == SyntaxKind::OpenBracket
         && next_pk == SyntaxKind::AttributeList
     {
-        return if existing.is_empty() {
-            SpaceAction::None
-        } else {
-            SpaceAction::Single
-        };
+        return SpaceAction::None;
     }
 
     if prev.kind == SyntaxKind::OpenBracket || next.kind == SyntaxKind::CloseBracket {
@@ -456,8 +452,11 @@ fn desired_spacing(
             }
             return bool_space(options.space_before_semicolon_in_for_statement);
         }
-        // An empty statement after another statement on the same line: `x = 1; ;`.
-        if prev.kind == SyntaxKind::Semicolon && next_pk == SyntaxKind::EmptyStatement {
+        // An empty statement after another statement on the same line (`x = 1; ;`) or as the
+        // body of a control statement (`for (...) ;`); not after `else`, `do`, `{` or a label.
+        if matches!(prev.kind, SyntaxKind::Semicolon | SyntaxKind::CloseParen)
+            && next_pk == SyntaxKind::EmptyStatement
+        {
             return SpaceAction::Single;
         }
         return SpaceAction::None;
@@ -612,20 +611,19 @@ fn desired_spacing(
     if prev.kind == SyntaxKind::OpenBrace && next.kind == SyntaxKind::CloseBrace {
         return SpaceAction::Single;
     }
-    // Complex element initializers inside collection initializers (e.g. `{"First", 1}`):
-    // Roslyn preserves compact 0-space form ONLY when both `{` and `}` edges are compact
-    // (`{"First", 1}`), while asymmetric forms like `{ 1, 2, 3}` normalize to `{ 1, 2, 3 }`.
+    // Complex element initializers inside a multi-line collection initializer (e.g.
+    // `{"First", 1}`): Roslyn preserves the compact 0-space form ONLY when both `{` and `}`
+    // edges are compact, while asymmetric forms like `{ 1, 2, 3}` normalize to `{ 1, 2, 3 }`.
+    // In a one-line collection initializer they are always spaced.
     if prev.kind == SyntaxKind::OpenBrace
         && prev_pk == SyntaxKind::InitializerExpression
-        && cst.parent_kind(prev_parent) == Some(SyntaxKind::InitializerExpression)
-        && is_compact_brace_initializer(cst, prev_parent)
+        && is_compact_element_of_multi_line_initializer(cst, prev_parent)
     {
         return SpaceAction::None;
     }
     if next.kind == SyntaxKind::CloseBrace
         && next_pk == SyntaxKind::InitializerExpression
-        && cst.parent_kind(next_parent) == Some(SyntaxKind::InitializerExpression)
-        && is_compact_brace_initializer(cst, next_parent)
+        && is_compact_element_of_multi_line_initializer(cst, next_parent)
     {
         return SpaceAction::None;
     }
@@ -646,6 +644,17 @@ fn desired_spacing(
     // 16. Default: collapse multiple horizontal spaces to a single space
     // -------------------------------------------------------------------------
     SpaceAction::Single
+}
+
+fn is_compact_element_of_multi_line_initializer(cst: &CstIndex<'_>, node_id: usize) -> bool {
+    let Some(outer) = cst.nodes[node_id].parent else {
+        return false;
+    };
+    cst.nodes[outer].kind == SyntaxKind::InitializerExpression
+        && cst
+            .brace_pair(outer)
+            .is_some_and(|(open, close)| cst.has_newline_within(open, close))
+        && is_compact_brace_initializer(cst, node_id)
 }
 
 fn bool_space(enabled: bool) -> SpaceAction {

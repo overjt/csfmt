@@ -763,7 +763,19 @@ impl<'a> IndentCtx<'a> {
                     if let Some(anchor_node) = anchor_node
                         && open_starts_line
                     {
-                        let start_line = first_token_line(cst, line_map, anchor_node);
+                        let mut start_line = first_token_line(cst, line_map, anchor_node);
+                        // A line that begins inside a multi-line string belongs to the line
+                        // where that string starts.
+                        while let Some(first) = self.first_tok_on_line[start_line]
+                            && first > 0
+                            && cst.tokens[first - 1].token.range.end > line_map.starts[start_line]
+                        {
+                            let owner = line_map.line_of(cst.tokens[first - 1].token.range.start);
+                            if owner >= start_line {
+                                break;
+                            }
+                            start_line = owner;
+                        }
                         // The body of a lambda is not an indentation block for Roslyn: a
                         // switch expression there keeps its braces where they were.
                         if kind == SyntaxKind::SwitchExpression
