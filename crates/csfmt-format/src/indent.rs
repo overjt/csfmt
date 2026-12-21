@@ -462,10 +462,85 @@ impl<'a> IndentCtx<'a> {
         }
         let brace_cols = self.line_target(open_line, computed);
         if tok_idx == close_idx {
-            Some(brace_cols)
-        } else {
-            Some(brace_cols + self.unit_cols)
+            return Some(brace_cols);
         }
+        // A line continuing a subpattern (`Left: A\n    or B`) keeps its column relative to
+        // the line where the subpattern starts.
+        let element_start = self.pattern_element_start(open_idx, tok_idx);
+        if element_start < tok_idx {
+            let start_line = line_map.line_of(cst.tokens[element_start].token.range.start);
+            // (Not when the newline pass just created the start line: it has no indentation.)
+            if start_line > open_line && start_line < tok_line && self.orig_cols[start_line] > 0 {
+                return Some(
+                    (self.orig_cols[tok_line] as isize + self.line_delta(start_line, computed))
+                        .max(0) as usize,
+                );
+            }
+        }
+        Some(brace_cols + self.unit_cols)
+    }
+
+    /// Whether the token at `idx` is inside the brackets of a list pattern.
+    fn in_list_pattern(&self, idx: usize) -> bool {
+        let tokens = &self.cst.tokens;
+        let mut depth = 0i32;
+        let mut i = idx;
+        while i > 0 {
+            i -= 1;
+            let tok = tokens[i].token;
+            match tok.kind {
+                SyntaxKind::CloseBrace | SyntaxKind::CloseParen | SyntaxKind::CloseBracket => {
+                    depth += 1;
+                }
+                SyntaxKind::OpenBrace | SyntaxKind::OpenParen => {
+                    if depth == 0 {
+                        return false;
+                    }
+                    depth -= 1;
+                }
+                SyntaxKind::OpenBracket => {
+                    if depth == 0 {
+                        let prev = i.checked_sub(1).map(|p| tokens[p].token);
+                        return prev.is_some_and(|p| {
+                            matches!(
+                                p.kind,
+                                SyntaxKind::Colon
+                                    | SyntaxKind::Comma
+                                    | SyntaxKind::OpenParen
+                                    | SyntaxKind::OpenBracket
+                            ) || ["is", "and", "or", "not", "case"].iter().any(|k| p.is_keyword(k))
+                        });
+                    }
+                    depth -= 1;
+                }
+                SyntaxKind::Semicolon => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// First token of the subpattern of the property pattern opened at `open_idx` that
+    /// contains `tok_idx` (the token after the enclosing `{` or the previous `,`).
+    fn pattern_element_start(&self, open_idx: usize, tok_idx: usize) -> usize {
+        let mut start = tok_idx;
+        let mut depth = 0i32;
+        let mut i = tok_idx;
+        while i > open_idx + 1 {
+            i -= 1;
+            match self.cst.tokens[i].token.kind {
+                SyntaxKind::CloseBrace | SyntaxKind::CloseParen | SyntaxKind::CloseBracket => {
+                    depth += 1;
+                }
+                SyntaxKind::OpenBrace | SyntaxKind::OpenParen | SyntaxKind::OpenBracket => {
+                    depth -= 1;
+                }
+                SyntaxKind::Comma if depth == 0 => break,
+                _ => {}
+            }
+            start = i;
+        }
+        start
     }
 
     fn pattern_open_brace_cols(
@@ -477,6 +552,18 @@ impl<'a> IndentCtx<'a> {
         let cst = self.cst;
         let line_map = self.line_map;
         let unit = self.unit_cols;
+        // Inside a list pattern (`is [..., T\n{`), Roslyn has no rule for a `{` that was
+        // already on its own line: it keeps its column relative to its anchor line.
+        let own_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
+        let orig_open = self.orig_cols[own_line];
+        let in_list_pattern = self.in_list_pattern(open_idx);
+        let rel = |anchor: usize, aligned: usize| -> usize {
+            if orig_open > 0 && in_list_pattern {
+                (orig_open as isize + self.line_delta(anchor, computed)).max(0) as usize
+            } else {
+                aligned
+            }
+        };
 
         // Nested property pattern (`Method:\n{`): align with the line where the subpattern
         // starts, i.e. the first token after the enclosing `{` or the previous `,`.
@@ -501,10 +588,10 @@ impl<'a> IndentCtx<'a> {
             let start_line = line_map.line_of(cst.tokens[start].token.range.start);
             let open_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
             if start_line < open_line && self.first_tok_on_line[start_line] == Some(start) {
-                return self.line_target(start_line, computed);
+                return rel(start_line, self.line_target(start_line, computed));
             }
             let outer_line = line_map.line_of(cst.tokens[outer_open].token.range.start);
-            return self.line_target(outer_line, computed) + unit;
+            return rel(outer_line, self.line_target(outer_line, computed) + unit);
         }
 
         // Inside the parentheses of a control-flow header: one level past the statement.
@@ -523,7 +610,21 @@ impl<'a> IndentCtx<'a> {
             }
             if is_continuation_anchor(kind) {
                 let header = declaration_header_line(cst, line_map, node_id);
-                return self.line_target(header, computed);
+                // An `is` pattern that starts on a continuation line (`=> x is\n{`,
+                // `&& y is T\n{`): the brace aligns with that line.
+                if let Some(&is_expr) = path
+                    .iter()
+                    .rev()
+                    .take_while(|&&id| id != node_id)
+                    .find(|&&id| is_is_pattern_expression(cst, id))
+                {
+                    let is_line = first_token_line(cst, line_map, is_expr);
+                    let open_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
+                    if is_line > header && is_line < open_line {
+                        return rel(is_line, self.line_target(is_line, computed));
+                    }
+                }
+                return rel(header, self.line_target(header, computed));
             }
         }
         let open_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
@@ -993,6 +1094,14 @@ fn render_indent(cols: usize, options: &FormatOptions) -> String {
             s
         }
     }
+}
+
+/// `x is P` (parsed as a `BinaryExpression` whose operator is `is`).
+fn is_is_pattern_expression(cst: &CstIndex<'_>, node_id: usize) -> bool {
+    cst.nodes[node_id].kind == SyntaxKind::BinaryExpression
+        && cst.nodes[node_id].node.children().iter().any(|child| {
+            matches!(child, csfmt_syntax::SyntaxElement::Token(tok) if tok.is_keyword("is"))
+        })
 }
 
 fn is_control_flow_body_parent(kind: SyntaxKind) -> bool {

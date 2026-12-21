@@ -4540,3 +4540,12 @@ fn whitespace_only_lines_of_inactive_branches_are_kept() {
     options.preprocessor_symbols = Some(Vec::new());
     assert_eq!(format_str(input, &options).formatted, expected);
 }
+
+#[test]
+fn property_pattern_braces_and_continuations_match_roslyn() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401).
+    let input = "class C\n{\n    bool A(object e)\n        => e is\n        {\n            P: 1\n        };\n\n    bool B(object e)\n    {\n        return e is Foo\n            {\n                P: 1\n            };\n    }\n\n    bool D(object x)\n        => x is Foo\n        {\n            Left: Bar { V: 1 }\n                or Baz { V: 2 },\n            Items:\n                [\n                    var first, Qux\n                {\n                    W: 3\n                }\n                ]\n        };\n}\n";
+    let expected = "class C\n{\n    bool A(object e)\n        => e is\n        {\n            P: 1\n        };\n\n    bool B(object e)\n    {\n        return e is Foo\n        {\n            P: 1\n        };\n    }\n\n    bool D(object x)\n        => x is Foo\n        {\n            Left: Bar { V: 1 }\n                or Baz { V: 2 },\n            Items:\n                [\n                    var first, Qux\n                {\n                    W: 3\n                }\n                ]\n        };\n}\n";
+    assert_eq!(format_str(input, &test_options()).formatted, expected);
+    assert_eq!(format_str(expected, &test_options()).formatted, expected);
+}
