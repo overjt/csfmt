@@ -126,6 +126,17 @@ fn map_through(offset: usize, edits: &[TextEdit]) -> usize {
     (offset as isize - delta).max(0) as usize
 }
 
+/// Minimal edits turning `original` into `formatted`: line hunks that only change
+/// whitespace are split into one edit per changed whitespace run, so editors keep cursors,
+/// selections and markers in place.
+pub(crate) fn fine_grained_edits(original: &str, formatted: &str) -> Vec<TextEdit> {
+    let mut out = Vec::new();
+    for edit in compute_edits(original, formatted) {
+        split_whitespace_edit(original, &edit, &mut out);
+    }
+    out
+}
+
 /// Splits a hunk that only changes whitespace into one edit per changed whitespace run
 /// (like the per-token changes `dotnet format` reports). Other hunks are kept whole.
 fn split_whitespace_edit(source: &str, edit: &TextEdit, out: &mut Vec<TextEdit>) {

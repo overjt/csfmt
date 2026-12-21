@@ -4,10 +4,30 @@ use std::io::{self, BufRead, Write};
 
 use crate::json::JsonValue;
 
+/// A framed message whose body could be read.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Incoming {
+    Message(JsonValue),
+    /// The body is not valid UTF-8 JSON. The framing is intact, so the server can answer
+    /// with a JSON-RPC parse error (-32700) and keep reading.
+    Malformed(String),
+}
+
 /// Reads a single LSP JSON-RPC 2.0 message framed with `Content-Length` headers.
 ///
-/// Returns `Ok(None)` on a clean EOF before any header bytes of the next message.
+/// Returns `Ok(None)` on a clean EOF before any header bytes of the next message. A body
+/// that is not valid JSON is an `InvalidData` error; use [`read_incoming`] to recover.
 pub fn read_message<R: BufRead>(reader: &mut R) -> io::Result<Option<JsonValue>> {
+    match read_incoming(reader)? {
+        None => Ok(None),
+        Some(Incoming::Message(json)) => Ok(Some(json)),
+        Some(Incoming::Malformed(err)) => Err(io::Error::new(io::ErrorKind::InvalidData, err)),
+    }
+}
+
+/// Like [`read_message`], but reports a body that is not valid JSON as
+/// [`Incoming::Malformed`] instead of failing (header errors still fail: framing is lost).
+pub fn read_incoming<R: BufRead>(reader: &mut R) -> io::Result<Option<Incoming>> {
     let mut content_length: Option<usize> = None;
     let mut saw_any_header = false;
     let mut line = String::new();
@@ -69,17 +89,19 @@ pub fn read_message<R: BufRead>(reader: &mut R) -> io::Result<Option<JsonValue>>
     let mut payload_bytes = vec![0u8; length];
     reader.read_exact(&mut payload_bytes)?;
 
-    let payload_str = String::from_utf8(payload_bytes).map_err(|e| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("LSP message payload is not valid UTF-8: {e}"),
-        )
-    })?;
+    let payload_str = match String::from_utf8(payload_bytes) {
+        Ok(s) => s,
+        Err(e) => {
+            return Ok(Some(Incoming::Malformed(format!(
+                "LSP message payload is not valid UTF-8: {e}"
+            ))));
+        }
+    };
 
-    let json = JsonValue::parse(&payload_str)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-
-    Ok(Some(json))
+    Ok(Some(match JsonValue::parse(&payload_str) {
+        Ok(json) => Incoming::Message(json),
+        Err(e) => Incoming::Malformed(format!("parse error: {e}")),
+    }))
 }
 
 /// Serializes `value` as JSON and writes it with LSP `Content-Length` framing, flushing `writer`.

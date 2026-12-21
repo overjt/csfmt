@@ -54,6 +54,8 @@ pub struct FormatResult {
     pub changed: bool,
     pub skipped_auto_generated: bool,
     pub syntax_errors: Vec<SyntaxError>,
+    /// Minimal, non-overlapping, sorted edits from `source` to `formatted` (whitespace-only
+    /// changes are split per whitespace run).
     pub edits: Vec<TextEdit>,
     /// Changes attributed to `dotnet format` diagnostic ids, located in the original
     /// source (sorted by offset).
@@ -218,7 +220,7 @@ pub fn format_str_with_mode(
 
     let changed = formatted != source;
     let edits = if changed {
-        diff::compute_edits(source, &formatted)
+        changes::fine_grained_edits(source, &formatted)
     } else {
         Vec::new()
     };
