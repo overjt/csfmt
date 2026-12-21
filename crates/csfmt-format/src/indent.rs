@@ -332,7 +332,15 @@ pub(crate) fn format_indent_with_cst<'a>(
         };
 
         line_target_cols[line] = Some(target_cols);
-        line_indents[line] = Some(render_indent(target_cols, options));
+        // Roslyn keeps the indentation of a token line right below a `///` comment when it
+        // already reaches the right column, whatever its tabs and spaces.
+        let keeps_text = matches!(anchors[line], LineAnchor::Token(_))
+            && orig_cols[line] == target_cols
+            && line > 0
+            && line_map.line_content(line - 1).trim_start().starts_with("///");
+        if !keeps_text {
+            line_indents[line] = Some(render_indent(target_cols, options));
+        }
     }
 
     // 4. Rebuild output line by line.
@@ -1467,12 +1475,14 @@ fn brace_owner_start_line(
     declaration_header_line(cst, line_map, node_id)
 }
 
+/// The column reached by a line's indentation (tabs advance to the next tab stop).
 fn leading_ws_cols(line: &str, tab_width: usize) -> usize {
+    let tab_width = tab_width.max(1);
     let mut cols = 0;
     for ch in line.chars() {
         match ch {
             ' ' => cols += 1,
-            '\t' => cols += tab_width,
+            '\t' => cols += tab_width - cols % tab_width,
             _ => break,
         }
     }
