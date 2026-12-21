@@ -561,16 +561,9 @@ impl<'a> IndentCtx<'a> {
                         let target_stmt = self.line_target(stmt_line, computed);
                         let stmt_delta = target_stmt as isize - orig_stmt as isize;
                         if owner_start_line > stmt_line {
-                            if orig_tok_cols > orig_stmt
-                                || (orig_stmt == target_stmt
-                                    && (orig_tok_cols >= orig_stmt
-                                        || (orig_stmt > 0 && orig_tok_cols > 0)))
-                            {
-                                cols = (orig_tok_cols as isize + stmt_delta).max(0) as usize;
-                            } else if !cont_lines.contains(&stmt_line) {
-                                cols += unit;
-                                cont_lines.push(stmt_line);
-                            }
+                            // Roslyn keeps a continuation brace where it was relative to
+                            // its statement, even at column 0.
+                            cols = (orig_tok_cols as isize + stmt_delta).max(0) as usize;
                         } else if open_line > stmt_line
                             && (kind == SyntaxKind::InitializerExpression
                                 || (kind == SyntaxKind::Block
@@ -599,16 +592,9 @@ impl<'a> IndentCtx<'a> {
                             let orig_stmt = self.orig_cols[stmt_line];
                             let target_stmt = self.line_target(stmt_line, computed);
                             let stmt_delta = target_stmt as isize - orig_stmt as isize;
-                            if orig_tok_cols > orig_stmt
-                                || (orig_stmt == target_stmt
-                                    && (orig_tok_cols >= orig_stmt
-                                        || (orig_stmt > 0 && orig_tok_cols > 0)))
-                            {
-                                cols = (orig_tok_cols as isize + stmt_delta).max(0) as usize;
-                            } else if !cont_lines.contains(&stmt_line) {
-                                cols += unit;
-                                cont_lines.push(stmt_line);
-                            }
+                            // Roslyn keeps a continuation brace where it was relative to
+                            // its statement, even at column 0.
+                            cols = (orig_tok_cols as isize + stmt_delta).max(0) as usize;
                         }
                     }
                     if options.indent_braces {
@@ -929,19 +915,10 @@ impl<'a> IndentCtx<'a> {
                 return cols;
             }
 
-            // If this continuation line was already indented past its anchor line — or if the
-            // anchor line is already properly indented (> 0) and the continuation line is non-zero —
-            // preserve its relative column offset (shifted by any delta applied to the anchor line),
-            // matching Roslyn's `AnchorIndentationOperation`.
-            if orig_tok_cols > orig_stmt
-                || (orig_stmt > 0 && orig_stmt == target_stmt && orig_tok_cols > 0)
-            {
-                return (orig_tok_cols as isize + stmt_delta).max(0) as usize;
-            }
-
-            if !cont_lines.contains(&stmt_line) {
-                cols += unit;
-            }
+            // A continuation line keeps its column relative to its anchor line, shifted by the
+            // anchor's delta (Roslyn's `AnchorIndentationOperation`), even at column 0:
+            // `var a =\n@"text` is left alone when the statement does not move.
+            return (orig_tok_cols as isize + stmt_delta).max(0) as usize;
         }
 
         cols

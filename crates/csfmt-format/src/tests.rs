@@ -1118,22 +1118,24 @@ return x * 2;
 }
 "#;
 
+    // Verified with `dotnet format whitespace`: continuation lines keep their column relative
+    // to the line they continue, so unindented ones move only by that line's shift.
     let expected = r#"[Serializable]
 public class Service<T>
-    where T : class
+where T : class
 {
     [Obsolete("old")]
     public void Process(
-        int a,
-        int b)
+    int a,
+    int b)
     {
         var result = items
-            .Where(x => x > 0)
-            .Select(x =>
-            {
-                return x * 2;
-            })
-            .ToList();
+        .Where(x => x > 0)
+        .Select(x =>
+        {
+            return x * 2;
+        })
+        .ToList();
         // trailing comment inside block
     }
 }
@@ -1645,7 +1647,7 @@ Baz();
     let expected = r#"class Derived : Base
 {
     public Derived(int x)
-        : base(x)
+    : base(x)
     {
         using (var a = OpenA())
         using (var b = OpenB())

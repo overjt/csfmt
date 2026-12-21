@@ -19,6 +19,10 @@ use csfmt_sema::{UnusedUsing, WorkspaceIndex};
 use csfmt_syntax::LineIndex;
 
 use crate::args::{FormatArgs, MinSeverity};
+/// `Environment.NewLine`: what Roslyn writes in rewritten whitespace when `end_of_line` is
+/// not configured.
+const PLATFORM_NEWLINE: &str = if cfg!(windows) { "\r\n" } else { "\n" };
+
 use crate::parallel::{catch_panic, effective_jobs, parallel_map};
 use crate::source_io::{SourceText, encode, read_source, target_encoding, write_atomic};
 use crate::util::{absolutize_for_config, discover_auto_refs, json_escape, load_assemblies};
@@ -456,6 +460,7 @@ fn run_stdin(args: &FormatArgs, mode: FormatMode) -> ExitCode {
     let mut options = cache.resolve_options(&resolve_target, &DiskConfigFs);
     configure_fix_options(&mut options, args.severity, &args.diagnostics, &args.exclude_diagnostics);
     options.preprocessor_symbols = Some(args.define.clone());
+    options.rewritten_whitespace_newline = Some(PLATFORM_NEWLINE);
     if args.include_generated {
         options.generated_code = Some(false);
     }
@@ -656,6 +661,7 @@ fn process_file(
         }
     }
     options.preprocessor_symbols = Some(symbols);
+    options.rewritten_whitespace_newline = Some(PLATFORM_NEWLINE);
     if settings.include_generated {
         options.generated_code = Some(false);
     }

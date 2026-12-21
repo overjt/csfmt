@@ -461,6 +461,13 @@ pub struct FormatOptions {
     /// active branches and leaves inactive ones untouched, like Roslyn (`Some(vec![])` is
     /// what `dotnet format --folder` uses). `None` formats every branch.
     pub preprocessor_symbols: Option<Vec<String>>,
+
+    /// Newline Roslyn uses when it rewrites whitespace and `end_of_line` is not set: the
+    /// platform newline (`Environment.NewLine`). When `Some`, the line breaks of every
+    /// whitespace span the formatter changes are written with it, so a CRLF file formatted
+    /// on macOS/Linux gets the same mixed line endings as with `dotnet format`. `None` keeps
+    /// the file's own line endings everywhere.
+    pub rewritten_whitespace_newline: Option<&'static str>,
 }
 
 impl Default for FormatOptions {
@@ -565,6 +572,7 @@ impl Default for FormatOptions {
             fix_excluded_diagnostics: Vec::new(),
             generated_code: None,
             preprocessor_symbols: None,
+            rewritten_whitespace_newline: None,
         }
     }
 }
