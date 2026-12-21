@@ -536,8 +536,21 @@ impl<'a> IndentCtx<'a> {
         if tok_idx == open_idx {
             return Some(self.pattern_open_brace_cols(open_idx, path, computed));
         }
-        if !open_starts_line || open_line >= tok_line {
+        if open_line >= tok_line {
             return None;
+        }
+        // A nested pattern opened at the end of a line (`Method: {`): its contents are one
+        // level past that line, and `}` aligns with it.
+        if !open_starts_line {
+            if self.pattern_braces.enclosing(open_idx).is_none() {
+                return None;
+            }
+            let line_cols = self.line_target(open_line, computed);
+            return Some(if tok_idx == close_idx {
+                line_cols
+            } else {
+                line_cols + self.unit_cols
+            });
         }
         let brace_cols = self.line_target(open_line, computed);
         if tok_idx == close_idx {

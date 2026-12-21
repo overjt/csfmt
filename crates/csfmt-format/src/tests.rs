@@ -4709,3 +4709,19 @@ fn labeled_statements_are_split_without_preserve_single_line_statements() {
     options.preserve_single_line_statements = false;
     assert_eq!(format_str("class C\n{\n    void M(int t)\n    {\n        a: F();\n        b:;\n        c: if (x) F();\n        switch (t)\n        {\n            case 1:\n                F();\n                d:;\n            case 2: G(); break;\n        }\n        e: { F(); }\n    }\n}\n", &options).formatted, "class C\n{\n    void M(int t)\n    {\n    a:\n        F();\n    b:\n        ;\n    c:\n        if (x)\n            F();\n        switch (t)\n        {\n            case 1:\n                F();\n            d:\n                ;\n            case 2:\n                G();\n                break;\n        }\n    e:\n        { F(); }\n    }\n}\n");
 }
+
+#[test]
+fn nested_property_patterns_opened_at_line_end_indent_their_contents() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401) with
+    // `csharp_new_line_before_open_brace = methods, types, control_blocks, local_functions`.
+    let mut options = test_options();
+    options.new_line_before_open_brace.object_collection_array_initializers = false;
+    options.new_line_before_open_brace.anonymous_types = false;
+    options.new_line_before_open_brace.lambdas = false;
+    options.new_line_before_open_brace.accessors = false;
+    options.new_line_before_open_brace.properties = false;
+    options.new_line_before_open_brace.events = false;
+    options.new_line_before_open_brace.indexers = false;
+    options.new_line_before_open_brace.anonymous_methods = false;
+    assert_eq!(format_str("class C\n{\n    bool M(object o)\n    {\n        if (o is Call {\n            Method: {\n                Kind: 1,\n                Owner: { } m\n            },\n            Args: [var t]\n        })\n        {\n            return true;\n        }\n        var b = o is Call {\n            Method: {\n                Kind: 1\n            }\n        };\n        return o is Call {\n            Method: {\n                Kind: 1\n            }\n        };\n    }\n}\n", &options).formatted, "class C\n{\n    bool M(object o)\n    {\n        if (o is Call {\n            Method: {\n                Kind: 1,\n                Owner: { } m\n            },\n            Args: [var t]\n        })\n        {\n            return true;\n        }\n        var b = o is Call {\n            Method: {\n                Kind: 1\n            }\n        };\n        return o is Call {\n            Method: {\n                Kind: 1\n            }\n        };\n    }\n}\n");
+}
