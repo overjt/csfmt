@@ -298,7 +298,15 @@ pub(crate) fn format_indent_with_cst<'a>(
                         None
                     };
                     aligned_comment_cols[line] = aligned;
-                    aligned.unwrap_or(normal)
+                    // A comment before a continuation token that sits exactly where its
+                    // statement or member starts stays there (Roslyn keeps it).
+                    let at_construct_start = (aligned.is_none() && orig_cols[line] != normal)
+                        .then_some(*owner_tok)
+                        .flatten()
+                            .and_then(|t| ctx.continued_construct_start_line(t))
+                            .filter(|&start| start < line && orig_cols[start] == orig_cols[line])
+                            .map(|start| ctx.line_target(start, &line_target_cols));
+                    aligned.or(at_construct_start).unwrap_or(normal)
                 }
             }
             LineAnchor::MultilineCommentContinuation { .. } | LineAnchor::None => continue,
@@ -386,6 +394,30 @@ impl<'a> IndentCtx<'a> {
         self.line_target(line, computed) as isize - self.orig_cols[line] as isize
     }
 
+    /// The line where the statement or member containing `tok_idx` starts, when `tok_idx`
+    /// continues it (is not its first token).
+    fn continued_construct_start_line(&self, tok_idx: usize) -> Option<usize> {
+        if matches!(
+            self.cst.tokens[tok_idx].token.kind,
+            SyntaxKind::CloseBrace | SyntaxKind::CloseParen | SyntaxKind::CloseBracket
+        ) {
+            return None;
+        }
+        let mut node = Some(self.cst.tokens[tok_idx].parent);
+        while let Some(id) = node {
+            let n = &self.cst.nodes[id];
+            if n.kind.is_statement() || n.kind.is_member_declaration() {
+                if n.first_tok == tok_idx {
+                    return None;
+                }
+                let start = self.cst.tokens[n.first_tok].token.range.start;
+                return Some(self.line_map.line_of(start));
+            }
+            node = n.parent;
+        }
+        None
+    }
+
     fn indent_cols_for_leading_trivia(
         &self,
         owner_tok: Option<usize>,
@@ -409,10 +441,35 @@ impl<'a> IndentCtx<'a> {
                 owner_cols
             };
             if parent_kind == SyntaxKind::SwitchStatement {
-                return if self.options.indent_switch_labels {
+                let labels = if self.options.indent_switch_labels {
                     base + self.unit_cols
                 } else {
                     base
+                };
+                // Roslyn indents them like the contents of the last section (unless that
+                // section starts with a block kept at label level).
+                let last_section = self
+                    .cst
+                    .direct_child_nodes_iter(parent_id)
+                    .filter(|&id| self.cst.nodes[id].kind == SyntaxKind::SwitchSection)
+                    .last();
+                let Some(section) = last_section else {
+                    return labels;
+                };
+                let starts_with_block = self
+                    .cst
+                    .direct_child_nodes_iter(section)
+                    .find(|&id| self.cst.nodes[id].kind != SyntaxKind::SwitchLabel)
+                    .is_some_and(|id| self.cst.nodes[id].kind == SyntaxKind::Block);
+                let contents_indented = if starts_with_block {
+                    self.options.indent_case_contents_when_block
+                } else {
+                    self.options.indent_case_contents
+                };
+                return if contents_indented {
+                    labels + self.unit_cols
+                } else {
+                    labels
                 };
             }
             return if self.options.indent_block_contents {
