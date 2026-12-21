@@ -9,11 +9,11 @@ keywords = ["csharp", "lsp", "language-server", "formatter", "dotnet"]
 categories = ["development-tools"]
 
 [dependencies]
-csfmt-config = { version = "0.1.0", path = "../csfmt-config" }
-csfmt-format = { version = "0.1.0", path = "../csfmt-format" }
-csfmt-lint = { version = "0.1.0", path = "../csfmt-lint" }
-csfmt-sema = { version = "0.1.0", path = "../csfmt-sema" }
-csfmt-syntax = { version = "0.1.0", path = "../csfmt-syntax" }
+csfmt-config = { version = "0.1.1", path = "../csfmt-config" }
+csfmt-format = { version = "0.1.1", path = "../csfmt-format" }
+csfmt-lint = { version = "0.1.1", path = "../csfmt-lint" }
+csfmt-sema = { version = "0.1.1", path = "../csfmt-sema" }
+csfmt-syntax = { version = "0.1.1", path = "../csfmt-syntax" }
 
 [lints]
 workspace = true

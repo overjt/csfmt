@@ -9,8 +9,8 @@ keywords = ["csharp", "formatter", "razor", "editorconfig", "dotnet"]
 categories = ["development-tools", "text-processing"]
 
 [dependencies]
-csfmt-config = { version = "0.1.0", path = "../csfmt-config" }
-csfmt-syntax = { version = "0.1.0", path = "../csfmt-syntax" }
+csfmt-config = { version = "0.1.1", path = "../csfmt-config" }
+csfmt-syntax = { version = "0.1.1", path = "../csfmt-syntax" }
 
 [lints]
 workspace = true

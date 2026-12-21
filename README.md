@@ -23,7 +23,7 @@ Measured on Apple Silicon (`osx-arm64`), `rustc 1.95.0 --release` vs `.NET SDK 1
 | **FluentValidation*** | 219 (1.1 MB) | 100% (0 err) | *1-tab intact* | — | **35.8 ms** | 1,499.0 ms | **41.9x** | Yes |
 | **TOTAL** | **3,698 (24.5 MB)** | **100% (0 err)** | **97.2%** *(5 space repos)* | **99.81%** | **622.2 ms** | **15,102.9 ms** | **24.3x** | **100%** |
 
-*\*FluentValidation uses `indent_style = tab`, `tab_width = 2`, `indent_size = tab`; `csfmt` preserves single tabs matching the repository while `dotnet format` on macOS doubles tabs due to an upstream Roslyn bug. Full details in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).*
+*\*FluentValidation uses `indent_style = tab`, `tab_width = 2`, `indent_size = tab`; `csfmt` preserves single tabs matching the repository while `dotnet format` on macOS doubles tabs due to an upstream Roslyn bug. Full details in [docs/BENCHMARKS.md](https://github.com/overjt/csfmt/blob/main/docs/BENCHMARKS.md).*
 
 ---
 
@@ -67,8 +67,8 @@ brew install overjt/tap/csfmt
 # or from this repo's formula:
 brew install --formula packaging/homebrew/csfmt.rb
 
-# Cargo (crates.io)
-cargo install csfmt-cli
+# Cargo (from GitHub)
+cargo install --git https://github.com/overjt/csfmt csfmt-cli
 ```
 
 ### Build from source
@@ -110,24 +110,24 @@ csfmt check-sema MyApp.csproj --var-hints
 ```
 
 ### `pre-commit` integration
-See [`.pre-commit-hooks.yaml`](.pre-commit-hooks.yaml):
+See [`.pre-commit-hooks.yaml`](https://github.com/overjt/csfmt/blob/main/.pre-commit-hooks.yaml):
 ```yaml
 repos:
   - repo: https://github.com/overjt/csfmt
-    rev: v0.1.0
+    rev: v0.1.1
     hooks:
       - id: csfmt-whitespace
       - id: csfmt-lint
 ```
 
 ### Editor / LSP integration (VS Code, Zed, Neovim)
-Launch `csfmt lsp` over stdio — see [`editors/vscode/README.md`](editors/vscode/README.md) for ready-to-use VS Code, Zed, and Neovim configurations.
+Launch `csfmt lsp` over stdio — see [`editors/vscode/README.md`](https://github.com/overjt/csfmt/blob/main/editors/vscode/README.md) for ready-to-use VS Code, Zed, and Neovim configurations.
 
 ---
 
 ## Architecture
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the 8-crate deep-module workspace layout (`csfmt-syntax`, `csfmt-config`, `csfmt-format`, `csfmt-lint`, `csfmt-metadata`, `csfmt-sema`, `csfmt-lsp`, `csfmt-cli`).
+See [docs/ARCHITECTURE.md](https://github.com/overjt/csfmt/blob/main/docs/ARCHITECTURE.md) for the 8-crate deep-module workspace layout (`csfmt-syntax`, `csfmt-config`, `csfmt-format`, `csfmt-lint`, `csfmt-metadata`, `csfmt-sema`, `csfmt-lsp`, `csfmt-cli`).
 
 ---
 
@@ -135,7 +135,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the 8-crate deep-module wor
 
 Dual-licensed under either of:
 
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
-- MIT license ([LICENSE-MIT](LICENSE-MIT))
+- Apache License, Version 2.0 ([LICENSE-APACHE](https://github.com/overjt/csfmt/blob/main/LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](https://github.com/overjt/csfmt/blob/main/LICENSE-MIT))
 
 at your option (`MIT OR Apache-2.0`).

@@ -14,13 +14,13 @@ name = "csfmt"
 path = "src/main.rs"
 
 [dependencies]
-csfmt-config = { version = "0.1.0", path = "../csfmt-config" }
-csfmt-format = { version = "0.1.0", path = "../csfmt-format" }
-csfmt-lint = { version = "0.1.0", path = "../csfmt-lint" }
-csfmt-lsp = { version = "0.1.0", path = "../csfmt-lsp" }
-csfmt-metadata = { version = "0.1.0", path = "../csfmt-metadata" }
-csfmt-sema = { version = "0.1.0", path = "../csfmt-sema" }
-csfmt-syntax = { version = "0.1.0", path = "../csfmt-syntax" }
+csfmt-config = { version = "0.1.1", path = "../csfmt-config" }
+csfmt-format = { version = "0.1.1", path = "../csfmt-format" }
+csfmt-lint = { version = "0.1.1", path = "../csfmt-lint" }
+csfmt-lsp = { version = "0.1.1", path = "../csfmt-lsp" }
+csfmt-metadata = { version = "0.1.1", path = "../csfmt-metadata" }
+csfmt-sema = { version = "0.1.1", path = "../csfmt-sema" }
+csfmt-syntax = { version = "0.1.1", path = "../csfmt-syntax" }
 
 [lints]
 workspace = true

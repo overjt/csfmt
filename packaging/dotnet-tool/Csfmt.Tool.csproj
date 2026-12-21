@@ -10,9 +10,10 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>csfmt</ToolCommandName>
     <PackageId>Csfmt.Tool</PackageId>
-    <Version>0.1.0</Version>
+    <Version>0.1.1</Version>
     <Authors>csfmt contributors</Authors>
     <PackageLicenseExpression>MIT OR Apache-2.0</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
     <Description>Native pure-Rust C# formatter, linter, metadata reader, and LSP server (drop-in replacement for dotnet format).</Description>
     <PackageProjectUrl>https://github.com/overjt/csfmt</PackageProjectUrl>
     <RepositoryUrl>https://github.com/overjt/csfmt</RepositoryUrl>
@@ -21,6 +22,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
     <None Include="native/**" Pack="false" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="Exists('native')" />
   </ItemGroup>
 
