@@ -156,6 +156,23 @@ pub(crate) fn format_indent_with_cst<'a>(
         record_leading_trivia(&mut anchors, eof, None);
     }
 
+    // Original column of a `//` comment that ends a line after code (`x = 0; // note`).
+    let mut trailing_comment_cols: Vec<Option<usize>> = vec![None; num_lines];
+    for entry in &cst.tokens {
+        for trivia in &entry.token.trailing_trivia {
+            if trivia.kind == SyntaxKind::SingleLineComment {
+                let line = line_map.line_of(trivia.range.start);
+                trailing_comment_cols[line] = Some(visual_col_at(
+                    line_map.line_content(line),
+                    trivia.range.start - line_map.starts[line],
+                    options.tab_width,
+                ));
+            }
+        }
+    }
+    // Target columns of `//` comment lines aligned with a trailing comment above them.
+    let mut aligned_comment_cols: Vec<Option<usize>> = vec![None; num_lines];
+
     // Precompute lines inside mid-construct `#else` / `#elif` branches where the `#if` branch
     // already consumed the enclosing syntax header (e.g. `=> \n#if...\n expr;\n#else\n expr;\n#endif`),
     // storing the pre-`#if` anchor line so we preserve relative indentation cleanly.
@@ -238,12 +255,37 @@ pub(crate) fn format_indent_with_cst<'a>(
                         0
                     }
                 } else {
-                    ctx.indent_cols_for_leading_trivia(
+                    let normal = ctx.indent_cols_for_leading_trivia(
                         *owner_tok,
                         &line_target_cols,
                         &mut path_buf,
                         &mut cont_lines_buf,
-                    )
+                    );
+                    // Like Roslyn, a `//` comment line right below a trailing `//` comment
+                    // continues it and stays aligned with it, unless it is already where a
+                    // comment there belongs:
+                    //     int index = 0; // first part
+                    //                    // second part
+                    let aligned = if trivia.kind == SyntaxKind::SingleLineComment
+                        && line > 0
+                        && orig_cols[line] != normal
+                    {
+                        let prev = line - 1;
+                        if let Some(col) = trailing_comment_cols[prev] {
+                            Some(
+                                (col as isize + ctx.line_delta(prev, &line_target_cols)).max(0)
+                                    as usize,
+                            )
+                        } else if orig_cols[prev] == orig_cols[line] {
+                            aligned_comment_cols[prev]
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    aligned_comment_cols[line] = aligned;
+                    aligned.unwrap_or(normal)
                 }
             }
             LineAnchor::MultilineCommentContinuation { .. } | LineAnchor::None => continue,
@@ -904,12 +946,9 @@ impl<'a> IndentCtx<'a> {
             let stmt_delta = target_stmt as isize - orig_stmt as isize;
 
             if is_non_continuation_token(cst, tok_idx) {
-                // Closing `)` / `]` on its own line: if deliberately aligned relative to the
-                // anchor (and anchor is already indented), preserve shifted column; otherwise align with opener.
-                if matches!(tok.kind, SyntaxKind::CloseParen | SyntaxKind::CloseBracket)
-                    && (orig_tok_cols > orig_stmt
-                        || (orig_stmt > 0 && orig_stmt == target_stmt && orig_tok_cols > 0))
-                {
+                // Closing `)` / `]` on its own line keeps its column relative to the anchor
+                // line, like any continuation line (Roslyn leaves `\n);` at column 0 alone).
+                if matches!(tok.kind, SyntaxKind::CloseParen | SyntaxKind::CloseBracket) {
                     return (orig_tok_cols as isize + stmt_delta).max(0) as usize;
                 }
                 return cols;

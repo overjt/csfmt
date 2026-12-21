@@ -4520,3 +4520,13 @@ fn lambda_braces_moved_to_their_own_line_align_like_roslyn() {
     assert_eq!(result.formatted, expected);
     assert_eq!(format_str(expected, &test_options()).formatted, expected);
 }
+
+#[test]
+fn comment_lines_continuing_a_trailing_comment_and_closing_parens_match_roslyn() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401).
+    let input = "class C\n{\n    void M()\n    {\n        int a = 0; // first\n    // col4\n        int b = 0; // first\n        // col8\n        int g = 0; /* block */\n                    // col20\n        var c = H(\n            1\n);\n        var d = H(\n            1\n    );\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        int a = 0; // first\n                   // col4\n        int b = 0; // first\n        // col8\n        int g = 0; /* block */\n        // col20\n        var c = H(\n            1\n);\n        var d = H(\n            1\n    );\n    }\n}\n";
+    let result = format_str(input, &test_options());
+    assert_eq!(result.formatted, expected);
+    assert_eq!(format_str(expected, &test_options()).formatted, expected);
+}
