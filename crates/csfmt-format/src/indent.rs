@@ -822,7 +822,14 @@ impl<'a> IndentCtx<'a> {
                 if let Some(child_id) = next_child_on_path {
                     let child_kind = cst.nodes[child_id].kind;
                     if child_kind != SyntaxKind::SwitchLabel {
-                        if child_kind == SyntaxKind::Block {
+                        // Roslyn decides by the section's first statement: when it is a
+                        // block, every statement of the section (a trailing `break;` too)
+                        // follows `indent_case_contents_when_block`.
+                        let first_statement_is_block = cst
+                            .direct_child_nodes_iter(node_id)
+                            .find(|&id| cst.nodes[id].kind != SyntaxKind::SwitchLabel)
+                            .is_some_and(|id| cst.nodes[id].kind == SyntaxKind::Block);
+                        if first_statement_is_block {
                             if options.indent_case_contents_when_block {
                                 cols += unit;
                             }

@@ -4612,3 +4612,11 @@ fn comment_whitespace_lines_and_frozen_trailing_spaces_match_roslyn() {
     assert_eq!(format_str("class C\n{\n    /* a\n        \n       b */\n    object M()\n    {\n        return F(new[] { \n            1,\n            2\n        });\n    }\n}\n", &test_options()).formatted, "class C\n{\n    /* a\n        \n       b */\n    object M()\n    {\n        return F(new[] {\n            1,\n            2\n        });\n    }\n}\n");
     assert_eq!(format_str("class C\n{\n    object M()\n    {\n        return F(new[] { \n            // note\n            1,\n            2\n        });\n    }\n    object N()\n    {\n        return F(1, \n            // note\n            2);\n    }\n}\n", &test_options()).formatted, "class C\n{\n    object M()\n    {\n        return F(new[] { \n            // note\n            1,\n            2\n        });\n    }\n    object N()\n    {\n        return F(1,\n            // note\n            2);\n    }\n}\n");
 }
+
+#[test]
+fn case_section_indentation_follows_its_first_statement() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401).
+    let mut options = test_options();
+    options.indent_case_contents_when_block = false;
+    assert_eq!(format_str("class C\n{\n    void M(int t)\n    {\n        switch (t)\n        {\n            case 1:\n            {\n                F();\n            }\n            break;\n            case 2:\n            {\n                F();\n            }\n                break;\n            case 3:\n                G();\n            {\n                F();\n            }\n                break;\n        }\n    }\n}\n", &options).formatted, "class C\n{\n    void M(int t)\n    {\n        switch (t)\n        {\n            case 1:\n            {\n                F();\n            }\n            break;\n            case 2:\n            {\n                F();\n            }\n            break;\n            case 3:\n                G();\n                {\n                    F();\n                }\n                break;\n        }\n    }\n}\n");
+}
