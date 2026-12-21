@@ -11,32 +11,30 @@
 
 ## 1. Install the `csfmt` Binary
 
-### Option A: Prebuilt Release Archives (Linux, macOS, Windows)
+This extension can automatically download the latest verified `csfmt` binary from GitHub Releases on first launch (or via the **`csfmt: Download Binary`** command).
 
-Download the archive for your platform from GitHub Releases and place `csfmt` (or `csfmt.exe`) on your `PATH`:
+You can also install `csfmt` manually:
 
 ```bash
-# macOS / Linux example
-tar -xzf csfmt-v0.1.0-aarch64-apple-darwin.tar.gz
-install -m 755 csfmt-v0.1.0-aarch64-apple-darwin/csfmt ~/.local/bin/csfmt
+# .NET Global Tool (Windows / macOS / Linux)
+dotnet tool install -g Csfmt.Tool
+
+# Homebrew (macOS / Linux)
+brew install overjt/tap/csfmt
+
+# macOS / Linux installer (verifies SHA256)
+curl -fsSL https://raw.githubusercontent.com/overjt/csfmt/main/scripts/install.sh | sh
 ```
 
 ```powershell
-# Windows (PowerShell) example
-Expand-Archive csfmt-v0.1.0-x86_64-pc-windows-msvc.zip -DestinationPath "$env:LOCALAPPDATA\csfmt"
-# Add "$env:LOCALAPPDATA\csfmt\csfmt-v0.1.0-x86_64-pc-windows-msvc" to your user PATH
+# Windows installer (PowerShell, verifies SHA256)
+irm https://raw.githubusercontent.com/overjt/csfmt/main/scripts/install.ps1 | iex
 ```
 
 Verify installation:
 
 ```bash
 csfmt --version
-```
-
-### Option B: Build from Source with Cargo
-
-```bash
-cargo install --path crates/csfmt-cli
 ```
 
 ---
@@ -74,7 +72,7 @@ Example `.vscode/settings.json`:
   "csfmt.enableLsp": true,
   "csfmt.formatOnSave": true,
   "[csharp]": {
-    "editor.defaultFormatter": "csfmt.csfmt",
+    "editor.defaultFormatter": "OverJT.csfmt",
     "editor.codeActionsOnSave": {
       "source.organizeImports": "explicit"
     }
@@ -84,6 +82,7 @@ Example `.vscode/settings.json`:
 
 ### Commands
 
+- **`csfmt: Download Binary`** (`csfmt.downloadBinary`) — downloads the latest platform release binary from GitHub Releases with SHA256 verification.
 - **`csfmt: Restart Language Server`** (`csfmt.restartServer`) — restarts the `csfmt lsp` process and reloads workspace configuration.
 
 ---
@@ -173,8 +172,8 @@ This repository provides `.pre-commit-hooks.yaml` with three hooks (`csfmt-white
 
 ```yaml
 repos:
-  - repo: https://github.com/<owner>/csfmt
-    rev: v0.1.0
+  - repo: https://github.com/overjt/csfmt
+    rev: v0.1.1
     hooks:
       - id: csfmt-whitespace
       - id: csfmt-style

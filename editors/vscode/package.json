@@ -2,9 +2,17 @@
   "name": "csfmt",
   "displayName": "csfmt — C# Formatter, Linter & LSP",
   "description": "Fast, native Rust C# formatter, linter, and Language Server (.editorconfig, CSL*, IDE1006, unused usings, go-to-definition, references, hover).",
-  "version": "0.1.0",
-  "publisher": "csfmt",
+  "version": "0.1.1",
+  "publisher": "OverJT",
   "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/overjt/csfmt.git"
+  },
+  "bugs": {
+    "url": "https://github.com/overjt/csfmt/issues"
+  },
+  "homepage": "https://github.com/overjt/csfmt#readme",
   "engines": {
     "vscode": "^1.85.0"
   },
