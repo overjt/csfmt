@@ -4508,3 +4508,13 @@ fn end_of_line_normalizes_line_breaks_inside_strings_like_dotnet_format() {
     let mixed = "class C\n{\r\n    string a = @\"x\n  y\";\r\n}\r\n";
     assert_eq!(format_str(mixed, &test_options()).formatted, mixed);
 }
+
+#[test]
+fn lambda_braces_moved_to_their_own_line_align_like_roslyn() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401).
+    let input = "class C\n{\n    void M()\n    {\n        F(x => {\n            G();\n        }, y => {\n            H();\n        });\n        if (ok) Run(() => {\n            Z();\n        });\n        if (a) Foo(1,\n            2);\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        F(x =>\n        {\n            G();\n        }, y =>\n        {\n            H();\n        });\n        if (ok) Run(() =>\n        {\n            Z();\n        });\n        if (a) Foo(1,\n            2);\n    }\n}\n";
+    let result = format_str(input, &test_options());
+    assert_eq!(result.formatted, expected);
+    assert_eq!(format_str(expected, &test_options()).formatted, expected);
+}

@@ -716,7 +716,13 @@ impl<'a> IndentCtx<'a> {
                         cont_lines.clear();
                         continue;
                     }
-                    cols += unit;
+                    // An embedded statement written on the header's line (`if (ok) Run(() =>`)
+                    // is not indented: its later lines are relative to that line, like Roslyn.
+                    if first_token_line(cst, line_map, child_id)
+                        != first_token_line(cst, line_map, node_id)
+                    {
+                        cols += unit;
+                    }
                     active_stmt_anchor_line = None;
                     cont_lines.clear();
                     continue;

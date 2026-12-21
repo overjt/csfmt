@@ -189,8 +189,15 @@ pub(crate) fn format_newlines_with_cst(
         match directive {
             GapDirective::EnsureNewline => {
                 if cst.tokens_on_same_line(prev_idx, next_idx)
-                    && let Some(edit) = make_insert_newline_edit(cst, prev_idx, next_idx, eol)
+                    && let Some(mut edit) = make_insert_newline_edit(cst, prev_idx, next_idx, eol)
                 {
+                    // Roslyn puts a lambda block `{` moved to its own line under the start of
+                    // the line where the lambda begins (`}, y =>\n{` keeps `{` under `}`).
+                    // Give it that indentation now; the indentation pass keeps lambda braces
+                    // where they are relative to their statement.
+                    if let Some(indent) = lambda_brace_line_indent(cst, source, next_idx) {
+                        edit.replacement.push_str(indent);
+                    }
                     edits.push(edit);
                 }
             }
@@ -632,6 +639,29 @@ fn handle_single_line_statements(
         }
         _ => {}
     }
+}
+
+/// For the `{` of a lambda block, the leading whitespace of the line where the lambda starts.
+fn lambda_brace_line_indent<'s>(cst: &CstIndex<'_>, source: &'s str, brace_idx: usize) -> Option<&'s str> {
+    let token = &cst.tokens[brace_idx];
+    if token.token.kind != SyntaxKind::OpenBrace {
+        return None;
+    }
+    let block = &cst.nodes[token.parent];
+    if block.kind != SyntaxKind::Block {
+        return None;
+    }
+    let lambda = &cst.nodes[block.parent?];
+    if lambda.kind != SyntaxKind::LambdaExpression {
+        return None;
+    }
+    let lambda_start = cst.tokens[lambda.first_tok].token.range.start;
+    let line_start = source[..lambda_start].rfind('\n').map_or(0, |i| i + 1);
+    let indent_len = source[line_start..]
+        .bytes()
+        .take_while(|b| *b == b' ' || *b == b'\t')
+        .count();
+    Some(&source[line_start..line_start + indent_len])
 }
 
 fn make_insert_newline_edit(
