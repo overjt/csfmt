@@ -9,7 +9,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use csfmt_config::{DiskConfigFs, EditorConfigCache, FormatOptions, Severity};
-use csfmt_format::{FormatMode, format_razor_str, format_str_with_mode, unified_diff};
+use csfmt_format::{
+    FormatMode, format_razor_str, format_str_with_mode, is_generated_file_name, unified_diff,
+};
 use csfmt_lint::{
     LintConfig, LintDiagnostic, LintSeverity, lint_and_fix_with_options, lint_naming,
 };
@@ -39,6 +41,42 @@ struct FileFormatOutcome {
     naming_diagnostics: Vec<LintDiagnostic>,
     report_changes: Vec<ReportChange>,
     error: Option<String>,
+    /// Set when the file was left untouched because it has syntax errors.
+    syntax_error_skip: Option<String>,
+}
+
+impl FileFormatOutcome {
+    fn unchanged(path: &Path, abs_path: &Path) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            abs_path: abs_path.to_path_buf(),
+            changed: false,
+            removed_usings: 0,
+            skipped_auto_generated: false,
+            diff: None,
+            config_sources: Vec::new(),
+            naming_diagnostics: Vec::new(),
+            report_changes: Vec::new(),
+            error: None,
+            syntax_error_skip: None,
+        }
+    }
+}
+
+/// Per-run settings shared by every file worker.
+struct FileSettings {
+    mode: FormatMode,
+    fix_naming: bool,
+    severity_filter: Option<MinSeverity>,
+    write_to_disk: bool,
+    capture_diff: bool,
+    capture_sources: bool,
+    capture_report: bool,
+    allow_syntax_errors: bool,
+    include_generated: bool,
+    remove_unused_usings: bool,
+    diagnostics: Vec<String>,
+    exclude_diagnostics: Vec<String>,
 }
 
 struct WorkItem {
@@ -65,6 +103,23 @@ pub fn run(args: FormatArgs) -> ExitCode {
 
     if args.stdin {
         return run_stdin(&args, mode);
+    }
+
+    if args.implicit_workspace
+        && !args.folder
+        && let Err(msg) = ensure_workspace_in_current_dir()
+    {
+        eprintln!("error: {msg}");
+        return ExitCode::from(1);
+    }
+
+    if let Some(log) = &args.binarylog
+        && !args.verbosity.is_quiet()
+    {
+        eprintln!(
+            "warning: --binarylog {} ignored: csfmt does not run MSBuild",
+            log.display()
+        );
     }
 
     let started = Instant::now();
@@ -99,11 +154,43 @@ pub fn run(args: FormatArgs) -> ExitCode {
     let capture_sources = args.verbosity.is_detailed();
     let capture_report = args.report.is_some();
     let severity_filter = args.severity;
-    let fix_naming = args.fix_naming;
 
-    // Optional semantic index for `--remove-unused-usings`.
+    // Thread-safe shared `.editorconfig` + `.globalconfig` cache across the worker pool.
+    let config_cache = Arc::new(EditorConfigCache::new());
+
+    // Unused usings are removed with `--remove-unused-usings`, or in style mode when
+    // IDE0005 is enabled at or above the `--severity` threshold (like `dotnet format`).
+    let ide0005_enabled = mode == FormatMode::Style
+        && parallel_map(&scan.files, jobs, |f| {
+            let mut opts = config_cache.resolve_options_with_globals(
+                &absolutize_for_config(&f.path),
+                &f.global_configs,
+                &DiskConfigFs,
+            );
+            configure_fix_options(&mut opts, args.severity, &args.diagnostics, &args.exclude_diagnostics);
+            !opts.is_rule_disabled("IDE0005", None)
+        })
+        .into_iter()
+        .any(|enabled| enabled);
+
+    let settings = FileSettings {
+        mode,
+        fix_naming: args.fix_naming,
+        severity_filter,
+        write_to_disk,
+        capture_diff,
+        capture_sources,
+        capture_report,
+        allow_syntax_errors: args.allow_syntax_errors,
+        include_generated: args.include_generated,
+        remove_unused_usings: args.remove_unused_usings,
+        diagnostics: args.diagnostics.clone(),
+        exclude_diagnostics: args.exclude_diagnostics.clone(),
+    };
+
+    // Optional semantic index for unused using removal.
     let (work_items, sema_index): (Vec<WorkItem>, Option<Arc<WorkspaceIndex>>) =
-        if args.remove_unused_usings {
+        if args.remove_unused_usings || ide0005_enabled {
             let auto_dlls = if args.auto_refs {
                 discover_auto_refs(&scan.discoveries, &args.paths, args.verbosity).dll_paths
             } else {
@@ -170,28 +257,13 @@ pub fn run(args: FormatArgs) -> ExitCode {
             (items, None)
         };
 
-    // Thread-safe shared `.editorconfig` + `.globalconfig` cache across the worker pool.
-    let config_cache = Arc::new(EditorConfigCache::new());
-
     let outcomes = parallel_map(&work_items, jobs, |item| {
-        let cache_ref = Arc::clone(&config_cache);
-        let sema_ref = sema_index.as_ref().map(Arc::clone);
-        process_file(
-            item,
-            mode,
-            fix_naming,
-            &cache_ref,
-            sema_ref.as_deref(),
-            severity_filter,
-            write_to_disk,
-            capture_diff,
-            capture_sources,
-            capture_report,
-        )
+        process_file(item, &settings, &config_cache, sema_index.as_deref())
     });
 
     let mut changed_count = 0usize;
     let mut skipped_count = 0usize;
+    let mut syntax_skipped_count = 0usize;
     let mut error_count = 0usize;
     let mut total_removed_usings = 0usize;
     let mut naming_violations = 0usize;
@@ -202,6 +274,17 @@ pub fn run(args: FormatArgs) -> ExitCode {
         if let Some(err) = &outcome.error {
             error_count += 1;
             eprintln!("error: {}: {err}", outcome.path.display());
+            continue;
+        }
+
+        if let Some(reason) = &outcome.syntax_error_skip {
+            syntax_skipped_count += 1;
+            if !args.verbosity.is_quiet() {
+                eprintln!(
+                    "warning: {}: not formatted, {reason} (use --allow-syntax-errors to format anyway)",
+                    outcome.path.display()
+                );
+            }
             continue;
         }
 
@@ -300,12 +383,13 @@ pub fn run(args: FormatArgs) -> ExitCode {
         let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
         let total_files = outcomes.len();
         eprintln!(
-            "scanned {} file(s), {} changed, {} unused using(s) removed, {} naming diagnostic(s), {} auto-generated skipped in {:.1} ms ({} thread(s), {} cached config dir(s))",
+            "scanned {} file(s), {} changed, {} unused using(s) removed, {} naming diagnostic(s), {} generated skipped, {} with syntax errors skipped in {:.1} ms ({} thread(s), {} cached config dir(s))",
             total_files,
             changed_count,
             total_removed_usings,
             naming_violations,
             skipped_count,
+            syntax_skipped_count,
             elapsed_ms,
             jobs.min(total_files.max(1)),
             config_cache.len()
@@ -346,7 +430,10 @@ fn run_stdin(args: &FormatArgs, mode: FormatMode) -> ExitCode {
     let resolve_target = absolutize_for_config(&target_path);
     let cache = EditorConfigCache::new();
     let mut options = cache.resolve_options(&resolve_target, &DiskConfigFs);
-    apply_fix_threshold(&mut options, args.severity);
+    configure_fix_options(&mut options, args.severity, &args.diagnostics, &args.exclude_diagnostics);
+    if args.include_generated {
+        options.generated_code = Some(false);
+    }
 
     let working = if !is_razor && args.remove_unused_usings && !has_auto_generated_header(&input) {
         let jobs = effective_jobs(args.jobs);
@@ -465,16 +552,20 @@ fn run_stdin(args: &FormatArgs, mode: FormatMode) -> ExitCode {
 #[allow(clippy::too_many_arguments)]
 fn process_file(
     item: &WorkItem,
-    mode: FormatMode,
-    fix_naming: bool,
+    settings: &FileSettings,
     config_cache: &EditorConfigCache,
     sema_index: Option<&WorkspaceIndex>,
-    severity_filter: Option<MinSeverity>,
-    write_to_disk: bool,
-    capture_diff: bool,
-    capture_sources: bool,
-    capture_report: bool,
 ) -> FileFormatOutcome {
+    let FileSettings {
+        mode,
+        fix_naming,
+        severity_filter,
+        write_to_disk,
+        capture_diff,
+        capture_sources,
+        capture_report,
+        ..
+    } = *settings;
     let file = &item.file.path;
     let is_razor = is_razor_file(file);
     let abs = absolutize_for_config(file);
@@ -493,6 +584,7 @@ fn process_file(
                 naming_diagnostics: Vec::new(),
                 report_changes: Vec::new(),
                 error: Some(err.clone()),
+                syntax_error_skip: None,
             };
         }
         None => match fs::read_to_string(file) {
@@ -509,6 +601,7 @@ fn process_file(
                     naming_diagnostics: Vec::new(),
                     report_changes: Vec::new(),
                     error: Some(format!("failed to read: {err}")),
+                    syntax_error_skip: None,
                 };
             }
         },
@@ -531,14 +624,34 @@ fn process_file(
         (opts, Vec::new())
     };
     let mut options = options;
-    apply_fix_threshold(&mut options, severity_filter);
+    configure_fix_options(
+        &mut options,
+        severity_filter,
+        &settings.diagnostics,
+        &settings.exclude_diagnostics,
+    );
+    if settings.include_generated {
+        options.generated_code = Some(false);
+    }
+
+    // Generated code (Roslyn heuristics + `generated_code` in `.editorconfig`) is skipped
+    // unless `--include-generated` is given, like `dotnet format`.
+    let generated_by_config = options.generated_code == Some(true);
+    if options.generated_code != Some(false) && (generated_by_config || is_generated_file_name(file)) {
+        let mut outcome = FileFormatOutcome::unchanged(file, &abs);
+        outcome.skipped_auto_generated = true;
+        return outcome;
+    }
+    let remove_unused = settings.remove_unused_usings
+        || (mode == FormatMode::Style && !options.is_rule_disabled("IDE0005", None));
 
     // Optional `--remove-unused-usings` pre-pass (only confident, non-auto-generated `.cs` files).
     let mut removed_usings = 0usize;
     let mut removed_using_items: Vec<UnusedUsing> = Vec::new();
     let working_source = if !is_razor
+        && remove_unused
         && let Some(index) = sema_index
-        && !has_auto_generated_header(&original_source)
+        && (options.generated_code == Some(false) || !has_auto_generated_header(&original_source))
     {
         if capture_report {
             removed_using_items = index
@@ -597,6 +710,19 @@ fn process_file(
         format_str_with_mode(&working_source, &options, mode)
     };
 
+    if !settings.allow_syntax_errors
+        && let Some(first) = result.syntax_errors.first()
+    {
+        let (line, col) = LineIndex::new(&working_source).line_col_one_based(first.range.start);
+        let mut outcome = FileFormatOutcome::unchanged(file, &abs);
+        outcome.syntax_error_skip = Some(format!(
+            "{} syntax error(s), first at {line}:{col}: {}",
+            result.syntax_errors.len(),
+            first.message
+        ));
+        return outcome;
+    }
+
     if result.skipped_auto_generated {
         return FileFormatOutcome {
             path: file.clone(),
@@ -609,6 +735,7 @@ fn process_file(
             naming_diagnostics: Vec::new(),
             report_changes: Vec::new(),
             error: None,
+            syntax_error_skip: None,
         };
     }
 
@@ -692,6 +819,7 @@ fn process_file(
             naming_diagnostics,
             report_changes,
             error: Some(format!("failed to write: {err}")),
+            syntax_error_skip: None,
         };
     }
 
@@ -706,6 +834,7 @@ fn process_file(
         naming_diagnostics,
         report_changes,
         error: None,
+        syntax_error_skip: None,
     }
 }
 
@@ -841,12 +970,43 @@ fn has_auto_generated_header(source: &str) -> bool {
     }
 }
 
-/// Applies the `--severity` threshold (default `warn`, like `dotnet format`) that decides
-/// which code-style fixes run.
-fn apply_fix_threshold(options: &mut FormatOptions, severity: Option<MinSeverity>) {
+/// Applies the `--severity` threshold (default `warn`, like `dotnet format`) and the
+/// `--diagnostics` / `--exclude-diagnostics` filters that decide which fixes run.
+fn configure_fix_options(
+    options: &mut FormatOptions,
+    severity: Option<MinSeverity>,
+    diagnostics: &[String],
+    exclude_diagnostics: &[String],
+) {
     options.style_fix_threshold = Some(match severity {
         Some(MinSeverity::Info) => Severity::Suggestion,
         Some(MinSeverity::Error) => Severity::Error,
         Some(MinSeverity::Warn) | None => Severity::Warning,
     });
+    options.fix_only_diagnostics = diagnostics.to_vec();
+    options.fix_excluded_diagnostics = exclude_diagnostics.to_vec();
+}
+
+/// Mirrors `dotnet format` when no workspace argument is given: the current directory
+/// must contain exactly one solution or project file (use `--folder` otherwise).
+fn ensure_workspace_in_current_dir() -> Result<(), String> {
+    let cwd = std::env::current_dir().map_err(|e| format!("cannot read current directory: {e}"))?;
+    let entries = fs::read_dir(&cwd).map_err(|e| format!("cannot read {}: {e}", cwd.display()))?;
+    let found = entries.flatten().any(|entry| {
+        entry.path().is_file()
+            && entry
+                .path()
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "sln" | "slnx" | "csproj"))
+    });
+    if found {
+        Ok(())
+    } else {
+        Err(format!(
+            "could not find a solution (.sln/.slnx) or project (.csproj) file in '{}'. \
+             Pass a workspace path, a file, or use --folder to format a directory.",
+            cwd.display()
+        ))
+    }
 }

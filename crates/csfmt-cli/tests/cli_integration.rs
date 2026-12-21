@@ -234,14 +234,16 @@ fn whitespace_include_exclude_and_style_flags() {
     );
     let skip = dir.write("src/Skip.g.cs", "class Skip{int x=1;}\n");
 
+    // Like `dotnet format`, `--include` / `--exclude` take multiple values, so the
+    // workspace path goes first.
     let out = run_csfmt(&[
         "format",
+        dir.path().to_str().unwrap(),
         "--style",
         "--include",
         "**/*.cs",
         "--exclude",
         "**/*.g.cs",
-        dir.path().to_str().unwrap(),
     ]);
     assert_eq!(out.status.code(), Some(0));
     let keep_after = fs::read_to_string(&keep).unwrap();
@@ -1285,4 +1287,167 @@ fn lsp_accepts_stdio_flag_and_answers_initialize_handshake() {
         stdout.contains("documentFormattingProvider") && stdout.contains("Content-Length:"),
         "expected LSP initialize response on stdout:\n{stdout}"
     );
+}
+
+// =============================================================================
+// `dotnet format` parity: severity gating, generated code, syntax errors, options
+// =============================================================================
+
+const BRACELESS_SRC: &str = "class C\n{\n    void M(bool b)\n    {\n        if (b) System.Console.WriteLine();\n    }\n}\n";
+
+#[test]
+fn style_only_fixes_rules_at_or_above_severity_threshold() {
+    let dir = TempDir::new("sev_gate");
+    dir.write(
+        ".editorconfig",
+        "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\ncsharp_prefer_braces = true:suggestion\n",
+    );
+    let file = dir.write("A.cs", BRACELESS_SRC);
+
+    // `:suggestion` is below the default `warn` threshold: nothing changes.
+    let out = run_csfmt(&["style", dir.path().to_str().unwrap(), "--folder"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(fs::read_to_string(&file).unwrap(), BRACELESS_SRC);
+
+    // `--severity error` keeps it unchanged too.
+    let out = run_csfmt(&["style", dir.path().to_str().unwrap(), "--folder", "--severity", "error"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(fs::read_to_string(&file).unwrap(), BRACELESS_SRC);
+
+    // `--severity info` applies it.
+    let out = run_csfmt(&["style", dir.path().to_str().unwrap(), "--folder", "--severity", "info"]);
+    assert_eq!(out.status.code(), Some(0));
+    let after = fs::read_to_string(&file).unwrap();
+    assert!(after.contains("if (b)\n        {"), "got:\n{after}");
+}
+
+#[test]
+fn diagnostics_and_exclude_diagnostics_filter_fixes() {
+    let dir = TempDir::new("diag_filter");
+    dir.write(
+        ".editorconfig",
+        "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\ncsharp_prefer_braces = true:warning\n",
+    );
+    let file = dir.write("A.cs", BRACELESS_SRC);
+
+    let out = run_csfmt(&["style", dir.path().to_str().unwrap(), "--folder", "--exclude-diagnostics", "IDE0011"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(fs::read_to_string(&file).unwrap(), BRACELESS_SRC);
+
+    let out = run_csfmt(&["style", dir.path().to_str().unwrap(), "--folder", "--diagnostics", "IDE0040"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(fs::read_to_string(&file).unwrap(), BRACELESS_SRC);
+
+    let out = run_csfmt(&["style", dir.path().to_str().unwrap(), "--folder", "--diagnostics", "IDE0011"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_ne!(fs::read_to_string(&file).unwrap(), BRACELESS_SRC);
+}
+
+#[test]
+fn files_with_syntax_errors_are_skipped_unless_allowed() {
+    let dir = TempDir::new("syntax_skip");
+    dir.write(".editorconfig", "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\n");
+    let broken = "class C\n{\n      void M( {\n  int x =   1;\n   }\n}\n";
+    let file = dir.write("Broken.cs", broken);
+
+    let out = run_csfmt(&["whitespace", dir.path().to_str().unwrap(), "--folder"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(fs::read_to_string(&file).unwrap(), broken);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("syntax error"), "stderr: {stderr}");
+
+    let out = run_csfmt(&["whitespace", dir.path().to_str().unwrap(), "--folder", "--allow-syntax-errors"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_ne!(fs::read_to_string(&file).unwrap(), broken);
+}
+
+#[test]
+fn generated_file_names_are_skipped_unless_include_generated() {
+    let dir = TempDir::new("generated_names");
+    dir.write(".editorconfig", "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\n");
+    let messy = "class C{int x=1;}\n";
+    let names = ["Form1.Designer.cs", "Model.g.cs", "Api.generated.cs", "View.g.i.cs", "TemporaryGeneratedFile_1.cs"];
+    for name in names {
+        dir.write(name, messy);
+    }
+    let normal = dir.write("Normal.cs", messy);
+
+    let out = run_csfmt(&["whitespace", dir.path().to_str().unwrap(), "--folder"]);
+    assert_eq!(out.status.code(), Some(0));
+    for name in names {
+        assert_eq!(fs::read_to_string(dir.path().join(name)).unwrap(), messy, "{name} must be skipped");
+    }
+    assert_ne!(fs::read_to_string(&normal).unwrap(), messy);
+
+    let out = run_csfmt(&["whitespace", dir.path().to_str().unwrap(), "--folder", "--include-generated"]);
+    assert_eq!(out.status.code(), Some(0));
+    for name in names {
+        assert_ne!(fs::read_to_string(dir.path().join(name)).unwrap(), messy, "{name} must be formatted");
+    }
+}
+
+#[test]
+fn editorconfig_generated_code_overrides_heuristics() {
+    let dir = TempDir::new("generated_cfg");
+    dir.write(
+        ".editorconfig",
+        "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\n[Legacy.cs]\ngenerated_code = true\n[*.g.cs]\ngenerated_code = false\n",
+    );
+    let messy = "class C{int x=1;}\n";
+    let legacy = dir.write("Legacy.cs", messy);
+    let gen_file = dir.write("Model.g.cs", messy);
+
+    let out = run_csfmt(&["whitespace", dir.path().to_str().unwrap(), "--folder"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(fs::read_to_string(&legacy).unwrap(), messy);
+    assert_ne!(fs::read_to_string(&gen_file).unwrap(), messy);
+}
+
+#[test]
+fn implicit_workspace_requires_solution_or_project_like_dotnet_format() {
+    let dir = TempDir::new("implicit_ws");
+    let messy = "class C{int x=1;}\n";
+    let file = dir.write("A.cs", messy);
+
+    let out = csfmt_cmd()
+        .current_dir(dir.path())
+        .output()
+        .expect("run csfmt");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("could not find a solution"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), messy);
+
+    // `--folder` opts into formatting the directory.
+    let out = csfmt_cmd()
+        .current_dir(dir.path())
+        .args(["--folder"])
+        .output()
+        .expect("run csfmt");
+    assert_eq!(out.status.code(), Some(0));
+    assert_ne!(fs::read_to_string(&file).unwrap(), messy);
+}
+
+#[test]
+fn analyzers_subcommand_fails_with_explanation() {
+    let out = run_csfmt(&["analyzers"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("does not execute Roslyn analyzers"));
+}
+
+#[test]
+fn style_ide0005_removes_unused_usings_when_enabled_by_severity() {
+    let dir = TempDir::new("ide0005_sev");
+    dir.write(
+        ".editorconfig",
+        "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\ndotnet_diagnostic.IDE0005.severity = warning\n",
+    );
+    let file = dir.write(
+        "A.cs",
+        "using System;\nusing System.Text;\n\nclass C\n{\n    void M() => Console.WriteLine();\n}\n",
+    );
+    let out = run_csfmt(&["style", dir.path().to_str().unwrap(), "--folder"]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let after = fs::read_to_string(&file).unwrap();
+    assert!(!after.contains("System.Text"), "got:\n{after}");
+    assert!(after.contains("using System;"), "got:\n{after}");
 }

@@ -112,6 +112,16 @@ pub struct FormatArgs {
     pub filter: FileFilter,
     pub verbosity: Verbosity,
     pub paths: Vec<PathBuf>,
+    /// Format files even when they contain syntax errors (skipped by default).
+    pub allow_syntax_errors: bool,
+    /// `--diagnostics`: only fix these diagnostic IDs (empty = all).
+    pub diagnostics: Vec<String>,
+    /// `--exclude-diagnostics`: never fix these diagnostic IDs.
+    pub exclude_diagnostics: Vec<String>,
+    /// `--binarylog`: accepted for `dotnet format` compatibility (no MSBuild log is produced).
+    pub binarylog: Option<PathBuf>,
+    /// `true` when no workspace argument was given (the current directory is searched).
+    pub implicit_workspace: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -183,14 +193,22 @@ pub fn parse_args(raw: Vec<String>) -> Result<Command, String> {
         "-h" | "--help" => Ok(Command::Help(None)),
         "-V" | "--version" => Ok(Command::Version),
         "help" => Ok(Command::Help(raw.get(1).cloned())),
-        "whitespace" | "format" => parse_format_args(&raw[1..], false),
+        "whitespace" => parse_format_args(&raw[1..], false),
+        // `csfmt format` / bare `csfmt` mirror `dotnet format`: whitespace + code style.
+        "format" => parse_format_args(&raw[1..], true),
         "style" => parse_format_args(&raw[1..], true),
+        "analyzers" => Err(
+            "`analyzers` is not supported: csfmt does not execute Roslyn analyzers (CA*, \
+             third-party NuGet analyzers). Built-in IDE code-style rules run with `csfmt style`; \
+             keep `dotnet format analyzers` or `dotnet build` for analyzer diagnostics."
+                .to_string(),
+        ),
         "lint" => parse_lint_args(&raw[1..]),
         "parse-check" => parse_parse_check_args(&raw[1..]),
         "inspect-dll" => parse_inspect_dll_args(&raw[1..]),
         "check-sema" => parse_check_sema_args(&raw[1..]),
         "lsp" => parse_lsp_args(&raw[1..]),
-        _ => parse_format_args(&raw, false),
+        _ => parse_format_args(&raw, true),
     }
 }
 
@@ -213,6 +231,32 @@ fn next_value<'a>(
     args.get(*idx)
         .map(String::as_str)
         .ok_or_else(|| format!("{flag} requires a value"))
+}
+
+/// Collects the values of a multi-value option (`--include a b c`): every following
+/// argument up to the next one that starts with `-`, like `dotnet format`.
+fn next_values(args: &[String], idx: &mut usize, flag: &str) -> Result<Vec<String>, String> {
+    let mut values = Vec::new();
+    while let Some(next) = args.get(*idx + 1) {
+        if next.starts_with('-') && next.len() > 1 {
+            break;
+        }
+        values.push(next.clone());
+        *idx += 1;
+    }
+    if values.is_empty() {
+        return Err(format!("{flag} requires a value"));
+    }
+    Ok(values)
+}
+
+/// Splits diagnostic ID lists given as separate values and/or comma/space separated text.
+fn push_diagnostic_ids(target: &mut Vec<String>, values: &[String]) {
+    for value in values {
+        for id in value.split([',', ' ', ';']).map(str::trim).filter(|s| !s.is_empty()) {
+            target.push(id.to_ascii_uppercase());
+        }
+    }
 }
 
 fn push_comma_list(target: &mut Vec<String>, value: &str) {
@@ -245,6 +289,10 @@ fn parse_format_args(args: &[String], default_style: bool) -> Result<Command, St
     let mut filter = FileFilter::default();
     let mut verbosity = Verbosity::Normal;
     let mut paths = Vec::new();
+    let mut allow_syntax_errors = false;
+    let mut diagnostics = Vec::new();
+    let mut exclude_diagnostics = Vec::new();
+    let mut binarylog = None;
 
     let help_topic = if default_style { "style" } else { "format" };
 
@@ -265,6 +313,19 @@ fn parse_format_args(args: &[String], default_style: bool) -> Result<Command, St
             "--remove-unused-usings" => remove_unused_usings = true,
             "--no-auto-refs" => auto_refs = false,
             "--stdin" => stdin = true,
+            "--allow-syntax-errors" => allow_syntax_errors = true,
+            "--diagnostics" => {
+                let vals = next_values(args, &mut i, "--diagnostics")?;
+                push_diagnostic_ids(&mut diagnostics, &vals);
+            }
+            "--exclude-diagnostics" => {
+                let vals = next_values(args, &mut i, "--exclude-diagnostics")?;
+                push_diagnostic_ids(&mut exclude_diagnostics, &vals);
+            }
+            "--binarylog" | "--binary-log" | "--bl" => {
+                let val = next_value(args, &mut i, arg)?;
+                binarylog = Some(PathBuf::from(val));
+            }
             "--severity" => {
                 let val = next_value(args, &mut i, "--severity")?;
                 severity = Some(MinSeverity::parse(val)?);
@@ -290,12 +351,10 @@ fn parse_format_args(args: &[String], default_style: bool) -> Result<Command, St
                 jobs = Some(parse_jobs_value(val)?);
             }
             "--include" => {
-                let val = next_value(args, &mut i, "--include")?;
-                filter.includes.push(val.to_string());
+                filter.includes.extend(next_values(args, &mut i, "--include")?);
             }
             "--exclude" => {
-                let val = next_value(args, &mut i, "--exclude")?;
-                filter.excludes.push(val.to_string());
+                filter.excludes.extend(next_values(args, &mut i, "--exclude")?);
             }
             "-v" | "--verbosity" => {
                 let val = next_value(args, &mut i, arg)?;
@@ -306,6 +365,18 @@ fn parse_format_args(args: &[String], default_style: bool) -> Result<Command, St
                     paths.push(PathBuf::from(rest));
                 }
                 break;
+            }
+            other if other.starts_with("--diagnostics=") => {
+                push_diagnostic_ids(&mut diagnostics, &[other["--diagnostics=".len()..].to_string()]);
+            }
+            other if other.starts_with("--exclude-diagnostics=") => {
+                push_diagnostic_ids(
+                    &mut exclude_diagnostics,
+                    &[other["--exclude-diagnostics=".len()..].to_string()],
+                );
+            }
+            other if other.starts_with("--binarylog=") => {
+                binarylog = Some(PathBuf::from(&other["--binarylog=".len()..]));
             }
             other if other.starts_with("--severity=") => {
                 severity = Some(MinSeverity::parse(&other["--severity=".len()..])?);
@@ -348,7 +419,8 @@ fn parse_format_args(args: &[String], default_style: bool) -> Result<Command, St
         i += 1;
     }
 
-    if !stdin && paths.is_empty() {
+    let implicit_workspace = !stdin && paths.is_empty();
+    if implicit_workspace {
         paths.push(PathBuf::from("."));
     }
 
@@ -373,6 +445,11 @@ fn parse_format_args(args: &[String], default_style: bool) -> Result<Command, St
         filter,
         verbosity,
         paths,
+        allow_syntax_errors,
+        diagnostics,
+        exclude_diagnostics,
+        binarylog,
+        implicit_workspace,
     }))
 }
 

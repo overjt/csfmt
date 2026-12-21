@@ -20,15 +20,20 @@ pub struct FileFilter {
 }
 
 impl FileFilter {
-    /// Returns `true` if `path` satisfies the configured include/exclude globs.
+    /// Returns `true` if `path` satisfies the configured include/exclude filters.
+    ///
+    /// Like `dotnet format --include/--exclude`, each entry may be a glob pattern or a
+    /// plain relative (or absolute) file or folder path; a folder matches every file
+    /// beneath it.
     pub fn matches(&self, path: &Path) -> bool {
         let normalized = normalize_for_glob(path);
+        let absolute = absolute_for_filter(path);
 
         if !self.includes.is_empty()
             && !self
                 .includes
                 .iter()
-                .any(|pattern| glob_match(pattern, &normalized))
+                .any(|pattern| filter_entry_matches(pattern, &normalized, &absolute))
         {
             return false;
         }
@@ -36,13 +41,57 @@ impl FileFilter {
         if self
             .excludes
             .iter()
-            .any(|pattern| glob_match(pattern, &normalized))
+            .any(|pattern| filter_entry_matches(pattern, &normalized, &absolute))
         {
             return false;
         }
 
         true
     }
+}
+
+fn filter_entry_matches(pattern: &str, normalized: &str, absolute: &str) -> bool {
+    if glob_match(pattern, normalized) {
+        return true;
+    }
+    if pattern.contains(['*', '?', '[', '{']) {
+        return false;
+    }
+    // Plain path: compare against the absolute file path (relative entries are resolved
+    // against the current directory, like `dotnet format`).
+    let entry = absolute_for_filter(Path::new(pattern));
+    let entry = entry.trim_end_matches('/');
+    if entry.is_empty() {
+        return false;
+    }
+    absolute == entry
+        || absolute
+            .strip_prefix(entry)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn absolute_for_filter(path: &Path) -> String {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    let mut parts: Vec<String> = Vec::new();
+    let mut prefix = String::new();
+    for comp in abs.components() {
+        match comp {
+            Component::Prefix(p) => prefix = p.as_os_str().to_string_lossy().replace('\\', "/"),
+            Component::RootDir => {}
+            Component::CurDir => {}
+            Component::ParentDir => {
+                parts.pop();
+            }
+            Component::Normal(n) => parts.push(n.to_string_lossy().to_string()),
+        }
+    }
+    format!("{prefix}/{}", parts.join("/"))
 }
 
 /// A discovered C# source file paired with any `.globalconfig` files from its owning project(s).
