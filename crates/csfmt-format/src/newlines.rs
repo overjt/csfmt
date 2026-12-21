@@ -397,6 +397,18 @@ fn handle_brace_container(
             set_directive(directives, open_idx, GapDirective::EnsureNewline);
             return;
         }
+        // A one-line object initializer of a `new` expression that spans several lines moves
+        // to its own line (`new X(\n    1)\n{ A = 1 }`), like Roslyn.
+        if want_newline
+            && kind == SyntaxKind::InitializerExpression
+            && cst.parent_kind(node_id) == Some(SyntaxKind::ObjectCreationExpression)
+            && is_object_initializer(cst, node_id)
+            && let Some(parent) = cst.nodes[node_id].parent
+            && cst.has_newline_within(cst.nodes[parent].first_tok, open_idx)
+        {
+            set_directive(directives, open_idx, GapDirective::EnsureNewline);
+            return;
+        }
         // Still allow K&R (`want_newline == false`) to pull a next-line single-line block up if appropriate,
         // otherwise leave single-line blocks untouched.
         if !want_newline && open_idx > 0 && can_pull_open_brace_onto_prev_line(cst, open_idx) {
