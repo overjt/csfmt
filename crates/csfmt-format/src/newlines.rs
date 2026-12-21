@@ -150,7 +150,9 @@ pub(crate) fn format_newlines_with_cst(
             let info = &cst.nodes[node_id];
             let is_multiline = info.last_tok > info.first_tok
                 && cst.has_newline_within(info.first_tok, info.last_tok - 1);
-            if is_multiline || !options.preserve_single_line_statements {
+            // Roslyn never splits a query written on one line (whatever
+            // `csharp_preserve_single_line_statements` says).
+            if is_multiline {
                 for clause_id in cst.direct_child_nodes_iter(node_id).skip(1) {
                     if cst.nodes[clause_id].kind == SyntaxKind::QueryClause {
                         let first = cst.nodes[clause_id].first_tok;

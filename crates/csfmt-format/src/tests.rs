@@ -714,10 +714,11 @@ fn query_expression_clauses_newlines() {
 "#;
     assert_ws(multiline_input, expected_multiline, &opts);
 
-    // With `preserve_single_line_statements = false`, single-line LINQ wraps too.
+    // Even with `preserve_single_line_statements = false`, Roslyn keeps a one-line query
+    // (verified with `dotnet format whitespace`, SDK 10.0.401).
     let mut opts_split = test_options();
     opts_split.preserve_single_line_statements = false;
-    assert_ws(single_line, expected_multiline, &opts_split);
+    assert_ws(single_line, single_line, &opts_split);
 
     let mut opts_false = test_options();
     opts_false.new_line_between_query_expression_clauses = false;
@@ -4684,4 +4685,19 @@ fn collection_initializer_braces_shift_with_their_statement_without_new_line_bef
     options.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
     assert_eq!(format_str("class C\n{\nvoid M() {\n  var a = new List<int>\n  {\n     1,\n     2\n  };\n  var b = new V\n  {\n     x => x.A(),\n     x => x.B()\n  };\n  var c = new List<int> {\n     1,\n     2\n  };\n  F(new List<int>\n  {\n     1\n  });\n}\n}\n", &options).formatted, "class C {\n    void M() {\n        var a = new List<int>\n        {\n     1,\n     2\n  };\n        var b = new V\n        {\n     x => x.A(),\n     x => x.B()\n  };\n        var c = new List<int> {\n     1,\n     2\n  };\n        F(new List<int>\n        {\n     1\n  });\n    }\n}\n");
     assert_eq!(format_str("class C {\nvoid M() {\n  var a = new int[]\n  {\n     1\n  };\n  var b = new[]\n  {\n     1\n  };\n  int[] c =\n  {\n     1\n  };\n  var d = new List<int>()\n  {\n     1\n  };\n  var e = new X\n  {\n     A = { 1,\n       2 }\n  };\n}\n}\n", &options).formatted, "class C {\n    void M() {\n        var a = new int[]\n        {\n     1\n        };\n        var b = new[]\n        {\n     1\n  };\n        int[] c =\n        {\n     1\n  };\n        var d = new List<int>()\n        {\n     1\n  };\n        var e = new X {\n            A = { 1,\n       2 }\n        };\n    }\n}\n");
+}
+
+#[test]
+fn positional_and_relational_patterns_are_spaced_like_roslyn() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401).
+    assert_eq!(format_str("class C { void M() { var h = x is P(>= 1); var a = v switch { (>= 5, _) => 1, P(>= 1) => 2, (>= 1) => 3 }; } }\n", &test_options()).formatted, "class C { void M() { var h = x is P(>= 1); var a = v switch { ( >= 5, _) => 1, P(>= 1) => 2, (>= 1) => 3 }; } }\n");
+    assert_eq!(format_str("class C { void M() { var h = x is A and (B or C) or not (D); switch (o) { case P(1) when (z): break; case var (a, b): break; } } }\n", &test_options()).formatted, "class C { void M() { var h = x is A and (B or C) or not (D); switch (o) { case P(1) when (z): break; case var (a, b): break; } } }\n");
+}
+
+#[test]
+fn one_line_queries_are_kept_without_preserve_single_line_statements() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401).
+    let mut options = test_options();
+    options.preserve_single_line_statements = false;
+    assert_eq!(format_str("class C\n{\n    void M()\n    {\n        var b = from x in xs let y = x where y select y;\n        var c = from x in xs select x;\n        F(from x in xs where x select x);\n        var d = from x in xs\n            where x select x;\n        if (a) { var e = from x in xs where x select x; }\n    }\n}\n", &options).formatted, "class C\n{\n    void M()\n    {\n        var b = from x in xs let y = x where y select y;\n        var c = from x in xs select x;\n        F(from x in xs where x select x);\n        var d = from x in xs\n                where x\n                select x;\n        if (a)\n        { var e = from x in xs where x select x; }\n    }\n}\n");
 }

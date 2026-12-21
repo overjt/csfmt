@@ -314,6 +314,29 @@ fn desired_spacing(
     {
         return SpaceAction::None;
     }
+    // Positional pattern `P(1)`: a call would put `(` in its own argument list node.
+    if prev.kind == SyntaxKind::Identifier
+        && next.kind == SyntaxKind::OpenParen
+        && prev_parent == next_parent
+        && matches!(
+            next_pk,
+            SyntaxKind::BinaryExpression
+                | SyntaxKind::SwitchExpressionArm
+                | SyntaxKind::SwitchLabel
+        )
+    {
+        return SpaceAction::None;
+    }
+    // A switch arm whose tuple pattern starts with a relational pattern: `( >= 5, _) =>`.
+    if prev.kind == SyntaxKind::OpenParen
+        && prev_pk == SyntaxKind::SwitchExpressionArm
+        && cst.nodes[prev_parent].first_tok == i
+        && matches!(next.text.as_str(), ">=" | "<=" | ">" | "<")
+        && next_parent == prev_parent
+        && paren_group_has_top_level_comma(cst, i)
+    {
+        return SpaceAction::Single;
+    }
     if prev.kind == SyntaxKind::OpenParen || next.kind == SyntaxKind::CloseParen {
         return SpaceAction::None;
     }
@@ -659,6 +682,25 @@ fn is_compact_element_of_multi_line_initializer(cst: &CstIndex<'_>, node_id: usi
             .brace_pair(outer)
             .is_some_and(|(open, close)| cst.has_newline_within(open, close))
         && is_compact_brace_initializer(cst, node_id)
+}
+
+/// `true` when the parentheses opened at token `open` hold a comma at their own level.
+fn paren_group_has_top_level_comma(cst: &CstIndex<'_>, open: usize) -> bool {
+    let mut depth = 0usize;
+    for entry in &cst.tokens[open..] {
+        match entry.token.kind {
+            SyntaxKind::OpenParen | SyntaxKind::OpenBracket | SyntaxKind::OpenBrace => depth += 1,
+            SyntaxKind::CloseParen | SyntaxKind::CloseBracket | SyntaxKind::CloseBrace => {
+                depth -= 1;
+                if depth == 0 {
+                    return false;
+                }
+            }
+            SyntaxKind::Comma if depth == 1 => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 fn bool_space(enabled: bool) -> SpaceAction {
