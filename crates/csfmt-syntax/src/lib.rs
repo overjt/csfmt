@@ -13,6 +13,7 @@ mod tree;
 
 pub use kind::SyntaxKind;
 pub use lexer::{tokenize, tokenize_with_symbols};
+pub use parser::{DEFAULT_STACK_BUDGET, set_thread_stack_budget};
 pub use line_index::{LineCol, LineIndex};
 pub use tree::{
     Descendants, SyntaxElement, SyntaxError, SyntaxNode, SyntaxToken, SyntaxTrivia, TextRange,
@@ -88,6 +89,41 @@ public sealed class Greeter(string name)
         assert_eq!(parsed.syntax().text(), src);
         assert_eq!(parsed.syntax().kind(), SyntaxKind::CompilationUnit);
         assert!(parsed.ok(), "unexpected errors: {:?}", parsed.errors());
+    }
+
+    #[test]
+    fn modern_constructs_from_real_code_parse_without_errors() {
+        let cases = [
+            // Casts and bitwise/shift operators in patterns and case labels
+            "class C { bool M(int k) => k is (int)E.A or (int)E.B; }",
+            "class C { bool M(object o) => o is X { Kind.Raw: (int)K.Void } x && x != null; }",
+            "class C { void M(int v) { switch (v) { case (byte)'a': case A | B: break; } } }",
+            "class C { bool M(byte v) => v is not ((byte)'\\r' or (byte)'\\n'); }",
+            "class C { string M(long v) => v switch { >= 1L << 30 => \"G\", (_, A | B) => \"x\", _ => \"\" }; }",
+            "class C { bool M(object o) => o is (string?, string?)[] pairs; }",
+            "class C { void M(object o) { if (o is bool when) { } switch (o) { case Node not: break; } } }",
+            "class C { bool M(int x, int y) => x is A | y > 0; }",
+            // Tuple switch statement
+            "class C { void M(int a, int b) { switch (a, b) { case (1, 2): break; } } }",
+            // Contextual keywords as identifiers
+            "class C { void M() { var m = (IMethod)or.Get(); var v = (Panel)group.Build(); var s = (uint)await.Offset; } }",
+            "class C { void M() { F(async, async async => await T()); } }",
+            "class C { int[] M() => [.. from x in xs where x > 0 select x]; }",
+            // Lambdas with nullable return types versus conditionals
+            "class C { object M(bool b) => b ? (v, c) => G((T)v!, c) : (v, c) => v; }",
+            "class C { object M() => q.Select(g => g.Min(DateTimeOffset? (e) => e.Value)); }",
+            // Declarations
+            "class C { private enum E : long; public enum F; }",
+            "class C : I<C> { static C I<C>.operator +(C l, C r) => l; static implicit I<C>.operator C(string s) => null; }",
+            "unsafe class C { delegate*<object, ref dynamic, in int> f; void M() { X(new void*[3][] { }); } }",
+            // `<` comparisons that are not type arguments
+            "class C { void M() { F((a < b), a > (c ?? b)); F(a < E.G().Length, a > (c ?? b)); } }",
+        ];
+        for source in cases {
+            let parsed = parse(source);
+            assert!(parsed.errors().is_empty(), "{source}\n{:?}", parsed.errors());
+            assert_eq!(parsed.syntax().text(), source);
+        }
     }
 
     #[test]

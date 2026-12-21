@@ -1,12 +1,37 @@
+use std::cell::Cell;
 use std::collections::VecDeque;
 
 use crate::{SyntaxElement, SyntaxError, SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
 
 const MAX_RECURSION_DEPTH: usize = 1_000;
-/// Longest chain of binary/postfix operators folded into one expression tree. Deeper trees
-/// would exhaust the stack in recursive tree walks, so (like Roslyn's CS8078 "expression
-/// is too long or complex") the expression is reported as an error instead.
+/// Upper bound for the longest chain of binary/postfix operators folded into one expression
+/// tree. Deeper trees would exhaust the stack in recursive tree walks, so (like Roslyn's
+/// CS8078 "expression is too long or complex") the expression is reported as an error.
 const MAX_EXPRESSION_CHAIN: usize = 20_000;
+/// Stack bytes assumed per level of a recursive walk over a deep expression tree.
+const STACK_BYTES_PER_TREE_LEVEL: usize = 256;
+
+/// Default stack budget: safe on any thread (Windows main threads have 1 MiB, Rust's
+/// spawned threads 2 MiB). See [`set_thread_stack_budget`].
+pub const DEFAULT_STACK_BUDGET: usize = 512 * 1024;
+
+thread_local! {
+    static STACK_BUDGET: Cell<usize> = const { Cell::new(DEFAULT_STACK_BUDGET) };
+}
+
+/// Sets how many bytes of stack the parser of the current thread may use for recursion (and,
+/// proportionally, how deep the expression trees it builds may be). Code running on a
+/// thread with a large stack can raise it to parse deeply nested sources; beyond the
+/// budget, nesting is reported as a syntax error instead of overflowing the stack.
+pub fn set_thread_stack_budget(bytes: usize) {
+    STACK_BUDGET.with(|budget| budget.set(bytes));
+}
+
+/// Approximate current stack position (the address of a local).
+fn stack_position() -> usize {
+    let marker = 0u8;
+    std::ptr::from_ref(std::hint::black_box(&marker)) as usize
+}
 
 /// Parses a token stream into a lossless C# `CompilationUnit` CST and any syntax errors.
 pub(crate) fn parse_compilation_unit(tokens: Vec<SyntaxToken>) -> (SyntaxNode, Vec<SyntaxError>) {
@@ -15,6 +40,11 @@ pub(crate) fn parse_compilation_unit(tokens: Vec<SyntaxToken>) -> (SyntaxNode, V
     (root, parser.errors)
 }
 
+/// See [`Parser::pattern_min_bp`]: equality and tighter operators.
+const PATTERN_BP_AFTER_IS: u8 = 17;
+/// See [`Parser::pattern_min_bp`]: bitwise `|` and tighter operators.
+const PATTERN_BP_NESTED: u8 = 11;
+
 struct Parser {
     tokens: VecDeque<SyntaxToken>,
     errors: Vec<SyntaxError>,
@@ -22,10 +52,18 @@ struct Parser {
     depth: usize,
     in_query: usize,
     in_switch_arm_when: bool,
+    stack_base: usize,
+    stack_budget: usize,
+    max_expression_chain: usize,
+    /// Lowest binary-operator binding power a constant pattern may contain. After `is` it
+    /// stops before `|`, `&`, `^` (`x is A | B` is `(x is A) | B`); in case labels, switch
+    /// arms and nested subpatterns those operators belong to the constant (`case A | B:`).
+    pattern_min_bp: u8,
 }
 
 impl Parser {
     fn new(tokens: Vec<SyntaxToken>) -> Self {
+        let stack_budget = STACK_BUDGET.with(Cell::get);
         Self {
             tokens: VecDeque::from(tokens),
             errors: Vec::new(),
@@ -33,6 +71,11 @@ impl Parser {
             depth: 0,
             in_query: 0,
             in_switch_arm_when: false,
+            stack_base: stack_position(),
+            stack_budget,
+            max_expression_chain: (stack_budget / STACK_BYTES_PER_TREE_LEVEL)
+                .clamp(64, MAX_EXPRESSION_CHAIN),
+            pattern_min_bp: PATTERN_BP_AFTER_IS,
         }
     }
 
@@ -227,6 +270,7 @@ impl Parser {
 
     fn too_deep(&self) -> bool {
         self.depth >= MAX_RECURSION_DEPTH
+            || stack_position().abs_diff(self.stack_base) > self.stack_budget
     }
 
     // -------------------------------------------------------------------------
@@ -667,6 +711,11 @@ impl Parser {
         if self.at(SyntaxKind::Colon) {
             children.push(SyntaxElement::Node(self.parse_base_list()));
         }
+        if self.at(SyntaxKind::Semicolon) {
+            // Declaration without a body, like `class C;` (accepted by Roslyn's parser).
+            self.bump_into(&mut children);
+            return SyntaxNode::new(SyntaxKind::EnumDeclaration, children);
+        }
         if self.expect_kind(
             SyntaxKind::OpenBrace,
             "expected '{' in enum declaration",
@@ -883,9 +932,15 @@ impl Parser {
             return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::EventDeclaration, children));
         }
 
-        // 4. Conversion operator: `implicit operator int(Foo x) => ...;`
-        if (self.at_kw("implicit") || self.at_kw("explicit")) && self.at_n_kw(1, "operator") {
+        // 4. Conversion operator: `implicit operator int(Foo x) => ...;`, also implemented
+        //    explicitly: `static implicit I<C>.operator C(string s)`
+        if (self.at_kw("implicit") || self.at_kw("explicit"))
+            && (self.at_n_kw(1, "operator") || self.explicit_interface_operator_at(1))
+        {
             self.bump_into(&mut children); // implicit / explicit
+            if !self.at_kw("operator") {
+                self.parse_member_name(&mut children);
+            }
             self.bump_into(&mut children); // operator
             if self.at_kw("checked") {
                 self.bump_into(&mut children);
@@ -918,22 +973,8 @@ impl Parser {
         children.push(member_ty);
 
         // 6a. Overloadable operator: `public static Foo operator +(Foo a, Foo b) => ...;`
-        if self.at_kw("operator") || (self.at_kw("checked") && self.at_n_kw(1, "operator")) {
-            if self.at_kw("checked") {
-                self.bump_into(&mut children);
-            }
-            self.bump_into(&mut children); // operator
-            if self.at_kw("checked") {
-                self.bump_into(&mut children);
-            }
-            // Operator token (`+`, `==`, `true`, `false`, `>>`, `>>>`, etc.)
-            if !self.at(SyntaxKind::OpenParen) && !self.at_eof() {
-                self.bump_into(&mut children);
-            }
-            if self.at(SyntaxKind::OpenParen) {
-                children.push(SyntaxElement::Node(self.parse_parameter_list()));
-            }
-            self.parse_method_or_accessor_body(&mut children);
+        if self.at_operator_keyword() {
+            self.parse_operator_declaration_tail(&mut children);
             return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::OperatorDeclaration, children));
         }
 
@@ -951,6 +992,10 @@ impl Parser {
             children.push(SyntaxElement::Node(self.parse_bracketed_parameter_list()));
             self.parse_property_or_indexer_body(&mut children);
             return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::IndexerDeclaration, children));
+        }
+        if self.at_operator_keyword() {
+            self.parse_operator_declaration_tail(&mut children);
+            return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::OperatorDeclaration, children));
         }
 
         // 6d. Method declaration
@@ -1048,6 +1093,54 @@ impl Parser {
 
     /// Parses a member name (simple identifier or explicit interface `IFoo<T>.Bar` / `IFoo.this`).
     /// Returns `true` if the final segment is `this` (explicit interface indexer).
+    /// Whether lookahead position `idx` starts `Name[<...>].operator` (an explicit interface
+    /// prefix of an operator declaration).
+    fn explicit_interface_operator_at(&self, mut idx: usize) -> bool {
+        loop {
+            if !self.at_n_ident_like(idx) {
+                return false;
+            }
+            idx += 1;
+            if self.at_n_text(idx, "<") {
+                match self.scan_angle_brackets(idx) {
+                    Some(after) => idx = after,
+                    None => return false,
+                }
+            }
+            if !self.at_n(idx, SyntaxKind::Dot) {
+                return false;
+            }
+            idx += 1;
+            if self.at_n_kw(idx, "operator") {
+                return true;
+            }
+        }
+    }
+
+    /// `operator` or `checked operator`.
+    fn at_operator_keyword(&self) -> bool {
+        self.at_kw("operator") || (self.at_kw("checked") && self.at_n_kw(1, "operator"))
+    }
+
+    /// From `[checked] operator` to the end of an operator declaration.
+    fn parse_operator_declaration_tail(&mut self, children: &mut Vec<SyntaxElement>) {
+        if self.at_kw("checked") {
+            self.bump_into(children);
+        }
+        self.bump_into(children); // operator
+        if self.at_kw("checked") {
+            self.bump_into(children);
+        }
+        // Operator token (`+`, `==`, `true`, `false`, `>>`, `>>>`, etc.)
+        if !self.at(SyntaxKind::OpenParen) && !self.at_eof() {
+            self.bump_into(children);
+        }
+        if self.at(SyntaxKind::OpenParen) {
+            children.push(SyntaxElement::Node(self.parse_parameter_list()));
+        }
+        self.parse_method_or_accessor_body(children);
+    }
+
     fn parse_member_name(&mut self, children: &mut Vec<SyntaxElement>) -> bool {
         if self.at_kw("this") {
             self.bump_into(children);
@@ -1082,6 +1175,14 @@ impl Parser {
                         q,
                     )));
                     return true;
+                }
+                if self.at_operator_keyword() {
+                    // Explicit interface operator: `static C I<C>.operator +(C l, C r)`.
+                    children.push(SyntaxElement::Node(SyntaxNode::new(
+                        SyntaxKind::QualifiedName,
+                        q,
+                    )));
+                    return false;
                 }
                 if self.at_ident_like() {
                     self.bump_into(&mut q);
@@ -1670,6 +1771,11 @@ impl Parser {
                 self.bump_into(&mut children);
                 continue;
             }
+            // Function pointer parameters: `delegate*<ref int, in T, out U, ref readonly V>`
+            while self.at_kw("ref") || self.at_kw("in") || self.at_kw("out") || self.at_kw("readonly")
+            {
+                self.bump_into(&mut children);
+            }
             let ty = self.parse_type();
             children.push(ty);
             if self.at(SyntaxKind::Comma) {
@@ -1891,7 +1997,13 @@ impl Parser {
     fn parse_switch_statement(&mut self) -> SyntaxNode {
         let mut children = Vec::new();
         self.expect_text("switch", "expected 'switch'", &mut children);
-        self.parse_parenthesized_condition(&mut children);
+        if self.paren_group_has_top_level_comma() {
+            // `switch (a, b) { ... }` switches on a tuple literal; like Roslyn, the
+            // parentheses belong to the tuple (there are no separate condition parens).
+            children.push(self.parse_expression());
+        } else {
+            self.parse_parenthesized_condition(&mut children);
+        }
         if self.expect_kind(
             SyntaxKind::OpenBrace,
             "expected '{' in switch statement",
@@ -1918,6 +2030,33 @@ impl Parser {
         SyntaxNode::new(SyntaxKind::SwitchStatement, children)
     }
 
+    /// Whether the current `(` group contains a comma at its own nesting level.
+    fn paren_group_has_top_level_comma(&self) -> bool {
+        if !self.at(SyntaxKind::OpenParen) {
+            return false;
+        }
+        let mut depth = 0usize;
+        let mut n = 0usize;
+        while let Some(tok) = self.peek(n) {
+            match tok.kind {
+                SyntaxKind::OpenParen | SyntaxKind::OpenBracket | SyntaxKind::OpenBrace => {
+                    depth += 1;
+                }
+                SyntaxKind::CloseParen | SyntaxKind::CloseBracket | SyntaxKind::CloseBrace => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return false;
+                    }
+                }
+                SyntaxKind::Comma if depth == 1 => return true,
+                SyntaxKind::Semicolon | SyntaxKind::Eof => return false,
+                _ => {}
+            }
+            n += 1;
+        }
+        false
+    }
+
     fn parse_switch_section(&mut self) -> SyntaxNode {
         let mut children = Vec::new();
         while self.at_kw("case") || self.at_kw("default") {
@@ -1942,7 +2081,7 @@ impl Parser {
         let mut children = Vec::new();
         if self.at_kw("case") {
             self.bump_into(&mut children);
-            self.parse_pattern(&mut children);
+            self.parse_nested_pattern(&mut children);
             if self.at_kw("when") {
                 self.bump_into(&mut children);
                 let cond = self.parse_expression();
@@ -2473,6 +2612,14 @@ impl Parser {
                     depth -= 3;
                 }
                 "(" => {
+                    // Only a tuple type can open a parenthesis inside type arguments, and it
+                    // starts an argument: `a < b.F().Length, c > (d)` has no type arguments.
+                    if !self
+                        .peek(i.wrapping_sub(1))
+                        .is_some_and(|t| matches!(t.text.as_str(), "<" | "," | "("))
+                    {
+                        return None;
+                    }
                     i = self.scan_balanced_delim(i, SyntaxKind::OpenParen, SyntaxKind::CloseParen)?;
                     continue;
                 }
@@ -2480,8 +2627,10 @@ impl Parser {
                     i = self.scan_bracket_delim(i)?;
                     continue;
                 }
-                // Tokens that cannot appear inside a type parameter/argument list
-                ";" | "{" | "}" | "&&" | "||" | "==" | "!=" | "=" | "+=" | "-=" | "=>" => {
+                // Tokens that cannot appear inside a type parameter/argument list (a closing
+                // `)`/`]` here is unbalanced: `F((a < b), a > c)` has no type arguments)
+                ";" | "{" | "}" | ")" | "]" | "&&" | "||" | "==" | "!=" | "=" | "+=" | "-="
+                | "=>" => {
                     return None;
                 }
                 _ => {}
@@ -2655,7 +2804,7 @@ impl Parser {
         let mut chain_len = 0usize;
         loop {
             chain_len += 1;
-            if chain_len > MAX_EXPRESSION_CHAIN {
+            if chain_len > self.max_expression_chain {
                 self.error("expression is too long or complex to format");
                 break;
             }
@@ -2768,7 +2917,10 @@ impl Parser {
                 }
                 let mut children = vec![lhs];
                 self.bump_into(&mut children); // is
+                // `x is A | B` is `(x is A) | B`, even inside a case label or switch arm.
+                let prev_bp = std::mem::replace(&mut self.pattern_min_bp, PATTERN_BP_AFTER_IS);
                 self.parse_pattern(&mut children);
+                self.pattern_min_bp = prev_bp;
                 lhs = SyntaxElement::Node(SyntaxNode::new(SyntaxKind::BinaryExpression, children));
                 continue;
             }
@@ -2871,8 +3023,8 @@ impl Parser {
             return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::ThrowExpression, children));
         }
 
-        // `await expr`
-        if self.at_kw("await") {
+        // `await expr` (`await.Member` uses `await` as an ordinary identifier)
+        if self.at_kw("await") && !self.at_n(1, SyntaxKind::Dot) {
             let mut children = Vec::new();
             self.bump_into(&mut children);
             children.push(self.parse_expr_bp(27));
@@ -2890,7 +3042,10 @@ impl Parser {
             let mut children = Vec::new();
             let is_range = self.at_text("..");
             self.bump_into(&mut children);
-            if !is_range || self.can_start_expression() {
+            if is_range && self.looks_like_query_expression() {
+                // Spread of a query in a collection expression: `[.. from x in xs select x]`.
+                children.push(SyntaxElement::Node(self.parse_query_expression()));
+            } else if !is_range || self.can_start_expression() {
                 children.push(self.parse_expr_bp(27));
             }
             return SyntaxElement::Node(SyntaxNode::new(
@@ -3201,6 +3356,11 @@ impl Parser {
                 }
                 self.expect_kind(SyntaxKind::CloseBracket, "expected ']'", &mut children);
                 ty = SyntaxElement::Node(SyntaxNode::new(SyntaxKind::ArrayType, children));
+            } else if self.at_text("*") {
+                // Pointer element type: `new void*[3][]`, `new int*[n]`
+                let mut children = vec![ty];
+                self.bump_into(&mut children);
+                ty = SyntaxElement::Node(SyntaxNode::new(SyntaxKind::TokenTree, children));
             } else {
                 break;
             }
@@ -3376,9 +3536,11 @@ impl Parser {
             return false;
         }
         let mut idx = self.skip_attributes_lookahead(0);
+        // `static`/`async` modifiers, unless the word is the parameter (`async async => ...`).
         while self.peek(idx).is_some_and(|t| {
             t.kind.is_keyword() && matches!(t.text.as_str(), "static" | "async")
-        }) {
+        }) && !self.at_n_text(idx + 1, "=>")
+        {
             idx += 1;
         }
         // Single untyped parameter: `x => ...`
@@ -3406,7 +3568,47 @@ impl Parser {
             && let Some(after_paren) =
                 self.scan_balanced_delim(after_ty, SyntaxKind::OpenParen, SyntaxKind::CloseParen)
         {
-            return self.at_n_text(after_paren, "=>");
+            // `b ? (x) => 1 : (x) => 2` is a conditional, not a lambda returning `b?`; but
+            // `DateTimeOffset? (e) => e.Value` is a lambda. With a nullable named return type,
+            // the lambda reading wins unless a `:` later closes the enclosing conditional.
+            let conditional = self.peek(after_ty - 1).is_some_and(|t| t.text == "?")
+                && !self.is_predefined_type_at(idx)
+                && self.colon_closes_enclosing_conditional(after_paren + 1);
+            return !conditional && self.at_n_text(after_paren, "=>");
+        }
+        false
+    }
+
+    /// Scanning from lookahead position `start` to the end of the current expression,
+    /// whether a `:` appears that is not matched by a `?` after `start` (so it belongs to a
+    /// conditional expression that began before `start`).
+    fn colon_closes_enclosing_conditional(&self, start: usize) -> bool {
+        let mut depth = 0usize;
+        let mut pending_questions = 0usize;
+        let mut i = start;
+        while let Some(tok) = self.peek(i) {
+            match tok.kind {
+                SyntaxKind::Eof => return false,
+                SyntaxKind::OpenParen | SyntaxKind::OpenBracket | SyntaxKind::OpenBrace => {
+                    depth += 1;
+                }
+                SyntaxKind::CloseParen | SyntaxKind::CloseBracket | SyntaxKind::CloseBrace => {
+                    if depth == 0 {
+                        return false;
+                    }
+                    depth -= 1;
+                }
+                SyntaxKind::Comma | SyntaxKind::Semicolon if depth == 0 => return false,
+                SyntaxKind::Colon if depth == 0 => {
+                    if pending_questions == 0 {
+                        return true;
+                    }
+                    pending_questions -= 1;
+                }
+                _ if depth == 0 && tok.text == "?" => pending_questions += 1,
+                _ => {}
+            }
+            i += 1;
         }
         false
     }
@@ -3416,7 +3618,8 @@ impl Parser {
         self.parse_attribute_lists(&mut children);
         while self.peek(0).is_some_and(|t| {
             t.kind.is_keyword() && matches!(t.text.as_str(), "static" | "async")
-        }) {
+        }) && !self.at_n_text(1, "=>")
+        {
             self.bump_into(&mut children);
         }
 
@@ -3498,7 +3701,7 @@ impl Parser {
 
     fn parse_switch_expression_arm(&mut self) -> SyntaxNode {
         let mut children = Vec::new();
-        self.parse_pattern(&mut children);
+        self.parse_nested_pattern(&mut children);
         if self.at_kw("when") {
             self.bump_into(&mut children);
             let prev_when = self.in_switch_arm_when;
@@ -3524,6 +3727,30 @@ impl Parser {
         self.depth += 1;
         self.parse_or_pattern(out);
         self.depth -= 1;
+    }
+
+    /// A pattern whose constants may contain bitwise operators (case labels, switch arms,
+    /// and subpatterns inside `( )`, `[ ]` and `{ }`).
+    fn parse_nested_pattern(&mut self, out: &mut Vec<SyntaxElement>) {
+        let prev = self.pattern_min_bp;
+        self.pattern_min_bp = PATTERN_BP_NESTED;
+        self.parse_pattern(out);
+        self.pattern_min_bp = prev;
+    }
+
+    /// Whether a `(` starting a pattern opens a cast in a constant pattern, like
+    /// `(int)SyntaxKind.VoidKeyword` or `(byte)'\r'`, rather than a parenthesized or
+    /// positional pattern.
+    fn pattern_starts_with_cast(&self) -> bool {
+        if !self.looks_like_cast() {
+            return false;
+        }
+        let Some(after_ty) = self.scan_type_lookahead(1) else {
+            return false;
+        };
+        !self
+            .peek(after_ty + 1)
+            .is_some_and(|t| matches!(t.text.as_str(), "when" | "and" | "or" | "not" | "=>"))
     }
 
     fn parse_or_pattern(&mut self, out: &mut Vec<SyntaxElement>) {
@@ -3553,7 +3780,8 @@ impl Parser {
             && matches!(self.current_text(), "<" | "<=" | ">" | ">=")
         {
             self.bump_into(out);
-            out.push(self.parse_expr_bp(22));
+            // The operand is a shift expression: `>= 1L << 30`.
+            out.push(self.parse_expr_bp(21));
             return;
         }
         self.parse_primary_pattern(out);
@@ -3568,10 +3796,10 @@ impl Parser {
                 if self.at_text("..") {
                     self.bump_into(out);
                     if !self.at(SyntaxKind::Comma) && !self.at(SyntaxKind::CloseBracket) {
-                        self.parse_pattern(out);
+                        self.parse_nested_pattern(out);
                     }
                 } else {
-                    self.parse_pattern(out);
+                    self.parse_nested_pattern(out);
                 }
                 if self.at(SyntaxKind::Comma) {
                     self.bump_into(out);
@@ -3585,7 +3813,7 @@ impl Parser {
             }
             self.expect_kind(SyntaxKind::CloseBracket, "expected ']' in list pattern", out);
             // Optional designation after list pattern: `[1, 2] list`
-            if self.at_ident_like() && !self.is_pattern_stop_keyword() {
+            if self.at_designation() {
                 self.bump_into(out);
             }
             return;
@@ -3594,19 +3822,32 @@ impl Parser {
         // Property pattern: `{ Prop: pattern, Nested.Prop: > 0 } designation`
         if self.at(SyntaxKind::OpenBrace) {
             self.parse_property_pattern_clause(out);
-            if self.at_ident_like() && !self.is_pattern_stop_keyword() {
+            if self.at_designation() {
+                self.bump_into(out);
+            }
+            return;
+        }
+
+        // Array of tuples type pattern: `(string?, string?)[] pairs`
+        if self.at(SyntaxKind::OpenParen)
+            && self
+                .scan_type_lookahead_ex(0, true)
+                .is_some_and(|after| after > 0 && self.at_n(after - 1, SyntaxKind::CloseBracket))
+        {
+            out.push(self.parse_type_in_expr());
+            if self.at_designation() {
                 self.bump_into(out);
             }
             return;
         }
 
         // Parenthesized or positional pattern: `(pattern)` or `(a: 1, b: > 2)`
-        if self.at(SyntaxKind::OpenParen) {
+        if self.at(SyntaxKind::OpenParen) && !self.pattern_starts_with_cast() {
             self.parse_positional_or_paren_pattern(out);
             if self.at(SyntaxKind::OpenBrace) {
                 self.parse_property_pattern_clause(out);
             }
-            if self.at_ident_like() && !self.is_pattern_stop_keyword() {
+            if self.at_designation() {
                 self.bump_into(out);
             }
             return;
@@ -3639,14 +3880,36 @@ impl Parser {
             if self.at(SyntaxKind::OpenBrace) {
                 self.parse_property_pattern_clause(out);
             }
-            if self.at_ident_like() && !self.is_pattern_stop_keyword() {
+            if self.at_designation() {
                 self.bump_into(out);
             }
             return;
         }
 
         // Constant expression pattern (stops before `and`/`or`/`when`/`=>`/`:`)
-        out.push(self.parse_expr_bp(17));
+        out.push(self.parse_expr_bp(self.pattern_min_bp));
+    }
+
+    /// Whether the current token is a pattern designation (`Type name`). Words that
+    /// usually continue a pattern (`when`, `not`, `and`, `or`) are designations when nothing
+    /// but punctuation follows them: `is bool when)`, `case NotNode not:`.
+    fn at_designation(&self) -> bool {
+        self.at_ident_like()
+            && (!self.is_pattern_stop_keyword() || self.stop_word_is_designation(0))
+    }
+
+    fn stop_word_is_designation(&self, n: usize) -> bool {
+        self.peek(n + 1).is_some_and(|t| {
+            matches!(
+                t.kind,
+                SyntaxKind::CloseParen
+                    | SyntaxKind::Comma
+                    | SyntaxKind::Semicolon
+                    | SyntaxKind::Colon
+                    | SyntaxKind::CloseBracket
+                    | SyntaxKind::CloseBrace
+            ) || matches!(t.text.as_str(), "&&" | "||" | "=>" | "?")
+        })
     }
 
     fn is_pattern_stop_keyword(&self) -> bool {
@@ -3689,7 +3952,8 @@ impl Parser {
                 return true;
             }
             if matches!(tok.kind, SyntaxKind::Identifier | SyntaxKind::ContextualKeyword)
-                && !self.is_pattern_stop_text(tok.text.as_str())
+                && (!self.is_pattern_stop_text(tok.text.as_str())
+                    || self.stop_word_is_designation(after_ty))
             {
                 return true;
             }
@@ -3715,7 +3979,7 @@ impl Parser {
             }
             if self.at(SyntaxKind::Colon) {
                 self.bump_into(out);
-                self.parse_pattern(out);
+                self.parse_nested_pattern(out);
             }
             if self.at(SyntaxKind::Comma) {
                 self.bump_into(out);
@@ -3742,7 +4006,7 @@ impl Parser {
                 self.bump_into(out);
                 self.bump_into(out);
             }
-            self.parse_pattern(out);
+            self.parse_nested_pattern(out);
             if self.at(SyntaxKind::Comma) {
                 self.bump_into(out);
             } else if !self.at(SyntaxKind::CloseParen) {
@@ -3964,6 +4228,15 @@ impl Parser {
         self.can_start_cast_operand(next, false)
     }
 
+    /// Whether the token following `tok` (which must be one of the lookahead tokens) is `.`.
+    fn token_after_is_dot(&self, tok: &SyntaxToken) -> bool {
+        let position = self
+            .tokens
+            .iter()
+            .position(|t| std::ptr::eq(t, tok));
+        position.is_some_and(|i| self.at_n(i + 1, SyntaxKind::Dot))
+    }
+
     fn can_start_cast_operand(&self, tok: &SyntaxToken, allow_ambiguous_sign: bool) -> bool {
         match tok.kind {
             SyntaxKind::Identifier
@@ -3972,10 +4245,13 @@ impl Parser {
             | SyntaxKind::CharLiteral
             | SyntaxKind::OpenParen
             | SyntaxKind::OpenBracket => true,
-            SyntaxKind::ContextualKeyword => !matches!(
-                tok.text.as_str(),
-                "and" | "or" | "where" | "select" | "group" | "orderby" | "join" | "into" | "let"
-            ),
+            // A contextual keyword followed by `.` is an identifier (`(IMethod)or.Foo()`).
+            SyntaxKind::ContextualKeyword => {
+                !matches!(
+                    tok.text.as_str(),
+                    "and" | "or" | "where" | "select" | "group" | "orderby" | "join" | "into" | "let"
+                ) || self.token_after_is_dot(tok)
+            }
             SyntaxKind::Keyword => matches!(
                 tok.text.as_str(),
                 "new"
@@ -4250,7 +4526,8 @@ impl Parser {
             || self.at_n_text(idx, "~")
             || self.at_n_kw(idx, "event")
             || ((self.at_n_kw(idx, "implicit") || self.at_n_kw(idx, "explicit"))
-                && self.at_n_kw(idx + 1, "operator"))
+                && (self.at_n_kw(idx + 1, "operator")
+                    || self.explicit_interface_operator_at(idx + 1)))
         {
             return true;
         }
