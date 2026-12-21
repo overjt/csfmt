@@ -4568,3 +4568,19 @@ fn kr_lambda_bodies_are_indented_from_the_brace_line() {
     assert_eq!(format_str(input, &options).formatted, expected);
     assert_eq!(format_str(expected, &options).formatted, expected);
 }
+
+#[test]
+fn structural_tokens_move_below_a_line_starting_block_comment() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401).
+    let input = "class C\n{\n    void M()\n    {\n        /*a*/ F();\n        /*b*/;\n        G(); /*c*/ H();\n        /*d*/ /*e*/ I();\n        lbl: /*f*/ J();\n    }\n    void N()\n    {\n        /*g*/;\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        /*a*/\n        F();\n        /*b*/\n        ;\n        G(); /*c*/ H();\n        /*d*/ /*e*/\n        I();\n    lbl: /*f*/ J();\n    }\n    void N()\n    {\n        /*g*/\n        ;\n    }\n}\n";
+    assert_eq!(format_str(input, &test_options()).formatted, expected);
+    assert_eq!(format_str(expected, &test_options()).formatted, expected);
+}
+
+#[test]
+fn nullable_class_constraint_has_no_space_before_question_mark() {
+    let input = "class C\n{\n    void B<T>() where T : class ? { }\n}\n";
+    let expected = "class C\n{\n    void B<T>() where T : class? { }\n}\n";
+    assert_eq!(format_str(input, &test_options()).formatted, expected);
+}

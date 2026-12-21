@@ -543,6 +543,10 @@ fn desired_spacing(
     if next_pk == SyntaxKind::NullableType && next.text == "?" {
         return SpaceAction::None;
     }
+    // Nullable reference type constraint `where T : class?`.
+    if next.text == "?" && prev.is_keyword("class") {
+        return SpaceAction::None;
+    }
     if next_pk == SyntaxKind::TokenTree
         && next.text == "*"
         && j + 1 == cst.nodes[next_parent].last_tok

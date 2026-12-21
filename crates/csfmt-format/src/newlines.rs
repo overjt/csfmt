@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use csfmt_config::FormatOptions;
-use csfmt_syntax::{SyntaxError, SyntaxKind, TextRange};
+use csfmt_syntax::{SyntaxError, SyntaxKind, SyntaxToken, TextRange};
 
 use crate::TextEdit;
 use crate::cst::{
@@ -211,6 +211,28 @@ pub(crate) fn format_newlines_with_cst(
                     });
                 }
             }
+        }
+    }
+
+    // A block comment that starts a line does not keep a structural token (statement,
+    // member, brace, `else`, attribute) on that line: Roslyn moves the token to the next line
+    // (`/*note*/ F();` becomes `/*note*/` + `F();`).
+    for next_idx in 1..cst.tokens.len() {
+        if frozen.freezes_gap_before(next_idx)
+            || directives.get(&next_idx) == Some(&GapDirective::RemoveNewline)
+            || cst.is_in_error_node(next_idx)
+            || !starts_structural_line(cst, next_idx)
+        {
+            continue;
+        }
+        if let Some(comment_end) = block_comment_before_on_its_line(
+            cst.tokens[next_idx - 1].token,
+            cst.tokens[next_idx].token,
+        ) {
+            edits.push(TextEdit {
+                range: TextRange::new(comment_end, cst.tokens[next_idx].token.range.start),
+                replacement: eol.to_string(),
+            });
         }
     }
 
@@ -662,6 +684,65 @@ fn lambda_brace_line_indent<'s>(cst: &CstIndex<'_>, source: &'s str, brace_idx: 
         .take_while(|b| *b == b' ' || *b == b'\t')
         .count();
     Some(&source[line_start..line_start + indent_len])
+}
+
+/// When `token`'s leading trivia ends with block comments that start a line and are
+/// followed by `token` on that same line, the end of the last comment.
+fn block_comment_before_on_its_line(prev: &SyntaxToken, token: &SyntaxToken) -> Option<usize> {
+    let trivia = &token.leading_trivia;
+    let tail = match trivia.iter().rposition(|t| t.kind == SyntaxKind::EndOfLine) {
+        Some(last_eol) => &trivia[last_eol + 1..],
+        None if prev.trailing_trivia.iter().any(|t| t.kind == SyntaxKind::EndOfLine) => {
+            &trivia[..]
+        }
+        None => return None,
+    };
+    let mut comment_end = None;
+    for t in tail {
+        match t.kind {
+            SyntaxKind::Whitespace => {}
+            SyntaxKind::MultiLineComment if !t.text.contains('\n') => comment_end = Some(t.range.end),
+            _ => return None,
+        }
+    }
+    comment_end
+}
+
+/// Whether the token at `idx` starts a statement, a member, an attribute list, an
+/// `else`/`catch`/`finally` clause, or is a block or type brace: tokens Roslyn puts at the
+/// start of a line.
+fn starts_structural_line(cst: &CstIndex<'_>, idx: usize) -> bool {
+    let token = cst.tokens[idx].token;
+    let mut node = cst.tokens[idx].parent;
+    if matches!(token.kind, SyntaxKind::OpenBrace | SyntaxKind::CloseBrace) {
+        let kind = cst.nodes[node].kind;
+        return kind == SyntaxKind::Block
+            || kind.is_member_declaration()
+            || matches!(
+                kind,
+                SyntaxKind::NamespaceDeclaration | SyntaxKind::SwitchStatement
+            );
+    }
+    loop {
+        let entry = &cst.nodes[node];
+        if entry.first_tok != idx {
+            return false;
+        }
+        let kind = entry.kind;
+        if kind.is_statement()
+            || kind.is_member_declaration()
+            || matches!(
+                kind,
+                SyntaxKind::ElseClause | SyntaxKind::CatchClause | SyntaxKind::FinallyClause
+            )
+        {
+            return true;
+        }
+        match entry.parent {
+            Some(parent) => node = parent,
+            None => return false,
+        }
+    }
 }
 
 fn make_insert_newline_edit(
