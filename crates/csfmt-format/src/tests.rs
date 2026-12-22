@@ -1020,6 +1020,19 @@ fn parenthesized_multiplication_is_a_binary_expression() {
     assert_ws(input, expected, &opts);
 }
 
+/// Interpolation holes follow `csharp_space_around_binary_operators` like other code.
+/// Verified with `dotnet format whitespace`.
+#[test]
+fn interpolation_holes_follow_binary_operator_none() {
+    let input = "class C\n{\n    void M()\n    {\n        var a = $\"{p ?? Q()}://{d ?? D()}\";\n        var b = $\"{t / all * 100,6:F2}% {n / 2:F3}\";\n        var c = $@\"<svg w=\"\"{w / 2}\"\">\";\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var a = $\"{p??Q()}://{d??D()}\";\n        var b = $\"{t/all*100,6:F2}% {n/2:F3}\";\n        var c = $@\"<svg w=\"\"{w/2}\"\">\";\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_around_binary_operators = BinaryOperatorSpacing::None;
+    let res = format_str(input, &opts);
+    assert_eq!(res.formatted, expected);
+    assert_eq!(format_str(expected, &opts).formatted, expected);
+}
+
 #[test]
 fn binary_operator_option_scope_matches_roslyn() {
     let input = "[Obsolete(A  =  1, B=2)]\nclass C\n{\n    int x  =  1+2;\n    void M(int p  =  4)\n    {\n        var a  =  1   *   2;\n        a    +=  1;\n        var o = new { A  =  1, B=2 };\n        var w = r with { A  =  1 };\n        var s = o  as  string;\n        var t = o  is  List<int>;\n        var u = o  is  null;\n        var v = o  is  string  z;\n    }\n}\n";

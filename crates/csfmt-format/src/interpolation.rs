@@ -163,8 +163,11 @@ fn format_expression(
     if !non_trivia_tokens_match(&wrapped, &formatted) {
         return None;
     }
+    // The wrapper's own `=` follows `csharp_space_around_binary_operators` (`__h=` under
+    // `none`) like the hole's operators.
     let body = formatted
-        .strip_prefix(prefix.as_str())?
+        .strip_prefix(prefix.as_str())
+        .or_else(|| formatted.strip_prefix(prefix.replace("__h = ", "__h=").as_str()))?
         .strip_suffix(suffix.as_str())?;
     if single_line {
         // A one-line expression stays on one line.
