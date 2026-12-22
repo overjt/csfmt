@@ -2698,26 +2698,43 @@ internal class Runner
 
 #[test]
 fn perf_large_5000_line_file_is_linear_and_fast() {
-    let mut src = String::with_capacity(256 * 1024);
-    src.push_str("namespace Perf;\n\npublic static class HugeMatrixData\n{\n    public static readonly (string, int, string)[] Rows =\n    [\n");
-    for i in 0..5200 {
-        src.push_str(&format!("        (\"locale-{i}\", {i}, \"ordinal-{i}\"),\n"));
+    fn source(rows: usize) -> String {
+        let mut src = String::with_capacity(256 * 1024);
+        src.push_str("namespace Perf;\n\npublic static class HugeMatrixData\n{\n    public static readonly (string, int, string)[] Rows =\n    [\n");
+        for i in 0..rows {
+            src.push_str(&format!("        (\"locale-{i}\", {i}, \"ordinal-{i}\"),\n"));
+        }
+        src.push_str("    ];\n}\n");
+        src
     }
-    src.push_str("    ];\n}\n");
+    // Best of three runs: the minimum is the least disturbed by other load on the machine.
+    fn best_time(src: &str, opts: &FormatOptions) -> std::time::Duration {
+        (0..3)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                let res = format_str(src, opts);
+                let elapsed = start.elapsed();
+                assert_eq!(res.formatted, src);
+                assert!(!res.changed);
+                elapsed
+            })
+            .min()
+            .unwrap()
+    }
 
     let opts = test_options();
-    let start = std::time::Instant::now();
-    let res = format_str(&src, &opts);
-    let elapsed = start.elapsed();
-
-    assert_eq!(res.formatted, src);
-    assert!(!res.changed);
-    // In release mode this runs in <15ms; allow generous margin in unoptimized debug tests.
-    let limit_ms = if cfg!(debug_assertions) { 1000 } else { 50 };
+    let half = best_time(&source(2600), &opts);
+    let full = best_time(&source(5200), &opts);
+    // Doubling the input must roughly double the time: a quadratic pass gives a ratio near 4.
+    // The ratio does not depend on how loaded the machine is, unlike a wall-clock limit.
+    let ratio = full.as_secs_f64() / half.as_secs_f64().max(1e-6);
     assert!(
-        elapsed.as_millis() < limit_ms,
-        "formatting >5000 lines took {elapsed:?} (limit {limit_ms}ms) — possible O(N^2) regression!"
+        ratio < 3.0,
+        "formatting 5200 rows took {full:?}, 2600 rows {half:?} (ratio {ratio:.2}) — possible O(N^2) regression!"
     );
+    // A catastrophic slowdown still fails, with a margin for unoptimized builds on a busy machine.
+    let limit_ms = if cfg!(debug_assertions) { 20_000 } else { 2_000 };
+    assert!(full.as_millis() < limit_ms, "formatting >5000 lines took {full:?} (limit {limit_ms}ms)");
 }
 
 #[test]
