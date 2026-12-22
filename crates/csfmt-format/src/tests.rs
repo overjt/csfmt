@@ -5003,3 +5003,19 @@ fn tab_indentation_below_doc_comments_is_formatted_like_after_other_comments() {
     options.tab_width = 4;
     assert_ws("namespace N\n{\n\t/// <summary>\n\t/// x\n\t/// </summary>\n    class P\n\t{\n\t\t/// a\n\t    void A() { }\n\t\t/// b\n\t  \tvoid B() { }\n\t\t/// c\n\t\tvoid C() { }\n\t\t/// d\n  \t  \tvoid D() { }\n\t\t/// e\n\t   void E() { }\n\t}\n}\n", "namespace N\n{\n\t/// <summary>\n\t/// x\n\t/// </summary>\n\tclass P\n\t{\n\t\t/// a\n\t\tvoid A() { }\n\t\t/// b\n\t\tvoid B() { }\n\t\t/// c\n\t\tvoid C() { }\n\t\t/// d\n\t\tvoid D() { }\n\t\t/// e\n\t\tvoid E() { }\n\t}\n}\n", &options);
 }
+
+#[test]
+fn unusable_whitespace_in_frozen_initializers_is_rewritten_like_roslyn() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401), like Roslyn's `FormattingNbsp`:
+    // inside a multi-line collection initializer, indentation and gaps with tabs or U+00A0
+    // are rewritten at the column Roslyn measures (a tab is `tab_width` columns, U+00A0
+    // none; a tab between tokens reaches the next tab stop), plain spaces are kept.
+    let mut options = test_options();
+    assert_ws("class C\n{\n    List<C> list = new List<C>\n        {\n\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}new C(),\n    \u{a0}\u{a0}\u{a0}\u{a0}new C(),\n\u{a0}\u{a0}  new C(),\n            new\u{a0}C()\n        };\n    void M()\n    {\n\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}F();\n        G(1,\n\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}2);\n        var l = new List<C>\n        {\n\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}new C(),\n            new C()\n        };\n    }\n}\n", "class C\n{\n    List<C> list = new List<C>\n        {\nnew C(),\n    new C(),\n  new C(),\n            new C()\n        };\n    void M()\n    {\n        F();\n        G(1,\n2);\n        var l = new List<C>\n        {\nnew C(),\n            new C()\n        };\n    }\n}\n", &options);
+    assert_ws("class C\n{\n    List<C> list = new List<C>\n        {\n            new\u{a0}\u{a0}C(),\n            F(\u{a0}1\u{a0}),\n            a\u{a0},\u{a0}b,\n            a \u{a0} + \t\u{a0}b,\n            new  C(),\n        };\n    void M()\n    {\n        var x\u{a0}=\u{a0}\u{a0}F(\u{a0}1);\n    }\n}\n", "class C\n{\n    List<C> list = new List<C>\n        {\n            new C(),\n            F( 1 ),\n            a , b,\n            a  +    b,\n            new  C(),\n        };\n    void M()\n    {\n        var x = F(1);\n    }\n}\n", &options);
+    assert_ws("class C\n{\n    List<int> list = new List<int>\n        {\n\t\t1,\t2,\n  \t  3,   4,\n            5 ,\t\t6\n        };\n}\n", "class C\n{\n    List<int> list = new List<int>\n        {\n        1,  2,\n        3,   4,\n            5 ,     6\n        };\n}\n", &options);
+    options.indent_style = IndentStyle::Tab;
+    options.indent_size = 4;
+    options.tab_width = 4;
+    assert_ws("class C\n{\n    List<int> list = new List<int>\n        {\n\t\t1,\t2,\n  \t  3,   4,\n            5 ,\t\t6\n        };\n}\n", "class C\n{\n\tList<int> list = new List<int>\n\t\t{\n\t\t1,  2,\n\t\t3,   4,\n\t\t\t5 ,     6\n\t\t};\n}\n", &options);
+}

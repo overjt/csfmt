@@ -258,11 +258,19 @@ pub(crate) fn format_indent_with_cst<'a>(
                     && reindented_collection_brace(cst, *tok_idx, options))
                 .then(|| ctx.enclosing_construct_start_line(*tok_idx))
                 .flatten();
-                let Some(start) = start else {
+                if let Some(start) = start {
+                    (orig_cols[line] as isize + ctx.line_delta(start, &line_target_cols)).max(0)
+                        as usize
+                } else if *tok_idx > 0 && !cst.has_comment_or_directive_between(*tok_idx - 1, *tok_idx)
+                {
+                    // No rule moves the line, but Roslyn still rewrites whitespace it cannot
+                    // use as it is (`TriviaDataFactory.GetLineBreaksAndIndentation`: tabs
+                    // with space indentation, U+00A0, ...) at the column it measures: a tab
+                    // is `tab_width` columns, other whitespace than spaces none.
+                    leading_ws_cols(content, options.tab_width)
+                } else {
                     continue;
-                };
-                (orig_cols[line] as isize + ctx.line_delta(start, &line_target_cols)).max(0)
-                    as usize
+                }
             }
             LineAnchor::LeadingTrivia {
                 owner_tok: Some(owner),
