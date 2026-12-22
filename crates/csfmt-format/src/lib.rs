@@ -14,6 +14,7 @@ mod diff;
 mod hygiene;
 mod indent;
 mod indentation_tree;
+mod wrapping;
 mod interpolation;
 mod newlines;
 mod razor;

@@ -6,6 +6,7 @@ use csfmt_config::FormatOptions;
 use csfmt_syntax::{SyntaxError, SyntaxKind, SyntaxToken, TextRange};
 
 use crate::TextEdit;
+use crate::wrapping::WrappingSuppression;
 use crate::cst::{
     CstIndex, FrozenInitializers, PatternBraces, apply_edits, overlaps_any_error, target_eol,
 };
@@ -24,6 +25,9 @@ pub(crate) fn format_newlines_with_cst(
     options: &FormatOptions,
 ) -> String {
     let eol = target_eol(source, options);
+    // With either preserve option off, csfmt proposes every line break Roslyn's rules ask for
+    // and lets Roslyn's suppress operations (`WrappingSuppression`) veto them.
+    let exact = !options.preserve_single_line_blocks || !options.preserve_single_line_statements;
 
     // Map from `next_tok_idx` -> desired newline directive for the gap `(next_tok_idx - 1, next_tok_idx)`.
     // Using a map prevents duplicate/conflicting edits on the same token boundary.
@@ -57,7 +61,7 @@ pub(crate) fn format_newlines_with_cst(
 
         // 1. Open/close brace newline rules (all 12 contexts + single-line block preservation).
         if let Some((open_idx, close_idx)) = cst.brace_pair(node_id) {
-            handle_brace_container(cst, node_id, open_idx, close_idx, options, &mut directives);
+            handle_brace_container(cst, node_id, open_idx, close_idx, options, exact, &mut directives);
         }
 
         // 2. `else`, `catch`, `finally` newline rules.
@@ -71,7 +75,8 @@ pub(crate) fn format_newlines_with_cst(
                             !cst.has_newline_within(cst.nodes[if_id].first_tok, first)
                         });
                     if options.new_line_before_else {
-                        if !single_line_if
+                        if exact
+                            || !single_line_if
                             && !(options.preserve_single_line_blocks
                                 && cst.tokens_on_same_line(first - 1, first)
                                 && (preceded_by_single_line_block(cst, first)
@@ -88,7 +93,8 @@ pub(crate) fn format_newlines_with_cst(
                 let first = cst.nodes[node_id].first_tok;
                 if first > 0 && first < cst.tokens.len() {
                     if options.new_line_before_catch {
-                        if !(options.preserve_single_line_blocks
+                        if exact
+                            || !(options.preserve_single_line_blocks
                             && cst.tokens_on_same_line(first - 1, first)
                             && (preceded_by_single_line_block(cst, first)
                                 || inside_single_line_brace_container(cst, node_id)))
@@ -104,7 +110,8 @@ pub(crate) fn format_newlines_with_cst(
                 let first = cst.nodes[node_id].first_tok;
                 if first > 0 && first < cst.tokens.len() {
                     if options.new_line_before_finally {
-                        if !(options.preserve_single_line_blocks
+                        if exact
+                            || !(options.preserve_single_line_blocks
                             && cst.tokens_on_same_line(first - 1, first)
                             && (preceded_by_single_line_block(cst, first)
                                 || inside_single_line_brace_container(cst, node_id)))
@@ -117,6 +124,33 @@ pub(crate) fn format_newlines_with_cst(
                 }
             }
             _ => {}
+        }
+
+        // 2b. Roslyn breaks after a switch label's `:`, before a section's labels and after
+        // a switch expression arm's `,` (vetoed by suppress operations in exact mode).
+        if exact {
+            match kind {
+                SyntaxKind::SwitchSection => {
+                    for label in cst.direct_child_nodes_iter(node_id) {
+                        if cst.nodes[label].kind == SyntaxKind::SwitchLabel {
+                            let first = cst.nodes[label].first_tok;
+                            let after = cst.nodes[label].last_tok;
+                            set_directive(&mut directives, first, GapDirective::EnsureNewline);
+                            if after < cst.nodes[node_id].last_tok {
+                                set_directive(&mut directives, after, GapDirective::EnsureNewline);
+                            }
+                        }
+                    }
+                }
+                SyntaxKind::SwitchExpression => {
+                    for comma in cst.direct_child_tokens_of_kind(node_id, SyntaxKind::Comma) {
+                        if cst.tokens[comma + 1].token.kind != SyntaxKind::CloseBrace {
+                            set_directive(&mut directives, comma + 1, GapDirective::EnsureNewline);
+                        }
+                    }
+                }
+                _ => {}
+            }
         }
 
         // 3. `csharp_preserve_single_line_statements = false`: split multiple statements on one line.
@@ -169,6 +203,11 @@ pub(crate) fn format_newlines_with_cst(
     }
 
     let frozen = FrozenInitializers::build(cst);
+    // With either preserve option off, follow Roslyn's suppress operations exactly: a gap
+    // inside one that was on one line is never broken.
+    let suppression = (!options.preserve_single_line_blocks
+        || !options.preserve_single_line_statements)
+        .then(|| WrappingSuppression::build(cst, options));
     let mut edits = Vec::new();
     for (&next_idx, &directive) in &directives {
         if next_idx == 0 || next_idx >= cst.tokens.len() {
@@ -190,6 +229,9 @@ pub(crate) fn format_newlines_with_cst(
 
         match directive {
             GapDirective::EnsureNewline => {
+                if suppression.as_ref().is_some_and(|s| s.suppresses(next_idx)) {
+                    continue;
+                }
                 if cst.tokens_on_same_line(prev_idx, next_idx)
                     && let Some(mut edit) = make_insert_newline_edit(cst, prev_idx, next_idx, eol)
                 {
@@ -352,6 +394,7 @@ fn handle_brace_container(
     open_idx: usize,
     close_idx: usize,
     options: &FormatOptions,
+    exact: bool,
     directives: &mut BTreeMap<usize, GapDirective>,
 ) {
     let Some(want_newline) = brace_newline_setting(cst, node_id, options) else {
@@ -386,6 +429,18 @@ fn handle_brace_container(
         && (kind != SyntaxKind::SwitchStatement || options.preserve_single_line_statements);
 
     if preserve_single {
+        // In exact mode, propose the `{` line break and let suppress operations decide.
+        if exact
+            && want_newline
+            && open_idx > 0
+            && !matches!(
+                cst.tokens[open_idx - 1].token.kind,
+                SyntaxKind::OpenParen | SyntaxKind::OpenBracket
+            )
+        {
+            set_directive(directives, open_idx, GapDirective::EnsureNewline);
+            return;
+        }
         // With `csharp_preserve_single_line_statements = false`, a one-line block that follows
         // a control-flow header on the same line moves to its own line (`if (x)\n{ a(); }`)
         // while its contents stay on one line.
@@ -440,8 +495,14 @@ fn handle_brace_container(
     if open_idx + 1 < close_idx {
         set_directive(directives, open_idx + 1, GapDirective::EnsureNewline);
         set_directive(directives, close_idx, GapDirective::EnsureNewline);
-    } else if kind == SyntaxKind::Block && open_idx + 1 == close_idx {
+    } else if open_idx + 1 == close_idx
+        && (kind == SyntaxKind::Block
+            || !options.preserve_single_line_blocks
+            || !options.preserve_single_line_statements)
+    {
         // An empty block that is not preserved on one line becomes `{` / `}` on two lines.
+        // With either preserve option off, Roslyn's suppress operations decide for every
+        // kind of braces (`class D { }` is split, `new X { }` kept).
         set_directive(directives, close_idx, GapDirective::EnsureNewline);
     }
 }
