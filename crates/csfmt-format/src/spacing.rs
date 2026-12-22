@@ -71,6 +71,7 @@ pub(crate) fn format_spacing_with_cst(
     let wrapped = wrapped_initializer_ranges(cst);
     let missing = MissingTokens::build(cst, errors);
     let skipped = SkippedTokens::build(cst, errors);
+    let declarations = suppressed_declaration_gaps(cst, options, false);
 
     for i in 0..cst.tokens.len() {
         // Roslyn always strips trailing horizontal whitespace immediately after a code token
@@ -85,7 +86,15 @@ pub(crate) fn format_spacing_with_cst(
                     )
                 })
             });
-        if !cst.is_in_error_node(i) && !frozen_before_comment && !skipped.keeps_gap_before(i + 1) {
+        // (Inside a declaration whose spacing is suppressed, Roslyn leaves trivia holding a
+        // comment or a directive alone: `ComplexTrivia.ShouldFormat`.)
+        let suppressed_complex = declarations.get(i + 1).copied().unwrap_or(false)
+            && crate::indent::complex_gap(cst, i + 1);
+        if !cst.is_in_error_node(i)
+            && !frozen_before_comment
+            && !suppressed_complex
+            && !skipped.keeps_gap_before(i + 1)
+        {
             let tok = cst.tokens[i].token;
             let at_eof = i + 1 == cst.tokens.len()
                 && cst.eof.is_none_or(|eof| eof.leading_trivia.is_empty());
@@ -160,6 +169,15 @@ pub(crate) fn format_spacing_with_cst(
         }
         if missing.before(j) {
             if let Some(edit) = expand_tabs_in_kept_gap(source, cst, i, j, options.tab_width) {
+                edits.push(edit);
+            }
+            continue;
+        }
+
+        if declarations.get(j).copied().unwrap_or(false) {
+            if let Some(edit) =
+                unusable_whitespace_rewrite(source, cst.tokens[i].token, cst.tokens[j].token, options.tab_width)
+            {
                 edits.push(edit);
             }
             continue;
@@ -818,16 +836,6 @@ fn desired_spacing(
     }
 
     // -------------------------------------------------------------------------
-    // 13. `csharp_space_around_declaration_statements = Ignore`
-    // -------------------------------------------------------------------------
-    if options.space_around_declaration_statements == DeclarationStatementSpacing::Ignore
-        && existing.len() > 1
-        && is_in_declaration_or_assignment(cst, prev_parent, next_parent)
-    {
-        return SpaceAction::Preserve;
-    }
-
-    // -------------------------------------------------------------------------
     // 14. Binary & assignment operators (`csharp_space_around_binary_operators`)
     // -------------------------------------------------------------------------
     if is_binary_or_assignment_operator_token(cst, i)
@@ -1301,25 +1309,53 @@ fn is_direct_infix_operator(cst: &CstIndex<'_>, tok_idx: usize) -> bool {
     true
 }
 
-fn is_in_declaration_or_assignment(
+/// `csharp_space_around_declaration_statements = ignore`: SpacingFormattingRule's
+/// `SuppressVariableDeclaration` suppresses spacing from the first to the last token of every
+/// field, event, local declaration statement (using declarations too) and enum member, so every gap inside one (the
+/// gap before token `j` for each `true` entry) is kept as written, whatever the other rules
+/// say (`new Source {Value = 3}`, `d=>d.Title`, `new []`). Properties, assignments and the
+/// declarations of `for`/`using` headers are not suppressed.
+///
+/// With `pairs`, the entries are instead the token pairs (`j - 1`, `j`) whose whole span lies
+/// strictly inside such a declaration, as `IsSpacingSuppressed(pairIndex)` measures them for
+/// anchors and indentation deltas: neither the pair after its first token nor the one before
+/// its last token (a `;` on its own line still moves with its statement).
+pub(crate) fn suppressed_declaration_gaps(
     cst: &CstIndex<'_>,
-    prev_parent: usize,
-    next_parent: usize,
-) -> bool {
-    let is_decl_kind = |k: SyntaxKind| {
-        matches!(
-            k,
-            SyntaxKind::LocalDeclarationStatement
-                | SyntaxKind::FieldDeclaration
-                | SyntaxKind::PropertyDeclaration
-                | SyntaxKind::EnumMemberDeclaration
-                | SyntaxKind::AssignmentExpression
-        )
-    };
-    is_decl_kind(cst.nodes[prev_parent].kind)
-        || is_decl_kind(cst.nodes[next_parent].kind)
-        || cst.parent_kind(prev_parent).is_some_and(is_decl_kind)
-        || cst.parent_kind(next_parent).is_some_and(is_decl_kind)
+    options: &FormatOptions,
+    pairs: bool,
+) -> Vec<bool> {
+    let mut suppressed = vec![false; cst.tokens.len()];
+    if options.space_around_declaration_statements != DeclarationStatementSpacing::Ignore {
+        return suppressed;
+    }
+    for (id, node) in cst.nodes.iter().enumerate() {
+        // A using declaration (`using var x = ...;`, a LocalDeclarationStatement in Roslyn) is
+        // a UsingStatement ending with its own `;`.
+        let using_declaration = node.kind == SyntaxKind::UsingStatement
+            && node.last_tok > node.first_tok
+            && cst.tokens[node.last_tok - 1].parent == id
+            && cst.tokens[node.last_tok - 1].token.kind == SyntaxKind::Semicolon;
+        if using_declaration
+            || matches!(
+                node.kind,
+                SyntaxKind::LocalDeclarationStatement
+                    | SyntaxKind::FieldDeclaration
+                    | SyntaxKind::EventDeclaration
+                    | SyntaxKind::EnumMemberDeclaration
+            )
+        {
+            let (skip, take) = if pairs {
+                (node.first_tok + 2, node.last_tok.saturating_sub(1))
+            } else {
+                (node.first_tok + 1, node.last_tok)
+            };
+            for gap in suppressed.iter_mut().take(take).skip(skip) {
+                *gap = true;
+            }
+        }
+    }
+    suppressed
 }
 
 /// Returns `true` if removing all whitespace between `i` and `j` would cause the lexer

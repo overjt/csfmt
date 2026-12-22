@@ -39,6 +39,9 @@ pub(crate) fn format_holes(source: &str, root: &SyntaxNode, options: &FormatOpti
     let frozen = FrozenInitializers::build(&cst);
     let line_map = LineMap::new(source);
     let suppressed = crate::suppression::suppressed_ranges(root);
+    // Spacing is suppressed inside a declaration under
+    // `csharp_space_around_declaration_statements = ignore`: its holes too.
+    let declarations = crate::spacing::suppressed_declaration_gaps(&cst, options, false);
 
     let mut edits = Vec::new();
     for (idx, entry) in cst.tokens.iter().enumerate() {
@@ -47,6 +50,7 @@ pub(crate) fn format_holes(source: &str, root: &SyntaxNode, options: &FormatOpti
             || !is_interpolated_string(&tok.text)
             || cst.nodes[entry.parent].in_error
             || frozen.freezes_inside(idx)
+            || declarations[idx]
             || suppressed
                 .iter()
                 .any(|&(start, end)| start <= tok.range.start && tok.range.start < end)
