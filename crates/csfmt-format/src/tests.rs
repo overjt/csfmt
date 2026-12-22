@@ -1005,6 +1005,164 @@ fn conversion_operator_to_tuple_type_spaces_parameter_list() {
 /// a declarator's `=` (EqualsValueClause) and `NameEquals` (`new { A = 1 }`, `[Attr(A = 1)]`)
 /// keep one space, and `as`/`is T` keep at least one under `none` and are preserved under
 /// `ignore`, unlike `is` patterns.
+/// `csharp_space_around_binary_operators = none` joins every operand to its operator, keyword
+/// operands included (`x==null`, `x=new C()`, `a+int.MaxValue`): `SpacingFormattingRule` only
+/// keeps one space next to `is` and `as`. The `[` of a collection expression keeps its space
+/// (the "List patterns" branch comes first), and `x++ +1` is joined (`+++` reads back as
+/// `++ +`). Verified with `dotnet format whitespace`, except `a - -a`: dotnet format writes
+/// `a--a` (another token); csfmt keeps the space so the tokens never change.
+#[test]
+fn binary_operator_none_joins_keyword_operands() {
+    let input = "class C\n{\n    int f = a == null ? 1 : 2;\n    int[] g = [1];\n    void M(object o, int a, string s)\n    {\n        if (o != null && o == default) { }\n        var t = o == typeof(int);\n        x = new C();\n        x = true || false;\n        x = a + checked(a + 1);\n        x = s ?? throw new X();\n        x = o as string ?? \"\";\n        x = a + int.MaxValue;\n        x = delegate { };\n        x = new[] { 1 } + a;\n        x = o is string;\n        x = [1, 2];\n        x ??= [];\n        M(a, [1]);\n        x = f.Index++ + 50;\n        x = a - -a;\n    }\n}\n";
+    let expected = "class C\n{\n    int f = a==null ? 1 : 2;\n    int[] g = [1];\n    void M(object o, int a, string s)\n    {\n        if (o!=null&&o==default) { }\n        var t = o==typeof(int);\n        x=new C();\n        x=true||false;\n        x=a+checked(a+1);\n        x=s??throw new X();\n        x=o as string??\"\";\n        x=a+int.MaxValue;\n        x=delegate { };\n        x=new[] { 1 }+a;\n        x=o is string;\n        x= [1, 2];\n        x??= [];\n        M(a, [1]);\n        x=f.Index+++50;\n        x=a- -a;\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_around_binary_operators = BinaryOperatorSpacing::None;
+    assert_ws(input, expected, &opts);
+}
+
+/// `(p * s)` is a multiplication (a pointer type cannot be a tuple element type), so its `*`
+/// follows the binary operator option. Verified with `dotnet format whitespace`.
+#[test]
+fn parenthesized_multiplication_is_a_binary_expression() {
+    let input = "class C\n{\n    void M()\n    {\n        x = (p * s) + m;\n        x = -(p * s);\n        x = (p * s, q * r);\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        x=(p*s)+m;\n        x=-(p*s);\n        x=(p*s, q*r);\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_around_binary_operators = BinaryOperatorSpacing::None;
+    assert_ws(input, expected, &opts);
+}
+
+/// Interpolation holes follow `csharp_space_around_binary_operators` like other code.
+/// Verified with `dotnet format whitespace`.
+#[test]
+fn interpolation_holes_follow_binary_operator_none() {
+    let input = "class C\n{\n    void M()\n    {\n        var a = $\"{p ?? Q()}://{d ?? D()}\";\n        var b = $\"{t / all * 100,6:F2}% {n / 2:F3}\";\n        var c = $@\"<svg w=\"\"{w / 2}\"\">\";\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var a = $\"{p??Q()}://{d??D()}\";\n        var b = $\"{t/all*100,6:F2}% {n/2:F3}\";\n        var c = $@\"<svg w=\"\"{w/2}\"\">\";\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_around_binary_operators = BinaryOperatorSpacing::None;
+    let res = format_str(input, &opts);
+    assert_eq!(res.formatted, expected);
+    assert_eq!(format_str(expected, &opts).formatted, expected);
+}
+
+/// The `#if`/`#elif` expressions of rewritten directives follow the binary operator and the
+/// expression parentheses options. Verified with `dotnet format whitespace`.
+#[test]
+fn rewritten_directive_expressions_follow_spacing_options() {
+    let input = "class C\n{\n   #if (NET4  ||  NET45)&&!A\n    int y;\n   #endif\n  #if (A==B)||C   // c\n    int x;\n   #elif A  !=  B\n   #endif\n}\n";
+    let mut opts = test_options();
+    opts.space_around_binary_operators = BinaryOperatorSpacing::None;
+    let expected = "class C\n{\n#if (NET4||NET45)&&!A\n    int y;\n#endif\n#if (A==B)||C   // c\n    int x;\n#elif A!=B\n#endif\n}\n";
+    assert_ws(input, expected, &opts);
+    let mut opts = test_options();
+    opts.space_around_binary_operators = BinaryOperatorSpacing::Ignore;
+    let expected = "class C\n{\n#if (NET4  ||  NET45)&&!A\n    int y;\n#endif\n#if (A==B)||C   // c\n    int x;\n#elif A  !=  B\n#endif\n}\n";
+    assert_ws(input, expected, &opts);
+    let mut opts = test_options();
+    opts.space_between_parentheses.expressions = true;
+    let expected = "class C\n{\n#if ( NET4 || NET45 ) && !A\n    int y;\n#endif\n#if ( A == B ) || C   // c\n    int x;\n#elif A != B\n#endif\n}\n";
+    assert_ws(input, expected, &opts);
+}
+
+/// `csharp_space_around_declaration_statements = ignore`: Spacing is suppressed from the first to the last token of fields, events, local
+/// declarations (using declarations too) and enum members; properties, assignments and `for`
+/// headers are spaced as usual.
+/// Verified with `dotnet format whitespace`.
+#[test]
+fn declaration_statements_ignore_suppresses_spacing_in_declarations() {
+    let input = "class C\n{\n    int  f  =  a+b ,g=1;\n    event  Action  E ;\n    event Action  F { add {x=1;} remove { } }\n    int P  { get; set; }   =  3;\n    Foo[] q = new []{ new Foo {A=1}, new Foo{ A = 2} } ;\n    enum E { A  =  1, B=2 }\n    void M()\n    {\n        var x = new Source3 {Value = 3};\n        int y=(int)z, w  =  M( a,b );\n        using var u = new  U();\n        const int k=1;\n        x  =  new Source3 {Value = 3};\n        for (int i=0; i<3; i++) { }\n        var t\t= 1;\n        Func<int,int> f = q=>{ return q+1; };\n        var l = Items\n            .Where(q=>q > 1) .ToList();\n    }\n}\n";
+    let expected = "class C\n{\n    int  f  =  a+b ,g=1;\n    event  Action  E ;\n    event Action  F { add {x=1;} remove { } }\n    int P { get; set; } = 3;\n    Foo[] q = new []{ new Foo {A=1}, new Foo{ A = 2} } ;\n    enum E { A  =  1, B=2 }\n    void M()\n    {\n        var x = new Source3 {Value = 3};\n        int y=(int)z, w  =  M( a,b );\n        using var u = new  U();\n        const int k=1;\n        x = new Source3 { Value = 3 };\n        for (int i = 0; i < 3; i++) { }\n        var t   = 1;\n        Func<int,int> f = q=>{ return q+1; };\n        var l = Items\n            .Where(q=>q > 1) .ToList();\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_around_declaration_statements = DeclarationStatementSpacing::Ignore;
+    let res = format_str(input, &opts);
+    assert_eq!(res.formatted, expected);
+    assert_eq!(format_str(expected, &opts).formatted, expected);
+}
+
+/// `csharp_space_around_declaration_statements = ignore`: No anchor or base token delta moves the lines inside such a declaration: method chain
+/// continuations and lambda bodies keep their columns, while lines with their own line
+/// operation (statements of a lambda body, object initializer braces) are indented as usual.
+/// Verified with `dotnet format whitespace`.
+#[test]
+fn declaration_statements_ignore_skips_anchor_deltas_inside_declarations() {
+    let input = "class C\n{\n  Func<int> f = () =>\n  {\n     return 1;\n  };\n  Func<int> g = () =>\n        {\n           return 1;\n        };\n  int[] a = new[]\n  {\n    1, 2\n  };\n  int h = Foo(\n          1,\n     2);\n  void M()\n  {\n      var orderFaker = new Faker<Order>()\n         .UseSeed(88)\n         .RuleFor(o => o.Item, f =>\n         {\n             return 1;\n         });\n      var x = new Foo\n      {\n         A = 1,\n          B = 2\n      };\n      Action q = () =>\n      {\n         Do();\n      };\n      Bar(new Faker<Order>()\n         .UseSeed(88));\n      var y = Items.Where(t =>\n      {\n          return true;\n      });\n  }\n}\n";
+    let expected = "class C\n{\n    Func<int> f = () =>\n  {\n      return 1;\n  };\n    Func<int> g = () =>\n        {\n            return 1;\n        };\n    int[] a = new[]\n  {\n    1, 2\n  };\n    int h = Foo(\n          1,\n     2);\n    void M()\n    {\n        var orderFaker = new Faker<Order>()\n         .UseSeed(88)\n         .RuleFor(o => o.Item, f =>\n         {\n             return 1;\n         });\n        var x = new Foo\n        {\n            A = 1,\n            B = 2\n        };\n        Action q = () =>\n      {\n          Do();\n      };\n        Bar(new Faker<Order>()\n           .UseSeed(88));\n        var y = Items.Where(t =>\n      {\n          return true;\n      });\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_around_declaration_statements = DeclarationStatementSpacing::Ignore;
+    let res = format_str(input, &opts);
+    assert_eq!(res.formatted, expected);
+    assert_eq!(format_str(expected, &opts).formatted, expected);
+}
+
+/// `csharp_space_around_declaration_statements = ignore`: Whitespace-only trivia is still normalized (trailing whitespace, tabs) and a `;` on its own
+/// line, outside the interior token pairs, still moves with its statement.
+/// Verified with `dotnet format whitespace`.
+#[test]
+fn declaration_statements_ignore_still_normalizes_whitespace_trivia() {
+    let input = "class C\n{\n  void M()\n  {\n      var a = \n          1;\n      var b = Foo()   \n\t\t  .Bar();\n      var c = Foo()\n\t\t\t.Bar();\n      Action d = () =>\n      {\n\t\t\tDo();   \n\t\tDo();\n      };\n        var e = Foo()  \n           .Bar() // c  \n          ;\n      int f = 1;  \n      x = 1;  \n  }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var a =\n          1;\n        var b = Foo()\n          .Bar();\n        var c = Foo()\n            .Bar();\n        Action d = () =>\n      {\n          Do();\n          Do();\n      };\n        var e = Foo()\n           .Bar() // c  \n          ;\n        int f = 1;\n        x = 1;\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_around_declaration_statements = DeclarationStatementSpacing::Ignore;
+    let res = format_str(input, &opts);
+    assert_eq!(res.formatted, expected);
+    assert_eq!(format_str(expected, &opts).formatted, expected);
+}
+
+/// `csharp_space_around_declaration_statements = ignore`: The holes of interpolated strings inside such a declaration keep their spacing.
+/// Verified with `dotnet format whitespace`.
+#[test]
+fn declaration_statements_ignore_keeps_interpolation_hole_spacing() {
+    let input = "class C\n{\n    string s = $\"{a+b}\";\n    void M()\n    {\n        var t = $\"{a+b} {c,-3}\";\n        x = $\"{a+b}\";\n        var u = $@\"{a+b}\n{c+d}\";\n        var v = $\"\"\"\n            {a+b}\n            \"\"\";\n        Foo($\"{a+b}\");\n    }\n}\n";
+    let expected = "class C\n{\n    string s = $\"{a+b}\";\n    void M()\n    {\n        var t = $\"{a+b} {c,-3}\";\n        x = $\"{a + b}\";\n        var u = $@\"{a+b}\n{c+d}\";\n        var v = $\"\"\"\n            {a+b}\n            \"\"\";\n        Foo($\"{a + b}\");\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_around_declaration_statements = DeclarationStatementSpacing::Ignore;
+    let res = format_str(input, &opts);
+    assert_eq!(res.formatted, expected);
+    assert_eq!(format_str(expected, &opts).formatted, expected);
+}
+
+/// `csharp_space_around_declaration_statements = ignore`: Trivia holding a comment or a directive is left as written while its token's line does
+/// not move (`ComplexTrivia.ShouldFormat`), trailing whitespace and tabs included.
+/// Verified with `dotnet format whitespace`.
+#[test]
+fn declaration_statements_ignore_keeps_complex_trivia() {
+    let input = "class C\n{\n   void M()\n   {\n      var d = \n#if A\n            (Action) setter\n#else\n            (Action)  other\n#endif\n      ;\n\t\tvar csv = Write(w =>\n\t\t{\n\t\t\tw.A();\n#if NET\n\t\t\tw.B();\n#endif\n\t\t\tw.C();\n\t\t\t\t\t// note\n\t\t\tw.D();\n\t\t});\n   }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var d = \n#if A\n            (Action) setter\n#else\n            (Action)  other\n#endif\n        ;\n        var csv = Write(w =>\n        {\n            w.A();\n#if NET\n\t\t\tw.B();\n#endif\n\t\t\tw.C();\n\t\t\t\t\t// note\n\t\t\tw.D();\n        });\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_around_declaration_statements = DeclarationStatementSpacing::Ignore;
+    // As the CLI does with no project: `#if A` is evaluated (A undefined).
+    opts.preprocessor_symbols = Some(Vec::new());
+    let res = format_str(input, &opts);
+    assert_eq!(res.formatted, expected);
+    assert_eq!(format_str(expected, &opts).formatted, expected);
+}
+
+/// The `(` of an extension block follows `extension` (a keyword, not the identifier
+/// `SpacingFormattingRule`'s method declaration name rule needs): no space, whatever
+/// `csharp_space_between_method_declaration_name_and_open_parenthesis` says; after a type
+/// parameter list it follows the option. Verified with `dotnet format whitespace`.
+#[test]
+fn extension_block_parameter_list_takes_no_space_after_the_keyword() {
+    let input = "static class E\n{\n    extension  (int i)\n    {\n        public int M  () => i;\n    }\n    extension<T>(T t) { }\n    extension(string s) { }\n}\n";
+    let expected = "static class E\n{\n    extension( int i )\n    {\n        public int M () => i;\n    }\n    extension<T> ( T t ) { }\n    extension( string s ) { }\n}\n";
+    let mut opts = test_options();
+    opts.space_between_method_declaration_name_and_open_parenthesis = true;
+    opts.space_between_method_declaration_parameter_list_parentheses = true;
+    assert_ws(input, expected, &opts);
+}
+
+/// Interpolation holes are formatted whatever the options do to the wrapper they are
+/// formatted in (`void __M ()`). Verified with `dotnet format whitespace`.
+#[test]
+fn interpolation_holes_are_formatted_when_the_wrapper_is_respaced() {
+    let input = "class C\n{\n   void M()\n   {\n      var a = c2 is null ? string.Empty : $\"{'`'+c2.code+'`',-14}\";\n      x = $\"{a+b} {(c?d:e)}\";\n   }\n}\n";
+    let expected = "class C\n{\n    void M ()\n    {\n        var a = c2 is null ? string.Empty : $\"{'`' + c2.code + '`',-14}\";\n        x = $\"{a + b} {(c ? d : e)}\";\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_between_method_declaration_name_and_open_parenthesis = true;
+    let res = format_str(input, &opts);
+    assert_eq!(res.formatted, expected);
+    assert_eq!(format_str(expected, &opts).formatted, expected);
+}
+
 #[test]
 fn binary_operator_option_scope_matches_roslyn() {
     let input = "[Obsolete(A  =  1, B=2)]\nclass C\n{\n    int x  =  1+2;\n    void M(int p  =  4)\n    {\n        var a  =  1   *   2;\n        a    +=  1;\n        var o = new { A  =  1, B=2 };\n        var w = r with { A  =  1 };\n        var s = o  as  string;\n        var t = o  is  List<int>;\n        var u = o  is  null;\n        var v = o  is  string  z;\n    }\n}\n";
@@ -5619,6 +5777,131 @@ fn tabs_in_a_kept_gap_on_one_line_become_spaces() {
 }
 
 #[test]
+fn property_pattern_with_a_missing_close_brace_aligns_its_contents_with_the_brace_line() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401). With `}` missing, the indent
+    // block of the contents and the alignment block relative to `{`'s line have the same
+    // span, so Roslyn keeps only the alignment: the contents align with the first token of
+    // `{`'s line (`{` itself on its own line, the statement when `{` ends a line).
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n    void M() {\n_ = this is (1, 2)\n{\n    M();\n}\n}\n}\n",
+        "class C\n{\n    void M()\n    {\n        _ = this is (1, 2)\n        {\n        M();\n    }\n}\n}\n",
+        &options,
+    );
+    // A `{` written at the end of the line moves to its own line (the pattern spans lines).
+    assert_ws(
+        "class C\n{\n    void M() {\nvar b = o is C {\n    P: 1,\n    Q: 2;\nM();\n}\n}\n",
+        "class C\n{\n    void M()\n    {\n        var b = o is C\n        {\n        P: 1,\n        Q: 2;\n        M();\n    }\n}\n",
+        &options,
+    );
+    // In a `case` label, the `}` is missing before the label's `:`.
+    assert_ws(
+        "class C\n{\n    void M() {\nswitch (o) {\ncase C\n{\n    P: 1:\nbreak;\n}\n}\n}\n",
+        "class C\n{\n    void M()\n    {\n        switch (o)\n        {\n            case C\n            {\n            P: 1:\n                break;\n        }\n    }\n}\n",
+        &options,
+    );
+
+    let mut kr = test_options();
+    kr.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    assert_ws(
+        "class C\n{\n    void M() {\n_ = this is (1, 2)\n{\n    M();\n}\n}\n}\n",
+        "class C {\n    void M() {\n        _ = this is (1, 2) {\n        M();\n    }\n}\n}\n",
+        &kr,
+    );
+    // A line continuing a subpattern still moves with the line of the `is` expression.
+    assert_ws(
+        "class C\n{\n    void M() {\nvar b = o is C\n{\n    P: 1,\n    Q:\n        2\n;\n}\n}\n",
+        "class C {\n    void M() {\n        var b = o is C {\n        P: 1,\n        Q:\n                2\n;\n    }\n}\n",
+        &kr,
+    );
+}
+
+#[test]
+fn property_pattern_subpatterns_without_a_name_are_indented_like_named_ones() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401).
+    assert_ws(
+        "class C\n{\n    void M() {\n_ = this is (1, 2)\n{\n    P: 1\n};\n_ = this is C\n{\n    M()\n};\n_ = this is C { M() };\n}\n}\n",
+        "class C\n{\n    void M()\n    {\n        _ = this is (1, 2)\n        {\n            P: 1\n        };\n        _ = this is C\n        {\n            M()\n        };\n        _ = this is C { M() };\n    }\n}\n",
+        &test_options(),
+    );
+}
+
+#[test]
+fn query_ending_in_a_missing_token_spans_the_line_break_after_it() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401). Roslyn ends a query body
+    // without `select`/`group` with a missing `select` and identifier, and any query can end
+    // with a missing token (`F(x` misses `)`). The missing token follows the trailing trivia
+    // of the last real token, so it is on the next line: the query is multi-line and
+    // `QueryExpressionFormattingRule` puts each clause on its own line, aligned with `from`.
+    let wrap = |stmt: &str| format!("class C\n{{\n    void M()\n    {{\n        {stmt}\n    }}\n}}\n");
+    let options = test_options();
+    assert_ws(
+        &wrap("var q = from x in xs where x > 0"),
+        &wrap("var q = from x in xs\n                where x > 0"),
+        &options,
+    );
+    assert_ws(
+        &wrap("var q = from x in xs select F(x"),
+        &wrap("var q = from x in xs\n                select F(x"),
+        &options,
+    );
+    // On one line with the token after it, the query stays on one line, and the gap before
+    // that token is the gap of the missing `select` (left as written).
+    assert_ws(
+        &wrap("var q = from x in xs where x > 0  ;"),
+        &wrap("var q = from x in xs where x > 0  ;"),
+        &options,
+    );
+    // A complete query before a missing `;` is not multi-line.
+    assert_ws(
+        &wrap("var q = from x in xs select x"),
+        &wrap("var q = from x in xs select x"),
+        &options,
+    );
+}
+
+#[test]
+fn top_level_name_before_a_literal_skips_the_tokens_after_it() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401). At the top level, Roslyn parses
+    // `Foo 1 ...` as a local declaration of type `Foo` with a missing name and skips every
+    // token up to the next `;` (or `,`, `}`, a type declaration...), even on later lines: the
+    // skipped tokens are trivia that is left exactly as written.
+    let options = test_options();
+    assert_ws("Line  43  +  0x5;\nF( 1 );\n", "Line  43  +  0x5;\nF(1);\n", &options);
+    assert_ws(
+        "Foo  \"s\"   Bar\n    Baz( 1 );\n  Qux();\n",
+        "Foo  \"s\"   Bar\n    Baz( 1 );\nQux();\n",
+        &options,
+    );
+    assert_ws("Foo true\tx\n\tF( 1 );\n", "Foo true\tx\n\tF( 1 );\n", &options);
+    assert_ws(
+        "Foo 1\n        int x  =  2;\nF( 1 );\n",
+        "Foo 1\n        int x  =  2;\nF(1);\n",
+        &options,
+    );
+}
+
+#[test]
+fn switch_expression_arms_continue_past_a_missing_comma() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401). Roslyn's switch expression
+    // keeps reading arms until `}`: after `1 => 2,` the statement `F();` is an arm (`F()`, a
+    // missing `=>` and expression, and the `;` taken as its `,`), indented like an arm, and
+    // the method's `}` closes the switch expression.
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        var s = x switch\n        {\n            1 => 2,\n        F();\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        var s = x switch\n        {\n            1 => 2,\n            F();\n    }\n}\n",
+        &options,
+    );
+    // `;` between arms and `case 1:` (an errant `case` skipped, `:` read as `=>`) leave the
+    // gaps around them as written.
+    let semicolons = "class C\n{\n    int M(int x)\n    {\n        var s = x switch\n        {\n            1 => 2;\n            3 => 4;\n        };\n    }\n}\n";
+    assert_ws(semicolons, semicolons, &options);
+    let case = "class C\n{\n    int M(int x)\n    {\n        var s = x switch\n        {\n            case 1: 2,\n        };\n    }\n}\n";
+    assert_ws(case, case, &options);
+}
+
+#[test]
 fn binary_operator_without_left_operand_takes_a_missing_identifier() {
     // Verified with Roslyn's formatter (SDK 10.0.401 assemblies): in `x = > y`, ParseTerm
     // returns a missing identifier before `>`, so `=` and `>` keep their gap and `>` gets the
@@ -6182,4 +6465,190 @@ fn collection_expression_edges_brace_after_a_lambda_and_moved_lambda_braces() {
     options.indent_size = 2;
     options.indent_braces = true;
     assert_ws("class C\n{\n\tint[] A =\n\t[\n        // c\n        1,\n\t\t2\n        ];\n\tvoid M()\n\t{\n\t\tF(\n\t\t\t() =>\n\t\t\t{\n\t\t\t\tG();\n\t\t\t}, new[]\n\t\t\t{\n\t\t\t\t\t\"a\"\n\t\t\t});\n\t\tx\n\t\t\t.Configure(cfg => {\n\t\t\t\tcfg.Apply(context => {\n\t\t\t\t\treturn 1;\n\t\t\t\t});\n\t\t\t});\n\t}\n}\n", "class C\n  {\n  int[] A =\n  [\n      // c\n      1,\n        2\n      ];\n  void M()\n    {\n    F(\n        () =>\n        {\n          G();\n        }, new[]\n        {\n                    \"a\"\n        });\n    x\n        .Configure(cfg =>\n        {\n          cfg.Apply(context =>\n          {\n            return 1;\n          });\n        });\n    }\n  }\n", &options);
+}
+
+#[test]
+fn token_after_the_close_brace_of_a_block_type_or_accessor_goes_on_a_new_line() {
+    // Verified with `dotnet format whitespace`: `TokenBasedFormattingRule` asks for a line
+    // break after a `}` that does not close an expression, unless a suppress operation that
+    // was on one line holds the gap (`if (a) { F(); }` is a statement on one line, the gap
+    // after it is not).
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n    void M(bool a)\n    {\n        if (a) { F(); } F();\n        if (a)\n        {\n            F();\n        } F();\n    }\n    void F() { }\n}\n",
+        "class C\n{\n    void M(bool a)\n    {\n        if (a) { F(); }\n        F();\n        if (a)\n        {\n            F();\n        }\n        F();\n    }\n    void F() { }\n}\n",
+        &options,
+    );
+    assert_ws(
+        "class A { } class B { }\nclass D\n{\n    void M() { } void N() { }\n    int P { get; set; } int Q;\n    int R { get; set; } = 3;\n}\n",
+        "class A { }\nclass B { }\nclass D\n{\n    void M() { }\n    void N() { }\n    int P { get; set; }\n    int Q;\n    int R { get; set; } = 3;\n}\n",
+        &options,
+    );
+    assert_ws(
+        "class C\n{\n    int P\n    {\n        get { return 1; } set { }\n    }\n    event System.Action E\n    {\n        add { } remove { }\n    }\n    void M()\n    {\n        void L() { } L();\n        checked { F(); } unchecked { F(); }\n        { F(); } F();\n        lock (this) { } F();\n    }\n    void F() { }\n}\n",
+        "class C\n{\n    int P\n    {\n        get { return 1; }\n        set { }\n    }\n    event System.Action E\n    {\n        add { }\n        remove { }\n    }\n    void M()\n    {\n        void L() { }\n        L();\n        checked { F(); }\n        unchecked { F(); }\n        { F(); }\n        F();\n        lock (this) { }\n        F();\n    }\n    void F() { }\n}\n",
+        &options,
+    );
+}
+
+#[test]
+fn close_brace_of_an_expression_or_before_a_continuation_keeps_the_next_token() {
+    // Verified with `dotnet format whitespace`: no line break after the `}` of an
+    // initializer, nor before `;`, an argument's `,` or `)`, and a statement on one line
+    // suppresses the others (`? () => { } : null`).
+    let input = "class C\n{\n    void M()\n    {\n        System.Action a = () => { F(); }; G(() => { F(); }, 1);\n        var b = new[] { () => { }, () => { } };\n        G(delegate { F(); });\n        var c = a == null ? () => { } : null;\n        G(() => { F(); }\n        );\n    }\n    void F() { }\n    void G(object o, int i = 0) { }\n}\n";
+    assert_ws(input, input, &test_options());
+}
+
+#[test]
+fn token_moved_after_a_lambda_body_takes_the_indentation_of_its_indent_blocks() {
+    // Verified with `dotnet format whitespace`: the `)` of a tuple and the `:` of a
+    // conditional get the `} *` line operation (the `)` of an argument list does not).
+    let input = "class C\n{\n    void M(bool a)\n    {\n        var t = (1,\n            () => { });\n        var u = (1,\n            () => { }\n            );\n        G(() =>\n        {\n        }\n            );\n        var x = a\n            ? () => { }\n              : null;\n    }\n    void G(params object[] o) { }\n}\n";
+    let expected = "class C\n{\n    void M(bool a)\n    {\n        var t = (1,\n            () => { }\n        );\n        var u = (1,\n            () => { }\n        );\n        G(() =>\n        {\n        }\n            );\n        var x = a\n            ? () => { }\n        : null;\n    }\n    void G(params object[] o) { }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn whitespace_after_a_missing_token_is_rewritten_with_one_line_break_more() {
+    // Verified with `dotnet format whitespace`: `a\n        F();` has a missing identifier
+    // and `;` after `a`. Roslyn counts the line break before them in the whitespace before
+    // `F` too, and writes that whitespace out again when it cannot use it as it is.
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    options.tab_width = 4;
+    assert_ws(
+        "class C\n{\n    void M(object a)\n    {\n        a\n        F();\n    }\n}\n",
+        "class C\n{\n\tvoid M(object a)\n\t{\n\t\ta\n\n\t\tF();\n\t}\n}\n",
+        &options,
+    );
+    assert_ws(
+        "class C\n{\n    int M(object a)\n    {\n        return 1\n        }\n    void N()\n    {\n    }\n}\n",
+        "class C\n{\n\tint M(object a)\n\t{\n\t\treturn 1\n\n\t\t}\n\tvoid N()\n\t{\n\t}\n}\n",
+        &options,
+    );
+    // Spaces then a tab in one whitespace trivia are used as they are with tabs.
+    assert_ws(
+        "class C\n{\n    int M(object a)\n    {\n        a\n  \tF();\n    }\n}\n",
+        "class C\n{\n\tint M(object a)\n\t{\n\t\ta\n  \tF();\n\t}\n}\n",
+        &options,
+    );
+    let options = test_options();
+    // A tab with spaces indentation (one tab is `tab_width` columns) and whitespace before
+    // a line break.
+    assert_ws(
+        "class C\n{\n    int M(object a)\n    {\n        a\n  \tF();\n    }\n}\n",
+        "class C\n{\n    int M(object a)\n    {\n        a\n\n      F();\n    }\n}\n",
+        &options,
+    );
+    assert_ws(
+        "class C\n{\n    int M(object a)\n    {\n        a\n    \n        F();\n    }\n}\n",
+        "class C\n{\n    int M(object a)\n    {\n        a\n\n\n        F();\n    }\n}\n",
+        &options,
+    );
+    // Whitespace Roslyn can use as it is stays.
+    let unchanged = "class C\n{\n    void M(object a)\n    {\n        a\n\n        F();\n    }\n}\n";
+    assert_ws(unchanged, unchanged, &options);
+}
+
+#[test]
+fn close_brace_before_while_or_a_parenthesized_expression_follows_the_close_brace_rule() {
+    // Verified with `dotnet format whitespace`: with
+    // `csharp_preserve_single_line_statements = false` no other rule splits two statements
+    // after a `}`: `} while` gets no line break (the do-while case of
+    // `TokenBasedFormattingRule`), and the `(` of a parenthesized expression gets one (only
+    // its `)` is exempt).
+    let mut options = test_options();
+    options.preserve_single_line_statements = false;
+    assert_ws(
+        "class C\n{\n    void M(bool a)\n    {\n        while (a) { } while (a) { }\n    }\n}\n",
+        "class C\n{\n    void M(bool a)\n    {\n        while (a)\n        { } while (a)\n        { }\n    }\n}\n",
+        &options,
+    );
+    assert_ws(
+        "class C\n{\n    void M(bool a)\n    {\n        { } while (a) F();\n    }\n}\n",
+        "class C\n{\n    void M(bool a)\n    {\n        { } while (a)\n            F();\n    }\n}\n",
+        &options,
+    );
+    assert_ws(
+        "class C\n{\n    void M(bool a)\n    {\n        { } (a ? this : null).F();\n    }\n}\n",
+        "class C\n{\n    void M(bool a)\n    {\n        { }\n        (a ? this : null).F();\n    }\n}\n",
+        &options,
+    );
+}
+
+#[test]
+fn members_in_a_namespace_are_parsed_like_roslyn() {
+    // Verified with `dotnet format whitespace`. Roslyn's `ParseNamespaceBody` reads anything
+    // but a using, a namespace or a type as a member: methods and fields in a namespace are
+    // formatted as members. The template's `$` cannot start a type, so it is skipped;
+    // `(BenchmarkName)` is an incomplete member (its one-element tuple type has errors, so
+    // `{` does not start a property) and the `{` after it is skipped, which leaves the
+    // methods in the namespace.
+    let options = test_options();
+    assert_ws(
+        "using System;\nusing BenchmarkDotNet;\nusing BenchmarkDotNet.Attributes;\n\nnamespace _BenchmarkProjectName_\n{\n#if(config)\n    [Config(typeof(BenchmarkConfig))]\n#endif\n    public class $(BenchmarkName)\n    {\n        [Benchmark]\n        public void Scenario1()\n        {\n            // Implement your benchmark here\n        }\n\n        [Benchmark]\n        public void Scenario2()\n        {\n            // Implement your benchmark here\n        }\n    }\n}\n",
+        "using System;\nusing BenchmarkDotNet;\nusing BenchmarkDotNet.Attributes;\n\nnamespace _BenchmarkProjectName_\n{\n#if(config)\n    [Config(typeof(BenchmarkConfig))]\n#endif\n    public class $(BenchmarkName)\n    {\n        [Benchmark]\n    public void Scenario1()\n    {\n        // Implement your benchmark here\n    }\n\n    [Benchmark]\n    public void Scenario2()\n    {\n        // Implement your benchmark here\n    }\n}\n}\n",
+        &options,
+    );
+    assert_ws(
+        "namespace N\n{\n    void M()\n    {\n    }\n    int  x;\n    class D { }\n}\n",
+        "namespace N\n{\n    void M()\n    {\n    }\n    int x;\n    class D { }\n}\n",
+        &options,
+    );
+    assert_ws(
+        "namespace N\n{\n    class D { } $ \n    int  y;\n}\n",
+        "namespace N\n{\n    class D { } $ \n    int y;\n}\n",
+        &options,
+    );
+    // After a type, an incomplete member is kept; before any member, what cannot start a
+    // member after it (`{`) makes it skipped tokens (`ReduceIncompleteMembers`). Either way
+    // the `}` after the skipped `{` closes the namespace.
+    assert_ws(
+        "namespace N\n{\n    class D { }\n    (A) {\n    }\n    void M()   { }\n}\n",
+        "namespace N\n{\n    class D { }\n    (A) {\n    }\nvoid M() { }\n}\n",
+        &options,
+    );
+    assert_ws(
+        "namespace N\n{\n    (A)\n    {\n    }\n    void M()\n    {\n    }\n}\n",
+        "namespace N\n{\n    (A)\n    {\n    }\nvoid M()\n{\n}\n}\n",
+        &options,
+    );
+    // With a modifier, `(A) {` is a property with a missing name.
+    let property = "class C\n{\n    (A) {\n    }\n    public (A) { get; }\n}\n";
+    assert_ws(property, property, &options);
+}
+
+#[test]
+fn a_member_modifier_ends_the_statements_of_a_block_like_roslyn() {
+    // Verified with `dotnet format whitespace`. Roslyn's `ParseStatements` stops at a token
+    // that cannot start a statement but can start a member of the enclosing namespace or
+    // type (`IsTerminator`): the block gets a missing `}` and the rest is read as members.
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        public int  x;\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        public int x;\n}\n}\n",
+        &options,
+    );
+    // An accessor list stops there too.
+    assert_ws(
+        "class C\n{\n    int P\n    {\n        get\n        {\n            public int  x;\n        }\n    }\n}\n",
+        "class C\n{\n    int P\n    {\n        get\n        {\n            public int x;\n}\n    }\n}\n",
+        &options,
+    );
+    // A method in a namespace (here a `union` declaration Roslyn 10.0.401 does not know).
+    assert_ws(
+        "namespace N\n{\n    public record UnionMember();\n\n    public readonly union GeneratedUnionType(UnionMember, int)\n    {\n        public override string ToString() => $\"{nameof(GeneratedUnionType)}\";\n    }\n\n    [Union]\n    public class CustomUnionType\n    {\n    }\n}\n",
+        "namespace N\n{\n    public record UnionMember();\n\n    public readonly union GeneratedUnionType(UnionMember, int)\n    {\n        public override string ToString() => $\"{nameof(GeneratedUnionType)}\";\n}\n\n[Union]\npublic class CustomUnionType\n{\n}\n}\n",
+        &options,
+    );
+    // `namespace` ends the type too; its contents are left alone.
+    let nested_namespace = "class C\n{\n    void M()\n    {\n        namespace X { }\n    }\n}\n";
+    assert_ws(nested_namespace, nested_namespace, &options);
+    // Modifiers of local functions and local constants start statements.
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        static int L() => 1;\n        const int  K = 1;\n        extern static void E();\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        static int L() => 1;\n        const int K = 1;\n        extern static void E();\n    }\n}\n",
+        &options,
+    );
 }
