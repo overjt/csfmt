@@ -40,7 +40,20 @@ pub(crate) fn format_newlines_with_cst(
 
     // Multi-line property patterns place `{` per `object_collection_array_initializers`
     // (Roslyn): on its own line when set, pulled up onto the pattern's line otherwise.
-    for &(open_idx, close_idx) in &PatternBraces::build(cst).pairs {
+    // A pattern whose `}` is missing ends at the token before the missing `}` (Roslyn's
+    // `{`/`}` suppress and line operations still apply: the brace pair is valid).
+    let missing = MissingTokens::build(cst, errors);
+    let pattern_braces = PatternBraces::build(cst, &missing);
+    let unclosed = pattern_braces
+        .unclosed
+        .iter()
+        .map(|&(open, after)| (open, after - 1, false));
+    for (open_idx, close_idx, has_close) in pattern_braces
+        .pairs
+        .iter()
+        .map(|&(open, close)| (open, close, true))
+        .chain(unclosed)
+    {
         if open_idx == 0 || !cst.has_newline_within(open_idx, close_idx) {
             continue;
         }
@@ -52,9 +65,11 @@ pub(crate) fn format_newlines_with_cst(
         } else if can_pull_open_brace_onto_prev_line(cst, open_idx) {
             set_directive(&mut directives, open_idx, GapDirective::RemoveNewline);
         }
-        if open_idx + 1 < close_idx {
+        if has_close && open_idx + 1 < close_idx {
             set_directive(&mut directives, open_idx + 1, GapDirective::EnsureNewline);
             set_directive(&mut directives, close_idx, GapDirective::EnsureNewline);
+        } else if !has_close && open_idx < close_idx {
+            set_directive(&mut directives, open_idx + 1, GapDirective::EnsureNewline);
         }
     }
 
@@ -192,7 +207,6 @@ pub(crate) fn format_newlines_with_cst(
     }
 
     let frozen = FrozenInitializers::build(cst);
-    let missing = MissingTokens::build(cst, errors);
     let skipped = SkippedTokens::build(cst, errors);
     // With either preserve option off, follow Roslyn's suppress operations exactly: a gap
     // inside one that was on one line is never broken. `RoslynLineBreak` gaps always follow them.

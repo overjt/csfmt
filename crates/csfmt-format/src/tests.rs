@@ -5591,6 +5591,56 @@ fn tabs_in_a_kept_gap_on_one_line_become_spaces() {
 }
 
 #[test]
+fn property_pattern_with_a_missing_close_brace_aligns_its_contents_with_the_brace_line() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401). With `}` missing, the indent
+    // block of the contents and the alignment block relative to `{`'s line have the same
+    // span, so Roslyn keeps only the alignment: the contents align with the first token of
+    // `{`'s line (`{` itself on its own line, the statement when `{` ends a line).
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n    void M() {\n_ = this is (1, 2)\n{\n    M();\n}\n}\n}\n",
+        "class C\n{\n    void M()\n    {\n        _ = this is (1, 2)\n        {\n        M();\n    }\n}\n}\n",
+        &options,
+    );
+    // A `{` written at the end of the line moves to its own line (the pattern spans lines).
+    assert_ws(
+        "class C\n{\n    void M() {\nvar b = o is C {\n    P: 1,\n    Q: 2;\nM();\n}\n}\n",
+        "class C\n{\n    void M()\n    {\n        var b = o is C\n        {\n        P: 1,\n        Q: 2;\n        M();\n    }\n}\n",
+        &options,
+    );
+    // In a `case` label, the `}` is missing before the label's `:`.
+    assert_ws(
+        "class C\n{\n    void M() {\nswitch (o) {\ncase C\n{\n    P: 1:\nbreak;\n}\n}\n}\n",
+        "class C\n{\n    void M()\n    {\n        switch (o)\n        {\n            case C\n            {\n            P: 1:\n                break;\n        }\n    }\n}\n",
+        &options,
+    );
+
+    let mut kr = test_options();
+    kr.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    assert_ws(
+        "class C\n{\n    void M() {\n_ = this is (1, 2)\n{\n    M();\n}\n}\n}\n",
+        "class C {\n    void M() {\n        _ = this is (1, 2) {\n        M();\n    }\n}\n}\n",
+        &kr,
+    );
+    // A line continuing a subpattern still moves with the line of the `is` expression.
+    assert_ws(
+        "class C\n{\n    void M() {\nvar b = o is C\n{\n    P: 1,\n    Q:\n        2\n;\n}\n}\n",
+        "class C {\n    void M() {\n        var b = o is C {\n        P: 1,\n        Q:\n                2\n;\n    }\n}\n",
+        &kr,
+    );
+}
+
+#[test]
+fn property_pattern_subpatterns_without_a_name_are_indented_like_named_ones() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401).
+    assert_ws(
+        "class C\n{\n    void M() {\n_ = this is (1, 2)\n{\n    P: 1\n};\n_ = this is C\n{\n    M()\n};\n_ = this is C { M() };\n}\n}\n",
+        "class C\n{\n    void M()\n    {\n        _ = this is (1, 2)\n        {\n            P: 1\n        };\n        _ = this is C\n        {\n            M()\n        };\n        _ = this is C { M() };\n    }\n}\n",
+        &test_options(),
+    );
+}
+
+#[test]
 fn binary_operator_without_left_operand_takes_a_missing_identifier() {
     // Verified with Roslyn's formatter (SDK 10.0.401 assemblies): in `x = > y`, ParseTerm
     // returns a missing identifier before `>`, so `=` and `>` keep their gap and `>` gets the
