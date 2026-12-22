@@ -6223,3 +6223,25 @@ fn directives_are_formatted_in_every_span_roslyn_formats_with_tabs() {
     );
     }
 }
+
+#[test]
+fn implicit_array_braces_move_with_the_line_of_new() {
+    // Checked with dotnet format whitespace (SDK 10.0.401): the braces of new[] move with the line of new, its } only when that line does not start the statement.
+    {
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n      void M()\n      {\n            F(\n               () =>\n               {\n                  G();\n               }, new[]\n               {\n                  \"a\",\n               });\n      }\n}\n",
+        "class C\n{\n    void M()\n    {\n        F(\n           () =>\n           {\n               G();\n           }, new[]\n           {\n                  \"a\",\n           });\n    }\n}\n",
+        &options,
+    );
+    }
+    {
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "class C\n{\n      void M()\n      {\n            F(\n               () =>\n               {\n                  G();\n               }, new[]\n               {\n                  \"a\",\n               });\n      }\n}\n",
+        "class C\n{\n\tvoid M()\n\t{\n\t\tF(\n\t\t   () =>\n\t\t   {\n\t\t\t   G();\n\t\t   }, new[]\n\t\t   {\n\t\t\t\t  \"a\",\n\t\t   });\n\t}\n}\n",
+        &options,
+    );
+    }
+}

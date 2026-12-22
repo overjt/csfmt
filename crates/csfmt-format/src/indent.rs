@@ -991,12 +991,14 @@ impl<'a> IndentCtx<'a> {
             .checked_sub(1)
             .is_some_and(|p| cst.tokens[p].token.text == "=");
         match cst.nodes[parent].kind {
-            // Both braces move with the line of `new` when it continues its statement (as
-            // for an object creation); otherwise, like the `{` of an array initializer
-            // (`x =\n{`), the `{` alone moves with the anchor of its statement or member
-            // while its contents and `}` stay.
-            _ if implicit_array && continuation_line() => Some(new_line),
-            _ if implicit_array || array_initializer => (tok_idx == open)
+            // The `{` of an implicit array creation moves with the line of `new`, and its
+            // `}` too unless that line is where its statement or member starts (then, like
+            // the `{` of an array initializer, `x =\n{`, the `{` alone moves with the anchor
+            // of its statement or member while its contents and `}` stay).
+            _ if implicit_array => (tok_idx == open
+                || self.continued_construct_start_line(open) != Some(new_line))
+            .then_some(new_line),
+            _ if array_initializer => (tok_idx == open)
                 .then(|| self.continued_construct_start_line(open))
                 .flatten(),
             SyntaxKind::ArrayCreationExpression => Some(new_line),
