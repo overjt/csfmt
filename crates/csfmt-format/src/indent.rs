@@ -259,6 +259,7 @@ pub(crate) fn format_indent_with_cst<'a>(
     let mut path_buf: Vec<usize> = Vec::with_capacity(32);
     let mut cont_lines_buf: Vec<usize> = Vec::with_capacity(16);
     let mut regions: Option<RegionRules> = None;
+    let tabs = options.indent_style == IndentStyle::Tab;
     // Column delta of each continuation line of a `/* */` comment.
     let mut cont_delta: Vec<Option<isize>> = vec![None; num_lines];
 
@@ -395,16 +396,21 @@ pub(crate) fn format_indent_with_cst<'a>(
                         })
                         .flatten();
                     doc_comment_cols[line] = doc_col;
+                    // Roslyn reformats the trivia when a comment is not at its base
+                    // indentation, and always with tabs (`indent_style = tab`, or a tab in
+                    // the indentation of one of its lines: no `CodeShapeAnalyzer` shortcut).
+                    let reformatted = trivia.kind == SyntaxKind::SingleLineComment
+                        && line > 0
+                        && (orig_cols[line] != normal
+                            || tabs
+                            || ctx.gap_indentation_has_tab(*owner_tok));
                     let aligned = if doc_col.is_some() {
                         doc_col
-                    } else if trivia.kind == SyntaxKind::SingleLineComment
-                        && line > 0
-                        && orig_cols[line] != normal
-                    {
+                    } else if reformatted {
                         let prev = line - 1;
                         if let Some((col, SyntaxKind::SingleLineComment)) = trailing_comment_cols[prev] {
                             Some(shifted(prev, col))
-                        } else if orig_cols[prev] == orig_cols[line] {
+                        } else if orig_cols[prev] == orig_cols[line] || reformatted {
                             aligned_comment_cols[prev]
                         } else {
                             None
@@ -676,6 +682,22 @@ struct IndentCtx<'a> {
 impl<'a> IndentCtx<'a> {
     fn line_target(&self, line: usize, computed: &[Option<usize>]) -> usize {
         computed[line].unwrap_or(self.orig_cols[line])
+    }
+
+    /// Whether a line of the trivia before `owner_tok` (from the line of the token before
+    /// it) is indented with a tab.
+    fn gap_indentation_has_tab(&self, owner_tok: Option<usize>) -> bool {
+        let end = owner_tok.map_or(self.line_map.line_count(), |t| {
+            self.line_map.line_of(self.cst.tokens[t].token.range.start) + 1
+        });
+        let start = owner_tok
+            .unwrap_or(self.cst.tokens.len())
+            .checked_sub(1)
+            .map_or(0, |p| self.line_map.line_of(self.cst.tokens[p].token.range.end) + 1);
+        (start..end).any(|l| {
+            let content = self.line_map.line_content(l);
+            content[..content.len() - content.trim_start().len()].contains('\t')
+        })
     }
 
     fn line_delta(&self, line: usize, computed: &[Option<usize>]) -> isize {

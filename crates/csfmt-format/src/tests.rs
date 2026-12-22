@@ -4991,3 +4991,16 @@ fn comment_continuation_lines_move_with_the_comment_start() {
     let expected = "class C\n{\n    void M()\n    { /* a\n                 * b\n                 */\n        int x = 1;    /* c\n                 */\n        /* d\n         */  /* e\n                */ // f\n                   // g\n        int y = 2;\n    }\n    void N()\n    {   /// h\n        /// i\n        /** j\n          */ /// k\n             /// l\n             /// m\n        int z;\n    }\n}\n";
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn comment_lines_below_trailing_comments_follow_them_when_tabs_are_involved() {
+    // Verified with `dotnet format whitespace`: with tabs (`indent_style = tab`, or a tab in
+    // the indentation of the trivia) Roslyn always reformats the trivia, so the `//` lines
+    // below a trailing comment follow it even when they are at their base indentation.
+    let input = "class C\n{\n\tprivate bool a;    // first\n\t// second\n\t// third\n\tprivate bool b;\n\n\t// own line\n\t// next\n\tprivate bool c;\n}\n";
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    options.tab_width = 4;
+    assert_ws(input, "class C\n{\n\tprivate bool a;    // first\n\t\t\t\t\t   // second\n\t\t\t\t\t   // third\n\tprivate bool b;\n\n\t// own line\n\t// next\n\tprivate bool c;\n}\n", &options);
+    assert_ws(input, "class C\n{\n    private bool a;    // first\n                       // second\n                       // third\n    private bool b;\n\n    // own line\n    // next\n    private bool c;\n}\n", &test_options());
+}
