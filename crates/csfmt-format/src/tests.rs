@@ -5002,3 +5002,15 @@ fn tabs_in_a_kept_gap_on_one_line_become_spaces() {
         &test_options(),
     );
 }
+
+#[test]
+fn binary_operator_without_left_operand_takes_a_missing_identifier() {
+    // Verified with Roslyn's formatter (SDK 10.0.401 assemblies): in `x = > y`, ParseTerm
+    // returns a missing identifier before `>`, so `=` and `>` keep their gap and `>` gets the
+    // usual single space after it.
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        x =   >   y;\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        x =   > y;\n    }\n}\n",
+        &test_options(),
+    );
+}

@@ -3207,7 +3207,10 @@ impl Parser {
                 | SyntaxKind::CloseBracket
                 | SyntaxKind::Comma
                 | SyntaxKind::Colon
-        ) {
+        ) || self.infix_binding_power().is_some()
+        {
+            // Before a binary operator (`> x`), Roslyn's ParseTerm also returns a missing
+            // identifier, and the operator then takes it as its left operand.
             self.expected("expected expression");
             SyntaxElement::Node(SyntaxNode::new(SyntaxKind::Error, Vec::new()))
         } else {

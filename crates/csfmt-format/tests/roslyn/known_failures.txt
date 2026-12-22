@@ -107,7 +107,6 @@ trivia/DocComment11
 trivia/DocComment2
 trivia/DocComment4
 trivia/DocComment7
-trivia/FormatInvalidCode_1
 trivia/FormatInvalidCode_2
 trivia/MixAll
 trivia/MixCommentAndDocComment1
