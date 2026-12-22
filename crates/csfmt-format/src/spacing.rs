@@ -367,6 +367,10 @@ fn desired_spacing(
         && !is_control_flow_header_node(prev_pk)
         // `operator (int, int)()`: the parameter list of a conversion operator to a tuple type.
         && next_pk != SyntaxKind::ParameterList
+        // `f(x)(y)`, `(x as F)()`: the argument list of an invocation takes `AfterMethodCallName`.
+        && !(next.kind == SyntaxKind::OpenParen
+            && next_pk == SyntaxKind::ArgumentList
+            && is_method_call_like(cst.parent_kind(next_parent)))
         // `(int, int)t`: a tuple type is never a cast.
         && prev_pk != SyntaxKind::TupleType
         && matches!(
@@ -395,6 +399,12 @@ fn desired_spacing(
         && next_pk == SyntaxKind::ParameterList
         && is_method_like_decl(cst.parent_kind(next_parent))
     {
+        // `extension(T x)`: SpacingFormattingRule spaces a declaration's `(` only after its
+        // name (an identifier) or type parameter list; after the `extension` keyword
+        // TokenBasedFormattingRule leaves none (`extension<T> (T x)` still takes the option).
+        if prev.is_keyword("extension") {
+            return SpaceAction::None;
+        }
         return bool_space(options.space_between_method_declaration_name_and_open_parenthesis);
     }
     // Inside the parentheses, SpacingFormattingRule checks only that the token's parent is a
@@ -468,6 +478,18 @@ fn desired_spacing(
     // -------------------------------------------------------------------------
     // 5. Parentheses in expressions, control-flow conditions, and other forms
     // -------------------------------------------------------------------------
+    // `checked(x)` / `unchecked(x)` (parsed as a parenthesized expression led by the keyword)
+    // is a CheckedExpression in Roslyn: no parenthesis option, TokenBasedFormattingRule
+    // leaves no space inside.
+    if (prev.kind == SyntaxKind::OpenParen
+        && prev_pk == SyntaxKind::ParenthesizedExpression
+        && is_checked_expression(cst, prev_parent))
+        || (next.kind == SyntaxKind::CloseParen
+            && next_pk == SyntaxKind::ParenthesizedExpression
+            && is_checked_expression(cst, next_parent))
+    {
+        return SpaceAction::None;
+    }
     if (prev.kind == SyntaxKind::OpenParen && prev_pk == SyntaxKind::ParenthesizedExpression)
         || (next.kind == SyntaxKind::CloseParen && next_pk == SyntaxKind::ParenthesizedExpression)
     {
@@ -1366,6 +1388,13 @@ fn is_member_binding_dot(cst: &CstIndex<'_>, tok_idx: usize) -> bool {
         let q = cst.tokens[tok_idx - 1].token;
         q.kind == SyntaxKind::Operator && q.text == "?"
     }
+}
+
+/// A `checked(...)` / `unchecked(...)` expression, which the parser builds as a
+/// `ParenthesizedExpression` whose first token is the keyword.
+fn is_checked_expression(cst: &CstIndex<'_>, node_id: usize) -> bool {
+    let first = cst.tokens[cst.nodes[node_id].first_tok].token;
+    first.is_keyword("checked") || first.is_keyword("unchecked")
 }
 
 fn is_predefined_type_keyword(text: &str) -> bool {

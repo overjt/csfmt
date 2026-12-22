@@ -6038,3 +6038,39 @@ fn parenthesized_simple_name_before_bracket_is_an_element_access() {
     let expected = "class C\n{\n    void M()\n    {\n        _ = ( x )[0];\n        _ = ( A.B )[0];\n        _ = (List<int>)[1];\n        _ = (int[])[1, 2];\n    }\n}\n";
     assert_ws(input, expected, &opts);
 }
+
+#[test]
+fn invocation_of_an_invocation_takes_method_call_name_option() {
+    // Verified with `dotnet format whitespace`: every ArgumentList `(` of an invocation takes
+    // `AfterMethodCallName`, after a `)` too.
+    let input = "class C\n{\n    void M()\n    {\n        _ = GetOrAdd(type)();\n        _ = f()(1)(2);\n        _ = (x as Func<int>)();\n        _ = ((Func<int>)x)();\n        _ = M(x)[0];\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_between_method_call_name_and_open_parenthesis = true;
+    let expected = "class C\n{\n    void M()\n    {\n        _ = GetOrAdd (type) ();\n        _ = f () (1) (2);\n        _ = (x as Func<int>) ();\n        _ = ((Func<int>)x) ();\n        _ = M (x)[0];\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn checked_expression_parentheses_ignore_expression_option() {
+    // Verified with `dotnet format whitespace`: a CheckedExpression's parentheses take no
+    // parenthesis option; the parenthesized expressions inside do.
+    let input = "class C\n{\n    void M()\n    {\n        _ = unchecked((long)x);\n        _ = unchecked((hash * 397) ^ b);\n        _ = checked(a + b);\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_between_parentheses.expressions = true;
+    let expected = "class C\n{\n    void M()\n    {\n        _ = unchecked((long)x);\n        _ = unchecked(( hash * 397 ) ^ b);\n        _ = checked(a + b);\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn extension_block_keyword_takes_no_space_before_its_parameter_list() {
+    // Verified with `dotnet format whitespace`: the declaration name option applies after an
+    // identifier or type parameter list; after `extension` TokenBasedFormattingRule removes
+    // the space.
+    let input = "static class C\n{\n    extension (IMock mock)\n    {\n    }\n    extension<T>(T x)\n    {\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_between_method_declaration_name_and_open_parenthesis = true;
+    let expected = "static class C\n{\n    extension(IMock mock)\n    {\n    }\n    extension<T> (T x)\n    {\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+    let expected = "static class C\n{\n    extension(IMock mock)\n    {\n    }\n    extension<T>(T x)\n    {\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
