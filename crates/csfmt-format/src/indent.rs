@@ -612,6 +612,14 @@ impl<'a> IndentCtx<'a> {
         let open_starts_line = self.first_tok_on_line[open_line] == Some(open_idx);
 
         if tok_idx == open_idx {
+            // A property pattern that starts a switch expression arm is indented like any
+            // other arm (Roslyn's arm indentation comes from the switch expression's block).
+            let holder = cst.tokens[open_idx].parent;
+            if cst.nodes[holder].kind == SyntaxKind::SwitchExpressionArm
+                && cst.nodes[holder].first_tok == open_idx
+            {
+                return None;
+            }
             return Some(self.pattern_open_brace_cols(open_idx, path, computed));
         }
         if open_line >= tok_line {
