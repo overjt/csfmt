@@ -65,7 +65,10 @@ pub(crate) fn format_indent_with_cst<'a>(
             }
         }
     }
-    for entry in &cst.tokens {
+    // Lines of an interpolated string that start inside the expression of a hole (by the
+    // string token's index): Roslyn sees tokens there, which move with their anchor.
+    let mut hole_lines: Vec<Option<usize>> = vec![None; num_lines];
+    for (idx, entry) in cst.tokens.iter().enumerate() {
         if entry.token.kind == SyntaxKind::StringLiteral && !entry.token.range.is_empty() {
             let start_line = line_map.line_of(entry.token.range.start);
             let end_line = line_map.line_of(entry.token.range.end.saturating_sub(1));
@@ -75,6 +78,9 @@ pub(crate) fn format_indent_with_cst<'a>(
                 .skip(start_line + 1)
             {
                 *slot = true;
+            }
+            if end_line > start_line {
+                mark_hole_lines(entry.token, idx, &line_map, start_line, end_line, &mut hole_lines);
             }
         }
     }
@@ -288,6 +294,22 @@ pub(crate) fn format_indent_with_cst<'a>(
 
     for line in 0..num_lines {
         if protected_lines[line] {
+            // A line starting inside a hole expression moves with the anchor of the
+            // statement or member holding the string (`AnchorOperationCandidate`: no line
+            // operation applies to its first token). Not in a frozen initializer, nor a
+            // string `format_holes` leaves alone.
+            if let Some(tok) = hole_lines[line]
+                && !frozen.freezes_inside(tok)
+                && !cst.nodes[cst.tokens[tok].parent].in_error
+                && let Some(anchor_line) = ctx.anchor_line(tok)
+            {
+                let delta = ctx.line_delta(anchor_line, &line_target_cols);
+                if delta != 0 {
+                    let cols = (orig_cols[line] as isize + delta).max(0) as usize;
+                    line_target_cols[line] = Some(cols);
+                    line_indents[line] = Some(render_indent(cols, options));
+                }
+            }
             continue;
         }
         let content = line_map.line_content(line);
@@ -309,14 +331,24 @@ pub(crate) fn format_indent_with_cst<'a>(
             matches!(anchors[line], LineAnchor::Token(t) if declaration_pairs[t]),
         );
         let target_cols = match &anchors[line] {
-            LineAnchor::Token(tok_idx) if frozen.freezes_line_starting_at(*tok_idx) => {
+            LineAnchor::Token(tok_idx)
+                if frozen.freezes_line_starting_at(*tok_idx)
+                    && !frozen.is_collection_expression_open(cst, *tok_idx) =>
+            {
                 // With `object_collection_array_initializers = false`, Roslyn shifts some braces
                 // of a collection or array initializer with their statement (not the contents).
                 let start = (frozen.is_outer_delimiter(*tok_idx)
                     && reindented_collection_brace(cst, *tok_idx, options))
                 .then(|| ctx.enclosing_construct_start_line(*tok_idx))
                 .flatten();
-                if let Some(start) = start {
+                let edge_anchor = start
+                    .is_none()
+                    .then(|| frozen.is_collection_expression_edge(cst, *tok_idx))
+                    .filter(|&edge| edge)
+                    .and_then(|_| ctx.anchor_line(*tok_idx))
+                    // (When the anchor does not move, Roslyn leaves the whitespace alone.)
+                    .filter(|&anchor| ctx.line_delta(anchor, &line_target_cols) != 0);
+                if let Some(start) = start.or(edge_anchor) {
                     (orig_cols[line] as isize + ctx.line_delta(start, &line_target_cols)).max(0)
                         as usize
                 } else if let Some(new_line) = frozen
@@ -340,7 +372,24 @@ pub(crate) fn format_indent_with_cst<'a>(
             LineAnchor::LeadingTrivia {
                 owner_tok: Some(owner),
                 ..
-            } if frozen.freezes_inside(*owner) => continue,
+            } if frozen.freezes_inside(*owner) => {
+                // The comments before the first element or the `]` of a frozen collection
+                // expression get its new indentation when its anchor moves (Roslyn rewrites
+                // the trivia of that unsuppressed pair).
+                let delta = frozen
+                    .is_collection_expression_edge(cst, *owner)
+                    .then(|| ctx.anchor_line(*owner))
+                    .flatten()
+                    .map(|anchor| ctx.line_delta(anchor, &line_target_cols))
+                    .filter(|&delta| delta != 0);
+                match delta {
+                    Some(delta) => {
+                        let owner_line = line_map.line_of(cst.tokens[*owner].token.range.start);
+                        (orig_cols[owner_line] as isize + delta).max(0) as usize
+                    }
+                    None => continue,
+                }
+            }
             LineAnchor::Token(tok_idx) => {
                 if cst.is_in_error_node(*tok_idx)
                     || cst.is_in_preprocessor_token_tree(cst.tokens[*tok_idx].parent)
@@ -667,7 +716,13 @@ pub(crate) fn format_indent_with_cst<'a>(
         let eol = line_map.line_eol(line);
 
         if protected_lines[line] {
-            out.push_str(content);
+            match &line_indents[line] {
+                Some(indent) if hole_lines[line].is_some() => {
+                    out.push_str(indent);
+                    out.push_str(content.trim_start_matches(csfmt_syntax::is_horizontal_whitespace));
+                }
+                _ => out.push_str(content),
+            }
             out.push_str(eol);
             continue;
         }
@@ -856,6 +911,15 @@ impl<'a> IndentCtx<'a> {
         self.options.indent_braces && !is_lambda_body_block(self.cst, node_id)
     }
 
+    /// Whether `node_id` is the block of an anonymous method whose braces
+    /// `csharp_indent_braces` indents. Its `{` keeps the place its line operation gives it
+    /// (none when already on its own line), and its contents and `}` are relative to it.
+    fn anonymous_method_braces_indented(&self, node_id: usize) -> bool {
+        self.braces_indented(node_id)
+            && self.cst.nodes[node_id].kind == SyntaxKind::Block
+            && self.cst.parent_kind(node_id) == Some(SyntaxKind::LambdaExpression)
+    }
+
     fn line_target(&self, line: usize, computed: &[Option<usize>]) -> usize {
         computed[line].unwrap_or(self.orig_cols[line])
     }
@@ -933,7 +997,21 @@ impl<'a> IndentCtx<'a> {
         if new_line >= open_line {
             return None;
         }
+        // The `}` of an implicit array creation (`new[]`) is not in the alignment block
+        // `IndentBlockFormattingRule` gives the contents of an `ArrayCreationExpression`
+        // relative to its `{`: it only moves with the alignment block relative to the line
+        // of `new`, when that line moved in the anchor phase.
+        let implicit_array_close = cst.tokens[tok_idx].token.kind == SyntaxKind::CloseBrace
+            && !cst
+                .direct_child_nodes_iter(parent)
+                .any(|id| cst.nodes[id].kind == SyntaxKind::ArrayType);
         match cst.nodes[parent].kind {
+            // (It stays when the line of `new` starts a statement or member: that line is
+            // placed by a line operation, before the anchors.)
+            SyntaxKind::ArrayCreationExpression if implicit_array_close => self.first_tok_on_line
+                [new_line]
+                .filter(|&first| self.enclosing_construct_start_line(first).is_some())
+                .map(|_| new_line),
             SyntaxKind::ArrayCreationExpression => Some(new_line),
             SyntaxKind::ObjectCreationExpression => self.first_tok_on_line[new_line]
                 .filter(|&first| {
@@ -1139,6 +1217,33 @@ impl<'a> IndentCtx<'a> {
             return None;
         }
         self.enclosing_construct_start_line(tok_idx)
+    }
+
+    /// The line of the anchor token of the smallest anchor operation
+    /// (`AnchorIndentationFormattingRule`) around `tok_idx`, which is not its first token:
+    /// the first token of the enclosing lambda, switch expression arm, statement, accessor
+    /// or member.
+    fn anchor_line(&self, tok_idx: usize) -> Option<usize> {
+        let mut node = Some(self.cst.tokens[tok_idx].parent);
+        while let Some(id) = node {
+            let n = &self.cst.nodes[id];
+            if matches!(
+                n.kind,
+                SyntaxKind::LambdaExpression
+                    | SyntaxKind::SwitchExpressionArm
+                    | SyntaxKind::AccessorDeclaration
+            ) || n.kind.is_statement()
+                || n.kind.is_member_declaration()
+            {
+                if n.first_tok == tok_idx {
+                    return None;
+                }
+                let start = self.cst.tokens[n.first_tok].token.range.start;
+                return Some(self.line_map.line_of(start));
+            }
+            node = n.parent;
+        }
+        None
     }
 
     /// The line where the statement or member containing `tok_idx` starts, unless `tok_idx`
@@ -1750,7 +1855,10 @@ impl<'a> IndentCtx<'a> {
                             cols = (orig_tok_cols as isize + stmt_delta).max(0) as usize;
                         }
                     }
-                    if self.braces_indented(node_id) {
+                    // The `{` of an anonymous method on its own line gets no line operation
+                    // (`ForceLinesIfOnSingleLine`): its `csharp_indent_braces` block does not
+                    // move it (one moved there by the newline pass already has it).
+                    if self.braces_indented(node_id) && !self.anonymous_method_braces_indented(node_id) {
                         cols += unit;
                     }
                     return cols;
@@ -1761,9 +1869,13 @@ impl<'a> IndentCtx<'a> {
                     if open_line < tok_line && open_starts_line {
                         if lambda_body {
                             return self
-                                .lambda_brace_line_cols(path, pos, open_line, tok_idx, computed);
+                                .lambda_brace_line_cols(path, pos, open_line, tok_idx, computed)
+                                + if self.anonymous_method_braces_indented(node_id) { unit } else { 0 };
                         }
-                        return self.line_target(open_line, computed);
+                        // (An anonymous method's `{` keeps its place: its `}` gets the
+                        // `csharp_indent_braces` level relative to it.)
+                        return self.line_target(open_line, computed)
+                            + if self.anonymous_method_braces_indented(node_id) { unit } else { 0 };
                     }
                     // A `}` gets a line operation (`TokenBasedFormattingRule`), and the braces
                     // of a lambda body, an anonymous object or the initializer of an object
@@ -1861,7 +1973,9 @@ impl<'a> IndentCtx<'a> {
                         } else {
                             self.line_target(open_line, computed)
                         };
-                        cols = if self.braces_indented(node_id) {
+                        cols = if self.braces_indented(node_id)
+                            && !self.anonymous_method_braces_indented(node_id)
+                        {
                             brace_col.saturating_sub(unit)
                         } else {
                             brace_col
@@ -2316,6 +2430,56 @@ impl<'a> IndentCtx<'a> {
     }
 }
 
+/// Marks in `hole_lines` the lines `start_line + 1..=end_line` of the interpolated string
+/// `token` (index `idx`) whose first character is in the expression of a top-level hole
+/// (or is its closing brace). Lines that may start inside a nested string or a comment of
+/// the expression are left out.
+fn mark_hole_lines(
+    token: &SyntaxToken,
+    idx: usize,
+    line_map: &LineMap<'_>,
+    start_line: usize,
+    end_line: usize,
+    hole_lines: &mut [Option<usize>],
+) {
+    let text = &token.text;
+    if !(text.starts_with('$') || text.starts_with("@$")) {
+        return;
+    }
+    let holes = csfmt_syntax::interpolation_holes(text);
+    if holes.is_empty() {
+        return;
+    }
+    let base = token.range.start;
+    for (line, slot) in hole_lines
+        .iter_mut()
+        .enumerate()
+        .take(end_line + 1)
+        .skip(start_line + 1)
+    {
+        let content = line_map.line_content(line);
+        let indent = content.len() - content.trim_start_matches(csfmt_syntax::is_horizontal_whitespace).len();
+        if indent == content.len() {
+            continue;
+        }
+        let Some(pos) = (line_map.starts[line] + indent).checked_sub(base) else {
+            continue;
+        };
+        // (Only at the start of a token of the expression: not inside a nested string or
+        // a comment.)
+        if holes.iter().any(|h| {
+            h.start <= pos
+                && pos <= h.close
+                && (pos == h.close
+                    || csfmt_syntax::tokenize(&text[h.start..h.close])
+                        .iter()
+                        .any(|t| t.range.start == pos - h.start))
+        }) {
+            *slot = Some(idx);
+        }
+    }
+}
+
 /// Whether a line holds only whitespace, as C# defines it (Roslyn's `SyntaxFacts.IsWhitespace`
 /// also counts `U+001A` and `U+FEFF`, which Rust's `char::is_whitespace` does not).
 fn is_blank(content: &str) -> bool {
@@ -2668,20 +2832,43 @@ fn compute_mid_construct_else_anchors(
 /// contents: the `{`
 /// of `new X() {`, `new[] {`, `new int[] {` and `int[] a = {`, and the `}` of `new int[] {`.
 fn reindented_collection_brace(cst: &CstIndex<'_>, tok_idx: usize, options: &FormatOptions) -> bool {
+    let node = cst.tokens[tok_idx].parent;
+    let Some(parent) = cst.nodes[node].parent else {
+        return false;
+    };
+    if cst.nodes[node].kind != SyntaxKind::InitializerExpression {
+        return false;
+    }
+    let parent_kind = cst.nodes[parent].kind;
+    let is_open = cst.tokens[tok_idx].token.kind == SyntaxKind::OpenBrace;
+    // The `{` of an array initializer (`int[] a =\n{`) never gets a line operation
+    // (`NewLineUserSettingFormattingRule` returns none for `ArrayInitializerExpression`):
+    // it is an anchor candidate, moved with its statement or member.
+    if is_open
+        && tok_idx > 0
+        && cst.tokens[tok_idx - 1].token.text == "="
+        && matches!(
+            parent_kind,
+            SyntaxKind::LocalDeclarationStatement | SyntaxKind::FieldDeclaration
+        )
+        && is_collection_initializer(cst, node)
+    {
+        return true;
+    }
     if options
         .new_line_before_open_brace
         .object_collection_array_initializers
     {
         return false;
     }
-    let node = cst.tokens[tok_idx].parent;
+    // Without `object_collection_array_initializers`, the `{` of an initializer assigned in
+    // an object initializer (`Items =\n{`, `Obj =\n{ A = 1 }`) has no line operation either.
+    if is_open && parent_kind == SyntaxKind::AssignmentExpression {
+        return true;
+    }
     if !is_collection_initializer(cst, node) {
         return false;
     }
-    let Some(parent) = cst.nodes[node].parent else {
-        return false;
-    };
-    let parent_kind = cst.nodes[parent].kind;
     match cst.tokens[tok_idx].token.kind {
         SyntaxKind::OpenBrace => {
             matches!(
@@ -2760,7 +2947,7 @@ impl TokenColumns for FormattedColumns<'_, '_> {
 }
 
 /// `IsLambdaBodyBlock`: the block of a lambda (not of an anonymous method).
-fn is_lambda_body_block(cst: &CstIndex<'_>, node_id: usize) -> bool {
+pub(crate) fn is_lambda_body_block(cst: &CstIndex<'_>, node_id: usize) -> bool {
     cst.nodes[node_id].kind == SyntaxKind::Block
         && cst.nodes[node_id].parent.is_some_and(|p| {
             cst.nodes[p].kind == SyntaxKind::LambdaExpression
