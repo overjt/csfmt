@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use csfmt_config::FormatOptions;
+use csfmt_config::{FormatOptions, IndentStyle};
 use csfmt_syntax::{SyntaxError, SyntaxKind, SyntaxToken, SyntaxTrivia, TextRange};
 
 use crate::TextEdit;
@@ -339,6 +339,18 @@ pub(crate) fn format_newlines_with_cst(
         }
     }
 
+    // The whitespace before a token that follows missing tokens gets no operation, but
+    // Roslyn rewrites it when it cannot use it as it is, with one line break too many.
+    for next_idx in 1..cst.tokens.len() {
+        if missing.before(next_idx)
+            && !cst.is_in_error_node(next_idx)
+            && !skipped.keeps_gap_before(next_idx)
+            && let Some(edit) = whitespace_after_missing_token(cst, next_idx, options, eol)
+        {
+            edits.push(edit);
+        }
+    }
+
     // Roslyn separates a file-scoped namespace from the code that directly follows it on
     // the next line with one blank line (not when a comment or directive comes first).
     for node_id in 0..cst.nodes.len() {
@@ -382,6 +394,82 @@ pub(crate) fn format_newlines_with_cst(
     }
 
     apply_edits(source, edits)
+}
+
+/// The whitespace before token `idx` when the token before it is a zero-width missing token.
+///
+/// `TriviaDataFactory.Analyzer.Between` counts one line break more than the trivia of `idx`
+/// holds when the last real token's trailing trivia ends with a line break (so that the token
+/// is seen as starting a line). No operation touches a pair with a missing token, but when
+/// `GetLineBreaksAndIndentation` cannot use the whitespace as it is (a tab with spaces
+/// indentation, spaces worth a tab with tabs, whitespace before a line break), it becomes a
+/// `ModifiedWhitespace`, which `ApplyTriviaOperations` writes out with all of those line
+/// breaks: `a\n        F();` (missing `;` after `a`) gets a blank line with tabs.
+fn whitespace_after_missing_token(
+    cst: &CstIndex<'_>,
+    idx: usize,
+    options: &FormatOptions,
+    eol: &str,
+) -> Option<TextEdit> {
+    let token = cst.tokens[idx].token;
+    let leading = &token.leading_trivia;
+    if leading.is_empty()
+        || !leading
+            .iter()
+            .all(|t| matches!(t.kind, SyntaxKind::Whitespace | SyntaxKind::EndOfLine))
+    {
+        return None;
+    }
+    let previous_ends_line = cst.tokens[idx - 1]
+        .token
+        .trailing_trivia
+        .last()
+        .is_some_and(|t| t.kind == SyntaxKind::EndOfLine);
+    let mut line_breaks = usize::from(previous_ends_line);
+    let (mut spaces, mut tabs) = (0usize, 0usize);
+    let (mut trailing_space, mut unknown) = (false, false);
+    for trivia in leading {
+        if trivia.kind == SyntaxKind::EndOfLine {
+            trailing_space |= spaces > 0 || tabs > 0;
+            line_breaks += 1;
+            spaces = 0;
+            tabs = 0;
+            continue;
+        }
+        for c in trivia.text.chars() {
+            match c {
+                ' ' => spaces += 1,
+                '\t' => tabs += 1,
+                _ => unknown = true,
+            }
+        }
+    }
+    // Without a line break the token stays where it is (`GetSpaceOnSingleLine`).
+    if line_breaks == 0 {
+        return None;
+    }
+    let tab_width = options.tab_width.max(1);
+    let as_is = !trailing_space
+        && !unknown
+        && match options.indent_style {
+            IndentStyle::Space => tabs == 0,
+            // `HasTabAfterSpace` only looks at earlier whitespace trivia of the line, never at
+            // the one being read, so `  \t` passes.
+            IndentStyle::Tab => spaces < tab_width,
+        };
+    if as_is {
+        return None;
+    }
+    let indentation = tabs * tab_width + spaces;
+    let start = leading[0].range.start;
+    Some(TextEdit {
+        range: TextRange::new(start, token.range.start),
+        replacement: format!(
+            "{}{}",
+            eol.repeat(line_breaks),
+            crate::indent::render_indent(indentation, options)
+        ),
+    })
 }
 
 fn set_directive(

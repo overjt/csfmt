@@ -5991,6 +5991,48 @@ fn token_moved_after_a_lambda_body_takes_the_indentation_of_its_indent_blocks() 
 }
 
 #[test]
+fn whitespace_after_a_missing_token_is_rewritten_with_one_line_break_more() {
+    // Verified with `dotnet format whitespace`: `a\n        F();` has a missing identifier
+    // and `;` after `a`. Roslyn counts the line break before them in the whitespace before
+    // `F` too, and writes that whitespace out again when it cannot use it as it is.
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    options.tab_width = 4;
+    assert_ws(
+        "class C\n{\n    void M(object a)\n    {\n        a\n        F();\n    }\n}\n",
+        "class C\n{\n\tvoid M(object a)\n\t{\n\t\ta\n\n\t\tF();\n\t}\n}\n",
+        &options,
+    );
+    assert_ws(
+        "class C\n{\n    int M(object a)\n    {\n        return 1\n        }\n    void N()\n    {\n    }\n}\n",
+        "class C\n{\n\tint M(object a)\n\t{\n\t\treturn 1\n\n\t\t}\n\tvoid N()\n\t{\n\t}\n}\n",
+        &options,
+    );
+    // Spaces then a tab in one whitespace trivia are used as they are with tabs.
+    assert_ws(
+        "class C\n{\n    int M(object a)\n    {\n        a\n  \tF();\n    }\n}\n",
+        "class C\n{\n\tint M(object a)\n\t{\n\t\ta\n  \tF();\n\t}\n}\n",
+        &options,
+    );
+    let options = test_options();
+    // A tab with spaces indentation (one tab is `tab_width` columns) and whitespace before
+    // a line break.
+    assert_ws(
+        "class C\n{\n    int M(object a)\n    {\n        a\n  \tF();\n    }\n}\n",
+        "class C\n{\n    int M(object a)\n    {\n        a\n\n      F();\n    }\n}\n",
+        &options,
+    );
+    assert_ws(
+        "class C\n{\n    int M(object a)\n    {\n        a\n    \n        F();\n    }\n}\n",
+        "class C\n{\n    int M(object a)\n    {\n        a\n\n\n        F();\n    }\n}\n",
+        &options,
+    );
+    // Whitespace Roslyn can use as it is stays.
+    let unchanged = "class C\n{\n    void M(object a)\n    {\n        a\n\n        F();\n    }\n}\n";
+    assert_ws(unchanged, unchanged, &options);
+}
+
+#[test]
 fn close_brace_before_while_or_a_parenthesized_expression_follows_the_close_brace_rule() {
     // Verified with `dotnet format whitespace`: with
     // `csharp_preserve_single_line_statements = false` no other rule splits two statements
