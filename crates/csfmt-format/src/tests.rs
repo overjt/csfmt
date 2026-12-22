@@ -890,11 +890,12 @@ fn binary_operators_unary_operators_generics_and_token_merge_safety() {
     assert_ws(input, expected_ba, &test_options());
 
     // None: binary ops collapse (not a declarator's `=`), unary intact, generics intact, and
-    // `- -b` stays `- -b` (never `--b`!)
+    // `- -b` becomes `--b` like dotnet format does (see
+    // `binary_operators_none_joins_operators_into_other_tokens_like_dotnet_format`).
     let mut opts_none = test_options();
     opts_none.space_around_binary_operators = BinaryOperatorSpacing::None;
-    let expected_none = "class C\n{\n    void M(int a, int b, bool flag)\n    {\n        var x = a+b*2- -b;\n        var y = !flag&&~a==-1;\n        var list = new List<Dictionary<string, int>>();\n        var slice = arr[0..5];\n    }\n}\n";
-    assert_ws(input, expected_none, &opts_none);
+    let expected_none = "class C\n{\n    void M(int a, int b, bool flag)\n    {\n        var x = a+b*2--b;\n        var y = !flag&&~a==-1;\n        var list = new List<Dictionary<string, int>>();\n        var slice = arr[0..5];\n    }\n}\n";
+    assert_eq!(format_str(input, &opts_none).formatted, expected_none);
 
     // Ignore: preserves existing operator spacing
     let mut opts_ignore = test_options();
@@ -1013,11 +1014,16 @@ fn conversion_operator_to_tuple_type_spaces_parameter_list() {
 /// `a--a` (another token); csfmt keeps the space so the tokens never change.
 #[test]
 fn binary_operator_none_joins_keyword_operands() {
-    let input = "class C\n{\n    int f = a == null ? 1 : 2;\n    int[] g = [1];\n    void M(object o, int a, string s)\n    {\n        if (o != null && o == default) { }\n        var t = o == typeof(int);\n        x = new C();\n        x = true || false;\n        x = a + checked(a + 1);\n        x = s ?? throw new X();\n        x = o as string ?? \"\";\n        x = a + int.MaxValue;\n        x = delegate { };\n        x = new[] { 1 } + a;\n        x = o is string;\n        x = [1, 2];\n        x ??= [];\n        M(a, [1]);\n        x = f.Index++ + 50;\n        x = a - -a;\n    }\n}\n";
-    let expected = "class C\n{\n    int f = a==null ? 1 : 2;\n    int[] g = [1];\n    void M(object o, int a, string s)\n    {\n        if (o!=null&&o==default) { }\n        var t = o==typeof(int);\n        x=new C();\n        x=true||false;\n        x=a+checked(a+1);\n        x=s??throw new X();\n        x=o as string??\"\";\n        x=a+int.MaxValue;\n        x=delegate { };\n        x=new[] { 1 }+a;\n        x=o is string;\n        x= [1, 2];\n        x??= [];\n        M(a, [1]);\n        x=f.Index+++50;\n        x=a- -a;\n    }\n}\n";
+    let input = "class C\n{\n    int f = a == null ? 1 : 2;\n    int[] g = [1];\n    void M(object o, int a, string s)\n    {\n        if (o != null && o == default) { }\n        var t = o == typeof(int);\n        x = new C();\n        x = true || false;\n        x = a + checked(a + 1);\n        x = s ?? throw new X();\n        x = o as string ?? \"\";\n        x = a + int.MaxValue;\n        x = delegate { };\n        x = new[] { 1 } + a;\n        x = o is string;\n        x = [1, 2];\n        x ??= [];\n        M(a, [1]);\n        x = f.Index++ + 50;\n    }\n}\n";
+    let expected = "class C\n{\n    int f = a==null ? 1 : 2;\n    int[] g = [1];\n    void M(object o, int a, string s)\n    {\n        if (o!=null&&o==default) { }\n        var t = o==typeof(int);\n        x=new C();\n        x=true||false;\n        x=a+checked(a+1);\n        x=s??throw new X();\n        x=o as string??\"\";\n        x=a+int.MaxValue;\n        x=delegate { };\n        x=new[] { 1 }+a;\n        x=o is string;\n        x= [1, 2];\n        x??= [];\n        M(a, [1]);\n        x=f.Index+++50;\n    }\n}\n";
     let mut opts = test_options();
     opts.space_around_binary_operators = BinaryOperatorSpacing::None;
     assert_ws(input, expected, &opts);
+    // `a - -a` becomes `a--a` (a decrement): dotnet format changes the tokens there.
+    assert_eq!(
+        format_str("class C\n{\n    void M()\n    {\n        x = a - -a;\n    }\n}\n", &opts).formatted,
+        "class C\n{\n    void M()\n    {\n        x=a--a;\n    }\n}\n"
+    );
 }
 
 /// `(p * s)` is a multiplication (a pointer type cannot be a tuple element type), so its `*`
@@ -6468,6 +6474,68 @@ fn collection_expression_edges_brace_after_a_lambda_and_moved_lambda_braces() {
 }
 
 #[test]
+fn directive_expressions_follow_the_spacing_options_in_rewritten_spans() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): the misindented `x++;`
+    // makes Roslyn rewrite the span, and `CSharpStructuredTriviaFormatEngine` spaces the
+    // `#if`/`#elif` expressions with the user's options; `#line` and `#pragma` keep the
+    // default spacing (their commas are not in argument lists).
+    let input = "class C\n{\n    void M()\n    {\n        x++;\n#if(A)\n#elif(B)\n#elif ( (B) )\n#elif !(A)\n#elif A&&(B)\n#elif A\t||\tB\n#elif true==false\n#elif A  !=B\n#endif\n#line (1,1)-(1,100) 5 \"a.razor\"\n#pragma warning disable CS1,CS2\n          x++;\n    }\n}\n";
+    let expected = |directives: &str| {
+        format!("class C\n{{\n    void M()\n    {{\n        x++;\n{directives}#line (1, 1) - (1, 100) 5 \"a.razor\"\n#pragma warning disable CS1, CS2\n        x++;\n    }}\n}}\n")
+    };
+    assert_ws(
+        input,
+        &expected("#if (A)\n#elif (B)\n#elif ((B))\n#elif !(A)\n#elif A && (B)\n#elif A || B\n#elif true == false\n#elif A != B\n#endif\n"),
+        &test_options(),
+    );
+    let mut options = test_options();
+    options.space_between_parentheses = ParenthesesSpacing {
+        expressions: true,
+        ..ParenthesesSpacing::default()
+    };
+    assert_ws(
+        input,
+        &expected("#if ( A )\n#elif ( B )\n#elif ( ( B ) )\n#elif !( A )\n#elif A && ( B )\n#elif A || B\n#elif true == false\n#elif A != B\n#endif\n"),
+        &options,
+    );
+    let mut options = test_options();
+    options.space_between_parentheses = ParenthesesSpacing {
+        control_flow_statements: true,
+        type_casts: true,
+        ..ParenthesesSpacing::default()
+    };
+    options.space_after_comma = false;
+    options.space_before_comma = true;
+    assert_ws(
+        input,
+        &expected("#if (A)\n#elif (B)\n#elif ((B))\n#elif !(A)\n#elif A && (B)\n#elif A || B\n#elif true == false\n#elif A != B\n#endif\n"),
+        &options,
+    );
+    let mut options = test_options();
+    options.space_around_binary_operators = BinaryOperatorSpacing::None;
+    assert_ws(
+        input,
+        &expected("#if (A)\n#elif (B)\n#elif ((B))\n#elif !(A)\n#elif A&&(B)\n#elif A||B\n#elif true==false\n#elif A!=B\n#endif\n"),
+        &options,
+    );
+    // `ignore` keeps the original widths, tabs written as spaces.
+    let mut options = test_options();
+    options.space_around_binary_operators = BinaryOperatorSpacing::Ignore;
+    assert_ws(
+        input,
+        &expected("#if (A)\n#elif (B)\n#elif ((B))\n#elif !(A)\n#elif A&&(B)\n#elif A ||  B\n#elif true==false\n#elif A  !=B\n#endif\n"),
+        &options,
+    );
+    let mut options = test_options();
+    options.space_after_keywords_in_control_flow_statements = false;
+    assert_ws(
+        input,
+        &expected("#if(A)\n#elif (B)\n#elif ((B))\n#elif !(A)\n#elif A && (B)\n#elif A || B\n#elif true == false\n#elif A != B\n#endif\n"),
+        &options,
+    );
+}
+
+#[test]
 fn token_after_the_close_brace_of_a_block_type_or_accessor_goes_on_a_new_line() {
     // Verified with `dotnet format whitespace`: `TokenBasedFormattingRule` asks for a line
     // break after a `}` that does not close an expression, unless a suppress operation that
@@ -6488,6 +6556,120 @@ fn token_after_the_close_brace_of_a_block_type_or_accessor_goes_on_a_new_line() 
         "class C\n{\n    int P\n    {\n        get { return 1; } set { }\n    }\n    event System.Action E\n    {\n        add { } remove { }\n    }\n    void M()\n    {\n        void L() { } L();\n        checked { F(); } unchecked { F(); }\n        { F(); } F();\n        lock (this) { } F();\n    }\n    void F() { }\n}\n",
         "class C\n{\n    int P\n    {\n        get { return 1; }\n        set { }\n    }\n    event System.Action E\n    {\n        add { }\n        remove { }\n    }\n    void M()\n    {\n        void L() { }\n        L();\n        checked { F(); }\n        unchecked { F(); }\n        { F(); }\n        F();\n        lock (this) { }\n        F();\n    }\n    void F() { }\n}\n",
         &options,
+    );
+}
+
+#[test]
+fn tabs_before_directive_comments_in_rewritten_spans_become_spaces() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): a tab in the whitespace
+    // before a directive's `//` comment makes Roslyn format it (`ShouldFormatSingleLine`).
+    // The whitespace is measured from the original column after the token before the span
+    // plus the formatted directive's width, and the comment gets as many trailing spaces as
+    // the original whitespace and comment were wide.
+    let input = "#define X\t// c\n#nullable enable\t// c\n  class C\n{\n    void M()\n    {\n\tint  x = 1;\n#if A\t// c\n#endif\n          x++;\n        x++;\n#region\t// c\n#endregion\t// d\n#region R\t// c\n#endregion R\t// d\n#error\t// c\n#warning x\t// c\n#warning\t// c\n#foo\t// c\n#if A\t// c  \n#endif\n#pragma warning disable\t// c\n#undef X\t// c\n  #if (A||B)\t//\tc\n#endif\n#if A /* c */\t// d\n#endif\n#if A // c\t\n#endif\n          x++;\n    }\n}\n";
+    let expected = "#define X   // c       \n#nullable enable    // c        \nclass C\n{\n    void M()\n    {\n        int x = 1;\n#if A    // c       \n#endif\n        x++;\n        x++;\n        #region // c     \n        #endregion  // d      \n        #region R\t// c\n        #endregion R\t// d\n#error  // c      \n#warning x\t// c\n#warning    // c        \n# foo   // c        \n#if A   // c           \n#endif\n#pragma warning disable // c     \n#undef X    // c        \n#if (A || B)    //\tc         \n#endif\n#if A /* c */\t// d\n#endif\n#if A // c\t\n#endif\n        x++;\n    }\n}\n";
+    let mut options = test_options();
+    options.preprocessor_symbols = Some(Vec::new());
+    assert_ws(input, expected, &options);
+}
+
+#[test]
+fn binary_operators_join_operators_when_the_tokens_stay_the_same() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): with
+    // `csharp_space_around_binary_operators = none`, `a-- - b` becomes `a---b`, which still
+    // lexes as `a` `--` `-` `b` (the lexer reads the longest operator).
+    let mut options = test_options();
+    options.space_around_binary_operators = BinaryOperatorSpacing::None;
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        var y3 = a-- - b;\n        var y4 = a++ + b;\n        var y6 = c && &d;\n        var y8 = a * *p;\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        var y3 = a---b;\n        var y4 = a+++b;\n        var y6 = c&&&d;\n        var y8 = a**p;\n    }\n}\n",
+        &options,
+    );
+}
+
+#[test]
+fn binary_operators_none_joins_operators_into_other_tokens_like_dotnet_format() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): with
+    // `csharp_space_around_binary_operators = none` Roslyn removes the space next to a
+    // binary operator even when the tokens then lex differently (`2 - -b` -> `2--b`), also
+    // inside interpolation holes; not in `#pragma warning disable format` regions, across
+    // lines or around a comment. Two unary operators keep their space (`- -b`).
+    let mut options = test_options();
+    options.space_around_binary_operators = BinaryOperatorSpacing::None;
+    let input = "class C\n{\n    void M()\n    {\n        var x1 = 2 - -b;\n        var x3 = 2 - --b;\n        var x5 = c & &d;\n        var x7 = a - - -b;\n        var x8 = a- -b;\n        var y5 = a-- - -b;\n        var x2 = a - /*c*/ -b;\n        var x3 = a -\n            -b;\n        M(a - -b, a + +b);\n#pragma warning disable format\n        var y1 = a - -b;\n#pragma warning restore format\n        var y2 = $\"{a - -b} {a + b}\";\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var x1 = 2--b;\n        var x3 = 2---b;\n        var x5 = c&&d;\n        var x7 = a-- -b;\n        var x8 = a--b;\n        var y5 = a----b;\n        var x2 = a- /*c*/ -b;\n        var x3 = a-\n            -b;\n        M(a--b, a++b);\n#pragma warning disable format\n        var y1 = a - -b;\n#pragma warning restore format\n        var y2 = $\"{a--b} {a+b}\";\n    }\n}\n";
+    assert_eq!(format_str(input, &options).formatted, expected);
+    // The default spacing keeps the tokens.
+    let kept = "class C\n{\n    void M()\n    {\n        var x1 = 2 - -b;\n        var y2 = $\"{a - -b}\";\n    }\n}\n";
+    assert_ws(kept, kept, &test_options());
+}
+
+#[test]
+fn if_groups_and_regions_must_nest_like_roslyns_directive_parser() {
+    // Verified with `dotnet format whitespace --folder` (no symbols defined): a `#region`
+    // opened in `#if false` makes the next `#endif` a bad directive, so the rest of the
+    // file stays inactive and its regions keep their indentation; an `#endregion` that
+    // closes no region is a bad directive at column 0, and Roslyn's walk back over the
+    // trivia of a `#region` skips bad directives.
+    let mut options = test_options();
+    options.preprocessor_symbols = Some(Vec::new());
+    assert_ws(
+        "class C\n{\n#if false\n#region T\n#endif\n            #region U\n    int x;\n            #endregion\n#if false\n    #endregion\n#endif\n            #region W\n    int y;\n            #endregion\n}\n",
+        "class C\n{\n#if false\n#region T\n#endif\n            #region U\n    int x;\n            #endregion\n#if false\n#endregion\n#endif\n#region W\n    int y;\n            #endregion\n}\n",
+        &options,
+    );
+    assert_ws(
+        "class C\n{\n#if true\n    void M()\n    {\n          #region A\n        int  a;\n#elif X\n          #endregion\n#endif\n          #endregion\n        int  b;\n    }\n#endif\n}\n",
+        "class C\n{\n#if true\n    void M()\n    {\n        #region A\n        int a;\n#elif X  \n        #endregion\n#endif\n#endregion\n        int b;\n    }\n#endif\n}\n",
+        &options,
+    );
+}
+
+#[test]
+fn text_after_a_bad_elif_is_rewritten_like_disabled_text() {
+    // Verified with `dotnet format whitespace --folder`: the text after a bad `#elif` is
+    // disabled text, which a rewritten span always formats (the whitespace before it keeps
+    // its width unless it holds a tab, and spaces as wide as the original text follow it);
+    // other bad directives keep their text.
+    let mut options = test_options();
+    options.preprocessor_symbols = Some(Vec::new());
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n#if true\n        #region A\n        int  a;\n#elif X\n#elif  X  \n#elif (A||B)\n#elif X // c\n#elif X\t// c\n#elif\tX\n#else\n#else  // c\n#else X\n#endif X\n#endif // c\n#endif\n#foo bar\n#foo  bar  \n          int  b;\n        #endregion\n#endif\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n#if true\n        #region A\n        int a;\n#elif X  \n#elif  X       \n#elif (A||B)       \n#elif X // c       \n#elif X\t// c       \n#elif    X    \n#else\n#else  // c\n#else X\n#endif X\n#endif // c\n#endif\n# foo bar\n# foo  bar  \n        int b;\n        #endregion\n#endif\n    }\n}\n",
+        &options,
+    );
+}
+
+#[test]
+fn with_tabs_spans_touching_suppressed_regions_are_not_rewritten() {
+    // Verified with `dotnet format whitespace` (`indent_style = tab`): the spans holding
+    // `#pragma warning disable/restore format` are suppressed and keep their directives'
+    // trailing whitespace; another directive's span is rewritten.
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    options.preprocessor_symbols = Some(Vec::new());
+    let input = "class C\n{\n\tint x;\n#pragma warning disable format \n\tint  y;\n#pragma warning restore format \n\tint z;\n#pragma warning disable X  \n\tint w;\n}\n";
+    let expected = "class C\n{\n\tint x;\n#pragma warning disable format \n\tint  y;\n#pragma warning restore format \n\tint z;\n#pragma warning disable X\n\tint w;\n}\n";
+    assert_ws(input, expected, &options);
+}
+
+#[test]
+fn only_block_comments_that_move_get_the_platform_newline_inside() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401) on macOS: in rewritten spans
+    // the line breaks inside a block comment change only when the comment moves
+    // (`TryFormatMultiLineCommentTrivia` reindents its lines); with `indent_style = tab`
+    // every span with a comment before a line start is rewritten.
+    let mut options = test_options();
+    options.end_of_line = csfmt_config::EndOfLine::Preserve;
+    options.rewritten_whitespace_newline = Some("\n");
+    assert_eq!(
+        format_str("class C\r\n{\r\n      /* a\r\n         b */\r\n    int y;\r\n    /* c\r\n       d */\r\n      int z;\r\n    int w; /* e\r\n  f */\r\n      int v;\r\n}\r\n", &options).formatted,
+        "class C\r\n{\n    /* a\n       b */\n    int y;\n    /* c\r\n       d */\n    int z;\r\n    int w; /* e\r\n  f */\n    int v;\r\n}\r\n"
+    );
+    options.indent_style = IndentStyle::Tab;
+    assert_eq!(
+        format_str("class C\r\n{\r\n\tint x; // t\r\n\t/* a\r\n\t   b */\r\n\tint y;\r\n#if A\r\n\tint z;\r\n#endif\r\n}\r\n// end\r\n", &options).formatted,
+        "class C\r\n{\r\n\tint x; // t\n\t/* a\r\n\t   b */\n\tint y;\n#if A\r\n\tint z;\n#endif\r\n}\n// end\n"
     );
 }
 
