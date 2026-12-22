@@ -66,6 +66,10 @@ struct Parser {
     depth: usize,
     in_query: usize,
     in_switch_arm_when: bool,
+    /// Whether a member of a type is being parsed (Roslyn's
+    /// `TerminatorState.IsPossibleMemberStartOrStop`), which widens the tokens that end a
+    /// statement list (`ends_statement_list`).
+    in_type_member: bool,
     stack_base: usize,
     stack_budget: usize,
     max_expression_chain: usize,
@@ -85,6 +89,7 @@ impl Parser {
             depth: 0,
             in_query: 0,
             in_switch_arm_when: false,
+            in_type_member: false,
             stack_base: stack_position(),
             stack_budget,
             max_expression_chain: (stack_budget / STACK_BYTES_PER_TREE_LEVEL)
@@ -678,11 +683,19 @@ impl Parser {
             &mut children,
         ) {
             while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
+                // What can start a namespace member but no type member ends the type
+                // (`IsNamespaceMemberStartOrStop`): the `}` is missing.
+                if self.at_kw("namespace") || self.at_kw("using") {
+                    break;
+                }
                 let before = self.steps;
+                let outer = std::mem::replace(&mut self.in_type_member, true);
                 let member = self.parse_member_declaration();
-                children.push(member);
+                self.in_type_member = outer;
                 if self.steps == before {
                     self.skip_token("unexpected token in type body", &mut children);
+                } else {
+                    children.push(member);
                 }
             }
             self.expect_kind(
@@ -1118,10 +1131,13 @@ impl Parser {
         ) {
             while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
                 let before = self.steps;
+                let outer = std::mem::replace(&mut self.in_type_member, true);
                 let member = self.parse_member_declaration();
-                children.push(member);
+                self.in_type_member = outer;
                 if self.steps == before {
                     self.skip_token("unexpected token in extension body", &mut children);
+                } else {
+                    children.push(member);
                 }
             }
             self.expect_kind(
@@ -1338,6 +1354,12 @@ impl Parser {
         let mut children = Vec::new();
         self.expect_kind(SyntaxKind::OpenBrace, "expected '{'", &mut children);
         while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
+            // A member start that is no accessor modifier ends the list (missing `}`).
+            if self.ends_statement_list()
+                && !matches!(self.current_text(), "private" | "protected" | "internal")
+            {
+                break;
+            }
             let before = self.steps;
             children.push(SyntaxElement::Node(self.parse_accessor_declaration()));
             if self.steps == before {
@@ -1895,6 +1917,9 @@ impl Parser {
             } else {
                 self.depth += 1;
                 while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
+                    if self.ends_statement_list() {
+                        break;
+                    }
                     let before = self.steps;
                     children.push(SyntaxElement::Node(self.parse_statement()));
                     if self.steps == before {
@@ -1907,6 +1932,8 @@ impl Parser {
 
         if self.at(SyntaxKind::CloseBrace) {
             self.bump_into(&mut children);
+        } else if opened && self.ends_statement_list() {
+            self.expected("missing '}' before a member declaration");
         } else {
             self.errors.push(SyntaxError {
                 message: "unclosed '{' block".to_string(),
@@ -1917,6 +1944,28 @@ impl Parser {
         self.in_switch_arm_when = prev_when;
 
         SyntaxNode::new(SyntaxKind::Block, children)
+    }
+
+    /// Roslyn's `ParseStatements` stops at a token that cannot start a statement when
+    /// `IsTerminator` holds for it: one that can start a namespace member
+    /// (`IsNamespaceMemberStartOrStop`, always on) or, in a member of a type, one that can
+    /// start a member (`IsPossibleMemberStartOrStop`). The block then gets a missing `}` and
+    /// the enclosing body reads the rest as members (`void M() {\n public int x;` ends `M`).
+    /// Only keywords that never start a statement are listed (`static`, `extern`, `const`,
+    /// `unsafe`, `readonly`, `new`, `delegate`... do).
+    fn ends_statement_list(&self) -> bool {
+        let Some(token) = self.peek(0) else {
+            return false;
+        };
+        if !token.kind.is_keyword() {
+            return false;
+        }
+        match token.text.as_str() {
+            "public" | "private" | "protected" | "internal" | "abstract" | "sealed" | "class"
+            | "struct" | "interface" | "enum" | "namespace" => true,
+            "override" | "virtual" | "event" | "implicit" | "explicit" => self.in_type_member,
+            _ => false,
+        }
     }
 
     fn parse_statement(&mut self) -> SyntaxNode {
@@ -2065,6 +2114,8 @@ impl Parser {
                 let before = self.steps;
                 if self.at_kw("case") || self.at_kw("default") {
                     children.push(SyntaxElement::Node(self.parse_switch_section()));
+                } else if self.ends_statement_list() {
+                    break;
                 } else {
                     self.expected("expected 'case' or 'default' in switch statement");
                     self.bump_into(&mut children);
@@ -2118,6 +2169,7 @@ impl Parser {
             && !self.at(SyntaxKind::CloseBrace)
             && !self.at_kw("case")
             && !self.at_kw("default")
+            && !self.ends_statement_list()
         {
             let before = self.steps;
             children.push(SyntaxElement::Node(self.parse_statement()));

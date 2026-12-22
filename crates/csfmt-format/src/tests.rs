@@ -6057,3 +6057,31 @@ fn close_brace_before_while_or_a_parenthesized_expression_follows_the_close_brac
         &options,
     );
 }
+
+#[test]
+fn a_member_modifier_ends_the_statements_of_a_block_like_roslyn() {
+    // Verified with `dotnet format whitespace`. Roslyn's `ParseStatements` stops at a token
+    // that cannot start a statement but can start a member of the enclosing namespace or
+    // type (`IsTerminator`): the block gets a missing `}` and the rest is read as members.
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        public int  x;\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        public int x;\n}\n}\n",
+        &options,
+    );
+    // An accessor list stops there too.
+    assert_ws(
+        "class C\n{\n    int P\n    {\n        get\n        {\n            public int  x;\n        }\n    }\n}\n",
+        "class C\n{\n    int P\n    {\n        get\n        {\n            public int x;\n}\n    }\n}\n",
+        &options,
+    );
+    // `namespace` ends the type too; its contents are left alone.
+    let nested_namespace = "class C\n{\n    void M()\n    {\n        namespace X { }\n    }\n}\n";
+    assert_ws(nested_namespace, nested_namespace, &options);
+    // Modifiers of local functions and local constants start statements.
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        static int L() => 1;\n        const int  K = 1;\n        extern static void E();\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        static int L() => 1;\n        const int K = 1;\n        extern static void E();\n    }\n}\n",
+        &options,
+    );
+}
