@@ -1,5 +1,2 @@
 # Roslyn test cases csfmt does not pass yet (category/name), one per line.
 # Regenerate with CSFMT_ROSLYN_BLESS=1 cargo test -p csfmt-format --test roslyn
-formatting/FormatPositionalPattern_FollowedByScope
-formatting/QueryContinuation2
-trivia/FormatInvalidCode_2

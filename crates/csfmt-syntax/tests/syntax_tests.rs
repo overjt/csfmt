@@ -750,6 +750,127 @@ class Patterns
 }
 
 #[test]
+fn property_pattern_subpatterns_without_a_name_are_patterns() {
+    // Roslyn's `ParseSubpatternElement` parses a pattern whether or not a `name:` comes first
+    // (checked against Roslyn's tree: no missing token).
+    assert_clean_parse(
+        "class C { bool M(object o) => o is C { M(), (1, 2), > 0, [1], not null, var x, 1, \
+         A.B: 2, P: { } } && o is { M() } y && o is C { M } && o is { P: 1, Q.R.S: 2 }; }",
+    );
+
+    // `this is (1, 2)\n{\n    M();`: the `{` opens a property pattern whose subpattern is
+    // `M()`; its `}` is missing before `;`.
+    let src = "class C\n{\n    void M() {\n_ = this is (1, 2)\n{\n    M();\n}\n}\n}";
+    let parsed = parse(src);
+    assert_eq!(parsed.syntax().text(), src);
+    let first = &parsed.errors()[0];
+    assert_eq!(first.message, "expected '}' to close property pattern");
+    assert_eq!(first.recovery, csfmt_syntax::Recovery::MissingToken);
+    assert_eq!(first.range.start, src.find(';').unwrap());
+}
+
+#[test]
+fn incomplete_queries_end_with_missing_tokens_like_roslyn() {
+    // Checked against Roslyn's tree: a body without `select`/`group` gets a missing
+    // `select` clause, `into` without a name a missing identifier, and the query node ends
+    // with a missing token whenever one is reported where the query ends.
+    let query = |src: &str| -> (bool, Vec<String>) {
+        let parsed = parse(src);
+        assert_eq!(parsed.syntax().text(), src);
+        let q = parsed
+            .syntax()
+            .descendants()
+            .find(|n| n.kind() == SyntaxKind::QueryExpression)
+            .expect("query")
+            .ends_with_missing_token();
+        (q, parsed.errors().iter().map(|e| e.message.clone()).collect())
+    };
+    let (ends, errors) = query("class C { void M() { var q = from x in xs select x into\n} }");
+    assert!(ends);
+    assert_eq!(
+        errors,
+        [
+            "expected identifier after 'into'",
+            "expected 'select' or 'group' clause",
+            "expected ';' after local declaration"
+        ]
+    );
+    assert!(query("class C { void M() { var q = from x in xs where x > 0; } }").0);
+    assert!(query("class C { void M() { var q = from x in xs select F(x\n} }").0);
+    // (The missing name of `into` is inside the query.)
+    let (ends, errors) = query("class C { void M() { var q = from x in xs select x into select x; } }");
+    assert!(!ends);
+    assert_eq!(errors, ["expected identifier after 'into'"]);
+    assert!(!query("class C { void M() { var q = from x in xs select x\n} }").0);
+    assert!(!query("class C { void M() { F(from x in xs select x; } }").0);
+    let (ends, errors) = query("class C { object M() => from x in xs select x into y select y; }");
+    assert!(!ends);
+    assert!(errors.is_empty());
+}
+
+#[test]
+fn top_level_name_before_a_literal_is_a_declaration_with_a_missing_name() {
+    // Checked against Roslyn's tree: a `LocalDeclarationStatement` of type `Line` with a
+    // missing variable name, then the tokens up to `;`, `,`, `}`, the end of the file or a
+    // namespace member as skipped tokens.
+    let recoveries = |src: &str| -> Vec<(String, csfmt_syntax::Recovery)> {
+        let parsed = parse(src);
+        assert_eq!(parsed.syntax().text(), src);
+        parsed
+            .errors()
+            .iter()
+            .map(|e| (src[e.range.start..e.range.end].to_string(), e.recovery))
+            .collect()
+    };
+    use csfmt_syntax::Recovery::{MissingToken as M, SkippedToken as S};
+    let r = |pairs: &[(&str, csfmt_syntax::Recovery)]| -> Vec<(String, csfmt_syntax::Recovery)> {
+        pairs.iter().map(|&(t, r)| (t.to_string(), r)).collect()
+    };
+    assert_eq!(recoveries("Line 43 + 0x5;"), r(&[("43", M), ("43", S), ("+", S), ("0x5", S)]));
+    assert_eq!(recoveries("Line 43 , x;"), r(&[("43", M), ("43", S)]));
+    assert_eq!(
+        recoveries("Foo 1\nBar();\nclass D { }"),
+        r(&[("1", M), ("1", S), ("Bar", S), ("(", S), (")", S)])
+    );
+    assert_eq!(recoveries("Foo { x"), r(&[("{", M), ("{", S), ("x", S), ("", M)]));
+    // (`public` ends the declaration; what follows is not this recovery's.)
+    assert_eq!(
+        recoveries("Foo 1\npublic int x;")[..3],
+        r(&[("1", M), ("1", S), ("public", M)])
+    );
+    // Only at the top level: in a block, `Line` and `43` are two expression statements.
+    let parsed = parse("class C { void M() { Line 43; } }");
+    assert_eq!(count_descendants(parsed.syntax(), SyntaxKind::LocalDeclarationStatement), 0);
+}
+
+#[test]
+fn switch_expression_arms_recover_like_roslyn() {
+    // Checked against Roslyn's tree (`parseSwitchExpressionArms`).
+    let arms = |src: &str| -> (usize, Vec<(String, csfmt_syntax::Recovery)>) {
+        let parsed = parse(src);
+        assert_eq!(parsed.syntax().text(), src);
+        let errors = parsed
+            .errors()
+            .iter()
+            .map(|e| (src[e.range.start..e.range.end].to_string(), e.recovery))
+            .collect();
+        (count_descendants(parsed.syntax(), SyntaxKind::SwitchExpressionArm), errors)
+    };
+    use csfmt_syntax::Recovery::{MissingToken as M, SkippedToken as S};
+    // A statement after the last arm is one more arm; `;` is a missing `,` plus a skipped `;`.
+    let (n, errors) = arms("class C { void M() { var s = x switch { 1 => 2, F(); } }");
+    assert_eq!(n, 2);
+    assert_eq!(errors[..4], [(";".into(), M), (";".into(), M), (";".into(), M), (";".into(), S)]);
+    // Two arms without a `,` between them.
+    assert_eq!(arms("class C { object M() => x switch { 1 => 2 3 => 4 }; }"), (2, vec![("3".into(), M)]));
+    // An errant `case` is skipped and `:` is read as `=>`.
+    assert_eq!(
+        arms("class C { object M() => x switch { case 1: 2 }; }"),
+        (1, vec![("case".into(), S), (":".into(), M), (":".into(), S)])
+    );
+}
+
+#[test]
 fn parses_linq_query_expressions() {
     let src = r#"
 class Queries

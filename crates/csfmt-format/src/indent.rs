@@ -83,6 +83,14 @@ pub(crate) fn format_indent_with_cst<'a>(
     let has_unclosed_block_error = errors
         .iter()
         .any(|e| e.message.contains("unclosed") || e.message.contains("expected '}'"));
+    // Missing and skipped tokens do not keep their line: Roslyn only leaves the gap around a
+    // missing token (`MissingTokens`) and the trivia holding a skipped token (`SkippedTokens`)
+    // as written, so the first token of a line with one later on is indented like any other.
+    let protecting_errors: Vec<SyntaxError> = errors
+        .iter()
+        .filter(|e| e.recovery == csfmt_syntax::Recovery::None)
+        .cloned()
+        .collect();
 
     // Precompute original leading indentation columns for every line (tab stops; token lines
     // after plain whitespace are measured again below, like Roslyn).
@@ -253,9 +261,9 @@ pub(crate) fn format_indent_with_cst<'a>(
     let mut line_target_cols: Vec<Option<usize>> = vec![None; num_lines];
     let mut line_indents: Vec<Option<String>> = vec![None; num_lines];
 
-    let pattern_braces = PatternBraces::build(cst);
     let frozen = FrozenInitializers::build(cst);
     let missing = MissingTokens::build(cst, errors);
+    let pattern_braces = PatternBraces::build(cst, &missing);
     let skipped = SkippedTokens::build(cst, errors);
     let ctx = IndentCtx {
         cst,
@@ -286,7 +294,7 @@ pub(crate) fn format_indent_with_cst<'a>(
         if has_unclosed_block_error
             && overlaps_any_error(
                 csfmt_syntax::TextRange::new(line_map.starts[line], line_map.content_ends[line]),
-                errors,
+                &protecting_errors,
             )
         {
             continue;
@@ -1220,7 +1228,15 @@ impl<'a> IndentCtx<'a> {
         }
         // A nested pattern opened at the end of a line (`Method: {`): its contents are one
         // level past that line, and `}` aligns with it.
-        if !open_starts_line {
+        //
+        // With a missing `}`, the block indentation of the contents (`{`'s next token to the
+        // token before `}`) and the alignment block relative to `{`'s line (`{`'s next token
+        // to `}`) cover the same span: both end where the next real token starts. Roslyn's
+        // `FormattingContext.AddIndentBlockOperation` ignores the second operation for a span
+        // it already has, so the contents align with the first token of `{`'s line,
+        // wherever `{` is.
+        let unclosed = self.pattern_braces.is_unclosed(open_idx);
+        if !open_starts_line && !unclosed {
             self.pattern_braces.enclosing(open_idx)?;
             let line_cols = self.line_target(open_line, computed);
             return Some(if tok_idx == close_idx {
@@ -1233,6 +1249,7 @@ impl<'a> IndentCtx<'a> {
         if tok_idx == close_idx {
             return Some(brace_cols);
         }
+        let unit = if unclosed { 0 } else { self.unit_cols };
         // A line continuing a subpattern (`Left: A\n    or B`) keeps its column relative to
         // the line where the subpattern starts.
         let element_start = self.pattern_element_start(open_idx, tok_idx);
@@ -1250,7 +1267,7 @@ impl<'a> IndentCtx<'a> {
                 );
             }
         }
-        Some(brace_cols + self.unit_cols)
+        Some(brace_cols + unit)
     }
 
     /// The unmatched `[` that encloses token `idx`, if it is the innermost open group.

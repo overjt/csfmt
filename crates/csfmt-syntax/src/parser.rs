@@ -346,8 +346,113 @@ impl Parser {
             out.push(SyntaxElement::Node(self.parse_attribute_list()));
         } else if self.looks_like_type_declaration() {
             out.push(SyntaxElement::Node(self.parse_type_declaration(Vec::new())));
+        } else if self.at_top_level_name_without_declarator() {
+            out.push(SyntaxElement::Node(self.parse_top_level_declaration_without_name()));
         } else {
             out.push(SyntaxElement::Node(self.parse_statement()));
+        }
+    }
+
+    /// `Name 43 ...` at the top level: a name followed by a token that ends the expression
+    /// `Name` without starting anything else. Roslyn's `ParseMemberDeclarationOrStatementCore`
+    /// rejects the statement it gets for it (a lone identifier missing its `;`, kept for
+    /// completion, `isAcceptableNonDeclarationStatement`), and after `ParseMemberName` finds no
+    /// name, parses a local declaration of type `Name` whose variable name is missing.
+    fn at_top_level_name_without_declarator(&self) -> bool {
+        self.at(SyntaxKind::Identifier)
+            && self.peek(1).is_some_and(|t| {
+                matches!(
+                    t.kind,
+                    SyntaxKind::NumericLiteral
+                        | SyntaxKind::StringLiteral
+                        | SyntaxKind::CharLiteral
+                        | SyntaxKind::OpenBrace
+                ) || (t.kind.is_keyword() && matches!(t.text.as_str(), "true" | "false" | "null"))
+            })
+    }
+
+    /// The local declaration of [`Parser::at_top_level_name_without_declarator`]. Like
+    /// Roslyn's `ParseVariableDeclarators`, the tokens after the missing name are skipped
+    /// (`SkipBadVariableListTokens`) up to a `,` (which starts the next declarator), a `;`, or
+    /// what ends a top-level member (`}`, the end of the file, or the start of a namespace
+    /// member: `IsNamespaceMemberStartOrStop`), so they can span lines.
+    fn parse_top_level_declaration_without_name(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        children.push(self.parse_type());
+        self.expected("expected variable name");
+        loop {
+            if self.at(SyntaxKind::Comma) {
+                self.bump_into(&mut children);
+                if self.at_ident_like() {
+                    self.bump_into(&mut children);
+                    if self.at_text("=") {
+                        self.bump_into(&mut children);
+                        let init = self.parse_variable_initializer();
+                        children.push(init);
+                    }
+                } else {
+                    self.expected("expected variable name");
+                }
+                continue;
+            }
+            if self.at(SyntaxKind::Semicolon) || self.at_namespace_member_start_or_stop() {
+                break;
+            }
+            while !self.at(SyntaxKind::Comma)
+                && !self.at(SyntaxKind::Semicolon)
+                && !self.at_namespace_member_start_or_stop()
+            {
+                self.skip_token("unexpected token in variable declaration", &mut children);
+            }
+        }
+        self.expect_kind(
+            SyntaxKind::Semicolon,
+            "expected ';' after local declaration",
+            &mut children,
+        );
+        SyntaxNode::new(SyntaxKind::LocalDeclarationStatement, children)
+    }
+
+    /// Roslyn's `IsNamespaceMemberStartOrStop` (or the end of the file): `}`, `extern`,
+    /// `using`, `namespace`, `partial` before a type or `namespace`, a type keyword, a
+    /// modifier of a type declaration, or `[`.
+    fn at_namespace_member_start_or_stop(&self) -> bool {
+        let Some(tok) = self.peek(0) else {
+            return true;
+        };
+        if tok.text == "partial" {
+            return self.peek(1).is_some_and(|next| {
+                matches!(
+                    next.text.as_str(),
+                    "class" | "struct" | "interface" | "enum" | "record" | "namespace"
+                )
+            });
+        }
+        match tok.kind {
+            SyntaxKind::Eof | SyntaxKind::CloseBrace | SyntaxKind::OpenBracket => true,
+            _ if tok.kind.is_keyword() => {
+                matches!(
+                    tok.text.as_str(),
+                    "extern"
+                        | "using"
+                        | "namespace"
+                        | "enum"
+                        | "delegate"
+                        | "class"
+                        | "interface"
+                        | "struct"
+                        | "abstract"
+                        | "internal"
+                        | "new"
+                        | "private"
+                        | "protected"
+                        | "public"
+                        | "sealed"
+                        | "static"
+                        | "unsafe"
+                )
+            }
+            _ => false,
         }
     }
 
@@ -3975,17 +4080,26 @@ impl Parser {
             "expected '{' in switch expression",
             &mut children,
         ) {
+            // Roslyn's `parseSwitchExpressionArms`: arms follow each other until `}`, with a
+            // missing `,` between two arms and a `;` taken as a `,` (a missing comma before
+            // the skipped `;`). An arm that consumes nothing (its pattern, `=>` and expression
+            // all missing) is dropped and ends the list.
             while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
                 let before = self.steps;
-                children.push(SyntaxElement::Node(self.parse_switch_expression_arm()));
+                let errors_before = self.errors.len();
+                let arm = self.parse_switch_expression_arm();
+                if self.steps == before && !self.at(SyntaxKind::Comma) {
+                    self.errors.truncate(errors_before);
+                    break;
+                }
+                children.push(SyntaxElement::Node(arm));
                 if self.at(SyntaxKind::Comma) {
                     self.bump_into(&mut children);
-                } else if !self.at(SyntaxKind::CloseBrace) {
-                    if self.steps == before {
-                        self.skip_token("unexpected token in switch expression", &mut children);
-                    } else {
-                        break;
-                    }
+                } else if self.at(SyntaxKind::Semicolon) {
+                    self.expected("expected ',' between switch expression arms");
+                    self.skip_token("';' in switch expression", &mut children);
+                } else if !self.at(SyntaxKind::CloseBrace) && !self.at_eof() {
+                    self.expected("expected ',' between switch expression arms");
                 }
             }
             self.expect_kind(
@@ -4000,6 +4114,11 @@ impl Parser {
 
     fn parse_switch_expression_arm(&mut self) -> SyntaxNode {
         let mut children = Vec::new();
+        // Like Roslyn, help out a switch statement being converted: an errant `case` is
+        // skipped and a `:` is taken as `=>` (a missing `=>` before the skipped `:`).
+        if self.at_kw("case") {
+            self.skip_token("'case' in switch expression arm", &mut children);
+        }
         self.parse_nested_pattern(&mut children);
         if self.at_kw("when") {
             self.bump_into(&mut children);
@@ -4008,7 +4127,12 @@ impl Parser {
             children.push(self.parse_expression());
             self.in_switch_arm_when = prev_when;
         }
-        self.expect_text("=>", "expected '=>' in switch arm", &mut children);
+        if self.at(SyntaxKind::Colon) {
+            self.expected("expected '=>' in switch arm");
+            self.skip_token("':' in switch expression arm", &mut children);
+        } else {
+            self.expect_text("=>", "expected '=>' in switch arm", &mut children);
+        }
         if !self.at(SyntaxKind::Comma) && !self.at(SyntaxKind::CloseBrace) && !self.at_eof() {
             children.push(self.parse_expression());
         }
@@ -4266,8 +4390,9 @@ impl Parser {
         self.expect_kind(SyntaxKind::OpenBrace, "expected '{'", out);
         while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
             let before = self.steps;
-            // Subpattern: `Prop.Sub: pattern`
-            if self.at_ident_like() {
+            // Subpattern: `Prop.Sub: pattern`, or a pattern without a name (`{ M() }`):
+            // Roslyn's `ParseSubpatternElement` parses a pattern whatever follows the `{`.
+            if self.at_subpattern_name() {
                 self.bump_into(out);
                 while self.at(SyntaxKind::Dot) {
                     self.bump_into(out);
@@ -4278,6 +4403,11 @@ impl Parser {
             }
             if self.at(SyntaxKind::Colon) {
                 self.bump_into(out);
+                self.parse_nested_pattern(out);
+            } else if self.steps == before
+                && !self.at(SyntaxKind::Comma)
+                && !self.at(SyntaxKind::CloseBrace)
+            {
                 self.parse_nested_pattern(out);
             }
             if self.at(SyntaxKind::Comma) {
@@ -4295,6 +4425,24 @@ impl Parser {
             "expected '}' to close property pattern",
             out,
         );
+    }
+
+    /// Whether a subpattern starts with a name and its `:` (`Prop:`, `A.B.C:`).
+    fn at_subpattern_name(&self) -> bool {
+        let mut n = 0;
+        loop {
+            if !self.at_n_ident_like(n) {
+                return false;
+            }
+            n += 1;
+            if self.at_n(n, SyntaxKind::Colon) {
+                return true;
+            }
+            if !self.at_n(n, SyntaxKind::Dot) {
+                return false;
+            }
+            n += 1;
+        }
     }
 
     fn parse_positional_or_paren_pattern(&mut self, out: &mut Vec<SyntaxElement>) {
@@ -4340,9 +4488,12 @@ impl Parser {
 
     fn parse_query_expression(&mut self) -> SyntaxNode {
         self.in_query += 1;
+        let errors_before = self.errors.len();
         let mut children = Vec::new();
         children.push(SyntaxElement::Node(self.parse_from_clause()));
 
+        // Whether the current query body has its `select` or `group` clause.
+        let mut body_ended = false;
         loop {
             let before = self.steps;
             if self.at_kw("from") {
@@ -4355,17 +4506,17 @@ impl Parser {
                 children.push(SyntaxElement::Node(self.parse_join_clause()));
             } else if self.at_kw("orderby") {
                 children.push(SyntaxElement::Node(self.parse_orderby_clause()));
-            } else if self.at_kw("select") {
-                children.push(SyntaxElement::Node(self.parse_select_clause()));
+            } else if self.at_kw("select") || self.at_kw("group") {
+                let clause = if self.at_kw("select") {
+                    self.parse_select_clause()
+                } else {
+                    self.parse_group_clause()
+                };
+                children.push(SyntaxElement::Node(clause));
+                body_ended = true;
                 if self.at_kw("into") {
                     children.push(SyntaxElement::Node(self.parse_into_clause()));
-                    continue;
-                }
-                break;
-            } else if self.at_kw("group") {
-                children.push(SyntaxElement::Node(self.parse_group_clause()));
-                if self.at_kw("into") {
-                    children.push(SyntaxElement::Node(self.parse_into_clause()));
+                    body_ended = false;
                     continue;
                 }
                 break;
@@ -4376,9 +4527,24 @@ impl Parser {
                 break;
             }
         }
+        if !body_ended {
+            // Roslyn's `ParseQueryBody` ends a body without `select` or `group` with a
+            // `SelectClause` of a missing `select` and a missing identifier.
+            self.expected("expected 'select' or 'group' clause");
+        }
 
         self.in_query -= 1;
-        SyntaxNode::new(SyntaxKind::QueryExpression, children)
+        let node = SyntaxNode::new(SyntaxKind::QueryExpression, children);
+        // A missing token reported at the token after the query is the query's last token.
+        let end = self.current_range().start;
+        if self.errors[errors_before..]
+            .iter()
+            .any(|e| e.recovery == Recovery::MissingToken && e.range.start == end)
+        {
+            node.with_missing_end()
+        } else {
+            node
+        }
     }
 
     fn parse_from_clause(&mut self) -> SyntaxNode {
@@ -4480,11 +4646,34 @@ impl Parser {
         SyntaxNode::new(SyntaxKind::QueryClause, children)
     }
 
+    /// Whether the current token is a query keyword, which Roslyn's `ParseIdentifierToken`
+    /// never takes as an identifier (`into select ...` has a missing name).
+    fn at_query_clause_keyword(&self) -> bool {
+        matches!(
+            self.current_text(),
+            "from"
+                | "where"
+                | "let"
+                | "join"
+                | "orderby"
+                | "group"
+                | "select"
+                | "into"
+                | "on"
+                | "equals"
+                | "by"
+                | "ascending"
+                | "descending"
+        )
+    }
+
     fn parse_into_clause(&mut self) -> SyntaxNode {
         let mut children = Vec::new();
         self.expect_text("into", "expected 'into'", &mut children);
-        if self.at_ident_like() {
+        if self.at_ident_like() && !self.at_query_clause_keyword() {
             self.bump_into(&mut children);
+        } else {
+            self.expected("expected identifier after 'into'");
         }
         SyntaxNode::new(SyntaxKind::QueryClause, children)
     }

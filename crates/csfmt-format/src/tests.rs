@@ -5619,6 +5619,131 @@ fn tabs_in_a_kept_gap_on_one_line_become_spaces() {
 }
 
 #[test]
+fn property_pattern_with_a_missing_close_brace_aligns_its_contents_with_the_brace_line() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401). With `}` missing, the indent
+    // block of the contents and the alignment block relative to `{`'s line have the same
+    // span, so Roslyn keeps only the alignment: the contents align with the first token of
+    // `{`'s line (`{` itself on its own line, the statement when `{` ends a line).
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n    void M() {\n_ = this is (1, 2)\n{\n    M();\n}\n}\n}\n",
+        "class C\n{\n    void M()\n    {\n        _ = this is (1, 2)\n        {\n        M();\n    }\n}\n}\n",
+        &options,
+    );
+    // A `{` written at the end of the line moves to its own line (the pattern spans lines).
+    assert_ws(
+        "class C\n{\n    void M() {\nvar b = o is C {\n    P: 1,\n    Q: 2;\nM();\n}\n}\n",
+        "class C\n{\n    void M()\n    {\n        var b = o is C\n        {\n        P: 1,\n        Q: 2;\n        M();\n    }\n}\n",
+        &options,
+    );
+    // In a `case` label, the `}` is missing before the label's `:`.
+    assert_ws(
+        "class C\n{\n    void M() {\nswitch (o) {\ncase C\n{\n    P: 1:\nbreak;\n}\n}\n}\n",
+        "class C\n{\n    void M()\n    {\n        switch (o)\n        {\n            case C\n            {\n            P: 1:\n                break;\n        }\n    }\n}\n",
+        &options,
+    );
+
+    let mut kr = test_options();
+    kr.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    assert_ws(
+        "class C\n{\n    void M() {\n_ = this is (1, 2)\n{\n    M();\n}\n}\n}\n",
+        "class C {\n    void M() {\n        _ = this is (1, 2) {\n        M();\n    }\n}\n}\n",
+        &kr,
+    );
+    // A line continuing a subpattern still moves with the line of the `is` expression.
+    assert_ws(
+        "class C\n{\n    void M() {\nvar b = o is C\n{\n    P: 1,\n    Q:\n        2\n;\n}\n}\n",
+        "class C {\n    void M() {\n        var b = o is C {\n        P: 1,\n        Q:\n                2\n;\n    }\n}\n",
+        &kr,
+    );
+}
+
+#[test]
+fn property_pattern_subpatterns_without_a_name_are_indented_like_named_ones() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401).
+    assert_ws(
+        "class C\n{\n    void M() {\n_ = this is (1, 2)\n{\n    P: 1\n};\n_ = this is C\n{\n    M()\n};\n_ = this is C { M() };\n}\n}\n",
+        "class C\n{\n    void M()\n    {\n        _ = this is (1, 2)\n        {\n            P: 1\n        };\n        _ = this is C\n        {\n            M()\n        };\n        _ = this is C { M() };\n    }\n}\n",
+        &test_options(),
+    );
+}
+
+#[test]
+fn query_ending_in_a_missing_token_spans_the_line_break_after_it() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401). Roslyn ends a query body
+    // without `select`/`group` with a missing `select` and identifier, and any query can end
+    // with a missing token (`F(x` misses `)`). The missing token follows the trailing trivia
+    // of the last real token, so it is on the next line: the query is multi-line and
+    // `QueryExpressionFormattingRule` puts each clause on its own line, aligned with `from`.
+    let wrap = |stmt: &str| format!("class C\n{{\n    void M()\n    {{\n        {stmt}\n    }}\n}}\n");
+    let options = test_options();
+    assert_ws(
+        &wrap("var q = from x in xs where x > 0"),
+        &wrap("var q = from x in xs\n                where x > 0"),
+        &options,
+    );
+    assert_ws(
+        &wrap("var q = from x in xs select F(x"),
+        &wrap("var q = from x in xs\n                select F(x"),
+        &options,
+    );
+    // On one line with the token after it, the query stays on one line, and the gap before
+    // that token is the gap of the missing `select` (left as written).
+    assert_ws(
+        &wrap("var q = from x in xs where x > 0  ;"),
+        &wrap("var q = from x in xs where x > 0  ;"),
+        &options,
+    );
+    // A complete query before a missing `;` is not multi-line.
+    assert_ws(
+        &wrap("var q = from x in xs select x"),
+        &wrap("var q = from x in xs select x"),
+        &options,
+    );
+}
+
+#[test]
+fn top_level_name_before_a_literal_skips_the_tokens_after_it() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401). At the top level, Roslyn parses
+    // `Foo 1 ...` as a local declaration of type `Foo` with a missing name and skips every
+    // token up to the next `;` (or `,`, `}`, a type declaration...), even on later lines: the
+    // skipped tokens are trivia that is left exactly as written.
+    let options = test_options();
+    assert_ws("Line  43  +  0x5;\nF( 1 );\n", "Line  43  +  0x5;\nF(1);\n", &options);
+    assert_ws(
+        "Foo  \"s\"   Bar\n    Baz( 1 );\n  Qux();\n",
+        "Foo  \"s\"   Bar\n    Baz( 1 );\nQux();\n",
+        &options,
+    );
+    assert_ws("Foo true\tx\n\tF( 1 );\n", "Foo true\tx\n\tF( 1 );\n", &options);
+    assert_ws(
+        "Foo 1\n        int x  =  2;\nF( 1 );\n",
+        "Foo 1\n        int x  =  2;\nF(1);\n",
+        &options,
+    );
+}
+
+#[test]
+fn switch_expression_arms_continue_past_a_missing_comma() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401). Roslyn's switch expression
+    // keeps reading arms until `}`: after `1 => 2,` the statement `F();` is an arm (`F()`, a
+    // missing `=>` and expression, and the `;` taken as its `,`), indented like an arm, and
+    // the method's `}` closes the switch expression.
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        var s = x switch\n        {\n            1 => 2,\n        F();\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        var s = x switch\n        {\n            1 => 2,\n            F();\n    }\n}\n",
+        &options,
+    );
+    // `;` between arms and `case 1:` (an errant `case` skipped, `:` read as `=>`) leave the
+    // gaps around them as written.
+    let semicolons = "class C\n{\n    int M(int x)\n    {\n        var s = x switch\n        {\n            1 => 2;\n            3 => 4;\n        };\n    }\n}\n";
+    assert_ws(semicolons, semicolons, &options);
+    let case = "class C\n{\n    int M(int x)\n    {\n        var s = x switch\n        {\n            case 1: 2,\n        };\n    }\n}\n";
+    assert_ws(case, case, &options);
+}
+
+#[test]
 fn binary_operator_without_left_operand_takes_a_missing_identifier() {
     // Verified with Roslyn's formatter (SDK 10.0.401 assemblies): in `x = > y`, ParseTerm
     // returns a missing identifier before `>`, so `=` and `>` keep their gap and `>` gets the
