@@ -116,10 +116,6 @@ trivia/DocComment4
 trivia/DocComment7
 trivia/FormatInvalidCode_1
 trivia/FormatInvalidCode_2
-trivia/MixAll
 trivia/MixCommentAndDocComment1
 trivia/MixCommentAndDocComment2
-trivia/Preprocessor3
-trivia/Preprocessor4
-trivia/Preprocessor8
 trivia/PreprocessorNullable

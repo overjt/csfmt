@@ -230,6 +230,7 @@ pub(crate) fn format_indent_with_cst<'a>(
     };
     let mut path_buf: Vec<usize> = Vec::with_capacity(32);
     let mut cont_lines_buf: Vec<usize> = Vec::with_capacity(16);
+    let mut regions: Option<RegionRules> = None;
 
     for line in 0..num_lines {
         if protected_lines[line] {
@@ -299,12 +300,39 @@ pub(crate) fn format_indent_with_cst<'a>(
                     if trimmed_after_hash.starts_with("region")
                         || trimmed_after_hash.starts_with("endregion")
                     {
-                        ctx.indent_cols_for_leading_trivia(
-                            *owner_tok,
-                            &line_target_cols,
-                            &mut path_buf,
-                            &mut cont_lines_buf,
-                        )
+                        match regions.get_or_insert_with(|| RegionRules::build(cst, source, options)).rule(trivia.range.start) {
+                            RegionRule::Preserve => {
+                                keeps_comment_text = true;
+                                orig_cols[line]
+                            }
+                            // `#endregion` takes the indentation of its `#region`'s position
+                            // when Roslyn reformats its trivia, i.e. (`CodeShapeAnalyzer`)
+                            // when it is not at the base indentation of its own position.
+                            RegionRule::MatchRegion(region_owner) => {
+                                let default = ctx.indent_cols_for_leading_trivia(
+                                    *owner_tok,
+                                    &line_target_cols,
+                                    &mut path_buf,
+                                    &mut cont_lines_buf,
+                                );
+                                if orig_cols[line] == default {
+                                    default
+                                } else {
+                                    ctx.indent_cols_for_leading_trivia(
+                                        region_owner,
+                                        &line_target_cols,
+                                        &mut path_buf,
+                                        &mut cont_lines_buf,
+                                    )
+                                }
+                            }
+                            RegionRule::Default => ctx.indent_cols_for_leading_trivia(
+                                *owner_tok,
+                                &line_target_cols,
+                                &mut path_buf,
+                                &mut cont_lines_buf,
+                            ),
+                        }
                     } else {
                         // `#if`, `#else`, `#elif`, `#endif`, `#pragma`, `#nullable`, `#define`, etc.
                         0
@@ -463,6 +491,96 @@ pub(crate) fn format_indent_with_cst<'a>(
     }
 
     out
+}
+
+/// How Roslyn's trivia formatter (`CSharpTriviaFormatter.GetLineColumnRuleBetween`)
+/// indents a `#region` or `#endregion` directive.
+#[derive(Clone, Copy)]
+enum RegionRule {
+    /// Inside a disabled conditional branch: the existing indentation is kept.
+    Preserve,
+    /// An `#endregion` whose `#region` is owned by this token (`None`: the end of file):
+    /// the base indentation at the `#region`.
+    MatchRegion(Option<usize>),
+    /// The base indentation at the directive.
+    Default,
+}
+
+/// The keyword of a preprocessor directive trivia (`region` for `#  region X`).
+fn directive_keyword(t: &SyntaxTrivia) -> Option<&str> {
+    if t.kind != SyntaxKind::PreprocessorDirective {
+        return None;
+    }
+    let body = t.text.trim_start().trim_start_matches('#').trim_start();
+    let end = body.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(body.len());
+    Some(&body[..end])
+}
+
+/// The [`RegionRule`] of every `#region` / `#endregion` directive, by start offset.
+struct RegionRules {
+    rules: std::collections::HashMap<usize, RegionRule>,
+}
+
+impl RegionRules {
+    fn build(cst: &CstIndex<'_>, source: &str, options: &FormatOptions) -> Self {
+        // Every trivia in document order, with the token owning it (`None`: end of file).
+        let mut all: Vec<(&SyntaxTrivia, Option<usize>)> = Vec::new();
+        for (idx, entry) in cst.tokens.iter().enumerate() {
+            all.extend(entry.token.leading_trivia.iter().map(|t| (t, Some(idx))));
+            all.extend(entry.token.trailing_trivia.iter().map(|t| (t, Some(idx))));
+        }
+        if let Some(eof) = cst.eof {
+            all.extend(eof.leading_trivia.iter().map(|t| (t, None)));
+        }
+        let keyword = directive_keyword;
+        let mut taken: Option<Vec<usize>> = None;
+        let mut rules = std::collections::HashMap::new();
+        let mut open: Vec<Option<usize>> = Vec::new();
+        for (i, &(trivia, owner)) in all.iter().enumerate() {
+            let kw = keyword(trivia);
+            if !matches!(kw, Some("region" | "endregion")) {
+                continue;
+            }
+            // Roslyn walks back over the previous trivia: disabled text, or a branch that
+            // is not taken, means the directive is in a disabled region; an `#endif` (or a
+            // taken branch) ends the search.
+            let mut preserve = false;
+            for &(prev, _) in all[..i].iter().rev() {
+                if prev.kind == SyntaxKind::DisabledText {
+                    preserve = true;
+                    break;
+                }
+                match keyword(prev) {
+                    Some("endif") => break,
+                    Some("if" | "elif" | "else") => {
+                        let taken = taken.get_or_insert_with(|| match &options.preprocessor_symbols {
+                            Some(symbols) => csfmt_syntax::taken_branch_directives(source, symbols),
+                            None => Vec::new(),
+                        });
+                        preserve = options.preprocessor_symbols.is_some()
+                            && taken.binary_search(&prev.range.start).is_err();
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            let rule = if kw == Some("region") {
+                open.push(owner);
+                RegionRule::Default
+            } else {
+                match open.pop() {
+                    Some(region_owner) => RegionRule::MatchRegion(region_owner),
+                    None => RegionRule::Default,
+                }
+            };
+            rules.insert(trivia.range.start, if preserve { RegionRule::Preserve } else { rule });
+        }
+        Self { rules }
+    }
+
+    fn rule(&self, start: usize) -> RegionRule {
+        self.rules.get(&start).copied().unwrap_or(RegionRule::Default)
+    }
 }
 
 struct IndentCtx<'a> {

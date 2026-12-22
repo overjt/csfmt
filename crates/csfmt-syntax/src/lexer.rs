@@ -126,6 +126,20 @@ pub fn interpolation_holes(text: &str) -> Vec<InterpolationHole> {
 pub fn tokenize_with_symbols(source: &str, symbols: Option<&[String]>) -> Vec<SyntaxToken> {
     let mut lexer = Lexer::new(source);
     lexer.pp = symbols.map(|s| Preprocessor::new(s.iter().cloned().collect()));
+    lex_all(&mut lexer)
+}
+
+/// Start offsets of the `#if`, `#elif` and `#else` directives of `source` whose branch is
+/// taken (Roslyn's `BranchingDirectiveTriviaSyntax.BranchTaken`) for `symbols`.
+pub fn taken_branch_directives(source: &str, symbols: &[String]) -> Vec<usize> {
+    let mut lexer = Lexer::new(source);
+    lexer.pp = Some(Preprocessor::new(symbols.iter().cloned().collect()));
+    lex_all(&mut lexer);
+    lexer.pp.map(|pp| pp.taken_branches).unwrap_or_default()
+}
+
+fn lex_all(lexer: &mut Lexer<'_>) -> Vec<SyntaxToken> {
+    let source = lexer.src;
     let mut tokens = Vec::new();
 
     loop {
@@ -185,6 +199,8 @@ struct ConditionalFrame {
 struct Preprocessor {
     symbols: std::collections::HashSet<String>,
     stack: Vec<ConditionalFrame>,
+    /// Start offsets of the branching directives whose branch was taken.
+    taken_branches: Vec<usize>,
 }
 
 impl Preprocessor {
@@ -192,6 +208,7 @@ impl Preprocessor {
         Self {
             symbols,
             stack: Vec::new(),
+            taken_branches: Vec::new(),
         }
     }
 
@@ -199,8 +216,9 @@ impl Preprocessor {
         self.stack.last().is_none_or(|f| f.active)
     }
 
-    /// Updates the conditional state for one directive line (text starting at `#`).
-    fn process(&mut self, directive: &str) {
+    /// Updates the conditional state for one directive line (text starting at `#`, at
+    /// offset `start`).
+    fn process(&mut self, start: usize, directive: &str) {
         let body = directive.trim_start_matches('#').trim_start();
         let keyword_end = body
             .find(|c: char| !c.is_ascii_alphabetic())
@@ -237,6 +255,12 @@ impl Preprocessor {
             "endif" => {
                 self.stack.pop();
             }
+            _ => {}
+        }
+        if matches!(keyword, "if" | "elif" | "else") && self.stack.last().is_some_and(|f| f.active) {
+            self.taken_branches.push(start);
+        }
+        match keyword {
             "define" if self.active() => {
                 if let Some(name) = rest.split_whitespace().next() {
                     self.symbols.insert(name.to_string());
@@ -426,7 +450,7 @@ impl<'a> Lexer<'a> {
         if allow_preprocessor
             && self.at_line_start
             && self.pp.as_ref().is_some_and(|pp| !pp.active())
-            && !self.line_starts_with_conditional_directive()
+            && !self.line_starts_with_directive()
         {
             self.skip_disabled_lines();
             return Some(self.make_trivia(SyntaxKind::DisabledText, start));
@@ -486,7 +510,7 @@ impl<'a> Lexer<'a> {
             self.skip_to_eol();
             self.at_line_start = false;
             if let Some(pp) = self.pp.as_mut() {
-                pp.process(&self.src[start..self.pos]);
+                pp.process(start, &self.src[start..self.pos]);
             }
             return Some(self.make_trivia(SyntaxKind::PreprocessorDirective, start));
         }
@@ -494,25 +518,18 @@ impl<'a> Lexer<'a> {
         None
     }
 
-    /// Returns `true` when the current line is an `#if`/`#elif`/`#else`/`#endif` directive.
-    /// Inside an inactive branch every other directive (`#region`, `#pragma`, ...) is
-    /// disabled text, as in Roslyn.
-    fn line_starts_with_conditional_directive(&self) -> bool {
-        let rest = self
-            .rest()
-            .trim_start_matches(|c: char| is_horizontal_whitespace(c) || c == '\u{feff}');
-        let Some(body) = rest.strip_prefix('#') else {
-            return false;
-        };
-        let body = body.trim_start_matches(|c: char| is_horizontal_whitespace(c));
-        let keyword_end = body
-            .find(|c: char| !c.is_ascii_alphabetic())
-            .unwrap_or(body.len());
-        matches!(&body[..keyword_end], "if" | "elif" | "else" | "endif")
+    /// Returns `true` when the current line is a preprocessor directive. Like Roslyn's
+    /// lexer (`LexDisabledText`), an inactive branch ends at every line whose first
+    /// non-whitespace character is `#`: `#region`, `#pragma` and even a lone `#` inside it
+    /// are directives (parsed but not applied), not disabled text.
+    fn line_starts_with_directive(&self) -> bool {
+        self.rest()
+            .trim_start_matches(|c: char| is_horizontal_whitespace(c) || c == '\u{feff}')
+            .starts_with('#')
     }
 
     /// Consumes whole lines (including their line breaks) until the next line that starts
-    /// with a conditional preprocessor directive, or the end of input.
+    /// with a preprocessor directive, or the end of input.
     fn skip_disabled_lines(&mut self) {
         loop {
             self.skip_to_eol();
@@ -526,7 +543,7 @@ impl<'a> Lexer<'a> {
                 self.advance_char();
             }
             self.at_line_start = true;
-            if self.is_eof() || self.line_starts_with_conditional_directive() {
+            if self.is_eof() || self.line_starts_with_directive() {
                 break;
             }
         }

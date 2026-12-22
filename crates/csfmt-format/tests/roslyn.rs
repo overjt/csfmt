@@ -86,6 +86,9 @@ fn format(source: &str, editorconfig: &str) -> String {
     fs.insert("/case/.editorconfig", editorconfig);
     let mut options = resolve_options(Path::new("/case/Document.cs"), &fs);
     options.rewritten_whitespace_newline = Some("\n");
+    // Like the CLI in a folder without projects: no symbols are defined, so only the active
+    // `#if` branches are formatted.
+    options.preprocessor_symbols = Some(Vec::new());
     format_str(source, &options).formatted
 }
 
