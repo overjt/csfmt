@@ -6032,3 +6032,21 @@ fn body_of_a_lambda_whose_brace_starts_its_line_moves_after_the_anchors() {
     options.indent_braces = true;
     assert_ws("class C\n{\n    void M()\n    {\n        Run(delegate\n        {\n            Run(delegate (int y)\n            {\n                return y;\n            });\n        });\n        Run(() =>\n        {\n            Run((int y) =>\n            {\n                return y;\n            });\n        });\n            Run(delegate\n            {\n                    Foo(1,\n                        2);\n            });\n      Run(() =>\n            {\n                  Foo(1,\n                      2);\n            });\n    }\n}\n", "class C\n    {\n    void M()\n        {\n    Run(delegate\n    {\n    Run(delegate (int y)\n        {\n        return y;\n            });\n        });\n    Run(() =>\n    {\n    Run((int y) =>\n        {\n        return y;\n        });\n    });\n    Run(delegate\n    {\n    Foo(1,\n                2);\n        });\n    Run(() =>\n          {\n          Foo(1,\n                2);\n          });\n        }\n    }\n", &options);
 }
+
+#[test]
+fn collection_expression_edges_brace_after_a_lambda_and_moved_lambda_braces() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): an edge of a frozen collection
+    // expression whose anchor does not move keeps its whitespace (tabs included), the
+    // comments before an edge that moves get its indentation; the `}` of `new[]` on a line
+    // starting with a lambda's `}` moves; a K&R lambda `{` moved to its own line is placed
+    // before the anchors, so the move of the enclosing body reaches it.
+    let mut options = test_options();
+    assert_ws("class C\n{\n    void M()\n    {\n            int[] a = [\n                // one\n                /* two */\n                1,\n                2\n                // before close\n            ];\n            F([ // trailing\n                1\n            ]);\n    }\n}\n", "class C\n{\n    void M()\n    {\n        int[] a = [\n            // one\n            /* two */\n            1,\n                2\n        // before close\n        ];\n        F([ // trailing\n            1\n        ]);\n    }\n}\n", &options);
+    options.indent_style = IndentStyle::Tab;
+    options.tab_width = 4;
+    assert_ws("class C\n{\n\tint[] A =\n\t[\n        // c\n        1,\n\t\t2\n        ];\n\tvoid M()\n\t{\n\t\tF(\n\t\t\t() =>\n\t\t\t{\n\t\t\t\tG();\n\t\t\t}, new[]\n\t\t\t{\n\t\t\t\t\t\"a\"\n\t\t\t});\n\t\tx\n\t\t\t.Configure(cfg => {\n\t\t\t\tcfg.Apply(context => {\n\t\t\t\t\treturn 1;\n\t\t\t\t});\n\t\t\t});\n\t}\n}\n", "class C\n{\n\tint[] A =\n\t[\n        // c\n        1,\n\t\t2\n\t\t];\n\tvoid M()\n\t{\n\t\tF(\n\t\t\t() =>\n\t\t\t{\n\t\t\t\tG();\n\t\t\t}, new[]\n\t\t\t{\n\t\t\t\t\t\"a\"\n\t\t\t});\n\t\tx\n\t\t\t.Configure(cfg =>\n\t\t\t{\n\t\t\t\tcfg.Apply(context =>\n\t\t\t\t{\n\t\t\t\t\treturn 1;\n\t\t\t\t});\n\t\t\t});\n\t}\n}\n", &options);
+    options.indent_style = IndentStyle::Space;
+    options.indent_size = 2;
+    options.indent_braces = true;
+    assert_ws("class C\n{\n\tint[] A =\n\t[\n        // c\n        1,\n\t\t2\n        ];\n\tvoid M()\n\t{\n\t\tF(\n\t\t\t() =>\n\t\t\t{\n\t\t\t\tG();\n\t\t\t}, new[]\n\t\t\t{\n\t\t\t\t\t\"a\"\n\t\t\t});\n\t\tx\n\t\t\t.Configure(cfg => {\n\t\t\t\tcfg.Apply(context => {\n\t\t\t\t\treturn 1;\n\t\t\t\t});\n\t\t\t});\n\t}\n}\n", "class C\n  {\n  int[] A =\n  [\n      // c\n      1,\n        2\n      ];\n  void M()\n    {\n    F(\n        () =>\n        {\n          G();\n        }, new[]\n        {\n                    \"a\"\n        });\n    x\n        .Configure(cfg =>\n        {\n          cfg.Apply(context =>\n          {\n            return 1;\n          });\n        });\n    }\n  }\n", &options);
+}

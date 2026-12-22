@@ -330,7 +330,9 @@ pub(crate) fn format_indent_with_cst<'a>(
                     .is_none()
                     .then(|| frozen.is_collection_expression_edge(cst, *tok_idx))
                     .filter(|&edge| edge)
-                    .and_then(|_| ctx.anchor_line(*tok_idx));
+                    .and_then(|_| ctx.anchor_line(*tok_idx))
+                    // (When the anchor does not move, Roslyn leaves the whitespace alone.)
+                    .filter(|&anchor| ctx.line_delta(anchor, &line_target_cols) != 0);
                 if let Some(start) = start.or(edge_anchor) {
                     (orig_cols[line] as isize + ctx.line_delta(start, &line_target_cols)).max(0)
                         as usize
@@ -355,7 +357,24 @@ pub(crate) fn format_indent_with_cst<'a>(
             LineAnchor::LeadingTrivia {
                 owner_tok: Some(owner),
                 ..
-            } if frozen.freezes_inside(*owner) => continue,
+            } if frozen.freezes_inside(*owner) => {
+                // The comments before the first element or the `]` of a frozen collection
+                // expression get its new indentation when its anchor moves (Roslyn rewrites
+                // the trivia of that unsuppressed pair).
+                let delta = frozen
+                    .is_collection_expression_edge(cst, *owner)
+                    .then(|| ctx.anchor_line(*owner))
+                    .flatten()
+                    .map(|anchor| ctx.line_delta(anchor, &line_target_cols))
+                    .filter(|&delta| delta != 0);
+                match delta {
+                    Some(delta) => {
+                        let owner_line = line_map.line_of(cst.tokens[*owner].token.range.start);
+                        (orig_cols[owner_line] as isize + delta).max(0) as usize
+                    }
+                    None => continue,
+                }
+            }
             LineAnchor::Token(tok_idx) => {
                 if cst.is_in_error_node(*tok_idx)
                     || cst.is_in_preprocessor_token_tree(cst.tokens[*tok_idx].parent)
@@ -918,15 +937,21 @@ impl<'a> IndentCtx<'a> {
         }
         // The `}` of an implicit array creation (`new[]`) is not in the alignment block
         // `IndentBlockFormattingRule` gives the contents of an `ArrayCreationExpression`
-        // relative to its `{`: like an object creation's, it only moves with the alignment
-        // block relative to `new`.
+        // relative to its `{`: it only moves with the alignment block relative to the line
+        // of `new`, when that line moved in the anchor phase.
         let implicit_array_close = cst.tokens[tok_idx].token.kind == SyntaxKind::CloseBrace
             && !cst
                 .direct_child_nodes_iter(parent)
                 .any(|id| cst.nodes[id].kind == SyntaxKind::ArrayType);
         match cst.nodes[parent].kind {
-            SyntaxKind::ArrayCreationExpression if !implicit_array_close => Some(new_line),
-            SyntaxKind::ArrayCreationExpression | SyntaxKind::ObjectCreationExpression => self.first_tok_on_line[new_line]
+            // (It stays when the line of `new` starts a statement or member: that line is
+            // placed by a line operation, before the anchors.)
+            SyntaxKind::ArrayCreationExpression if implicit_array_close => self.first_tok_on_line
+                [new_line]
+                .filter(|&first| self.enclosing_construct_start_line(first).is_some())
+                .map(|_| new_line),
+            SyntaxKind::ArrayCreationExpression => Some(new_line),
+            SyntaxKind::ObjectCreationExpression => self.first_tok_on_line[new_line]
                 .filter(|&first| {
                     // (An initializer item gets a line operation after `{` or `,`: it is
                     // placed before anchors apply.)
@@ -1576,11 +1601,13 @@ impl<'a> IndentCtx<'a> {
                         let orig_stmt = self.orig_cols[stmt_line];
                         let target_stmt = self.line_target(stmt_line, computed);
                         let mut stmt_delta = target_stmt as isize - orig_stmt as isize;
-                        // (The `{` of a lambda body is anchored to its statement like a
-                        // continuation line: a later move of an enclosing lambda body does
-                        // not reach it.)
+                        // (The `{` of a lambda body that started its line is anchored to its
+                        // statement like a continuation line: a later move of an enclosing
+                        // lambda body does not reach it. One the newline pass moved gets a
+                        // line operation instead.)
                         if kind == SyntaxKind::Block
                             && cst.parent_kind(node_id) == Some(SyntaxKind::LambdaExpression)
+                            && self.original.token_started_line(open_idx, cst.tokens.len()) == Some(true)
                             && let Some(late) = self.late_lambda_shift(stmt_line, &path[..pos], computed)
                             && stmt_delta != late
                         {
