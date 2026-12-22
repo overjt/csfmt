@@ -568,7 +568,8 @@ impl<'a> IndentCtx<'a> {
                     labels
                 };
             }
-            return if self.options.indent_block_contents {
+            // (`csharp_indent_block_contents` only applies to blocks, see below.)
+            return if parent_kind != SyntaxKind::Block || self.options.indent_block_contents {
                 base + self.unit_cols
             } else {
                 base
@@ -1063,7 +1064,7 @@ impl<'a> IndentCtx<'a> {
                         && active_stmt_anchor_line.is_some_and(|l| l < open_line)
                     {
                         cols = self.line_target(open_line, computed);
-                        if options.indent_block_contents {
+                        if kind != SyntaxKind::Block || options.indent_block_contents {
                             cols += unit;
                         }
                         active_stmt_anchor_line = None;
@@ -1091,7 +1092,12 @@ impl<'a> IndentCtx<'a> {
                     }
 
                     // SwitchStatement indentation is governed by SwitchSection below.
-                    if kind != SyntaxKind::SwitchStatement && options.indent_block_contents {
+                    // `csharp_indent_block_contents = false` only drops the indent block of
+                    // a `Block` (`IndentBlockFormattingRule.AddBlockIndentationOperation`):
+                    // type, namespace, accessor and initializer bodies stay indented.
+                    if kind != SyntaxKind::SwitchStatement
+                        && (kind != SyntaxKind::Block || options.indent_block_contents)
+                    {
                         cols += unit;
                     }
 

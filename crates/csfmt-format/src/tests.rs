@@ -956,11 +956,13 @@ fn indents_tabs_and_two_spaces_and_file_scoped_namespace() {
 fn indents_block_contents_false_and_whitesmiths_indent_braces() {
     let input = "class Foo\n{\n    void Bar()\n    {\n        int x = 1;\n    }\n}\n";
 
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): without block contents
+    // indentation the members of the class stay indented.
     let mut opts_no_contents = test_options();
     opts_no_contents.indent_block_contents = false;
     assert_ws(
         input,
-        "class Foo\n{\nvoid Bar()\n{\nint x = 1;\n}\n}\n",
+        "class Foo\n{\n    void Bar()\n    {\n    int x = 1;\n    }\n}\n",
         &opts_no_contents,
     );
 
@@ -4976,4 +4978,15 @@ fn lambda_body_brace_on_its_own_line_keeps_its_column_left_of_the_statement() {
     let input = "class C\n{\n    void M()\n    {\n        timer.Tick += delegate (object sender, EventArgs e)\n{\n            A();\n        };\n        timer.Tick += delegate (object sender, EventArgs e)\n\n{\n            A();\n        };\n        timer.Tick += delegate (object sender, EventArgs e)\n          {\n            A();\n        };\n        timer.Tick += (sender, e) =>\n{\n            A();\n        };\n        timer.Tick += (sender, e) =>\n\n{\n            A();\n        };\n        Func<int, int> ret = x =>\n\n         {\n                 return x + 1;\n             };\n        F(delegate (object sender, EventArgs e)\n{\n            A();\n        });\n    }\n}\n";
     let expected = "class C\n{\n    void M()\n    {\n        timer.Tick += delegate (object sender, EventArgs e)\n{\n    A();\n};\n        timer.Tick += delegate (object sender, EventArgs e)\n\n{\n    A();\n};\n        timer.Tick += delegate (object sender, EventArgs e)\n          {\n              A();\n          };\n        timer.Tick += (sender, e) =>\n{\n    A();\n};\n        timer.Tick += (sender, e) =>\n\n{\n    A();\n};\n        Func<int, int> ret = x =>\n\n         {\n             return x + 1;\n         };\n        F(delegate (object sender, EventArgs e)\n{\n    A();\n});\n    }\n}\n";
     assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn indent_block_contents_only_applies_to_blocks() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): `csharp_indent_block_contents
+    // = false` only drops the indentation of blocks (types, namespaces and initializers keep
+    // theirs).
+    let input = "namespace N\n{\nclass C\n{\n    int P { get; set; }\n    void M()\n    {\n        F(() =>\n            {\n                G();\n            });\n        F(() => {\n                G();\n            });\n        var x = new { A = 1,\n            B = 2 };\n    }\n}\n}\n";
+    let mut options = test_options();
+    options.indent_block_contents = false;
+    assert_ws(input, "namespace N\n{\n    class C\n    {\n        int P { get; set; }\n        void M()\n        {\n        F(() =>\n            {\n            G();\n            });\n        F(() =>\n        {\n        G();\n        });\n        var x = new\n        {\n            A = 1,\n            B = 2\n        };\n        }\n    }\n}\n", &options);
 }
