@@ -1152,7 +1152,12 @@ impl<'a> IndentCtx<'a> {
             {
                 let child_kind = cst.nodes[child_id].kind;
                 if child_kind.is_statement() && child_kind != SyntaxKind::Block {
-                    if (kind == SyntaxKind::ElseClause && child_kind == SyntaxKind::IfStatement)
+                    // `else if` on one line is a chain; an `if` on the line after `else` is an
+                    // embedded statement like any other (AddEmbeddedStatementsIndentationOperation).
+                    if (kind == SyntaxKind::ElseClause
+                        && child_kind == SyntaxKind::IfStatement
+                        && first_token_line(cst, line_map, child_id)
+                            == first_token_line(cst, line_map, node_id))
                         || (kind == SyntaxKind::UsingStatement
                             && child_kind == SyntaxKind::UsingStatement)
                         || (kind == SyntaxKind::FixedStatement

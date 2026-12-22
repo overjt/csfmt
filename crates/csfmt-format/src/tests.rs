@@ -4984,3 +4984,12 @@ fn opening_bracket_of_a_multi_line_collection_expression_is_spaced() {
     let expected = "class C\n{\n    void M()\n    {\n        var a = [\n            1,\n        ];\n        F([\n            1,\n        ]);\n        var z = (char[])[\n            'a',\n        ];\n        var q = x ?? [\n            'a',\n        ];\n        var n = new int[]   {\n            1,\n        };\n    }\n}\n";
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn if_on_the_line_after_else_is_indented_as_an_embedded_statement() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): only an `if` on the `else` line
+    // continues an else-if chain; on the next line it is the else's embedded statement.
+    let input = "class C\n{\n    int M()\n    {\n        if (a)\n        {\n            return 1;\n        }\n        else\n        if (b)\n        {\n            return 2;\n        }\n        else if (c)\n        {\n            return 3;\n        }\n        if (a)\n            return 1;\n        else // note\n        if (b)\n            return 2;\n#if !X\n        if (a)\n            return 1;\n        else\n#endif\n        if (b)\n            return 2;\n        return 0;\n    }\n}\n";
+    let expected = "class C\n{\n    int M()\n    {\n        if (a)\n        {\n            return 1;\n        }\n        else\n            if (b)\n            {\n                return 2;\n            }\n            else if (c)\n            {\n                return 3;\n            }\n        if (a)\n            return 1;\n        else // note\n            if (b)\n                return 2;\n#if !X\n        if (a)\n            return 1;\n        else\n#endif\n            if (b)\n                return 2;\n        return 0;\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
