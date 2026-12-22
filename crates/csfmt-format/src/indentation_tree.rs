@@ -1803,6 +1803,8 @@ pub(crate) struct OriginalLayout<'s> {
     source: &'s str,
     options: &'s FormatOptions,
     built: std::cell::OnceCell<Option<Layout>>,
+    /// Per token: whether it starts a line (after a line break in the trivia before it).
+    line_starts: std::cell::OnceCell<Vec<bool>>,
 }
 
 struct Layout {
@@ -1825,7 +1827,29 @@ impl<'s> OriginalLayout<'s> {
             source,
             options,
             built: std::cell::OnceCell::new(),
+            line_starts: std::cell::OnceCell::new(),
         }
+    }
+
+    /// Whether token `tok` started a line before formatting. `None` when `token_count` does
+    /// not match the document's tokens.
+    pub(crate) fn starts_line(&self, tok: usize, token_count: usize) -> Option<bool> {
+        let starts = self.line_starts.get_or_init(|| {
+            let parse = crate::parse_source(self.source, self.options);
+            let cst = CstIndex::build(parse.syntax());
+            let mut prev_end = 0;
+            cst.tokens
+                .iter()
+                .map(|e| {
+                    let range = e.token.range;
+                    let starts = range.start == 0
+                        || self.source[prev_end.min(range.start)..range.start].contains('\n');
+                    prev_end = range.end;
+                    starts
+                })
+                .collect()
+        });
+        (starts.len() == token_count).then(|| starts[tok])
     }
 
     fn layout(&self) -> Option<&Layout> {
