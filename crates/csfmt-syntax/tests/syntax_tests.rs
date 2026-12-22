@@ -1308,3 +1308,35 @@ class TupleNew
     assert_eq!(count_descendants(root, SyntaxKind::ConditionalExpression), 1);
 }
 
+
+#[test]
+fn interpolation_hole_expression_takes_the_commas_of_its_type_arguments() {
+    let text = r#"$"{f.M<A, B>()} {F<A, B>(),5:N2} {a < b,5}""#;
+    let holes: Vec<_> = csfmt_syntax::interpolation_holes(text)
+        .iter()
+        .map(|h| &text[h.start..h.expression_end])
+        .collect();
+    assert_eq!(holes, ["f.M<A, B>()", "F<A, B>()", "a < b"]);
+}
+
+#[test]
+fn contextual_keyword_after_a_parenthesized_type_is_a_cast_operand() {
+    // Roslyn's ScanCast reads contextual keywords as identifiers; only a query keyword inside
+    // a query (IsCurrentTokenQueryKeywordInQuery) stops the cast.
+    for src in [
+        "class C { void M() { var x = c ? (string) group : U; } }",
+        "class C { void M() { var x = c ? (string) group! : U; } }",
+        "class C { void M() { byte r = unchecked((byte)and); } }",
+        "class C { void M() { var x = (Foo)or.Bar(); } }",
+    ] {
+        let parsed = assert_clean_parse(src);
+        assert!(has_descendant(parsed.syntax(), SyntaxKind::CastExpression), "{src}");
+    }
+    for src in [
+        "class C { void M() { var q = from a in b where (a) select a; } }",
+        "class C { void M() { var q = from a in b orderby (a) descending select a; } }",
+    ] {
+        let parsed = assert_clean_parse(src);
+        assert!(!has_descendant(parsed.syntax(), SyntaxKind::CastExpression), "{src}");
+    }
+}

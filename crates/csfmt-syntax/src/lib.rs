@@ -118,6 +118,17 @@ public sealed class Greeter(string name)
             vec![pair("y", ""), pair("z", "")]
         );
         assert!(holes(r#""{x}""#).is_empty());
+        // The comma of a generic name belongs to the expression (Roslyn's parser reads it).
+        assert_eq!(
+            holes(r#"$"{f.M<A, B>()} {F<A, B>(),5:N2} {a < b,5} {x.M<A, B>()}""#),
+            vec![
+                pair("f.M<A, B>()", ""),
+                pair("F<A, B>()", ",5:N2"),
+                pair("a < b", ",5"),
+                pair("x.M<A, B>()", "")
+            ]
+        );
+        assert_eq!(holes("$$\"\"\"{{F<A, B>():N2}}\"\"\""), vec![pair("F<A, B>()", ":N2")]);
     }
 
     #[test]

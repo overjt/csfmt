@@ -66,7 +66,14 @@ pub(crate) fn format_spacing_with_cst(
         if !cst.tokens_on_same_line(i, j) || cst.has_comment_or_directive_between(i, j) {
             continue;
         }
-        if !frozen.is_empty() && frozen.freezes_gap_before(j) {
+        // The `[` opening a multi-line collection expression is still spaced from the token
+        // before it (`(char[])[`, `= [`); only the inside of the expression is kept as is.
+        if !frozen.is_empty()
+            && frozen.freezes_gap_before(j)
+            && !(cst.tokens[j].token.kind == SyntaxKind::OpenBracket
+                && cst.nodes[cst.tokens[j].parent].kind == SyntaxKind::CollectionExpression
+                && frozen.is_outer_delimiter(j))
+        {
             continue;
         }
         if cst.is_in_error_node(i) || cst.is_in_error_node(j) {
@@ -437,12 +444,16 @@ fn desired_spacing(
     {
         return SpaceAction::None;
     }
-    // Multiline null-conditional `expr?\n    .Member`: `?` is tokenized separately from `.`.
+    // Null-conditional `?` tokenized separately from its `.` / `[` (trivia between them, e.g.
+    // `expr?\n    .Member` or `x ? [0]`): Roslyn gives the `?` of a ConditionalAccessExpression
+    // no space before it (TokenBasedFormattingRule, "spacing between the identifier and the
+    // conditional operator").
     if next.text == "?"
-        && cst
-            .tokens
-            .get(j + 1)
-            .is_some_and(|t| t.token.kind == SyntaxKind::Dot)
+        && cst.tokens.get(j + 1).is_some_and(|t| {
+            t.token.kind == SyntaxKind::Dot
+                || (t.token.kind == SyntaxKind::OpenBracket
+                    && next_pk == SyntaxKind::ElementAccessExpression)
+        })
     {
         return SpaceAction::None;
     }
@@ -816,6 +827,7 @@ fn is_method_like_decl(parent_kind: Option<SyntaxKind>) -> bool {
                 | SyntaxKind::ClassDeclaration
                 | SyntaxKind::StructDeclaration
                 | SyntaxKind::RecordDeclaration
+                | SyntaxKind::InterfaceDeclaration
                 | SyntaxKind::ExtensionDeclaration
         )
     )
@@ -955,6 +967,18 @@ fn would_merge(cst: &CstIndex<'_>, i: usize, j: usize) -> bool {
             cst.nodes[cst.tokens[j].parent].kind,
             SyntaxKind::TypeArgumentList | SyntaxKind::TypeParameterList
         )
+    {
+        return false;
+    }
+
+    // Null-conditional access `x ? . y` / `x ? [0]`: Roslyn has no `?.` / `?[` token, so joining
+    // the `?` to its `.` or `[` keeps the same tree (csfmt's lexer then reads one `?.` / `?[`).
+    if prev.text == "?"
+        && matches!(
+            cst.nodes[cst.tokens[i].parent].kind,
+            SyntaxKind::MemberAccessExpression | SyntaxKind::ElementAccessExpression
+        )
+        && matches!(next.kind, SyntaxKind::Dot | SyntaxKind::OpenBracket)
     {
         return false;
     }

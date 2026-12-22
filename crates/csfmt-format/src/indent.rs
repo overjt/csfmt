@@ -210,7 +210,14 @@ pub(crate) fn format_indent_with_cst<'a>(
     // Precompute lines inside mid-construct `#else` / `#elif` branches where the `#if` branch
     // already consumed the enclosing syntax header (e.g. `=> \n#if...\n expr;\n#else\n expr;\n#endif`),
     // storing the pre-`#if` anchor line so we preserve relative indentation cleanly.
-    let mid_construct_else_anchor = compute_mid_construct_else_anchors(cst, &line_map, num_lines);
+    // Only needed when every `#if` branch is parsed as code: when the directives are evaluated
+    // like Roslyn does, an active `#else` branch is ordinary code formatted by the usual rules
+    // (the inactive branch is disabled text).
+    let mid_construct_else_anchor = if options.preprocessor_symbols.is_none() {
+        compute_mid_construct_else_anchors(cst, &line_map, num_lines)
+    } else {
+        vec![None; num_lines]
+    };
 
     // 3. Compute target indentation column for each line top-to-bottom so anchor lines
     //    always have their target column resolved before their continuations.
@@ -1152,12 +1159,18 @@ impl<'a> IndentCtx<'a> {
             {
                 let child_kind = cst.nodes[child_id].kind;
                 if child_kind.is_statement() && child_kind != SyntaxKind::Block {
-                    if (kind == SyntaxKind::ElseClause && child_kind == SyntaxKind::IfStatement)
+                    // `else if` on one line is a chain; an `if` on the line after `else` is an
+                    // embedded statement like any other (AddEmbeddedStatementsIndentationOperation).
+                    if (kind == SyntaxKind::ElseClause
+                        && child_kind == SyntaxKind::IfStatement
+                        && first_token_line(cst, line_map, child_id)
+                            == first_token_line(cst, line_map, node_id))
                         || (kind == SyntaxKind::UsingStatement
                             && child_kind == SyntaxKind::UsingStatement)
                         || (kind == SyntaxKind::FixedStatement
                             && child_kind == SyntaxKind::FixedStatement)
-                        || starts_with_else_or_elif_directive(cst, child_id)
+                        || (options.preprocessor_symbols.is_none()
+                            && starts_with_else_or_elif_directive(cst, child_id))
                     {
                         active_stmt_anchor_line = None;
                         cont_lines.clear();
@@ -1638,7 +1651,8 @@ fn visual_col_at(line: &str, byte_offset: usize, tab_width: usize) -> usize {
 }
 
 /// Returns `true` if the first token of `node_id` has a `#else` or `#elif` preprocessor directive
-/// in its leading trivia (meaning it starts an alternate conditional branch rather than a nested body).
+/// in its leading trivia (meaning it starts an alternate conditional branch rather than a nested body,
+/// when every branch is parsed as code).
 fn starts_with_else_or_elif_directive(cst: &CstIndex<'_>, node_id: usize) -> bool {
     let first = cst.nodes[node_id].first_tok;
     if first >= cst.tokens.len() {

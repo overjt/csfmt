@@ -40,6 +40,20 @@ pub(crate) fn parse_compilation_unit(tokens: Vec<SyntaxToken>) -> (SyntaxNode, V
     (root, parser.errors)
 }
 
+/// Where the expression at the start of `source` ends, the way Roslyn's parser reads the
+/// expression of an interpolation hole: the offset of the token it stops at, or the length
+/// of `source` when it reads everything. `None` when it stops anywhere else than at a `,`
+/// (alignment), a `:` (format) or the end.
+pub(crate) fn interpolation_expression_end(source: &str) -> Option<usize> {
+    let mut parser = Parser::new(crate::lexer::tokenize(source));
+    parser.parse_expression();
+    match parser.current() {
+        SyntaxKind::Eof => Some(source.len()),
+        SyntaxKind::Comma | SyntaxKind::Colon => Some(parser.current_range().start),
+        _ => None,
+    }
+}
+
 /// See [`Parser::pattern_min_bp`]: equality and tighter operators.
 const PATTERN_BP_AFTER_IS: u8 = 17;
 /// See [`Parser::pattern_min_bp`]: bitwise `|` and tighter operators.
@@ -4285,12 +4299,29 @@ impl Parser {
             | SyntaxKind::CharLiteral
             | SyntaxKind::OpenParen
             | SyntaxKind::OpenBracket => true,
-            // A contextual keyword followed by `.` is an identifier (`(IMethod)or.Foo()`).
+            // A contextual keyword is an identifier to Roslyn's ScanCast (`(byte)and`,
+            // `(string) group`), except a query keyword inside a query
+            // (IsCurrentTokenQueryKeywordInQuery): `where (x) select x` is no cast. Pattern
+            // combinators are handled by `pattern_starts_with_cast`.
             SyntaxKind::ContextualKeyword => {
-                !matches!(
-                    tok.text.as_str(),
-                    "and" | "or" | "where" | "select" | "group" | "orderby" | "join" | "into" | "let"
-                ) || self.token_after_is_dot(tok)
+                self.in_query == 0
+                    || !matches!(
+                        tok.text.as_str(),
+                        "from"
+                            | "where"
+                            | "join"
+                            | "on"
+                            | "equals"
+                            | "into"
+                            | "let"
+                            | "orderby"
+                            | "ascending"
+                            | "descending"
+                            | "select"
+                            | "group"
+                            | "by"
+                    )
+                    || self.token_after_is_dot(tok)
             }
             SyntaxKind::Keyword => matches!(
                 tok.text.as_str(),

@@ -5049,3 +5049,70 @@ fn spread_element_spans_a_whole_expression() {
         &test_options(),
     );
 }
+
+#[test]
+fn null_conditional_question_split_from_its_dot_or_bracket_is_joined() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): Roslyn lexes `?` and `.` / `[`
+    // as separate tokens, so `x ? . y` is a conditional access whose `?` and binding are written
+    // without spaces, while `x ? .5 : 1` stays a conditional expression.
+    let input = "class C\n{\n    void M()\n    {\n        x   ?   .   y   =   z  ;\n        a = x ? [0];\n        a = x ?.y?.z ?[1];\n        a = x ? .5 : 1;\n        a = x\n            ?\n            .y;\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        x?.y = z;\n        a = x?[0];\n        a = x?.y?.z?[1];\n        a = x ? .5 : 1;\n        a = x\n            ?\n            .y;\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn interface_parameter_list_is_spaced_like_a_primary_constructor() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): Roslyn parses a parameter list
+    // after an interface name (an error, but still a ParameterList), and SpacingFormattingRule
+    // spaces any parameter list `(` after an identifier by the method declaration options.
+    let input = "interface R ( int X ) ;\ninterface I<T> ( T x ) { }\n";
+    assert_ws(input, "interface R(int X);\ninterface I<T>(T x) { }\n", &test_options());
+}
+
+#[test]
+fn interpolation_hole_keeps_the_commas_of_type_arguments_in_its_expression() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): Roslyn's parser reads the hole
+    // expression, so the comma of `F<A,B>()` is not the alignment comma.
+    let input = "class C\n{\n    void M()\n    {\n        var u = new Uri($\"exchange:{formatter.ExecuteActivity<A, B>()}\");\n        var v = $\"{F<A,B>( ),5:N2} {a<b,5} {x . M<A ,B>()}\";\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var u = new Uri($\"exchange:{formatter.ExecuteActivity<A, B>()}\");\n        var v = $\"{F<A, B>(),5:N2} {a < b,5} {x.M<A, B>()}\";\n    }\n}\n";
+    assert_eq!(format_str(input, &test_options()).formatted, expected);
+}
+
+#[test]
+fn contextual_keyword_operand_of_a_cast_is_formatted_as_a_cast() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401).
+    let input = "class C\n{\n    void M()\n    {\n        byte result = unchecked((byte)and);\n        var e = c ? (string) group! : Ungrouped;\n        var q = from a in b where (a) select a;\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        byte result = unchecked((byte)and);\n        var e = c ? (string)group! : Ungrouped;\n        var q = from a in b where (a) select a;\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn opening_bracket_of_a_multi_line_collection_expression_is_spaced() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): Roslyn keeps the inside of a
+    // multi-line collection expression, but spaces its `[` from the token before (after a
+    // cast, `=`, `(`, `??`), unlike the `{` of a multi-line initializer.
+    let input = "class C\n{\n    void M()\n    {\n        var a =   [\n            1,\n        ];\n        F(  [\n            1,\n        ]);\n        var z = (char[]) [\n            'a',\n        ];\n        var q = x ??   [\n            'a',\n        ];\n        var n = new int[]   {\n            1,\n        };\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var a = [\n            1,\n        ];\n        F([\n            1,\n        ]);\n        var z = (char[])[\n            'a',\n        ];\n        var q = x ?? [\n            'a',\n        ];\n        var n = new int[]   {\n            1,\n        };\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn if_on_the_line_after_else_is_indented_as_an_embedded_statement() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): only an `if` on the `else` line
+    // continues an else-if chain; on the next line it is the else's embedded statement.
+    let input = "class C\n{\n    int M()\n    {\n        if (a)\n        {\n            return 1;\n        }\n        else\n        if (b)\n        {\n            return 2;\n        }\n        else if (c)\n        {\n            return 3;\n        }\n        if (a)\n            return 1;\n        else // note\n        if (b)\n            return 2;\n#if !X\n        if (a)\n            return 1;\n        else\n#endif\n        if (b)\n            return 2;\n        return 0;\n    }\n}\n";
+    let expected = "class C\n{\n    int M()\n    {\n        if (a)\n        {\n            return 1;\n        }\n        else\n            if (b)\n            {\n                return 2;\n            }\n            else if (c)\n            {\n                return 3;\n            }\n        if (a)\n            return 1;\n        else // note\n            if (b)\n                return 2;\n#if !X\n        if (a)\n            return 1;\n        else\n#endif\n            if (b)\n                return 2;\n        return 0;\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn active_else_branch_of_an_evaluated_if_directive_is_formatted_like_other_code() {
+    // Verified with `dotnet format whitespace --folder` (no symbols defined): the `#if` branch
+    // is disabled text and the `if` of the active `#else` branch is the else's embedded
+    // statement, indented under it.
+    let input = "class C\n{\n    void M()\n    {\n        if (a)\n        {\n            x = 1;\n        }\n        else /* c */\n#if NETSTANDARD2_0\n        {\n            minor = 5;\n        }\n#else\n        if (major == 2)\n        {\n            major = 3;\n        }\n#endif\n        if (b)\n#if X\n            F();\n#else\n        G();\n#endif\n        return;\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        if (a)\n        {\n            x = 1;\n        }\n        else /* c */\n#if NETSTANDARD2_0\n        {\n            minor = 5;\n        }\n#else\n            if (major == 2)\n            {\n                major = 3;\n            }\n#endif\n        if (b)\n#if X\n            F();\n#else\n            G();\n#endif\n        return;\n    }\n}\n";
+    let mut options = test_options();
+    options.preprocessor_symbols = Some(Vec::new());
+    assert_eq!(format_str(input, &options).formatted, expected);
+}
