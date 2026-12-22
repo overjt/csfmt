@@ -6245,3 +6245,18 @@ fn implicit_array_braces_move_with_the_line_of_new() {
     );
     }
 }
+
+#[test]
+fn format_pragma_regions_keep_their_directives_with_tabs() {
+    // Checked with dotnet format whitespace (SDK 10.0.401): with tabs, directives in a #pragma warning disable format region keep their trailing whitespace.
+    {
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    options.preprocessor_symbols = Some(Vec::new());
+    assert_ws(
+        "class C\n{\n#pragma warning disable format \n\tint a;  \n#if X  \n#endif  \n\tint b;\n#pragma warning restore format  \n#if Y  \n#endif  \n\tint c;\n}\n",
+        "class C\n{\n#pragma warning disable format \n\tint a;  \n#if X  \n#endif  \n\tint b;\n#pragma warning restore format  \n#if Y  \n#endif  \n\tint c;\n}\n",
+        &options,
+    );
+    }
+}

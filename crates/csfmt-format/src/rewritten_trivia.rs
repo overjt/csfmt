@@ -52,6 +52,12 @@ pub(crate) fn apply(
         tab_width: options.tab_width,
     };
     let frozen = crate::cst::FrozenInitializers::build(&cst);
+    // (`#pragma warning disable format` regions are left alone.)
+    let suppressed = if options.indent_style == csfmt_config::IndentStyle::Tab {
+        crate::suppression::suppressed_ranges(after_parse.syntax())
+    } else {
+        Vec::new()
+    };
     let mut out = String::with_capacity(after.len());
     let mut cursor = 0;
     for i in 0..after_tokens.len() {
@@ -71,7 +77,10 @@ pub(crate) fn apply(
         let old_gap = gap(&before_tokens);
         let rewritten = comparable(&old_gap, at_eof) != comparable(&new_gap, at_eof)
             || has_doc_comment_followed_by_directive(&new_gap)
-            || formatted_with_tabs(&cst, &frozen, i, &new_gap, after, options)
+            || (formatted_with_tabs(&cst, &frozen, i, &new_gap, after, options)
+                && !suppressed.iter().any(|&(start, end)| {
+                    start <= new_gap[new_gap.len() - 1].range.end && new_gap[0].range.start < end
+                }))
             || continues_trailing_comment(&new_gap, after, after_tokens[i], options.tab_width)
             || (comment_before_continuation(&cst, i, &new_gap, after, options.tab_width)
                 && !original.keeps_comments(i, cst.tokens.len(), &columns));
