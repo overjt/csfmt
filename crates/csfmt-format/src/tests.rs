@@ -4959,3 +4959,12 @@ fn gap_around_a_missing_token_is_left_as_written() {
         &test_options(),
     );
 }
+
+#[test]
+fn missing_embedded_statement_leaves_the_close_brace_to_the_block() {
+    // Verified with Roslyn's formatter: `if (x)` and `while (true)` directly followed by `}`
+    // get an expression statement of missing tokens; the `}` closes the method and keeps the
+    // column it was written at.
+    let input = "class C\n{\n    void M()\n    {\n        if (x)\n    }\n\n    void N()\n    {\n        while (true)\n          }\n}\n";
+    assert_ws(input, input, &test_options());
+}

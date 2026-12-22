@@ -2458,7 +2458,11 @@ impl Parser {
         let before = self.steps;
         let expr = self.parse_expression();
         children.push(expr);
-        if self.steps == before && !self.at_eof() {
+        if self.steps == before && self.at(SyntaxKind::CloseBrace) {
+            // An embedded statement missing before `}` (`if (x) }`): like Roslyn, an expression
+            // statement of missing tokens, leaving the `}` to the enclosing block.
+            self.expected("expected ';' after expression");
+        } else if self.steps == before && !self.at_eof() {
             self.error("unexpected token in statement");
             self.bump_into(&mut children);
         } else {
