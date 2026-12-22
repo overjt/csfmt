@@ -476,6 +476,13 @@ struct IndentCtx<'a> {
 }
 
 impl<'a> IndentCtx<'a> {
+    /// Whether `csharp_indent_braces` indents the braces of the brace container `node_id`:
+    /// `IndentUserSettingsFormattingRule` skips the block of a lambda (not of an anonymous
+    /// method), whose braces stay where its statement puts them.
+    fn braces_indented(&self, node_id: usize) -> bool {
+        self.options.indent_braces && !is_lambda_body_block(self.cst, node_id)
+    }
+
     fn line_target(&self, line: usize, computed: &[Option<usize>]) -> usize {
         computed[line].unwrap_or(self.orig_cols[line])
     }
@@ -531,7 +538,7 @@ impl<'a> IndentCtx<'a> {
         if tok.kind == SyntaxKind::CloseBrace {
             let parent_id = self.cst.tokens[tok_idx].parent;
             let parent_kind = self.cst.nodes[parent_id].kind;
-            let base = if self.options.indent_braces {
+            let base = if self.braces_indented(parent_id) {
                 owner_cols.saturating_sub(self.unit_cols)
             } else {
                 owner_cols
@@ -984,7 +991,7 @@ impl<'a> IndentCtx<'a> {
                         }
                         if start_line < open_line {
                             let mut cols = self.line_target(start_line, computed);
-                            if options.indent_braces {
+                            if self.braces_indented(node_id) {
                                 cols += unit;
                             }
                             return cols;
@@ -1014,7 +1021,7 @@ impl<'a> IndentCtx<'a> {
                             cols = (orig_tok_cols as isize + stmt_delta).max(0) as usize;
                         }
                     }
-                    if options.indent_braces {
+                    if self.braces_indented(node_id) {
                         cols += unit;
                     }
                     return cols;
@@ -1036,7 +1043,7 @@ impl<'a> IndentCtx<'a> {
                             cols = (orig_tok_cols as isize + stmt_delta).max(0) as usize;
                         }
                     }
-                    if options.indent_braces {
+                    if self.braces_indented(node_id) {
                         cols += unit;
                     }
                     return cols;
@@ -1073,7 +1080,7 @@ impl<'a> IndentCtx<'a> {
                     }
                     if open_line < tok_line && open_starts_line {
                         let brace_col = self.line_target(open_line, computed);
-                        cols = if options.indent_braces {
+                        cols = if self.braces_indented(node_id) {
                             brace_col.saturating_sub(unit)
                         } else {
                             brace_col
@@ -1904,4 +1911,15 @@ impl TokenColumns for FormattedColumns<'_, '_> {
         let start = self.cst.tokens[tok].token.range.start;
         self.first_tok_on_line[self.line_map.line_of(start)].unwrap_or(tok)
     }
+}
+
+/// `IsLambdaBodyBlock`: the block of a lambda (not of an anonymous method).
+fn is_lambda_body_block(cst: &CstIndex<'_>, node_id: usize) -> bool {
+    cst.nodes[node_id].kind == SyntaxKind::Block
+        && cst.nodes[node_id].parent.is_some_and(|p| {
+            cst.nodes[p].kind == SyntaxKind::LambdaExpression
+                && !cst
+                    .direct_child_tokens_iter(p)
+                    .any(|t| cst.tokens[t].token.is_keyword("delegate"))
+        })
 }

@@ -4981,12 +4981,14 @@ fn lambda_body_brace_on_its_own_line_keeps_its_column_left_of_the_statement() {
 }
 
 #[test]
-fn indent_block_contents_only_applies_to_blocks() {
+fn indent_block_contents_and_braces_follow_roslyns_brace_rules() {
     // Checked with `dotnet format whitespace` (SDK 10.0.401): `csharp_indent_block_contents
     // = false` only drops the indentation of blocks (types, namespaces and initializers keep
-    // theirs).
+    // theirs) and `csharp_indent_braces` does not move the braces of a lambda body.
     let input = "namespace N\n{\nclass C\n{\n    int P { get; set; }\n    void M()\n    {\n        F(() =>\n            {\n                G();\n            });\n        F(() => {\n                G();\n            });\n        var x = new { A = 1,\n            B = 2 };\n    }\n}\n}\n";
     let mut options = test_options();
     options.indent_block_contents = false;
     assert_ws(input, "namespace N\n{\n    class C\n    {\n        int P { get; set; }\n        void M()\n        {\n        F(() =>\n            {\n            G();\n            });\n        F(() =>\n        {\n        G();\n        });\n        var x = new\n        {\n            A = 1,\n            B = 2\n        };\n        }\n    }\n}\n", &options);
+    options.indent_braces = true;
+    assert_ws(input, "namespace N\n    {\n    class C\n        {\n        int P { get; set; }\n        void M()\n            {\n        F(() =>\n            {\n            G();\n            });\n        F(() =>\n        {\n        G();\n        });\n        var x = new\n            {\n            A = 1,\n            B = 2\n            };\n            }\n        }\n    }\n", &options);
 }
