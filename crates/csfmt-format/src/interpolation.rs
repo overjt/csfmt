@@ -11,7 +11,7 @@ use csfmt_config::FormatOptions;
 use csfmt_syntax::{Recovery, SyntaxKind, SyntaxNode, interpolation_holes};
 
 use crate::cst::{CstIndex, FrozenInitializers, LineMap, apply_edits};
-use crate::{FormatMode, TextEdit, format_str_with_mode, non_trivia_tokens_match};
+use crate::{FormatMode, TextEdit, format_impl, non_trivia_tokens_match};
 
 /// Wrapper around a hole expression, for parsing only; the expression starts a statement.
 const PREFIX: &str = "class __C\n{\n    void __M()\n    {\n        __h = ";
@@ -163,10 +163,11 @@ fn format_expression(
     } else {
         ""
     };
-    let formatted = format_str_with_mode(&wrapped, &inner, FormatMode::Whitespace).formatted;
+    let formatted = format_impl(&wrapped, &inner, FormatMode::Whitespace, false).formatted;
     if !non_trivia_tokens_match(&wrapped, &formatted) {
         return None;
     }
+    let formatted = crate::join_operators(formatted, &inner);
     // The wrapper's own tokens follow the spacing options like the hole's (`void __M ()`,
     // `__h=` under `space_around_binary_operators = none`): the body starts after `__h =`.
     let after_target = formatted.find("__h")? + "__h".len();
