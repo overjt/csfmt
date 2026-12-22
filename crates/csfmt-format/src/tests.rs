@@ -4958,3 +4958,13 @@ fn nested_query_in_from_clause_is_indented_past_from() {
     let expected = "class C\n{\n    int Method()\n    {\n        var q = from c in\n                    from b in cs\n                    select b\n                select c;\n        var r =\n            from c in\n                from b in cs\n                select b\n            select c;\n    }\n}\n";
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn query_clause_continuation_keeps_the_shift_to_the_original_from_column() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): the arguments of `select` are
+    // anchored to it while it sits at the original column of `from`; moving `from` with
+    // its statement afterwards does not move them again.
+    let input = "class C\n{\n    void M()\n    {\n            var s = F(G,\n                        from t in xs\n            select new X(a,\n            b,\n                  c)\n            );\n        var u = F(G,\n                        from t in xs\n            select new X(a,\n            b,\n                  c)\n            );\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var s = F(G,\n                    from t in xs\n                    select new X(a,\n                        b,\n                              c)\n        );\n        var u = F(G,\n                        from t in xs\n                        select new X(a,\n                        b,\n                              c)\n            );\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}

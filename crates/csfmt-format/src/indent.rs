@@ -1413,8 +1413,21 @@ impl<'a> IndentCtx<'a> {
                     && clause_line < tok_line
                     && self.first_tok_on_line[clause_line] == Some(clause_first)
                 {
-                    return (orig_tok_cols as isize + self.line_delta(clause_line, computed)).max(0)
-                        as usize;
+                    // Roslyn anchors the line to the clause before the query's `from` line
+                    // is shifted with its own anchor: a clause aligned with a `from` that
+                    // starts its line moves to the original column of `from` first, so the
+                    // line keeps that shift; the later move of `from` (and of the clause
+                    // with it, `ApplyBaseTokenIndentationChangesFromTo`) does not reach
+                    // it.
+                    let from_tok = node.first_tok;
+                    let delta = if self.first_tok_on_line[from_line] == Some(from_tok)
+                        && cst.tokens[clause_first].token.text != "into"
+                    {
+                        self.orig_cols[from_line] as isize - self.orig_cols[clause_line] as isize
+                    } else {
+                        self.line_delta(clause_line, computed)
+                    };
+                    return (orig_tok_cols as isize + delta).max(0) as usize;
                 }
             }
 
