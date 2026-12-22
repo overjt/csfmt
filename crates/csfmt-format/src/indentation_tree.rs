@@ -1803,6 +1803,8 @@ pub(crate) struct OriginalLayout<'s> {
     source: &'s str,
     options: &'s FormatOptions,
     built: std::cell::OnceCell<Option<Layout>>,
+    /// Per token: whether it started a line. Built on first use.
+    line_starts: std::cell::OnceCell<Vec<bool>>,
 }
 
 struct Layout {
@@ -1825,7 +1827,29 @@ impl<'s> OriginalLayout<'s> {
             source,
             options,
             built: std::cell::OnceCell::new(),
+            line_starts: std::cell::OnceCell::new(),
         }
+    }
+
+    /// Whether token `tok` started a line in the document before the whitespace passes.
+    /// `None` when `token_count` does not match its tokens.
+    pub(crate) fn token_started_line(&self, tok: usize, token_count: usize) -> Option<bool> {
+        let starts = self.line_starts.get_or_init(|| {
+            let parse = crate::parse_source(self.source, self.options);
+            let cst = CstIndex::build(parse.syntax());
+            let mut starts = Vec::with_capacity(cst.tokens.len());
+            let mut prev_end: Option<usize> = None;
+            for entry in &cst.tokens {
+                let t = entry.token;
+                starts.push(prev_end.is_none_or(|end| self.source[end..t.range.start].contains('\n')));
+                prev_end = Some(t.range.end);
+            }
+            starts
+        });
+        if starts.len() != token_count {
+            return None;
+        }
+        starts.get(tok).copied()
     }
 
     fn layout(&self) -> Option<&Layout> {

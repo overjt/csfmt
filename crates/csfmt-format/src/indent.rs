@@ -271,6 +271,7 @@ pub(crate) fn format_indent_with_cst<'a>(
         options,
         unit_cols,
         pattern_braces: &pattern_braces,
+        original,
     };
     let mut path_buf: Vec<usize> = Vec::with_capacity(32);
     let mut cont_lines_buf: Vec<usize> = Vec::with_capacity(16);
@@ -821,6 +822,7 @@ struct IndentCtx<'a> {
     options: &'a FormatOptions,
     unit_cols: usize,
     pattern_braces: &'a PatternBraces,
+    original: &'a OriginalLayout<'a>,
 }
 
 impl<'a> IndentCtx<'a> {
@@ -945,12 +947,16 @@ impl<'a> IndentCtx<'a> {
         }
     }
 
-    /// For a statement starting on `stmt_line` directly in the body of a lambda whose
+    /// For a statement starting on `stmt_line` in the body of a lambda whose
     /// first line is a continuation of its own statement: how far Roslyn moves that line
     /// (and the lambda body with it) only after the anchors. The statement is first indented
     /// from the lambda line's original place, its continuation lines are anchored to it
     /// then, and the later move of the lambda line
     /// (`ApplyBaseTokenIndentationChangesFromTo`) does not reach them.
+    ///
+    /// The same holds in the body of a lambda or anonymous method whose `{` already started
+    /// its line: it gets no line operation (`ForceLinesIfOnSingleLine`) and only moves with
+    /// its anchor, after the statements of the body were indented from its original place.
     fn late_lambda_shift(
         &self,
         stmt_line: usize,
@@ -963,15 +969,31 @@ impl<'a> IndentCtx<'a> {
             let k = cst.nodes[id].kind;
             k.is_statement() && first_token_line(cst, line_map, id) == stmt_line
         })?;
-        let block = cst.nodes[stmt].parent?;
-        if cst.nodes[block].kind != SyntaxKind::Block {
-            return None;
+        // (The nearest lambda body around the statement, at any depth: the alignment block
+        // of the body spans all of it.)
+        let mut block = cst.nodes[stmt].parent?;
+        while !(cst.nodes[block].kind == SyntaxKind::Block
+            && cst.parent_kind(block) == Some(SyntaxKind::LambdaExpression))
+        {
+            if cst.nodes[block].kind == SyntaxKind::LambdaExpression
+                || cst.nodes[block].kind.is_member_declaration()
+            {
+                return None;
+            }
+            block = cst.nodes[block].parent?;
         }
         let lambda = cst.nodes[block].parent?;
-        if cst.nodes[lambda].kind != SyntaxKind::LambdaExpression {
-            return None;
-        }
         let lambda_line = first_token_line(cst, line_map, lambda);
+        if let Some((open, _)) = cst.brace_pair(block) {
+            let open_line = line_map.line_of(cst.tokens[open].token.range.start);
+            if open_line > lambda_line
+                && self.first_tok_on_line[open_line] == Some(open)
+                && self.original.token_started_line(open, cst.tokens.len()) == Some(true)
+            {
+                let late = self.line_delta(open_line, computed);
+                return (late != 0).then_some(late);
+            }
+        }
         let first = self.first_tok_on_line[lambda_line]?;
         // (Not a line placed before the anchors: a statement, an initializer item.)
         let item = first.checked_sub(1).is_some_and(|prev| {
@@ -1553,7 +1575,17 @@ impl<'a> IndentCtx<'a> {
                         let owner_start_line = brace_owner_start_line(cst, line_map, path, pos);
                         let orig_stmt = self.orig_cols[stmt_line];
                         let target_stmt = self.line_target(stmt_line, computed);
-                        let stmt_delta = target_stmt as isize - orig_stmt as isize;
+                        let mut stmt_delta = target_stmt as isize - orig_stmt as isize;
+                        // (The `{` of a lambda body is anchored to its statement like a
+                        // continuation line: a later move of an enclosing lambda body does
+                        // not reach it.)
+                        if kind == SyntaxKind::Block
+                            && cst.parent_kind(node_id) == Some(SyntaxKind::LambdaExpression)
+                            && let Some(late) = self.late_lambda_shift(stmt_line, &path[..pos], computed)
+                            && stmt_delta != late
+                        {
+                            stmt_delta -= late;
+                        }
                         if owner_start_line > stmt_line {
                             // Roslyn keeps a continuation brace where it was relative to
                             // its statement, even at column 0. (A lambda body's brace is
@@ -2148,8 +2180,6 @@ impl<'a> IndentCtx<'a> {
     }
 }
 
-/// Whether a line holds only whitespace, as C# defines it (Roslyn's `SyntaxFacts.IsWhitespace`
-/// also counts `U+001A` and `U+FEFF`, which Rust's `char::is_whitespace` does not).
 /// Marks in `hole_lines` the lines `start_line + 1..=end_line` of the interpolated string
 /// `token` (index `idx`) whose first character is in the expression of a top-level hole
 /// (or is its closing brace). Lines that may start inside a nested string or a comment of
@@ -2200,6 +2230,8 @@ fn mark_hole_lines(
     }
 }
 
+/// Whether a line holds only whitespace, as C# defines it (Roslyn's `SyntaxFacts.IsWhitespace`
+/// also counts `U+001A` and `U+FEFF`, which Rust's `char::is_whitespace` does not).
 fn is_blank(content: &str) -> bool {
     content
         .chars()
