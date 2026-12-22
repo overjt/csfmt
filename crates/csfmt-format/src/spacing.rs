@@ -126,6 +126,25 @@ pub(crate) fn format_spacing_with_cst(
             }
         }
 
+        // csfmt reads `?[` as one token, Roslyn as a `?` followed by the `[` of a bracketed
+        // argument list, which takes `BeforeOpenSquareBracket` (`x? [0]`).
+        if options.space_before_open_square_brackets {
+            let tok = cst.tokens[i].token;
+            if tok.kind == SyntaxKind::Operator
+                && tok.text == "?["
+                && cst.nodes[cst.tokens[i].parent].kind == SyntaxKind::BracketedArgumentList
+                && !cst.is_in_error_node(i)
+                && !cst.is_in_preprocessor_token_tree(cst.tokens[i].parent)
+                && !frozen.freezes_inside(i)
+            {
+                let at = tok.range.start + 1;
+                edits.push(TextEdit {
+                    range: TextRange::new(at, at),
+                    replacement: " ".to_string(),
+                });
+            }
+        }
+
         if i + 1 >= cst.tokens.len() {
             continue;
         }
@@ -509,6 +528,14 @@ fn desired_spacing(
     {
         return SpaceAction::None;
     }
+    // `([1], 2)`: no parenthesis rule covers the `(` of a tuple, so the `[` of a collection
+    // expression after it takes `BeforeOpenSquareBracket`.
+    if prev.kind == SyntaxKind::OpenParen
+        && next.kind == SyntaxKind::OpenBracket
+        && next_pk == SyntaxKind::CollectionExpression
+    {
+        return bool_space(options.space_before_open_square_brackets);
+    }
     if prev.kind == SyntaxKind::OpenParen || next.kind == SyntaxKind::CloseParen {
         return SpaceAction::None;
     }
@@ -516,6 +543,29 @@ fn desired_spacing(
     // -------------------------------------------------------------------------
     // 6. Square brackets `[` and `]`
     // -------------------------------------------------------------------------
+    // Collection expressions (SpacingFormattingRule's list pattern rules and
+    // `HasFormattableBracketParent`): `[` takes `AfterComma` after a comma and one space after
+    // anything but `(` / `[`; after those (`[[1]]`; `(` cases reach here only when no
+    // parenthesis rule took them) `BeforeOpenSquareBracket`. Inside, `[]` takes
+    // `BetweenEmptySquareBrackets` and `[ x ]` `WithinSquareBrackets`.
+    if next.kind == SyntaxKind::OpenBracket && next_pk == SyntaxKind::CollectionExpression {
+        return match prev.kind {
+            SyntaxKind::Comma => bool_space(options.space_after_comma),
+            SyntaxKind::OpenParen | SyntaxKind::OpenBracket => {
+                bool_space(options.space_before_open_square_brackets)
+            }
+            _ => SpaceAction::Single,
+        };
+    }
+    if prev.kind == SyntaxKind::OpenBracket && prev_pk == SyntaxKind::CollectionExpression {
+        if next.kind == SyntaxKind::CloseBracket && next_parent == prev_parent {
+            return bool_space(options.space_between_empty_square_brackets);
+        }
+        return bool_space(options.space_between_square_brackets);
+    }
+    if next.kind == SyntaxKind::CloseBracket && next_pk == SyntaxKind::CollectionExpression {
+        return bool_space(options.space_between_square_brackets);
+    }
     let next_is_index_or_array_bracket = next.kind == SyntaxKind::OpenBracket
         && matches!(
             next_pk,

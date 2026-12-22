@@ -5989,3 +5989,52 @@ fn member_binding_dot_apart_from_its_question_mark_ignores_dot_options() {
     let expected = "class C\n{\n    void M()\n    {\n        _ = a?\n            .Where(x => x . Ignored)\n            . Select(x => x);\n        _ = a?.b;\n    }\n}\n";
     assert_ws(input, expected, &opts);
 }
+
+#[test]
+fn collection_expression_brackets_follow_square_bracket_options() {
+    // Verified with `dotnet format whitespace`: SpacingFormattingRule's list rules space a
+    // collection expression's `[` after `(` / `[` by `BeforeOpenSquareBracket`, its inside by
+    // `WithinSquareBrackets` / `BetweenEmptySquareBrackets`.
+    let input = "class C\n{\n    void M()\n    {\n        a = [];\n        a = [1, 2];\n        a = [[1], [2]];\n        a = [.. b, 3];\n        F(['_'], s);\n        a = ([1, 2]);\n        a = cond ? [1] : [];\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_between_square_brackets = true;
+    let expected = "class C\n{\n    void M()\n    {\n        a = [];\n        a = [ 1, 2 ];\n        a = [[ 1 ], [ 2 ] ];\n        a = [ .. b, 3 ];\n        F([ '_' ], s);\n        a = ([ 1, 2 ]);\n        a = cond ? [ 1 ] : [];\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+
+    let mut opts = test_options();
+    opts.space_between_empty_square_brackets = true;
+    let expected = "class C\n{\n    void M()\n    {\n        a = [ ];\n        a = [1, 2];\n        a = [[1], [2]];\n        a = [.. b, 3];\n        F(['_'], s);\n        a = ([1, 2]);\n        a = cond ? [1] : [ ];\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+
+    let mut opts = test_options();
+    opts.space_before_open_square_brackets = true;
+    let expected = "class C\n{\n    void M()\n    {\n        a = [];\n        a = [1, 2];\n        a = [ [1], [2]];\n        a = [.. b, 3];\n        F(['_'], s);\n        a = ([1, 2]);\n        a = cond ? [1] : [];\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn conditional_element_access_takes_before_open_square_bracket() {
+    // Verified with `dotnet format whitespace`: `x?[0]` is a `?` and the `[` of a bracketed
+    // argument list, spaced by `csharp_space_before_open_square_brackets`.
+    let input = "class C\n{\n    void M()\n    {\n        _ = x?[0];\n        _ = x?[0]?[1];\n        _ = x? [0];\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_before_open_square_brackets = true;
+    let expected = "class C\n{\n    void M()\n    {\n        _ = x? [0];\n        _ = x? [0]? [1];\n        _ = x? [0];\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+    assert_ws(input, "class C\n{\n    void M()\n    {\n        _ = x?[0];\n        _ = x?[0]?[1];\n        _ = x?[0];\n    }\n}\n", &test_options());
+}
+
+#[test]
+fn parenthesized_simple_name_before_bracket_is_an_element_access() {
+    // Verified with `dotnet format whitespace`: Roslyn's ScanCast does not let `[` follow an
+    // ambiguous `(x)` or `(A.B)` (an element access), only a clear type (`(int[])[1, 2]`).
+    let input = "class C\n{\n    void M()\n    {\n        _ = (x)[0];\n        _ = (A.B)[0];\n        _ = (List<int>)[1];\n        _ = (int[])[1, 2];\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_before_open_square_brackets = true;
+    let expected = "class C\n{\n    void M()\n    {\n        _ = (x) [0];\n        _ = (A.B) [0];\n        _ = (List<int>)[1];\n        _ = (int [])[1, 2];\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+    let mut opts = test_options();
+    opts.space_between_parentheses.expressions = true;
+    let expected = "class C\n{\n    void M()\n    {\n        _ = ( x )[0];\n        _ = ( A.B )[0];\n        _ = (List<int>)[1];\n        _ = (int[])[1, 2];\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+}

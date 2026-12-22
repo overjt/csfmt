@@ -4367,8 +4367,11 @@ impl Parser {
             | SyntaxKind::NumericLiteral
             | SyntaxKind::StringLiteral
             | SyntaxKind::CharLiteral
-            | SyntaxKind::OpenParen
-            | SyntaxKind::OpenBracket => true,
+            | SyntaxKind::OpenParen => true,
+            // A collection expression operand (`(int[])[1, 2]`) only after a type that cannot
+            // be an expression: Roslyn's ScanCast does not let `[` follow an ambiguous
+            // `(x)` / `(A.B)`, which stays an element access of a parenthesized expression.
+            SyntaxKind::OpenBracket => allow_ambiguous_sign,
             // A contextual keyword is an identifier to Roslyn's ScanCast (`(byte)and`,
             // `(string) group`), except a query keyword inside a query
             // (IsCurrentTokenQueryKeywordInQuery): `where (x) select x` is no cast. Pattern
