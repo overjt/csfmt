@@ -744,6 +744,7 @@ fn is_method_like_decl(parent_kind: Option<SyntaxKind>) -> bool {
                 | SyntaxKind::ClassDeclaration
                 | SyntaxKind::StructDeclaration
                 | SyntaxKind::RecordDeclaration
+                | SyntaxKind::InterfaceDeclaration
                 | SyntaxKind::ExtensionDeclaration
         )
     )

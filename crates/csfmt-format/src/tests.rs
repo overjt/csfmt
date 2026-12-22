@@ -4948,3 +4948,12 @@ fn null_conditional_question_split_from_its_dot_or_bracket_is_joined() {
     let expected = "class C\n{\n    void M()\n    {\n        x?.y = z;\n        a = x?[0];\n        a = x?.y?.z?[1];\n        a = x ? .5 : 1;\n        a = x\n            ?\n            .y;\n    }\n}\n";
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn interface_parameter_list_is_spaced_like_a_primary_constructor() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): Roslyn parses a parameter list
+    // after an interface name (an error, but still a ParameterList), and SpacingFormattingRule
+    // spaces any parameter list `(` after an identifier by the method declaration options.
+    let input = "interface R ( int X ) ;\ninterface I<T> ( T x ) { }\n";
+    assert_ws(input, "interface R(int X);\ninterface I<T>(T x) { }\n", &test_options());
+}
