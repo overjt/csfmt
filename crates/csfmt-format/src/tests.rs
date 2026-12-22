@@ -878,10 +878,11 @@ fn binary_operators_unary_operators_generics_and_token_merge_safety() {
     let expected_ba = "class C\n{\n    void M(int a, int b, bool flag)\n    {\n        var x = a + b * 2 - -b;\n        var y = !flag && ~a == -1;\n        var list = new List<Dictionary<string, int>>();\n        var slice = arr[0..5];\n    }\n}\n";
     assert_ws(input, expected_ba, &test_options());
 
-    // None: binary ops collapse, unary intact, generics intact, and `- -b` stays `- -b` (never `--b`!)
+    // None: binary ops collapse (not a declarator's `=`), unary intact, generics intact, and
+    // `- -b` stays `- -b` (never `--b`!)
     let mut opts_none = test_options();
     opts_none.space_around_binary_operators = BinaryOperatorSpacing::None;
-    let expected_none = "class C\n{\n    void M(int a, int b, bool flag)\n    {\n        var x=a+b*2- -b;\n        var y=!flag&&~a==-1;\n        var list=new List<Dictionary<string, int>>();\n        var slice=arr[0..5];\n    }\n}\n";
+    let expected_none = "class C\n{\n    void M(int a, int b, bool flag)\n    {\n        var x = a+b*2- -b;\n        var y = !flag&&~a==-1;\n        var list = new List<Dictionary<string, int>>();\n        var slice = arr[0..5];\n    }\n}\n";
     assert_ws(input, expected_none, &opts_none);
 
     // Ignore: preserves existing operator spacing
@@ -987,6 +988,25 @@ fn conversion_operator_to_tuple_type_spaces_parameter_list() {
     assert_ws(input, expected, &opts);
     let expected = "class C\n{\n    public static implicit operator (int, int)() => throw null;\n    public static explicit operator (int, int)(C c) => throw null;\n}\n";
     assert_ws(input, expected, &test_options());
+}
+
+/// Only binary and assignment expressions follow `csharp_space_around_binary_operators`:
+/// a declarator's `=` (EqualsValueClause) and `NameEquals` (`new { A = 1 }`, `[Attr(A = 1)]`)
+/// keep one space, and `as`/`is T` keep at least one under `none` and are preserved under
+/// `ignore`, unlike `is` patterns.
+#[test]
+fn binary_operator_option_scope_matches_roslyn() {
+    let input = "[Obsolete(A  =  1, B=2)]\nclass C\n{\n    int x  =  1+2;\n    void M(int p  =  4)\n    {\n        var a  =  1   *   2;\n        a    +=  1;\n        var o = new { A  =  1, B=2 };\n        var w = r with { A  =  1 };\n        var s = o  as  string;\n        var t = o  is  List<int>;\n        var u = o  is  null;\n        var v = o  is  string  z;\n    }\n}\n";
+
+    let mut opts = test_options();
+    opts.space_around_binary_operators = BinaryOperatorSpacing::None;
+    let expected = "[Obsolete(A = 1, B = 2)]\nclass C\n{\n    int x = 1+2;\n    void M(int p = 4)\n    {\n        var a = 1*2;\n        a+=1;\n        var o = new { A = 1, B = 2 };\n        var w = r with { A=1 };\n        var s = o as string;\n        var t = o is List<int>;\n        var u = o is null;\n        var v = o is string z;\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+
+    let mut opts = test_options();
+    opts.space_around_binary_operators = BinaryOperatorSpacing::Ignore;
+    let expected = "[Obsolete(A = 1, B = 2)]\nclass C\n{\n    int x = 1+2;\n    void M(int p = 4)\n    {\n        var a = 1   *   2;\n        a    +=  1;\n        var o = new { A = 1, B = 2 };\n        var w = r with { A  =  1 };\n        var s = o  as  string;\n        var t = o  is  List<int>;\n        var u = o is null;\n        var v = o is string z;\n    }\n}\n";
+    assert_ws(input, expected, &opts);
 }
 
 #[test]

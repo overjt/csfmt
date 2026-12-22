@@ -1,7 +1,7 @@
 //! Pass 3: Horizontal token spacing rules over the CST (`csharp_space_*`).
 
 use csfmt_config::{BinaryOperatorSpacing, DeclarationStatementSpacing, FormatOptions};
-use csfmt_syntax::{SyntaxError, SyntaxKind, SyntaxToken, TextRange};
+use csfmt_syntax::{SyntaxElement, SyntaxError, SyntaxKind, SyntaxToken, TextRange};
 
 use crate::TextEdit;
 use crate::cst::{CstIndex, FrozenInitializers, apply_edits, overlaps_any_error};
@@ -660,6 +660,12 @@ fn desired_spacing(
     {
         return match options.space_around_binary_operators {
             BinaryOperatorSpacing::BeforeAndAfter => SpaceAction::Single,
+            // "At least one space is required for the `as` & `is` keyword".
+            BinaryOperatorSpacing::None
+                if prev.kind == SyntaxKind::Keyword || next.kind == SyntaxKind::Keyword =>
+            {
+                SpaceAction::Single
+            }
             BinaryOperatorSpacing::None => SpaceAction::None,
             BinaryOperatorSpacing::Ignore => SpaceAction::Preserve,
         };
@@ -845,23 +851,97 @@ fn is_descendant_of(cst: &CstIndex<'_>, mut node_id: usize, ancestor: usize) -> 
 
 fn is_binary_or_assignment_operator_token(cst: &CstIndex<'_>, tok_idx: usize) -> bool {
     let tok = cst.tokens[tok_idx].token;
+    let parent = cst.tokens[tok_idx].parent;
+    let pk = cst.nodes[parent].kind;
+    if tok.kind == SyntaxKind::Keyword {
+        // `o as T` is always a binary expression; `o is T` only when the right side is a type
+        // (an IsExpression), not a pattern (`o is null`, `o is T t`: IsPatternExpression).
+        return pk == SyntaxKind::BinaryExpression
+            && (tok.text == "as" || (tok.text == "is" && is_type_test(cst, tok_idx)));
+    }
     if tok.kind != SyntaxKind::Operator {
         return false;
     }
-    let pk = cst.nodes[cst.tokens[tok_idx].parent].kind;
+    // The `=` of a variable declarator, parameter default or enum member (an EqualsValueClause)
+    // is not a binary operator: Roslyn spaces it by TokenBasedFormattingRule's single space.
     match pk {
         SyntaxKind::BinaryExpression => {
             // Exclude `..` (range) and relational patterns inside `is > 0`
             tok.text != ".." && is_direct_infix_operator(cst, tok_idx)
         }
-        SyntaxKind::AssignmentExpression => true,
-        SyntaxKind::FieldDeclaration
-        | SyntaxKind::LocalDeclarationStatement
-        | SyntaxKind::PropertyDeclaration
-        | SyntaxKind::Parameter
-        | SyntaxKind::EnumMemberDeclaration => tok.text == "=",
+        SyntaxKind::AssignmentExpression => !is_name_equals(cst, parent),
         _ => false,
     }
+}
+
+/// `new { A = 1 }` and `[Attr(A = 1)]`: Roslyn parses these as `NameEquals`, not as an
+/// assignment, so their `=` gets TokenBasedFormattingRule's single space.
+fn is_name_equals(cst: &CstIndex<'_>, assignment: usize) -> bool {
+    let Some(p) = cst.nodes[assignment].parent else {
+        return false;
+    };
+    match cst.nodes[p].kind {
+        SyntaxKind::InitializerExpression => {
+            cst.parent_kind(p) == Some(SyntaxKind::AnonymousObjectCreationExpression)
+        }
+        SyntaxKind::Argument => cst.nodes[p].parent.is_some_and(|list| {
+            cst.nodes[list].kind == SyntaxKind::ArgumentList
+                && cst.parent_kind(list) == Some(SyntaxKind::Attribute)
+        }),
+        _ => false,
+    }
+}
+
+/// `o is T` where everything after `is` is a single type (Roslyn's IsExpression).
+fn is_type_test(cst: &CstIndex<'_>, is_idx: usize) -> bool {
+    let parent = cst.tokens[is_idx].parent;
+    let is_tok = cst.tokens[is_idx].token;
+    let mut rest = cst.nodes[parent]
+        .node
+        .children()
+        .iter()
+        .skip_while(|e| !e.as_token().is_some_and(|t| std::ptr::eq(t, is_tok)))
+        .skip(1)
+        .filter(|e| !e.kind().is_trivia());
+    let (Some(rhs), None) = (rest.next(), rest.next()) else {
+        return false;
+    };
+    match rhs {
+        SyntaxElement::Token(t) => match t.kind {
+            SyntaxKind::Identifier => true,
+            SyntaxKind::Keyword => is_predefined_type_keyword(&t.text),
+            _ => false,
+        },
+        SyntaxElement::Node(n) => matches!(
+            n.kind(),
+            SyntaxKind::GenericName
+                | SyntaxKind::QualifiedName
+                | SyntaxKind::MemberAccessExpression
+                | SyntaxKind::NullableType
+                | SyntaxKind::ArrayType
+        ),
+    }
+}
+
+fn is_predefined_type_keyword(text: &str) -> bool {
+    matches!(
+        text,
+        "bool"
+            | "byte"
+            | "sbyte"
+            | "char"
+            | "decimal"
+            | "double"
+            | "float"
+            | "int"
+            | "uint"
+            | "long"
+            | "ulong"
+            | "short"
+            | "ushort"
+            | "object"
+            | "string"
+    )
 }
 
 /// Distinguishes infix binary operator in `BinaryExpression` from a relational pattern operator
