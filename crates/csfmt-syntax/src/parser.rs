@@ -4091,8 +4091,9 @@ impl Parser {
         self.expect_kind(SyntaxKind::OpenBrace, "expected '{'", out);
         while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
             let before = self.steps;
-            // Subpattern: `Prop.Sub: pattern`
-            if self.at_ident_like() {
+            // Subpattern: `Prop.Sub: pattern`, or a pattern without a name (`{ M() }`):
+            // Roslyn's `ParseSubpatternElement` parses a pattern whatever follows the `{`.
+            if self.at_subpattern_name() {
                 self.bump_into(out);
                 while self.at(SyntaxKind::Dot) {
                     self.bump_into(out);
@@ -4103,6 +4104,11 @@ impl Parser {
             }
             if self.at(SyntaxKind::Colon) {
                 self.bump_into(out);
+                self.parse_nested_pattern(out);
+            } else if self.steps == before
+                && !self.at(SyntaxKind::Comma)
+                && !self.at(SyntaxKind::CloseBrace)
+            {
                 self.parse_nested_pattern(out);
             }
             if self.at(SyntaxKind::Comma) {
@@ -4120,6 +4126,24 @@ impl Parser {
             "expected '}' to close property pattern",
             out,
         );
+    }
+
+    /// Whether a subpattern starts with a name and its `:` (`Prop:`, `A.B.C:`).
+    fn at_subpattern_name(&self) -> bool {
+        let mut n = 0;
+        loop {
+            if !self.at_n_ident_like(n) {
+                return false;
+            }
+            n += 1;
+            if self.at_n(n, SyntaxKind::Colon) {
+                return true;
+            }
+            if !self.at_n(n, SyntaxKind::Dot) {
+                return false;
+            }
+            n += 1;
+        }
     }
 
     fn parse_positional_or_paren_pattern(&mut self, out: &mut Vec<SyntaxElement>) {

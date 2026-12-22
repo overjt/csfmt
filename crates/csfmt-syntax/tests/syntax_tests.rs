@@ -750,6 +750,26 @@ class Patterns
 }
 
 #[test]
+fn property_pattern_subpatterns_without_a_name_are_patterns() {
+    // Roslyn's `ParseSubpatternElement` parses a pattern whether or not a `name:` comes first
+    // (checked against Roslyn's tree: no missing token).
+    assert_clean_parse(
+        "class C { bool M(object o) => o is C { M(), (1, 2), > 0, [1], not null, var x, 1, \
+         A.B: 2, P: { } } && o is { M() } y && o is C { M } && o is { P: 1, Q.R.S: 2 }; }",
+    );
+
+    // `this is (1, 2)\n{\n    M();`: the `{` opens a property pattern whose subpattern is
+    // `M()`; its `}` is missing before `;`.
+    let src = "class C\n{\n    void M() {\n_ = this is (1, 2)\n{\n    M();\n}\n}\n}";
+    let parsed = parse(src);
+    assert_eq!(parsed.syntax().text(), src);
+    let first = &parsed.errors()[0];
+    assert_eq!(first.message, "expected '}' to close property pattern");
+    assert_eq!(first.recovery, csfmt_syntax::Recovery::MissingToken);
+    assert_eq!(first.range.start, src.find(';').unwrap());
+}
+
+#[test]
 fn parses_linq_query_expressions() {
     let src = r#"
 class Queries
