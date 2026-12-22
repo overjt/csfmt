@@ -4938,3 +4938,114 @@ fn single_line_preservation_follows_roslyns_suppress_operations() {
     options.preserve_single_line_statements = false;
     assert_eq!(format_str(input, &options).formatted, "using System;\nnamespace N { class E { } }\nclass C\n{\n    [A] int f;\n    [A][B] int g = 1;\n    int P { get; set; } = 1;\n    int Q { get; private set; }\n    int R => 1;\n    public C() : base() { }\n    public C(int a) : this() { F(); }\n    ~C() { }\n    void M(int x) { if (x > 0) { F(); } else { G(); } }\n    void N2(int x) { switch (x) { case 1: F(); break; default: break; } }\n    void O(int x)\n    {\n        if (x > 0)\n            F();\n        else\n            G();\n        if (x > 0)\n        { F(); }\n        else if (x < 0)\n        { G(); }\n        while (x > 0)\n        { x--; }\n        for (; ; )\n        { break; }\n        foreach (var i in xs)\n        { F(i); }\n        do\n        { x--; } while (x > 0);\n        using (var d = D())\n        { F(); }\n        lock (o)\n        { F(); }\n        try\n        { F(); }\n        catch (Exception e) { G(); }\n        finally { H(); }\n        var a = new { A = 1, B = 2 };\n        var b = new List<int> { 1, 2 };\n        var c = new X { A = 1, B = { C = 2 } };\n        var d = new X() { A = 1 };\n        X e = new() { A = 1 };\n        var f = x switch { 1 => 2, _ => 3 };\n        var g = from i in xs where i > 0 select i;\n        Func<int, int> h = i => { return i; };\n        Action k = () => { };\n        F(delegate (int i)\n        { G(); });\n        int[] l = { 1, 2 };\n        int[] m = [1, 2];\n        var n = x is { A: 1 };\n        var r = c with { A = 2 };\n        void Local()\n        { F(); }\n        int Local2(int i) => i;\n        F();\n        G();\n        { F(); }\n    label:\n        F();\n        checked\n        { F(); }\n        unsafe\n        { F(); }\n        F(() => { F(); }, () => { G(); });\n    }\n    void T([A] int a, [B] int b) { }\n    event Action Ev { add { } remove { } }\n    int this[int i] { get { return i; } set { } }\n    enum En { A, B }\n    record Rec(int A) { }\n    struct S { }\n    interface I { void M(); }\n}\n");
 }
+
+/// Wraps statements in a method body for the pattern spacing tests.
+fn in_method(body: &str) -> String {
+    format!("class C\n{{\n    bool M(object v)\n    {{\n{body}    }}\n}}\n")
+}
+
+#[test]
+fn pattern_operators_follow_binary_operator_spacing() {
+    // Roslyn's `SpacingFormattingRule` spaces relational patterns and `and`/`or` like binary
+    // operators; `is`, `and` and `or` keep one space under `none`, `not` always takes one.
+    let input = in_method(
+        "        switch (v) { case <3: break; }\n        _ = v is { A: <3 , B: not <4 };\n        _ = v is (1,<3);\n        return v is  not 3  or  ( >=5 );\n",
+    );
+    assert_ws(
+        &input,
+        &in_method(
+            "        switch (v) { case < 3: break; }\n        _ = v is { A: < 3, B: not < 4 };\n        _ = v is (1, < 3);\n        return v is not 3 or (>= 5);\n",
+        ),
+        &test_options(),
+    );
+    let mut none = test_options();
+    none.space_around_binary_operators = BinaryOperatorSpacing::None;
+    assert_ws(
+        &input,
+        &in_method(
+            "        switch (v) { case<3: break; }\n        _=v is { A:<3, B: not<4 };\n        _=v is (1,<3);\n        return v is not 3 or (>=5);\n",
+        ),
+        &none,
+    );
+    let mut ignore = test_options();
+    ignore.space_around_binary_operators = BinaryOperatorSpacing::Ignore;
+    ignore.space_between_parentheses = ParenthesesSpacing {
+        expressions: true,
+        ..ParenthesesSpacing::default()
+    };
+    assert_ws(
+        &input,
+        &in_method(
+            "        switch (v) { case <3: break; }\n        _ = v is { A: <3, B: not <4 };\n        _ = v is (1,<3);\n        return v is not 3  or  ( >=5 );\n",
+        ),
+        &ignore,
+    );
+}
+
+#[test]
+fn positional_patterns_follow_method_call_spacing() {
+    // `IsOpenParenInArgumentListOrPositionalPattern`: the `(` of a positional clause after a
+    // type, and every positional `)`, use the method call options; its commas do not.
+    let input = in_method(
+        "        _ = v is ( 1 , 2 ) ;\n        _ = v is C( 1 , 2 ) x;\n        _ = v is ( ) ;\n        _ = v is C( ) ;\n        return v is var ( a , b );\n",
+    );
+    assert_ws(
+        &input,
+        &in_method(
+            "        _ = v is (1, 2);\n        _ = v is C(1, 2) x;\n        _ = v is ();\n        _ = v is C();\n        return v is var (a, b);\n",
+        ),
+        &test_options(),
+    );
+    let mut spaced = test_options();
+    spaced.space_before_comma = true;
+    spaced.space_between_method_call_parameter_list_parentheses = true;
+    spaced.space_between_method_call_empty_parameter_list_parentheses = true;
+    spaced.space_between_method_call_name_and_open_parenthesis = true;
+    assert_ws(
+        &input,
+        &in_method(
+            "        _ = v is (1, 2 );\n        _ = v is C ( 1, 2 ) x;\n        _ = v is ( );\n        _ = v is C ( );\n        return v is var (a , b);\n",
+        ),
+        &spaced,
+    );
+}
+
+#[test]
+fn list_and_slice_patterns_follow_bracket_spacing() {
+    let input = in_method(
+        "        _ = v is[1,2,>=3];\n        _ = v is ([1,..var r],[ ]);\n        return v is [ .. ] and [ ..{ Length: > 0 } and var s ];\n",
+    );
+    assert_ws(
+        &input,
+        &in_method(
+            "        _ = v is [1, 2, >= 3];\n        _ = v is ([1, .. var r], []);\n        return v is [..] and [.. { Length: > 0 } and var s];\n",
+        ),
+        &test_options(),
+    );
+    let mut spaced = test_options();
+    spaced.space_between_square_brackets = true;
+    spaced.space_between_empty_square_brackets = true;
+    spaced.space_before_comma = true;
+    assert_ws(
+        &input,
+        &in_method(
+            "        _ = v is [ 1 , 2 , >= 3 ];\n        _ = v is ([ 1 , .. var r ], [ ]);\n        return v is [ .. ] and [ .. { Length: > 0 } and var s ];\n",
+        ),
+        &spaced,
+    );
+}
+
+#[test]
+fn spread_element_spans_a_whole_expression() {
+    // `.. a ?? []` spreads `a ?? []` (a `SpreadElement`), and gets its space after `..`.
+    let input = in_method(
+        "        var x = [..a ?? [], ..b.Length > 1 ? b[1..] : []];\n        return x[..^1] is [];\n",
+    );
+    assert_ws(
+        &input,
+        &in_method(
+            "        var x = [.. a ?? [], .. b.Length > 1 ? b[1..] : []];\n        return x[..^1] is [];\n",
+        ),
+        &test_options(),
+    );
+}

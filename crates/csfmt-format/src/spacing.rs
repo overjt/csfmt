@@ -5,6 +5,7 @@ use csfmt_syntax::{SyntaxError, SyntaxKind, SyntaxToken, TextRange};
 
 use crate::TextEdit;
 use crate::cst::{CstIndex, FrozenInitializers, apply_edits, overlaps_any_error};
+use crate::patterns::{PatternRole, PatternRoles};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SpaceAction {
@@ -27,6 +28,7 @@ pub(crate) fn format_spacing_with_cst(
 
     let mut edits = Vec::new();
     let frozen = FrozenInitializers::build(cst);
+    let roles = PatternRoles::build(cst);
 
     for i in 0..cst.tokens.len() {
         // Roslyn always strips trailing horizontal whitespace immediately after a code token
@@ -79,7 +81,7 @@ pub(crate) fn format_spacing_with_cst(
         }
 
         let existing = &source[gap.start..gap.end];
-        let mut action = desired_spacing(cst, i, j, existing, options);
+        let mut action = desired_spacing(cst, &roles, i, j, existing, options);
 
         // Safety invariant: never allow `SpaceAction::None` to merge two tokens into a different token.
         if action == SpaceAction::None && would_merge(cst, i, j) {
@@ -133,6 +135,7 @@ fn trailing_eol_whitespace_range(tok: &SyntaxToken, at_eof: bool) -> Option<Text
 
 fn desired_spacing(
     cst: &CstIndex<'_>,
+    roles: &PatternRoles,
     i: usize,
     j: usize,
     existing: &str,
@@ -153,6 +156,10 @@ fn desired_spacing(
         || cst.is_in_preprocessor_token_tree(next_parent)
     {
         return SpaceAction::Preserve;
+    }
+
+    if let Some(action) = pattern_spacing(roles, prev, next, i, j, options) {
+        return action;
     }
 
     // -------------------------------------------------------------------------
@@ -326,16 +333,6 @@ fn desired_spacing(
         )
     {
         return SpaceAction::None;
-    }
-    // A switch arm whose tuple pattern starts with a relational pattern: `( >= 5, _) =>`.
-    if prev.kind == SyntaxKind::OpenParen
-        && prev_pk == SyntaxKind::SwitchExpressionArm
-        && cst.nodes[prev_parent].first_tok == i
-        && matches!(next.text.as_str(), ">=" | "<=" | ">" | "<")
-        && next_parent == prev_parent
-        && paren_group_has_top_level_comma(cst, i)
-    {
-        return SpaceAction::Single;
     }
     if prev.kind == SyntaxKind::OpenParen || next.kind == SyntaxKind::CloseParen {
         return SpaceAction::None;
@@ -673,6 +670,104 @@ fn desired_spacing(
     SpaceAction::Single
 }
 
+/// Spacing around the structural tokens of patterns, in the order of Roslyn's
+/// `SpacingFormattingRule`: positional pattern clauses follow the method call options,
+/// parenthesized patterns the `expressions` parentheses option, list patterns the square
+/// bracket and comma options, relational operators and `and`/`or` the binary operator
+/// option, and `not` and the `..` of a slice pattern take one space. Other commas of
+/// subpatterns fall to `TokenBasedFormattingRule` (none before, one after).
+fn pattern_spacing(
+    roles: &PatternRoles,
+    prev: &SyntaxToken,
+    next: &SyntaxToken,
+    i: usize,
+    j: usize,
+    options: &FormatOptions,
+) -> Option<SpaceAction> {
+    let p = roles.get(i);
+    let n = roles.get(j);
+    if p.is_none() && n.is_none() {
+        return None;
+    }
+    // Positional pattern clause (`IsOpenParenInArgumentListOrPositionalPattern`): its `(`
+    // only when a type precedes it, its `)` always.
+    let p_call_open = p == Some(PatternRole::PositionalOpen { leading: false });
+    if n == Some(PatternRole::PositionalOpen { leading: false }) {
+        return Some(bool_space(
+            options.space_between_method_call_name_and_open_parenthesis,
+        ));
+    }
+    if p_call_open && n == Some(PatternRole::PositionalClose) {
+        return Some(bool_space(
+            options.space_between_method_call_empty_parameter_list_parentheses,
+        ));
+    }
+    if p_call_open || n == Some(PatternRole::PositionalClose) {
+        return Some(bool_space(
+            options.space_between_method_call_parameter_list_parentheses,
+        ));
+    }
+    // Parenthesized pattern.
+    if p == Some(PatternRole::ParenOpen) || n == Some(PatternRole::ParenClose) {
+        return Some(bool_space(options.space_between_parentheses.expressions));
+    }
+    // List pattern brackets.
+    if n == Some(PatternRole::ListOpen) {
+        if prev.kind == SyntaxKind::Comma {
+            return Some(bool_space(options.space_after_comma));
+        }
+        if !matches!(prev.kind, SyntaxKind::OpenParen | SyntaxKind::OpenBracket) {
+            return Some(SpaceAction::Single);
+        }
+        return Some(bool_space(options.space_before_open_square_brackets));
+    }
+    if p == Some(PatternRole::ListOpen) && n == Some(PatternRole::ListClose) {
+        return Some(bool_space(options.space_between_empty_square_brackets));
+    }
+    if p == Some(PatternRole::ListOpen) || n == Some(PatternRole::ListClose) {
+        return Some(bool_space(options.space_between_square_brackets));
+    }
+    if p == Some(PatternRole::ListComma) {
+        return Some(bool_space(options.space_after_comma));
+    }
+    if n == Some(PatternRole::ListComma) {
+        return Some(bool_space(options.space_before_comma));
+    }
+    // Relational patterns and pattern combinators use the binary operator spacing.
+    let binary = |r: Option<PatternRole>| {
+        matches!(r, Some(PatternRole::Relational | PatternRole::Combinator))
+    };
+    if binary(p) || binary(n) {
+        return Some(match options.space_around_binary_operators {
+            BinaryOperatorSpacing::BeforeAndAfter => SpaceAction::Single,
+            BinaryOperatorSpacing::None => {
+                // One space is required next to `is`, `as`, `and` and `or`.
+                let keyword = |t: &SyntaxToken| {
+                    matches!(t.kind, SyntaxKind::Keyword | SyntaxKind::ContextualKeyword)
+                        && matches!(t.text.as_str(), "is" | "as" | "and" | "or")
+                };
+                if keyword(prev) || keyword(next) {
+                    SpaceAction::Single
+                } else {
+                    SpaceAction::None
+                }
+            }
+            BinaryOperatorSpacing::Ignore => SpaceAction::Preserve,
+        });
+    }
+    // Other subpattern commas: `TokenBasedFormattingRule`.
+    if n == Some(PatternRole::SubpatternComma) {
+        return Some(SpaceAction::None);
+    }
+    if p == Some(PatternRole::SubpatternComma) {
+        return Some(SpaceAction::Single);
+    }
+    if matches!(p, Some(PatternRole::Not | PatternRole::Slice)) {
+        return Some(SpaceAction::Single);
+    }
+    None
+}
+
 fn is_compact_element_of_multi_line_initializer(cst: &CstIndex<'_>, node_id: usize) -> bool {
     let Some(outer) = cst.nodes[node_id].parent else {
         return false;
@@ -682,25 +777,6 @@ fn is_compact_element_of_multi_line_initializer(cst: &CstIndex<'_>, node_id: usi
             .brace_pair(outer)
             .is_some_and(|(open, close)| cst.has_newline_within(open, close))
         && is_compact_brace_initializer(cst, node_id)
-}
-
-/// `true` when the parentheses opened at token `open` hold a comma at their own level.
-fn paren_group_has_top_level_comma(cst: &CstIndex<'_>, open: usize) -> bool {
-    let mut depth = 0usize;
-    for entry in &cst.tokens[open..] {
-        match entry.token.kind {
-            SyntaxKind::OpenParen | SyntaxKind::OpenBracket | SyntaxKind::OpenBrace => depth += 1,
-            SyntaxKind::CloseParen | SyntaxKind::CloseBracket | SyntaxKind::CloseBrace => {
-                depth -= 1;
-                if depth == 0 {
-                    return false;
-                }
-            }
-            SyntaxKind::Comma if depth == 1 => return true,
-            _ => {}
-        }
-    }
-    false
 }
 
 fn bool_space(enabled: bool) -> SpaceAction {

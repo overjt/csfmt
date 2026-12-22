@@ -17,6 +17,7 @@ mod indentation_tree;
 mod wrapping;
 mod interpolation;
 mod newlines;
+mod patterns;
 mod razor;
 mod rewritten_trivia;
 mod suppression;
