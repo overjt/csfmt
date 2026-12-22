@@ -1436,8 +1436,15 @@ fn would_merge(cst: &CstIndex<'_>, i: usize, j: usize) -> bool {
         || prev.kind == SyntaxKind::Colon
         || prev.kind == SyntaxKind::Dot
     {
-        let joined = format!("{}{}", prev.text, next.text);
-        return longest_operator_prefix(&joined) > prev.text.len();
+        // Operators are at most 4 bytes long: the first 4 bytes of the joined text decide.
+        let mut joined = [0u8; 4];
+        let bytes = prev.text.bytes().chain(next.text.bytes()).take(4);
+        let mut len = 0;
+        for (slot, b) in joined.iter_mut().zip(bytes) {
+            *slot = b;
+            len += 1;
+        }
+        return longest_operator_prefix(&joined[..len]) > prev.text.len();
     }
 
     false
@@ -1445,7 +1452,7 @@ fn would_merge(cst: &CstIndex<'_>, i: usize, j: usize) -> bool {
 
 /// The length of the longest operator or punctuation token (as csfmt's lexer reads it) that
 /// `text` starts with.
-fn longest_operator_prefix(text: &str) -> usize {
+fn longest_operator_prefix(text: &[u8]) -> usize {
     const OPERATORS: [&str; 30] = [
         ">>>=", "<<=", ">>=", ">>>", "??=", "==", "=>", "!=", "<=", ">=", "<<", ">>", "&&", "||",
         "&=", "|=", "^=", "+=", "-=", "*=", "/=", "%=", "++", "--", "->", "??", "?.", "?[", "::",
@@ -1453,10 +1460,10 @@ fn longest_operator_prefix(text: &str) -> usize {
     ];
     OPERATORS
         .iter()
-        .filter(|op| text.starts_with(*op))
+        .filter(|op| text.starts_with(op.as_bytes()))
         .map(|op| op.len())
         .max()
-        .unwrap_or_else(|| text.chars().next().map_or(0, char::len_utf8))
+        .unwrap_or(1)
 }
 
 fn is_word_like(tok: &SyntaxToken) -> bool {
