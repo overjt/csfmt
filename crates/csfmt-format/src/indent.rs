@@ -300,6 +300,22 @@ pub(crate) fn format_indent_with_cst<'a>(
                     && reindented_collection_brace(cst, *tok_idx, options))
                 .then(|| ctx.enclosing_construct_start_line(*tok_idx))
                 .flatten();
+                // A brace that does not move after comments or directives keeps its text:
+                // spacing is suppressed in that trivia (`ComplexTrivia.ShouldFormat`).
+                let unmoved_after_trivia = |shift_line: usize| {
+                    ctx.line_delta(shift_line, &line_target_cols) == 0
+                        && *tok_idx > 0
+                        && cst.has_comment_or_directive_between(*tok_idx - 1, *tok_idx)
+                };
+                if start.is_some_and(unmoved_after_trivia)
+                    || frozen
+                        .is_outer_delimiter(*tok_idx)
+                        .then(|| ctx.shifted_initializer_brace_line(*tok_idx))
+                        .flatten()
+                        .is_some_and(unmoved_after_trivia)
+                {
+                    continue;
+                }
                 if let Some(start) = start {
                     (orig_cols[line] as isize + ctx.line_delta(start, &line_target_cols)).max(0)
                         as usize
@@ -317,14 +333,33 @@ pub(crate) fn format_indent_with_cst<'a>(
                     // with space indentation, U+00A0, ...) at the column it measures: a tab
                     // is `tab_width` columns, other whitespace than spaces none.
                     leading_ws_cols(content, options.tab_width)
+                } else if cst.tokens[*tok_idx].token.kind == SyntaxKind::OpenBracket
+                    && frozen.is_outer_delimiter(*tok_idx)
+                    && (tabs
+                        || shape_analyzer_formats_gap(cst, *tok_idx, &line_map, &line_target_cols, options)
+                        || original.gap_has_whitespace_before_line_break(*tok_idx, cst.tokens.len())
+                            == Some(true))
+                {
+                    // Spacing is not suppressed before the `[` of a collection expression (only
+                    // between its brackets): when `CodeShapeAnalyzer` asks to format the
+                    // comments or directives before it, the trivia formatter keeps the
+                    // column of `[` (tab stops) and rewrites its whitespace.
+                    orig_cols[line]
                 } else {
                     continue;
                 }
             }
+            // Spacing is suppressed from the gap before a frozen brace initializer's `{`
+            // (`ComplexTrivia.ShouldFormat`): its comment lines stay as written.
             LineAnchor::LeadingTrivia {
                 owner_tok: Some(owner),
                 ..
-            } if frozen.freezes_inside(*owner) => continue,
+            } if frozen.freezes_inside(*owner)
+                || (cst.tokens[*owner].token.kind == SyntaxKind::OpenBrace
+                    && frozen.is_outer_delimiter(*owner)) =>
+            {
+                continue
+            }
             LineAnchor::Token(tok_idx) => {
                 if cst.is_in_error_node(*tok_idx)
                     || cst.is_in_preprocessor_token_tree(cst.tokens[*tok_idx].parent)
@@ -501,10 +536,18 @@ pub(crate) fn format_indent_with_cst<'a>(
                     };
                     aligned_comment_cols[line] = aligned;
                     // A comment before a continuation token that sits exactly where its
-                    // statement or member starts stays there (Roslyn keeps it).
+                    // statement or member starts stays there (Roslyn keeps it), unless
+                    // Roslyn formats the trivia anyway (`CodeShapeAnalyzer`: always with
+                    // tabs, or for a tab in an indentation or whitespace before a line break).
                     let at_construct_start = (aligned.is_none() && orig_cols[line] != normal)
                         .then_some(*owner_tok)
                         .flatten()
+                        .filter(|&owner| {
+                            !tabs
+                                && !ctx.gap_indentation_has_tab(Some(owner))
+                                && original.gap_has_whitespace_before_line_break(owner, cst.tokens.len())
+                                    != Some(true)
+                        })
                             .and_then(|t| ctx.continued_construct_start_line(t))
                             .filter(|&start| start < line && orig_cols[start] == orig_cols[line])
                             .map(|start| ctx.line_target(start, &line_target_cols));

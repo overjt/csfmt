@@ -34,6 +34,7 @@ pub(crate) fn expand(
     let tab_width = options.tab_width.max(1);
     let frozen = FrozenInitializers::build(cst);
     let mut original_columns: Option<Option<Vec<usize>>> = None;
+    let mut original_gaps: Option<Option<Vec<bool>>> = None;
     // (whitespace range, offset its width is measured from)
     let mut edits: Vec<(usize, usize, usize)> = Vec::new();
     for i in 1..cst.tokens.len() {
@@ -52,7 +53,10 @@ pub(crate) fn expand(
         };
         if !gap.iter().any(|t| is_comment(t))
             || !(0..gap.len()).any(candidate)
-            || frozen.freezes_gap_before(i)
+            // (Spacing is suppressed inside a frozen initializer and before its `{`, not
+            // before the `[` of a collection expression.)
+            || (frozen.freezes_gap_before(i)
+                && !(token.kind == SyntaxKind::OpenBracket && frozen.is_outer_delimiter(i)))
             || cst.is_in_error_node(i - 1)
             || cst.is_in_error_node(i)
         {
@@ -69,6 +73,7 @@ pub(crate) fn expand(
                         && w[1].kind == SyntaxKind::Whitespace
                         && w[1].text.contains('\t')
                 })
+                || original_gap_formatted(before, cst, i, options, &mut original_gaps)
                 || token_moved(text, before, cst, i, options, &mut original_columns)
         } else {
             gap.iter()
@@ -118,6 +123,41 @@ fn visual_width(text: &str, start: usize, tab_width: usize) -> usize {
     text.chars().fold(start, |col, c| {
         if c == '\t' { col + tab_width - col % tab_width } else { col + 1 }
     }) - start
+}
+
+/// Whether, in `before`, a line of the trivia before token `i` is indented with a tab or
+/// ends with whitespace: `CodeShapeAnalyzer.ShouldFormatMultiLine` then formats that
+/// trivia (the indentation pass has already rewritten those lines in `text`).
+fn original_gap_formatted(
+    before: &str,
+    cst: &CstIndex<'_>,
+    i: usize,
+    options: &FormatOptions,
+    original_gaps: &mut Option<Option<Vec<bool>>>,
+) -> bool {
+    let flags = original_gaps.get_or_insert_with(|| {
+        let parse = crate::parse_source(before, options);
+        let original = CstIndex::build(parse.syntax());
+        let flags: Vec<bool> = (0..original.tokens.len())
+            .map(|j| {
+                let gap: Vec<&SyntaxTrivia> = j
+                    .checked_sub(1)
+                    .map(|p| original.tokens[p].token.trailing_trivia.iter())
+                    .into_iter()
+                    .flatten()
+                    .chain(&original.tokens[j].token.leading_trivia)
+                    .collect();
+                gap.windows(2).any(|w| {
+                    (w[0].kind == SyntaxKind::EndOfLine
+                        && w[1].kind == SyntaxKind::Whitespace
+                        && w[1].text.contains('\t'))
+                        || (w[0].kind == SyntaxKind::Whitespace && w[1].kind == SyntaxKind::EndOfLine)
+                })
+            })
+            .collect();
+        (flags.len() == cst.tokens.len()).then_some(flags)
+    });
+    flags.as_ref().and_then(|f| f.get(i).copied()).unwrap_or(false)
 }
 
 /// Whether token `i` is at another column than in `before`.

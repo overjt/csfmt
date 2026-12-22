@@ -5968,3 +5968,102 @@ fn indentation_below_doc_comments_is_kept_only_when_roslyn_leaves_the_trivia_alo
         &options,
     );
 }
+
+#[test]
+fn roslyn_formats_the_trivia_before_frozen_initializers_like_other_trivia() {
+    // Checked with dotnet format whitespace (SDK 10.0.401). The gap before a collection expression's [ is not spacing-suppressed (only between its brackets): when CodeShapeAnalyzer formats its comments or directives, [ keeps its column and its whitespace is rewritten; the gap before a brace initializer's { is suppressed and kept; comments at their statement's column move when the trivia is formatted (tabs).
+    {
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n\tint[] a =\n\t// c\n\t{\n\t\t1,\n\t\t// d\n\t\t2,\n\t};\n\tint[] b =\n\t\t// c\n\t[\n\t\t1,\n\t];\n\tint[] e =\n    // c\n\t  [\n\t\t1,\n\t];\n\tList<int> f = new List<int>\n#if X\n#endif\n\t{\n\t\t1,\n\t};\n    int[] g =\n    /* c */\t[\n\t\t1,\n\t];\n    int[] h =\n    // c\n    \t[\n\t\t1,\n\t];\n}\n",
+        "class C\n{\n    int[] a =\n\t// c\n\t{\n        1,\n\t\t// d\n\t\t2,\n    };\n    int[] b =\n    // c\n    [\n        1,\n    ];\n    int[] e =\n      // c\n      [\n        1,\n    ];\n    List<int> f = new List<int>\n#if X\n#endif\n\t{\n        1,\n    };\n    int[] g =\n    /* c */\t[\n        1,\n    ];\n    int[] h =\n        // c\n        [\n        1,\n    ];\n}\n",
+        &options,
+    );
+    }
+    {
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "class C\n{\n\tint[] a =\n\t// c\n\t{\n\t\t1,\n\t\t// d\n\t\t2,\n\t};\n\tint[] b =\n\t\t// c\n\t[\n\t\t1,\n\t];\n\tint[] e =\n    // c\n\t  [\n\t\t1,\n\t];\n\tList<int> f = new List<int>\n#if X\n#endif\n\t{\n\t\t1,\n\t};\n    int[] g =\n    /* c */\t[\n\t\t1,\n\t];\n    int[] h =\n    // c\n    \t[\n\t\t1,\n\t];\n}\n",
+        "class C\n{\n\tint[] a =\n\t// c\n\t{\n\t\t1,\n\t\t// d\n\t\t2,\n\t};\n\tint[] b =\n\t// c\n\t[\n\t\t1,\n\t];\n\tint[] e =\n\t  // c\n\t  [\n\t\t1,\n\t];\n\tList<int> f = new List<int>\n#if X\n#endif\n\t{\n\t\t1,\n\t};\n\tint[] g =\n\t/* c */    [\n\t\t1,\n\t];\n\tint[] h =\n\t\t// c\n\t\t[\n\t\t1,\n\t];\n}\n",
+        &options,
+    );
+    }
+    {
+    let mut options = test_options();
+    options.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    assert_ws(
+        "class C\n{\n\tint[] a =\n\t// c\n\t{\n\t\t1,\n\t\t// d\n\t\t2,\n\t};\n\tint[] b =\n\t\t// c\n\t[\n\t\t1,\n\t];\n\tint[] e =\n    // c\n\t  [\n\t\t1,\n\t];\n\tList<int> f = new List<int>\n#if X\n#endif\n\t{\n\t\t1,\n\t};\n    int[] g =\n    /* c */\t[\n\t\t1,\n\t];\n    int[] h =\n    // c\n    \t[\n\t\t1,\n\t];\n}\n",
+        "class C {\n    int[] a =\n\t// c\n\t{\n        1,\n\t\t// d\n\t\t2,\n    };\n    int[] b =\n    // c\n    [\n        1,\n    ];\n    int[] e =\n      // c\n      [\n        1,\n    ];\n    List<int> f = new List<int>\n#if X\n#endif\n\t{\n        1,\n    };\n    int[] g =\n    /* c */\t[\n        1,\n    ];\n    int[] h =\n        // c\n        [\n        1,\n    ];\n}\n",
+        &options,
+    );
+    }
+    {
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n    int[] b =\n        // c\n    [\n        1,\n    ];\n    int[] e =\n    // c\n        [\n        1,\n    ];\n    int[] h =\n            // c\n          [\n        1,\n    ];\n    void M()\n    {\n        F(\n            // c\n            [\n                1,\n            ]);\n        F(\n  // c\n\t\t\t[\n                1,\n            ]);\n        int[] x =\n#if X\n#endif\n          // c\n\t\t\t[\n                1,\n            ];\n    }\n}\n",
+        "class C\n{\n    int[] b =\n    // c\n    [\n        1,\n    ];\n    int[] e =\n    // c\n        [\n        1,\n    ];\n    int[] h =\n          // c\n          [\n        1,\n    ];\n    void M()\n    {\n        F(\n            // c\n            [\n                1,\n            ]);\n        F(\n            // c\n            [\n                1,\n            ]);\n        int[] x =\n#if X\n#endif\n            // c\n            [\n                1,\n            ];\n    }\n}\n",
+        &options,
+    );
+    }
+    {
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "class C\n{\n    int[] b =\n        // c\n    [\n        1,\n    ];\n    int[] e =\n    // c\n        [\n        1,\n    ];\n    int[] h =\n            // c\n          [\n        1,\n    ];\n    void M()\n    {\n        F(\n            // c\n            [\n                1,\n            ]);\n        F(\n  // c\n\t\t\t[\n                1,\n            ]);\n        int[] x =\n#if X\n#endif\n          // c\n\t\t\t[\n                1,\n            ];\n    }\n}\n",
+        "class C\n{\n\tint[] b =\n\t// c\n\t[\n\t\t1,\n\t];\n\tint[] e =\n\t\t// c\n\t\t[\n\t\t1,\n\t];\n\tint[] h =\n\t\t  // c\n\t\t  [\n\t\t1,\n\t];\n\tvoid M()\n\t{\n\t\tF(\n\t\t\t// c\n\t\t\t[\n\t\t\t\t1,\n\t\t\t]);\n\t\tF(\n\t\t\t// c\n\t\t\t[\n\t\t\t\t1,\n\t\t\t]);\n\t\tint[] x =\n#if X\n#endif\n\t\t\t// c\n\t\t\t[\n\t\t\t\t1,\n\t\t\t];\n\t}\n}\n",
+        &options,
+    );
+    }
+    {
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n\tvoid M()\n\t{\n\t\tint x =\n\t\t// c\n\t\t\t1;\n\t\tint y = 1\n\t\t// c\n\t\t\t+ 2;\n\t\tint[] z =\n\t\t// c\n\t\t\t[\n\t\t\t1];\n\t}\n}\n",
+        "class C\n{\n    void M()\n    {\n        int x =\n            // c\n            1;\n        int y = 1\n            // c\n            + 2;\n        int[] z =\n            // c\n            [\n            1];\n    }\n}\n",
+        &options,
+    );
+    }
+    {
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "class C\n{\n\tvoid M()\n\t{\n\t\tint x =\n\t\t// c\n\t\t\t1;\n\t\tint y = 1\n\t\t// c\n\t\t\t+ 2;\n\t\tint[] z =\n\t\t// c\n\t\t\t[\n\t\t\t1];\n\t}\n}\n",
+        "class C\n{\n\tvoid M()\n\t{\n\t\tint x =\n\t\t\t// c\n\t\t\t1;\n\t\tint y = 1\n\t\t\t// c\n\t\t\t+ 2;\n\t\tint[] z =\n\t\t\t// c\n\t\t\t[\n\t\t\t1];\n\t}\n}\n",
+        &options,
+    );
+    }
+    {
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n    int[] g =\n    /* c */\t[\n\t\t1,\n\t];\n    int[] h =\n\t/* c */\t[\n\t\t1,\n\t];\n    int[] i = /* c */\t[\n\t\t1,\n\t];\n    int[] j =\n    /* c */\t[1];\n}\n",
+        "class C\n{\n    int[] g =\n    /* c */\t[\n        1,\n    ];\n    int[] h =\n    /* c */    [\n        1,\n    ];\n    int[] i = /* c */\t[\n        1,\n    ];\n    int[] j =\n    /* c */\t[1];\n}\n",
+        &options,
+    );
+    }
+    {
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "class C\n{\n    int[] g =\n    /* c */\t[\n\t\t1,\n\t];\n    int[] h =\n\t/* c */\t[\n\t\t1,\n\t];\n    int[] i = /* c */\t[\n\t\t1,\n\t];\n    int[] j =\n    /* c */\t[1];\n}\n",
+        "class C\n{\n\tint[] g =\n\t/* c */    [\n\t\t1,\n\t];\n\tint[] h =\n\t/* c */    [\n\t\t1,\n\t];\n\tint[] i = /* c */\t[\n\t\t1,\n\t];\n\tint[] j =\n\t/* c */    [1];\n}\n",
+        &options,
+    );
+    }
+    {
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        int a = 1 +\n\t\t/* c */\t2;\n        int b = 1 +\n        /* c */\t2;\n        int d = 1 + \n        /* c */\t2;\n        F(1,\n\t\t\t/* c */\t2);\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        int a = 1 +\n        /* c */    2;\n        int b = 1 +\n        /* c */\t2;\n        int d = 1 +\n        /* c */    2;\n        F(1,\n            /* c */    2);\n    }\n}\n",
+        &options,
+    );
+    }
+    {
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        int a = 1 +\n\t\t/* c */\t2;\n        int b = 1 +\n        /* c */\t2;\n        int d = 1 + \n        /* c */\t2;\n        F(1,\n\t\t\t/* c */\t2);\n    }\n}\n",
+        "class C\n{\n\tvoid M()\n\t{\n\t\tint a = 1 +\n\t\t/* c */    2;\n\t\tint b = 1 +\n\t\t/* c */    2;\n\t\tint d = 1 +\n\t\t/* c */    2;\n\t\tF(1,\n\t\t\t/* c */    2);\n\t}\n}\n",
+        &options,
+    );
+    }
+}
