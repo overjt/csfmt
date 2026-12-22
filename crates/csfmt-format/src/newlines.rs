@@ -445,8 +445,34 @@ fn roslyn_line_operations(
                 set_directive(directives, first, GapDirective::RoslynLineBreak);
             }
         }
+        // `} ;`: an empty statement after the last token of a statement goes on its own line
+        // (`ForceLinesIfOnSingleLine`). Not after `;`, which an earlier case of the rule
+        // handles (`F(); ;` stays).
+        SyntaxKind::EmptyStatement => {
+            let first = node.first_tok;
+            if first > 0
+                && first < count
+                && cst.tokens[first - 1].token.kind != SyntaxKind::Semicolon
+                && is_last_token_of_statement(cst, first - 1)
+            {
+                set_directive(directives, first, GapDirective::RoslynLineBreak);
+            }
+        }
         _ => {}
     }
+}
+
+/// `IsLastTokenOfNode<StatementSyntax>`: whether the token is the last token of its innermost
+/// enclosing statement.
+fn is_last_token_of_statement(cst: &CstIndex<'_>, tok_idx: usize) -> bool {
+    let mut node = Some(cst.tokens[tok_idx].parent);
+    while let Some(id) = node {
+        if cst.nodes[id].kind.is_statement() {
+            return cst.nodes[id].last_tok == tok_idx + 1;
+        }
+        node = cst.nodes[id].parent;
+    }
+    false
 }
 
 /// Whether the `}` before an `else` closes a node that hangs directly off the `if` (its own

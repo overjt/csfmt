@@ -5134,3 +5134,12 @@ if (x > 7) { }
     options.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
     assert_ws(input, expected, &options);
 }
+
+#[test]
+fn empty_statement_after_a_block_goes_on_its_own_line() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): `};` after a statement's block
+    // puts the empty statement on the next line; `F(); ;` stays.
+    let input = "class C\n{\n    void M()\n    {\n        for (int i = 0; i < 3; i++)\n        {\n            F();\n        };\n        F(); ;\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        for (int i = 0; i < 3; i++)\n        {\n            F();\n        }\n        ;\n        F(); ;\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
