@@ -403,6 +403,7 @@ fn roslyn_line_operations(
 ) {
     let node = &cst.nodes[node_id];
     let count = cst.tokens.len();
+    close_brace_line_operation(cst, node_id, directives);
     match node.kind {
         // `: *` after a switch label, and `; case` / `{ case` / `} case` before one.
         SyntaxKind::SwitchSection => {
@@ -471,6 +472,66 @@ fn roslyn_line_operations(
             }
         }
         _ => {}
+    }
+}
+
+/// `} *` (`TokenBasedFormattingRule`): after the `}` of a block, an accessor list, a type, a
+/// namespace or a `switch` statement (not of an expression or a property pattern:
+/// `IsCloseBraceOfExpression`), the next token goes on a new line, unless it is one that
+/// continues the enclosing construct: `;`, a comma, `.` of a member access, `=` of a property
+/// initializer, the `)` of an argument list, a parenthesized expression or a statement header,
+/// or the `(` of an argument list. `else`, `catch`, `finally` and `while` belong to
+/// `NewLineUserSettingFormattingRule` and the do-while case, `* {` and `* }` to other cases.
+/// A one-line suppress operation still holds the gap (`void M() { } int x;` on one line of a
+/// one-line class).
+fn close_brace_line_operation(
+    cst: &CstIndex<'_>,
+    node_id: usize,
+    directives: &mut BTreeMap<usize, GapDirective>,
+) {
+    let node = &cst.nodes[node_id];
+    let statement_braces = matches!(
+        node.kind,
+        SyntaxKind::Block
+            | SyntaxKind::AccessorList
+            | SyntaxKind::ClassDeclaration
+            | SyntaxKind::StructDeclaration
+            | SyntaxKind::RecordDeclaration
+            | SyntaxKind::InterfaceDeclaration
+            | SyntaxKind::EnumDeclaration
+            | SyntaxKind::ExtensionDeclaration
+            | SyntaxKind::NamespaceDeclaration
+            | SyntaxKind::SwitchStatement
+    );
+    let Some((_, close)) = cst.brace_pair(node_id) else {
+        return;
+    };
+    let next = close + 1;
+    if !statement_braces || next >= cst.tokens.len() {
+        return;
+    }
+    let token = cst.tokens[next].token;
+    let parent_kind = cst.nodes[cst.tokens[next].parent].kind;
+    let continues = match token.kind {
+        SyntaxKind::Semicolon
+        | SyntaxKind::Comma
+        | SyntaxKind::Dot
+        | SyntaxKind::OpenBrace
+        | SyntaxKind::CloseBrace
+        | SyntaxKind::Eof => true,
+        SyntaxKind::CloseParen => {
+            parent_kind == SyntaxKind::ArgumentList
+                || parent_kind == SyntaxKind::ParenthesizedExpression
+                || parent_kind.is_statement()
+        }
+        SyntaxKind::OpenParen => parent_kind == SyntaxKind::ArgumentList,
+        SyntaxKind::Operator => token.text == "=" && parent_kind == SyntaxKind::PropertyDeclaration,
+        _ => ["else", "catch", "finally", "while"]
+            .iter()
+            .any(|k| token.is_keyword(k)),
+    };
+    if !continues {
+        set_directive(directives, next, GapDirective::RoslynLineBreak);
     }
 }
 

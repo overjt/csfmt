@@ -5947,3 +5947,20 @@ fn tabs_next_to_comments_become_spaces_where_roslyn_rewrites_the_trivia() {
     options.indent_style = IndentStyle::Tab;
     assert_ws(input, "class C\n{\n\tvoid M()\n\t{\n\t\tint     /**/ a = 1;\n\t\tint /**/\tb = 2;\n\t\tint /*x*/    /**/   c = 3;\n\t\tint d = 1;  // t1\n\t\tint e = 1;  // t2\n\t\tint f;\n\t\tint g = 1;  /* t3 */\n\t\tint h;\n\t}\n}\n", &options);
 }
+
+#[test]
+fn close_brace_of_a_block_puts_the_next_token_on_a_new_line() {
+    // Verified with `dotnet format whitespace`: `TokenBasedFormattingRule` asks for a line
+    // break after the `}` of a block, an accessor list or a type unless a one-line suppress
+    // operation holds the gap (`class R { ... }` on one line) or the next token continues the
+    // construct (`;`, `,`, `)`, `.`, `=` of a property initializer).
+    let input = "class C\n{\n    public int A { get; set; } public int B { get; set; } = 1; int z;\n    public class R { void M() { } int x; }\n    void M()\n    {\n        if (a) { } F();\n        try { } catch { } finally { } I();\n        L(() => { }, 1); N(x => { }).P();\n        void Local() { } int y;\n    }\n}\n";
+    let expected = "class C\n{\n    public int A { get; set; }\n    public int B { get; set; } = 1; int z;\n    public class R { void M() { } int x; }\n    void M()\n    {\n        if (a) { }\n        F();\n        try { } catch { } finally { }\n        I();\n        L(() => { }, 1); N(x => { }).P();\n        void Local() { }\n        int y;\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+
+    let mut options = test_options();
+    options.preserve_single_line_blocks = false;
+    let input = "class C\n{\n    public class R { public int A { get; set; } public int B { get; set; } }\n    public class T { void M() { } int x; }\n}\n";
+    let expected = "class C\n{\n    public class R\n    {\n        public int A\n        {\n            get; set;\n        }\n        public int B\n        {\n            get; set;\n        }\n    }\n    public class T\n    {\n        void M()\n        {\n        }\n        int x;\n    }\n}\n";
+    assert_ws(input, expected, &options);
+}
