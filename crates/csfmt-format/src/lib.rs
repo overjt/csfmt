@@ -300,8 +300,7 @@ pub(crate) fn format_impl(
         let directive_with_trailing_whitespace = body.contains('#')
             && body.lines().any(|l| {
                 let l = l.trim_start();
-                l.starts_with('#')
-                    && rewritten_trivia::normalize_directive(l, options, Default::default()) != l
+                l.starts_with('#') && rewritten_trivia::may_rewrite_directive(l, options)
             });
         let other_line_breaks = newline.is_some_and(|nl| {
             if nl == "\n" {

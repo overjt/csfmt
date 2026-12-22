@@ -6076,3 +6076,18 @@ fn if_groups_and_regions_must_nest_like_roslyns_directive_parser() {
         &options,
     );
 }
+
+#[test]
+fn text_after_a_bad_elif_is_rewritten_like_disabled_text() {
+    // Verified with `dotnet format whitespace --folder`: the text after a bad `#elif` is
+    // disabled text, which a rewritten span always formats (the whitespace before it keeps
+    // its width unless it holds a tab, and spaces as wide as the original text follow it);
+    // other bad directives keep their text.
+    let mut options = test_options();
+    options.preprocessor_symbols = Some(Vec::new());
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n#if true\n        #region A\n        int  a;\n#elif X\n#elif  X  \n#elif (A||B)\n#elif X // c\n#elif X\t// c\n#elif\tX\n#else\n#else  // c\n#else X\n#endif X\n#endif // c\n#endif\n#foo bar\n#foo  bar  \n          int  b;\n        #endregion\n#endif\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n#if true\n        #region A\n        int a;\n#elif X  \n#elif  X       \n#elif (A||B)       \n#elif X // c       \n#elif X\t// c       \n#elif    X    \n#else\n#else  // c\n#else X\n#endif X\n#endif // c\n#endif\n# foo bar\n# foo  bar  \n        int b;\n        #endregion\n#endif\n    }\n}\n",
+        &options,
+    );
+}

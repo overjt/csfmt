@@ -53,6 +53,8 @@ pub(crate) fn apply(
     };
     let mut out = String::with_capacity(after.len());
     let mut cursor = 0;
+    // Start offsets in `before` of its bad directives, once needed.
+    let mut bad: Option<Vec<usize>> = None;
     for i in 0..after_tokens.len() {
         let gap = |tokens: &[&'_ SyntaxToken]| -> Vec<SyntaxTrivia> {
             let mut trivia = Vec::new();
@@ -88,7 +90,7 @@ pub(crate) fn apply(
         let mut old_directives = old_gap
             .iter()
             .filter(|t| t.kind == SyntaxKind::PreprocessorDirective)
-            .map(|t| column(before, t.range.start, options.tab_width));
+            .map(|t| (t.range.start, column(before, t.range.start, options.tab_width)));
         let mut owned_line_break = false;
         for trivia in &new_gap {
             match trivia.kind {
@@ -100,9 +102,18 @@ pub(crate) fn apply(
                     push_with_line_breaks(&mut out, &trivia.text, newline.unwrap_or("\n"));
                 }
                 SyntaxKind::PreprocessorDirective => {
+                    let (old_start, directive) = old_directives.next().unwrap_or((0, 0));
                     let columns = DirectiveColumns {
                         span_start,
-                        directive: old_directives.next().unwrap_or(0),
+                        directive,
+                        bad_elif: directive_keyword(&trivia.text) == Some("elif")
+                            && options.preprocessor_symbols.as_ref().is_some_and(|symbols| {
+                                bad.get_or_insert_with(|| {
+                                    csfmt_syntax::branch_directives(before, symbols).bad
+                                })
+                                .binary_search(&old_start)
+                                .is_ok()
+                            }),
                     };
                     out.push_str(&normalize_directive(&trivia.text, options, columns));
                 }
@@ -157,6 +168,23 @@ pub(crate) struct DirectiveColumns {
     pub(crate) span_start: usize,
     /// The original column of the directive's `#`.
     pub(crate) directive: usize,
+    /// An `#elif` that does not belong to the innermost open directive (a bad directive):
+    /// Roslyn's parser keeps the text after its keyword as disabled text.
+    pub(crate) bad_elif: bool,
+}
+
+/// Whether the directive `line` can change in a rewritten span: it is not normalized, or it
+/// is an `#elif` with text, which changes when it is a bad directive.
+pub(crate) fn may_rewrite_directive(line: &str, options: &FormatOptions) -> bool {
+    normalize_directive(line, options, DirectiveColumns::default()) != line
+        || (options.preprocessor_symbols.is_some() && directive_keyword(line) == Some("elif"))
+}
+
+/// The keyword of a directive (`elif` for `#  elif X`).
+fn directive_keyword(text: &str) -> Option<&str> {
+    let body = text.strip_prefix('#')?.trim_start_matches([' ', '\t']);
+    let end = body.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(body.len());
+    (end > 0).then(|| &body[..end])
 }
 
 /// A directive as Roslyn's `CSharpStructuredTriviaFormatEngine` formats it in a rewritten
@@ -178,7 +206,9 @@ pub(crate) struct DirectiveColumns {
 /// `columns.span_start` plus the formatted directive's width, and appends to the comment as
 /// many spaces as the original whitespace and comment were wide (observed:
 /// `#if A\t// c` after `int x = 1;` at column 8 becomes `#if A    // c       `).
-/// After `#`, an unknown word is a bad directive: one space, the rest kept.
+/// After `#`, an unknown word is a bad directive: one space, the rest kept. The text after
+/// a bad `#elif` is disabled text, which the trivia formatter always rewrites like such a
+/// comment, tab or not (observed: `#elif X` becomes `#elif X  `).
 pub(crate) fn normalize_directive<'a>(
     text: &'a str,
     options: &FormatOptions,
@@ -201,6 +231,9 @@ pub(crate) fn normalize_directive<'a>(
     let after_keyword = rest.trim_start_matches([' ', '\t']);
     let comment_after_keyword = after_keyword.starts_with("//");
     let (head, tail) = match keyword {
+        "elif" if columns.bad_elif => {
+            (format!("#{keyword}"), (!after_keyword.trim_end().is_empty()).then_some(rest_offset))
+        }
         "region" | "endregion" | "error" | "warning" if comment_after_keyword => {
             (format!("#{keyword}"), Some(rest_offset))
         }
@@ -237,10 +270,10 @@ pub(crate) fn normalize_directive<'a>(
         let tail = &text[start..];
         let ws_len = tail.len() - tail.trim_start_matches([' ', '\t']).len();
         let (ws, comment) = tail.split_at(ws_len);
-        if ws.contains('\t') {
+        if ws.contains('\t') || columns.bad_elif {
             let tab_width = options.tab_width.max(1);
             let at = columns.span_start + normalized.chars().count();
-            let spaces = advance(at, ws, tab_width) - at;
+            let spaces = if ws.contains('\t') { advance(at, ws, tab_width) - at } else { ws.len() };
             let original_end = advance(columns.directive, &text[..start], tab_width);
             let trail = advance(original_end, tail, tab_width) - original_end;
             normalized.push_str(&" ".repeat(spaces));
