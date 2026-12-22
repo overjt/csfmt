@@ -6104,3 +6104,23 @@ fn with_tabs_spans_touching_suppressed_regions_are_not_rewritten() {
     let expected = "class C\n{\n\tint x;\n#pragma warning disable format \n\tint  y;\n#pragma warning restore format \n\tint z;\n#pragma warning disable X\n\tint w;\n}\n";
     assert_ws(input, expected, &options);
 }
+
+#[test]
+fn only_block_comments_that_move_get_the_platform_newline_inside() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401) on macOS: in rewritten spans
+    // the line breaks inside a block comment change only when the comment moves
+    // (`TryFormatMultiLineCommentTrivia` reindents its lines); with `indent_style = tab`
+    // every span with a comment before a line start is rewritten.
+    let mut options = test_options();
+    options.end_of_line = csfmt_config::EndOfLine::Preserve;
+    options.rewritten_whitespace_newline = Some("\n");
+    assert_eq!(
+        format_str("class C\r\n{\r\n      /* a\r\n         b */\r\n    int y;\r\n    /* c\r\n       d */\r\n      int z;\r\n    int w; /* e\r\n  f */\r\n      int v;\r\n}\r\n", &options).formatted,
+        "class C\r\n{\n    /* a\n       b */\n    int y;\n    /* c\r\n       d */\n    int z;\r\n    int w; /* e\r\n  f */\n    int v;\r\n}\r\n"
+    );
+    options.indent_style = IndentStyle::Tab;
+    assert_eq!(
+        format_str("class C\r\n{\r\n\tint x; // t\r\n\t/* a\r\n\t   b */\r\n\tint y;\r\n#if A\r\n\tint z;\r\n#endif\r\n}\r\n// end\r\n", &options).formatted,
+        "class C\r\n{\r\n\tint x; // t\n\t/* a\r\n\t   b */\n\tint y;\n#if A\r\n\tint z;\n#endif\r\n}\n// end\n"
+    );
+}

@@ -102,14 +102,23 @@ pub(crate) fn apply(
             .iter()
             .filter(|t| t.kind == SyntaxKind::PreprocessorDirective)
             .map(|t| (t.range.start, column(before, t.range.start, options.tab_width)));
+        let mut old_comments = old_gap
+            .iter()
+            .filter(|t| t.kind == SyntaxKind::MultiLineComment)
+            .map(|t| column(before, t.range.start, options.tab_width));
         let mut owned_line_break = false;
         for trivia in &new_gap {
+            // `TryFormatMultiLineCommentTrivia` rewrites the text of a block comment that
+            // moves (to reindent its lines), not of one that stays at its column.
+            let moved_comment = trivia.kind == SyntaxKind::MultiLineComment
+                && old_comments.next()
+                    != Some(column(after, trivia.range.start, options.tab_width));
             match trivia.kind {
                 SyntaxKind::EndOfLine if !owned_line_break => {
                     out.push_str(newline.unwrap_or(&trivia.text));
                 }
-                // Block comment text is rewritten too.
-                SyntaxKind::MultiLineComment if newline.is_some() => {
+                // The text of a block comment that moves is rewritten too.
+                SyntaxKind::MultiLineComment if newline.is_some() && moved_comment => {
                     push_with_line_breaks(&mut out, &trivia.text, newline.unwrap_or("\n"));
                 }
                 SyntaxKind::PreprocessorDirective => {
