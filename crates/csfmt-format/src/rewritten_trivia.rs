@@ -16,7 +16,7 @@
 //! (every `///` line) and disabled text; those inside a `/* */` comment are rewritten. Observed with SDK 10.0.401, which also always
 //! rewrites a span that holds a documentation comment directly followed by a directive.
 
-use csfmt_config::{BinaryOperatorSpacing, FormatOptions};
+use csfmt_config::{BinaryOperatorSpacing, FormatOptions, IndentStyle};
 use csfmt_syntax::{SyntaxKind, SyntaxToken, SyntaxTrivia};
 
 use crate::indentation_tree::{OriginalLayout, TokenColumns};
@@ -72,6 +72,7 @@ pub(crate) fn apply(
         let old_gap = gap(&before_tokens);
         let rewritten = comparable(&old_gap, at_eof) != comparable(&new_gap, at_eof)
             || has_doc_comment_followed_by_directive(&new_gap)
+            || (options.indent_style == IndentStyle::Tab && is_complex_before_line_start(&old_gap))
             || continues_trailing_comment(&new_gap, after, after_tokens[i], options.tab_width)
             || (comment_before_continuation(&cst, i, &new_gap, after, options.tab_width)
                 && !original.keeps_comments(i, cst.tokens.len(), &columns));
@@ -219,6 +220,11 @@ pub(crate) fn normalize_directive<'a>(
     let Some(body) = text.strip_prefix('#') else {
         return trimmed();
     };
+    // A shebang: `CSharpStructuredTriviaFormatEngine` puts a space after the `#`
+    // (observed with SDK 10.0.401), the rest is its message.
+    if let Some(message) = body.strip_prefix('!') {
+        return Cow::Owned(format!("# !{message}"));
+    }
     let body_start = body.trim_start_matches([' ', '\t']);
     let keyword_len = body_start
         .find(|c: char| !c.is_ascii_alphabetic())
@@ -491,6 +497,23 @@ fn continues_trailing_comment(
     false
 }
 
+/// A trivia span that ends a line before its token and holds a comment, a directive or
+/// disabled text: with `indent_style = tab`, Roslyn's `ComplexTrivia.ShouldFormat` always
+/// formats it (it skips `CodeShapeAnalyzer`).
+fn is_complex_before_line_start(gap: &[SyntaxTrivia]) -> bool {
+    gap.iter().any(|t| t.kind == SyntaxKind::EndOfLine)
+        && gap.iter().any(|t| {
+            matches!(
+                t.kind,
+                SyntaxKind::SingleLineComment
+                    | SyntaxKind::MultiLineComment
+                    | SyntaxKind::XmlDocComment
+                    | SyntaxKind::PreprocessorDirective
+                    | SyntaxKind::DisabledText
+            )
+        })
+}
+
 /// An indented documentation comment directly followed by a directive. Roslyn's
 /// `CodeShapeAnalyzer` does not reset the line's indentation after a documentation comment
 /// (its line breaks are inside the trivia), so the directive looks indented and the span is
@@ -634,6 +657,29 @@ mod tests {
                 "{input}"
             );
         }
+    }
+
+    #[test]
+    fn with_tabs_every_span_with_comments_or_directives_before_a_line_start_is_rewritten() {
+        // Verified with `dotnet format whitespace` on macOS (`indent_style = tab`):
+        // `ComplexTrivia.ShouldFormat` formats such spans without asking `CodeShapeAnalyzer`,
+        // so their line breaks become LF and their directives are formatted; spans of
+        // whitespace only are left alone.
+        let text = "#!/usr/bin/env dotnet  \r\nclass C\r\n{\r\n\tint x;\r\n#pragma warning disable X  \r\n\r\n\tint y;\r\n\t// c\r\n\tint z;\r\n}\r\n";
+        let options = FormatOptions {
+            indent_style: IndentStyle::Tab,
+            preprocessor_symbols: Some(Vec::new()),
+            ..FormatOptions::default()
+        };
+        assert_eq!(
+            apply(text, text, Some("\n"), &options),
+            "# !/usr/bin/env dotnet  \r\nclass C\r\n{\r\n\tint x;\n#pragma warning disable X\r\n\n\tint y;\n\t// c\n\tint z;\r\n}\r\n"
+        );
+        let spaces = FormatOptions {
+            preprocessor_symbols: Some(Vec::new()),
+            ..FormatOptions::default()
+        };
+        assert_eq!(apply(text, text, Some("\n"), &spaces), text);
     }
 
     #[test]
