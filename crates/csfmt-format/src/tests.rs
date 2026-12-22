@@ -5025,3 +5025,14 @@ fn text_around_a_skipped_token_is_left_as_written() {
     let expected = "class C\n{\n    void M()\n    {\n        x = 1;   )   \n              y = 2;\n        F(a,  ]   b);\n    }\n}\n";
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn token_in_place_of_a_name_is_skipped() {
+    // Verified with Roslyn's formatter (SDK 10.0.401 assemblies): `10` where a parameter's
+    // type is expected is skipped-tokens trivia, so the text around it is kept.
+    assert_ws(
+        "class A\n{\n    void M(  10  ,  int  a) { }\n}\n",
+        "class A\n{\n    void M(  10  , int a) { }\n}\n",
+        &test_options(),
+    );
+}

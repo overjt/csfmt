@@ -1625,12 +1625,15 @@ impl Parser {
 
     fn parse_simple_name(&mut self) -> SyntaxElement {
         if !self.at_ident_like() && !self.is_predefined_type_at(0) {
-            self.expected("expected identifier");
-            return if let Some(tok) = self.bump() {
-                SyntaxElement::Token(tok)
-            } else {
-                SyntaxElement::Node(SyntaxNode::new(SyntaxKind::Error, Vec::new()))
-            };
+            if self.at_eof() {
+                self.expected("expected identifier");
+                return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::Error, Vec::new()));
+            }
+            // The token takes the name's place, so it is stepped over (Roslyn's tree has a
+            // missing identifier and makes the token skipped-tokens trivia).
+            let mut children = Vec::new();
+            self.skip_token("expected identifier", &mut children);
+            return children.pop().expect("skip_token bumps a token");
         }
         let ident = SyntaxElement::Token(self.bump().unwrap());
         if self.at_text("<") {
