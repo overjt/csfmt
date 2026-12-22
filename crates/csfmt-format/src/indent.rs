@@ -438,7 +438,8 @@ pub(crate) fn format_indent_with_cst<'a>(
                             SyntaxKind::SingleLineComment | SyntaxKind::MultiLineComment
                         )
                         && owner_tok.is_some_and(|owner| {
-                            ctx.continued_construct_start_line(owner).is_some()
+                            (ctx.continued_construct_start_line(owner).is_some()
+                                || ctx.closing_delimiter_stays(owner, &line_target_cols, &mut path_buf, &mut cont_lines_buf))
                                 && original.keeps_comments(
                                     owner,
                                     cst.tokens.len(),
@@ -684,6 +685,24 @@ impl<'a> IndentCtx<'a> {
         computed[line].unwrap_or(self.orig_cols[line])
     }
 
+    /// Whether `tok` is a `)` or `]` that starts its line and keeps its column: Roslyn then
+    /// has nothing to change in the trivia before it but what `CodeShapeAnalyzer` flags.
+    fn closing_delimiter_stays(
+        &self,
+        tok: usize,
+        computed: &[Option<usize>],
+        path_buf: &mut Vec<usize>,
+        cont_lines_buf: &mut Vec<usize>,
+    ) -> bool {
+        let token = self.cst.tokens[tok].token;
+        if !matches!(token.kind, SyntaxKind::CloseParen | SyntaxKind::CloseBracket) {
+            return false;
+        }
+        let line = self.line_map.line_of(token.range.start);
+        self.first_tok_on_line[line] == Some(tok)
+            && self.indent_cols_of_token(tok, computed, path_buf, cont_lines_buf) == self.orig_cols[line]
+    }
+
     /// Whether a line of the trivia before `owner_tok` (from the line of the token before
     /// it) is indented with a tab.
     fn gap_indentation_has_tab(&self, owner_tok: Option<usize>) -> bool {
@@ -795,9 +814,11 @@ impl<'a> IndentCtx<'a> {
             };
         }
 
-        // Comments immediately preceding `)` or `]` inside multiline lists sit at inner level.
+        // Comments immediately preceding `)` or `]` get its indentation when Roslyn reformats
+        // their trivia (`PreserveLinesWithGivenIndentation`: no new-line operation between
+        // the tokens); the caller keeps those Roslyn leaves alone (at their base indentation).
         if matches!(tok.kind, SyntaxKind::CloseParen | SyntaxKind::CloseBracket) {
-            return owner_cols + self.unit_cols;
+            return owner_cols;
         }
 
         // Comments immediately preceding a `label:` sit at the enclosing block's statement level,

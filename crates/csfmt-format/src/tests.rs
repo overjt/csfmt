@@ -5004,3 +5004,12 @@ fn comment_lines_below_trailing_comments_follow_them_when_tabs_are_involved() {
     assert_ws(input, "class C\n{\n\tprivate bool a;    // first\n\t\t\t\t\t   // second\n\t\t\t\t\t   // third\n\tprivate bool b;\n\n\t// own line\n\t// next\n\tprivate bool c;\n}\n", &options);
     assert_ws(input, "class C\n{\n    private bool a;    // first\n                       // second\n                       // third\n    private bool b;\n\n    // own line\n    // next\n    private bool c;\n}\n", &test_options());
 }
+
+#[test]
+fn comments_before_a_closing_paren_take_its_indentation() {
+    // Verified with `dotnet format whitespace`: Roslyn's trivia formatter gives them the
+    // indentation of the `)` (no new-line operation between the tokens: given indentation).
+    let input = "class C\n{\n    void M()\n    {\n        F(a,\n            b\n        // at the paren\n        );\n        G(a,\n            b\n                // misplaced\n                // misplaced 2\n        );\n        H(a,\n            b\n            // at the argument level\n        );\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        F(a,\n            b\n        // at the paren\n        );\n        G(a,\n            b\n        // misplaced\n        // misplaced 2\n        );\n        H(a,\n            b\n        // at the argument level\n        );\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
