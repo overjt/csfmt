@@ -5862,6 +5862,44 @@ fn an_outer_lambda_body_shifts_nested_lambda_bodies_before_their_own_lines_do() 
 }
 
 #[test]
+fn lines_with_line_operations_in_nested_lambda_bodies_follow_the_outer_lambda() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401), twice where it is not
+    // idempotent. Initializer items and switch expression arms have line operations like
+    // statements: inside a lambda body an outer lambda shifts them after the anchors, so what
+    // is anchored to them (a lambda's `{` already on its own line, an arm's continuation
+    // lines) keeps the shift they had before. A `{` moved to its own line has a line
+    // operation: it goes where the line of the lambda's first token ends up. Comments are
+    // placed after every token has moved, from the final place of the `{` line.
+    let mut options = test_options();
+    options.indent_size = 2;
+    assert_ws(
+        "class C\n{\n\tvoid M()\n\t{\n\t\tv.RuleFor(x => x.S)\n\t\t\t.DependentRules(() =>\n\t\t\t{\n\t\t\t\tvar o = new Foo\n\t\t\t\t{\n\t\t\t\t\tA = 1,\n\t\t\t\t\tB = Run(() =>\n\t\t\t\t\t{\n\t\t\t\t\t\tGo();\n\t\t\t\t\t}),\n\t\t\t\t};\n\t\t\t\tRun(new Foo\n\t\t\t\t{\n\t\t\t\t\tA = 1,\n\t\t\t\t});\n\t\t\t});\n\t}\n}\n",
+        "class C\n{\n  void M()\n  {\n    v.RuleFor(x => x.S)\n        .DependentRules(() =>\n        {\n          var o = new Foo\n          {\n            A = 1,\n            B = Run(() =>\n                {\n                  Go();\n                }),\n          };\n          Run(new Foo\n          {\n            A = 1,\n          });\n        });\n  }\n}\n",
+        &options,
+    );
+    assert_ws_twice(
+        "class C\n{\n\tvoid M()\n\t{\n\t\tv.RuleFor(x => x.S)\n\t\t\t.DependentRules(() =>\n\t\t\t{\n\t\t\t\tRun(\n\t\t\t\t\t() =>\n\t\t\t\t\t{\n\t\t\t\t\t\tGo();\n\t\t\t\t\t},\n\t\t\t\t\t() => {\n\t\t\t\t\t\tGo();\n\t\t\t\t\t});\n\t\t\t\t// comment\n\t\t\t\tv.RuleFor(x => x.F)\n\t\t\t\t\t.Then(() =>\n\t\t\t\t\t{\n\t\t\t\t\t\t// inner comment\n\t\t\t\t\t\tGo(); // trailing\n\t\t\t\t\t\t/* block */\n\t\t\t\t\t});\n\t\t\t});\n\t}\n}\n",
+        "class C\n{\n  void M()\n  {\n    v.RuleFor(x => x.S)\n        .DependentRules(() =>\n        {\n          Run(\n                  () =>\n                  {\n                  Go();\n                },\n                  () =>\n                {\n                  Go();\n                });\n          // comment\n          v.RuleFor(x => x.F)\n                  .Then(() =>\n                  {\n                    // inner comment\n                  Go(); // trailing\n                    /* block */\n                });\n        });\n  }\n}\n",
+        "class C\n{\n  void M()\n  {\n    v.RuleFor(x => x.S)\n        .DependentRules(() =>\n        {\n          Run(\n                  () =>\n                  {\n                    Go();\n                  },\n                  () =>\n                {\n                  Go();\n                });\n          // comment\n          v.RuleFor(x => x.F)\n                  .Then(() =>\n                  {\n                    // inner comment\n                    Go(); // trailing\n                    /* block */\n                  });\n        });\n  }\n}\n",
+        &options,
+    );
+    assert_ws(
+        "class C\n{\n\tvoid M()\n\t{\n\t\tv.RuleFor(x => x.S)\n\t\t\t.DependentRules(() =>\n\t\t\t{\n\t\t\t\tvar r = x switch\n\t\t\t\t{\n\t\t\t\t\t1 => Run(() =>\n\t\t\t\t\t{\n\t\t\t\t\t\tGo();\n\t\t\t\t\t}),\n\t\t\t\t\t2 => a\n\t\t\t\t\t\t+ b,\n\t\t\t\t\t3 => Run(() => {\n\t\t\t\t\t\tGo();\n\t\t\t\t\t})\n\t\t\t\t\t\t.Other(),\n\t\t\t\t\t_ => 0,\n\t\t\t\t};\n\t\t\t});\n\t}\n}\n",
+        "class C\n{\n  void M()\n  {\n    v.RuleFor(x => x.S)\n        .DependentRules(() =>\n        {\n          var r = x switch\n          {\n            1 => Run(() =>\n                {\n                  Go();\n                }),\n            2 => a\n                    + b,\n            3 => Run(() =>\n            {\n              Go();\n            })\n                    .Other(),\n            _ => 0,\n          };\n        });\n  }\n}\n",
+        &options,
+    );
+    let mut kr = test_options();
+    kr.indent_size = 2;
+    kr.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    assert_ws_twice(
+        "class C\n{\n\tvoid M()\n\t{\n\t\tv.RuleFor(x => x.S)\n\t\t\t.DependentRules(() =>\n\t\t\t{\n\t\t\t\tv.RuleFor(x => x.F)\n\t\t\t\t\t// before continuation\n\t\t\t\t\t.Then(() =>\n\t\t\t\t\t// before brace\n\t\t\t\t\t{\n\t\t\t\t\t\tGo();\n\t\t\t\t\t})\n\t\t\t\t\t.Other();\n\t\t\t\tvar r = x switch\n\t\t\t\t{\n\t\t\t\t\t1 => Run(() =>\n\t\t\t\t\t{\n\t\t\t\t\t\tGo();\n\t\t\t\t\t}),\n\t\t\t\t\t_ => 0,\n\t\t\t\t};\n\t\t\t});\n\t}\n}\n",
+        "class C {\n  void M() {\n    v.RuleFor(x => x.S)\n        .DependentRules(() => {\n          v.RuleFor(x => x.F)\n                  // before continuation\n                  .Then(() =>\n                  // before brace\n                  {\n                  Go();\n                })\n                  .Other();\n          var r = x switch {\n            1 => Run(() => {\n              Go();\n            }),\n            _ => 0,\n          };\n        });\n  }\n}\n",
+        "class C {\n  void M() {\n    v.RuleFor(x => x.S)\n        .DependentRules(() => {\n          v.RuleFor(x => x.F)\n                  // before continuation\n                  .Then(() =>\n                  // before brace\n                  {\n                    Go();\n                  })\n                  .Other();\n          var r = x switch {\n            1 => Run(() => {\n              Go();\n            }),\n            _ => 0,\n          };\n        });\n  }\n}\n",
+        &kr,
+    );
+}
+
+#[test]
 fn property_pattern_in_a_combined_header_pattern_aligns_with_its_first_token() {
     // Checked with `dotnet format whitespace` (SDK 10.0.401): in `x is null or T\n{`, the
     // property pattern's alignment block is relative to `null`'s line (one level deeper on
