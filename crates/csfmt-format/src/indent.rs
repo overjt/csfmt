@@ -1384,7 +1384,9 @@ impl<'a> IndentCtx<'a> {
             {
                 return None;
             }
-            return Some(self.pattern_open_brace_cols(open_idx, path, computed));
+            // `csharp_indent_braces` adds a level to a property pattern's braces.
+            let braces = if self.options.indent_braces { self.unit_cols } else { 0 };
+            return Some(self.pattern_open_brace_cols(open_idx, path, computed) + braces);
         }
         if open_line >= tok_line {
             return None;
@@ -1403,14 +1405,16 @@ impl<'a> IndentCtx<'a> {
             self.pattern_braces.enclosing(open_idx)?;
             let line_cols = self.line_target(open_line, computed);
             return Some(if tok_idx == close_idx {
-                line_cols
+                line_cols + if self.options.indent_braces { self.unit_cols } else { 0 }
             } else {
                 line_cols + self.unit_cols
             });
         }
         let brace_cols = self.line_target(open_line, computed);
         if tok_idx == close_idx {
-            return Some(brace_cols);
+            // The braces are an alignment block relative to the pattern's first token line:
+            // with `csharp_indent_braces`, `}` is one level past the indented `{`.
+            return Some(brace_cols + if self.options.indent_braces { self.unit_cols } else { 0 });
         }
         let unit = if unclosed { 0 } else { self.unit_cols };
         // A line continuing a subpattern (`Left: A\n    or B`) keeps its column relative to
@@ -1876,6 +1880,13 @@ impl<'a> IndentCtx<'a> {
                 if tok_idx == close_idx {
                     // When `{` started its own line earlier, align `}` directly with `{`.
                     if open_line < tok_line && open_starts_line {
+                        let switch_braces = if self.braces_indented(node_id)
+                            && cst.nodes[node_id].kind == SyntaxKind::SwitchExpression
+                        {
+                            unit
+                        } else {
+                            0
+                        };
                         if lambda_body {
                             return self
                                 .lambda_brace_line_cols(path, pos, open_line, tok_idx, computed)
@@ -1884,6 +1895,7 @@ impl<'a> IndentCtx<'a> {
                         // (An anonymous method's `{` keeps its place: its `}` gets the
                         // `csharp_indent_braces` level relative to it.)
                         return self.line_target(open_line, computed)
+                            + switch_braces
                             + if self.anonymous_method_braces_indented(node_id) { unit } else { 0 };
                     }
                     // A `}` gets a line operation (`TokenBasedFormattingRule`), and the braces
@@ -1983,7 +1995,7 @@ impl<'a> IndentCtx<'a> {
                             self.line_target(open_line, computed)
                         };
                         cols = if self.braces_indented(node_id)
-                            && !self.anonymous_method_braces_indented(node_id)
+                            && !braces_align_with_open_brace_line(cst, node_id)
                         {
                             brace_col.saturating_sub(unit)
                         } else {
@@ -2952,6 +2964,21 @@ impl TokenColumns for FormattedColumns<'_, '_> {
     fn first_on_line(&self, tok: usize) -> usize {
         let start = self.cst.tokens[tok].token.range.start;
         self.first_tok_on_line[self.line_map.line_of(start)].unwrap_or(tok)
+    }
+}
+
+/// Brace containers whose braces Roslyn makes an alignment block relative to the first token
+/// on the line of `{` itself (`AddAlignmentBlockOperationRelativeToFirstTokenOnBaseTokenLine`):
+/// a switch expression and the block of an anonymous method (a lambda's block too, whose
+/// braces `csharp_indent_braces` leaves alone). With indented braces, the contents and `}`
+/// are one level past the indented `{`.
+fn braces_align_with_open_brace_line(cst: &CstIndex<'_>, node_id: usize) -> bool {
+    match cst.nodes[node_id].kind {
+        SyntaxKind::SwitchExpression => true,
+        SyntaxKind::Block => cst.nodes[node_id]
+            .parent
+            .is_some_and(|p| cst.nodes[p].kind == SyntaxKind::LambdaExpression),
+        _ => false,
     }
 }
 

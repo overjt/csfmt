@@ -223,6 +223,7 @@ pub(crate) fn format_newlines_with_cst(
         || directives.values().any(|&d| d == GapDirective::RoslynLineBreak))
     .then(|| WrappingSuppression::build(cst, options));
     let mut edits = Vec::new();
+    let mut clause_shifts = Vec::new();
     for (&next_idx, &directive) in &directives {
         if next_idx == 0 || next_idx >= cst.tokens.len() {
             continue;
@@ -254,7 +255,7 @@ pub(crate) fn format_newlines_with_cst(
                     continue;
                 }
                 if cst.tokens_on_same_line(prev_idx, next_idx)
-                    && let Some(mut edit) = make_insert_newline_edit(cst, prev_idx, next_idx, eol)
+                    && let Some(mut edit) = make_insert_newline_edit(cst, source, prev_idx, next_idx, eol)
                 {
                     // Roslyn puts a lambda block `{` moved to its own line under the start of
                     // the line where the lambda begins (`}, y =>\n{` keeps `{` under `}`).
@@ -272,12 +273,13 @@ pub(crate) fn format_newlines_with_cst(
                                 let tab = options.tab_width.max(1);
                                 if ch == '\t' { c - c % tab + tab } else { c + 1 }
                             });
-                            edit.replacement.push_str(&crate::indent::render_indent(
+                            let braces = crate::indent::render_indent(
                                 cols + options.indent_size.max(1),
                                 options,
-                            ));
+                            );
+                            edit.replacement = format!("{eol}{braces}");
                         } else {
-                            edit.replacement.push_str(indent);
+                            edit.replacement = format!("{eol}{indent}");
                         }
                     }
                     edits.push(edit);
@@ -291,10 +293,12 @@ pub(crate) fn format_newlines_with_cst(
                         range: gap_range,
                         replacement: " ".to_string(),
                     });
+                    clause_shifts.extend(joined_clause_shift(cst, source, prev_idx, next_idx, options));
                 }
             }
         }
     }
+    apply_clause_shifts(cst, source, &frozen, &clause_shifts, &mut edits);
 
     // `dotnet_separate_import_directive_groups` is a formatting option in Roslyn: adjacent
     // using directives of different groups get a blank line between them (unless a comment
@@ -1297,6 +1301,7 @@ fn starts_structural_line(cst: &CstIndex<'_>, idx: usize) -> bool {
 
 fn make_insert_newline_edit(
     cst: &CstIndex<'_>,
+    source: &str,
     prev_idx: usize,
     next_idx: usize,
     eol: &str,
@@ -1304,10 +1309,15 @@ fn make_insert_newline_edit(
     let prev_tok = cst.tokens[prev_idx].token;
     let next_tok = cst.tokens[next_idx].token;
 
+    // The new line starts at the indentation of the line the token was on: Roslyn anchors the
+    // rest of its statement to the first token of that line (`AddAnchorIndentationOperation`
+    // takes `FirstTokenOfBaseTokenLine` in the original text), so the indentation pass moves
+    // its continuation lines by that line's delta.
+    let indent = line_indent_before(source, next_tok.range.start);
     if !cst.has_comment_or_directive_between(prev_idx, next_idx) {
         return Some(TextEdit {
             range: TextRange::new(prev_tok.range.end, next_tok.range.start),
-            replacement: eol.to_string(),
+            replacement: format!("{eol}{indent}"),
         });
     }
 
@@ -1332,6 +1342,129 @@ fn make_insert_newline_edit(
 
     Some(TextEdit {
         range: TextRange::new(after_comment, next_tok.range.start),
-        replacement: eol.to_string(),
+        replacement: format!("{eol}{indent}"),
     })
+}
+
+/// Columns a joined `else`, `catch` or `finally` moves (`} else` from `}\n else`), with the
+/// token range of its clause: Roslyn anchors the clause's statement to that keyword (the
+/// first token of its line in the original text), so the clause's continuation lines move
+/// by the keyword's column change (`AnchorIndentationOperation`).
+fn joined_clause_shift(
+    cst: &CstIndex<'_>,
+    source: &str,
+    prev_idx: usize,
+    next_idx: usize,
+    options: &FormatOptions,
+) -> Option<(usize, usize, isize)> {
+    let token = cst.tokens[next_idx].token;
+    if !["else", "catch", "finally"].iter().any(|k| token.is_keyword(k)) {
+        return None;
+    }
+    let clause = &cst.nodes[cst.tokens[next_idx].parent];
+    if clause.first_tok != next_idx
+        || !matches!(
+            clause.kind,
+            SyntaxKind::ElseClause | SyntaxKind::CatchClause | SyntaxKind::FinallyClause
+        )
+    {
+        return None;
+    }
+    let old_col = visual_col(source, token.range.start, options.tab_width)?;
+    let prev = cst.tokens[prev_idx].token;
+    let new_col = visual_col_any(source, prev.range.end, options.tab_width) + 1;
+    let shift = new_col as isize - old_col as isize;
+    (shift != 0).then_some((next_idx, clause.last_tok, shift))
+}
+
+/// The column of byte offset `pos` when only whitespace precedes it on its line.
+fn visual_col(source: &str, pos: usize, tab_width: usize) -> Option<usize> {
+    let line_start = source[..pos].rfind(['\n', '\r']).map_or(0, |i| i + 1);
+    let prefix = &source[line_start..pos];
+    prefix
+        .bytes()
+        .all(|b| b == b' ' || b == b'\t')
+        .then(|| visual_col_any(source, pos, tab_width))
+}
+
+/// The column of byte offset `pos` (tabs to the next multiple of `tab_width`).
+fn visual_col_any(source: &str, pos: usize, tab_width: usize) -> usize {
+    let line_start = source[..pos].rfind(['\n', '\r']).map_or(0, |i| i + 1);
+    source[line_start..pos].chars().fold(0, |col, c| {
+        if c == '\t' {
+            col + tab_width.max(1) - col % tab_width.max(1)
+        } else {
+            col + 1
+        }
+    })
+}
+
+/// Shifts the lines of each joined clause's header that start with a token (after its first
+/// line, before its first block) by the clause's shift, leaving lines that another edit
+/// rewrites and lines of a frozen initializer alone. The indentation pass then keeps the shift on continuation lines it
+/// moves relative to their statement, and recomputes the others.
+fn apply_clause_shifts(
+    cst: &CstIndex<'_>,
+    source: &str,
+    frozen: &FrozenInitializers,
+    shifts: &[(usize, usize, isize)],
+    edits: &mut Vec<TextEdit>,
+) {
+    if shifts.is_empty() {
+        return;
+    }
+    let mut extra = Vec::new();
+    for &(first, end, shift) in shifts {
+        let first_line_end = source[cst.tokens[first].token.range.start..]
+            .find(['\n', '\r'])
+            .map_or(source.len(), |i| i + cst.tokens[first].token.range.start);
+        for idx in first + 1..end.min(cst.tokens.len()) {
+            // Only the clause's header lines (`else if (a &&\n b)`, `catch (E e) when (...)`):
+            // a block's lines get their own indentation.
+            if cst.tokens[idx].token.kind == SyntaxKind::OpenBrace
+                && cst.nodes[cst.tokens[idx].parent].kind == SyntaxKind::Block
+            {
+                break;
+            }
+            let start = cst.tokens[idx].token.range.start;
+            if start < first_line_end || frozen.freezes_line_starting_at(idx) {
+                continue;
+            }
+            let line_start = source[..start].rfind(['\n', '\r']).map_or(0, |i| i + 1);
+            let ws = &source[line_start..start];
+            if !ws.bytes().all(|b| b == b' ' || b == b'\t')
+                || edits
+                    .iter()
+                    .any(|e| e.range.start <= start && line_start <= e.range.end)
+            {
+                continue;
+            }
+            if shift > 0 {
+                extra.push(TextEdit {
+                    range: TextRange::new(line_start, line_start),
+                    replacement: " ".repeat(shift as usize),
+                });
+            } else {
+                let removable = ws.bytes().rev().take_while(|&b| b == b' ').count();
+                let n = removable.min(shift.unsigned_abs());
+                if n > 0 {
+                    extra.push(TextEdit {
+                        range: TextRange::new(start - n, start),
+                        replacement: String::new(),
+                    });
+                }
+            }
+        }
+    }
+    edits.extend(extra);
+}
+
+/// The leading whitespace of the line holding byte offset `pos`.
+fn line_indent_before(source: &str, pos: usize) -> &str {
+    let line_start = source[..pos].rfind(['\n', '\r']).map_or(0, |i| i + 1);
+    let len = source[line_start..pos]
+        .bytes()
+        .take_while(|b| *b == b' ' || *b == b'\t')
+        .count();
+    &source[line_start..line_start + len]
 }

@@ -6371,6 +6371,77 @@ fn tabs_next_to_comments_become_spaces_where_roslyn_rewrites_the_trivia() {
 }
 
 #[test]
+fn close_brace_of_a_block_puts_the_next_token_on_a_new_line() {
+    // Verified with `dotnet format whitespace`: `TokenBasedFormattingRule` asks for a line
+    // break after the `}` of a block, an accessor list or a type unless a one-line suppress
+    // operation holds the gap (`class R { ... }` on one line) or the next token continues the
+    // construct (`;`, `,`, `)`, `.`, `=` of a property initializer).
+    let input = "class C\n{\n    public int A { get; set; } public int B { get; set; } = 1; int z;\n    public class R { void M() { } int x; }\n    void M()\n    {\n        if (a) { } F();\n        try { } catch { } finally { } I();\n        L(() => { }, 1); N(x => { }).P();\n        void Local() { } int y;\n    }\n}\n";
+    let expected = "class C\n{\n    public int A { get; set; }\n    public int B { get; set; } = 1; int z;\n    public class R { void M() { } int x; }\n    void M()\n    {\n        if (a) { }\n        F();\n        try { } catch { } finally { }\n        I();\n        L(() => { }, 1); N(x => { }).P();\n        void Local() { }\n        int y;\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+
+    let mut options = test_options();
+    options.preserve_single_line_blocks = false;
+    let input = "class C\n{\n    public class R { public int A { get; set; } public int B { get; set; } }\n    public class T { void M() { } int x; }\n}\n";
+    let expected = "class C\n{\n    public class R\n    {\n        public int A\n        {\n            get; set;\n        }\n        public int B\n        {\n            get; set;\n        }\n    }\n    public class T\n    {\n        void M()\n        {\n        }\n        int x;\n    }\n}\n";
+    assert_ws(input, expected, &options);
+}
+
+#[test]
+fn multi_line_collection_expression_edges_move_with_their_statement() {
+    // Verified with `dotnet format whitespace`: Roslyn suppresses formatting from `[` to `]`
+    // of a multi-line collection expression, but the gaps at both edges are not inside that
+    // span: the lines of `[`, of the first element and of `]` (not after a trailing comma)
+    // shift with their statement, a comment before `]` with them; the other elements keep
+    // their columns.
+    let input = "class C\n{\n    void N()\n    {\n          var b = F(1,\n              [\n                  C(1),\n                  C(2)\n                  // last\n              ]);\n          int[] d = [\n              1,\n              2,\n              ];\n    }\n}\n";
+    let expected = "class C\n{\n    void N()\n    {\n        var b = F(1,\n            [\n                C(1),\n                  C(2)\n            // last\n            ]);\n        int[] d = [\n            1,\n              2,\n              ];\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+    let mut options = test_options();
+    options.indent_size = 2;
+    let expected = "class C\n{\n  void N()\n  {\n    var b = F(1,\n        [\n            C(1),\n                  C(2)\n        // last\n        ]);\n    int[] d = [\n        1,\n              2,\n              ];\n  }\n}\n";
+    assert_ws(input, expected, &options);
+    // A `]` that does not move keeps the trivia before it as written when it holds a
+    // comment (spaces under `indent_style = tab`).
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    options.tab_width = 4;
+    let input = "class C\n{\n\tint[] M() =>\n    [\n        1,\n        2 // two\n    ];\n}\n";
+    let expected = "class C\n{\n\tint[] M() =>\n\t[\n\t\t1,\n\t\t2 // two\n    ];\n}\n";
+    assert_ws(input, expected, &options);
+}
+
+#[test]
+fn indent_braces_indents_alignment_block_contents_past_the_brace() {
+    // Verified with `dotnet format whitespace`: the braces of a switch expression, an
+    // anonymous method and a property pattern are an alignment block relative to the line
+    // of `{` (or of the pattern's first token), so with `csharp_indent_braces` the contents
+    // and `}` are one level past the indented `{`. An anonymous method's `{` already on its
+    // own line only follows its anchor; one moved there gets the extra level.
+    let input = "class C\n{\n    int N(object o)\n    {\n        var a = o switch\n        {\n            { Length: 1 } => 1,\n            _ => 3\n        };\n        F(delegate\n        {\n            G();\n        });\n        F(delegate {\n            G();\n        });\n        var b = o is string\n        {\n            Length: 1\n        };\n        return 0;\n    }\n}\n";
+    let expected = "class C\n    {\n    int N(object o)\n        {\n        var a = o switch\n            {\n                    { Length: 1 } => 1,\n                _ => 3\n                };\n        F(delegate\n        {\n            G();\n            });\n        F(delegate\n            {\n                G();\n                });\n        var b = o is string\n            {\n                Length: 1\n                };\n        return 0;\n        }\n    }\n";
+    let mut options = test_options();
+    options.indent_braces = true;
+    assert_ws(input, expected, &options);
+}
+
+#[test]
+fn moved_else_and_catch_keep_their_continuation_lines_anchored_like_roslyn() {
+    // Verified with `dotnet format whitespace`: Roslyn anchors a statement's continuation
+    // lines to the first token of the line where the statement started in the original text.
+    // `} else if` split by `csharp_new_line_before_else` stays anchored to `}` (no shift);
+    // `else` joined to `}` moves its clause's continuation lines by its column change.
+    let input = "class C\n{\n    void N()\n    {\n        if (x)\n        {\n        } else if (a &&\n            b)\n        {\n        }\n        if (x)\n        {\n        }\n        else if (c &&\n            d)\n        {\n        }\n        try\n        {\n        }\n        catch (E e) when (e is A ||\n                          e is B)\n        {\n        }\n    }\n}\n";
+    let split = "class C\n{\n    void N()\n    {\n        if (x)\n        {\n        }\n        else if (a &&\n            b)\n        {\n        }\n        if (x)\n        {\n        }\n        else if (c &&\n            d)\n        {\n        }\n        try\n        {\n        }\n        catch (E e) when (e is A ||\n                          e is B)\n        {\n        }\n    }\n}\n";
+    assert_ws(input, split, &test_options());
+    let joined = "class C\n{\n    void N()\n    {\n        if (x)\n        {\n        } else if (a &&\n            b)\n        {\n        }\n        if (x)\n        {\n        } else if (c &&\n              d)\n        {\n        }\n        try\n        {\n        } catch (E e) when (e is A ||\n                            e is B)\n        {\n        }\n    }\n}\n";
+    let mut options = test_options();
+    options.new_line_before_else = false;
+    options.new_line_before_catch = false;
+    assert_ws(input, joined, &options);
+}
+
+#[test]
 fn indent_braces_moves_only_the_anonymous_method_braces_roslyn_places() {
     // Checked with `dotnet format whitespace` (SDK 10.0.401): `csharp_indent_braces` gives
     // the braces of an anonymous method (not of a lambda) an indent block, but a `{` already
