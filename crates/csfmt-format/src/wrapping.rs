@@ -347,8 +347,11 @@ impl Generator<'_, '_> {
             ops.push(Operation { first, last, always: false });
         };
 
-        // QueryExpressionFormattingRule.
-        if kind == SyntaxKind::QueryExpression {
+        // QueryExpressionFormattingRule (up to the query's last token, which can be a missing
+        // token on the next line).
+        if kind == SyntaxKind::QueryExpression
+            && !self.cst.ends_with_missing_token_on_a_later_line(node_id)
+        {
             add(ops, first, last);
         }
 
