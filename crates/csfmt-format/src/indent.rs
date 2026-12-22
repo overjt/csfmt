@@ -795,6 +795,15 @@ impl<'a> IndentCtx<'a> {
         self.options.indent_braces && !is_lambda_body_block(self.cst, node_id)
     }
 
+    /// Whether `node_id` is the block of an anonymous method whose braces
+    /// `csharp_indent_braces` indents. Its `{` keeps the place its line operation gives it
+    /// (none when already on its own line), and its contents and `}` are relative to it.
+    fn anonymous_method_braces_indented(&self, node_id: usize) -> bool {
+        self.braces_indented(node_id)
+            && self.cst.nodes[node_id].kind == SyntaxKind::Block
+            && self.cst.parent_kind(node_id) == Some(SyntaxKind::LambdaExpression)
+    }
+
     fn line_target(&self, line: usize, computed: &[Option<usize>]) -> usize {
         computed[line].unwrap_or(self.orig_cols[line])
     }
@@ -1506,7 +1515,10 @@ impl<'a> IndentCtx<'a> {
                             cols = (orig_tok_cols as isize + stmt_delta).max(0) as usize;
                         }
                     }
-                    if self.braces_indented(node_id) {
+                    // The `{` of an anonymous method on its own line gets no line operation
+                    // (`ForceLinesIfOnSingleLine`): its `csharp_indent_braces` block does not
+                    // move it (one moved there by the newline pass already has it).
+                    if self.braces_indented(node_id) && !self.anonymous_method_braces_indented(node_id) {
                         cols += unit;
                     }
                     return cols;
@@ -1515,7 +1527,10 @@ impl<'a> IndentCtx<'a> {
                 if tok_idx == close_idx {
                     // When `{` started its own line earlier, align `}` directly with `{`.
                     if open_line < tok_line && open_starts_line {
-                        return self.line_target(open_line, computed);
+                        // (An anonymous method's `{` keeps its place: its `}` gets the
+                        // `csharp_indent_braces` level relative to it.)
+                        return self.line_target(open_line, computed)
+                            + if self.anonymous_method_braces_indented(node_id) { unit } else { 0 };
                     }
                     // A `}` gets a line operation (`TokenBasedFormattingRule`), and the braces
                     // of a lambda body, an anonymous object or the initializer of an object
@@ -1603,7 +1618,9 @@ impl<'a> IndentCtx<'a> {
                     }
                     if open_line < tok_line && open_starts_line {
                         let brace_col = self.line_target(open_line, computed);
-                        cols = if self.braces_indented(node_id) {
+                        cols = if self.braces_indented(node_id)
+                            && !self.anonymous_method_braces_indented(node_id)
+                        {
                             brace_col.saturating_sub(unit)
                         } else {
                             brace_col
@@ -2492,7 +2509,7 @@ impl TokenColumns for FormattedColumns<'_, '_> {
 }
 
 /// `IsLambdaBodyBlock`: the block of a lambda (not of an anonymous method).
-fn is_lambda_body_block(cst: &CstIndex<'_>, node_id: usize) -> bool {
+pub(crate) fn is_lambda_body_block(cst: &CstIndex<'_>, node_id: usize) -> bool {
     cst.nodes[node_id].kind == SyntaxKind::Block
         && cst.nodes[node_id].parent.is_some_and(|p| {
             cst.nodes[p].kind == SyntaxKind::LambdaExpression

@@ -5947,3 +5947,17 @@ fn tabs_next_to_comments_become_spaces_where_roslyn_rewrites_the_trivia() {
     options.indent_style = IndentStyle::Tab;
     assert_ws(input, "class C\n{\n\tvoid M()\n\t{\n\t\tint     /**/ a = 1;\n\t\tint /**/\tb = 2;\n\t\tint /*x*/    /**/   c = 3;\n\t\tint d = 1;  // t1\n\t\tint e = 1;  // t2\n\t\tint f;\n\t\tint g = 1;  /* t3 */\n\t\tint h;\n\t}\n}\n", &options);
 }
+
+#[test]
+fn indent_braces_moves_only_the_anonymous_method_braces_roslyn_places() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): `csharp_indent_braces` gives
+    // the braces of an anonymous method (not of a lambda) an indent block, but a `{` already
+    // on its own line gets no line operation (`ForceLinesIfOnSingleLine`) and keeps its
+    // place; one moved there is one level past the line where the method starts. The
+    // contents and `}` are relative to `{`.
+    let mut options = test_options();
+    options.indent_braces = true;
+    assert_ws("class C\n{\n    void M()\n    {\n        Run(delegate (int x)\n    {\n            return x;\n        });\n        Run(delegate (int x)\n                {\n            return x;\n        });\n        Func<int, int> f = delegate (int x)\n              {\n            return x;\n        };\n        Run(1,\n            delegate (int x)\n            {\n                return x;\n            });\n        Run(1,\n            delegate (int x) {\n                return x;\n            });\n        if (true)\n            Run(delegate\n            {\n                return x;\n            });\n    }\n}\n", "class C\n    {\n    void M()\n        {\n        Run(delegate (int x)\n    {\n        return x;\n        });\n        Run(delegate (int x)\n                {\n                    return x;\n                    });\n        Func<int, int> f = delegate (int x)\n              {\n                  return x;\n                  };\n        Run(1,\n            delegate (int x)\n            {\n                return x;\n                });\n        Run(1,\n            delegate (int x)\n                {\n                    return x;\n                    });\n        if (true)\n            Run(delegate\n            {\n                return x;\n                });\n        }\n    }\n", &options);
+    options.indent_block_contents = false;
+    assert_ws("class C\n{\n    void M()\n    {\n        Run(delegate (int x)\n        {\n            return x;\n        });\n        Func<int, int> f = delegate (int x)\n        {\n            return x;\n        };\n        f = delegate\n        {\n            Foo();\n        };\n        Run(1, delegate (int x) {\n            return x;\n        });\n        var g = (int x) =>\n        {\n            return x;\n        };\n        Run(x =>\n        {\n            return x;\n        });\n    }\n}\n", "class C\n    {\n    void M()\n        {\n    Run(delegate (int x)\n    {\n    return x;\n        });\n    Func<int, int> f = delegate (int x)\n    {\n    return x;\n        };\n    f = delegate\n    {\n    Foo();\n        };\n    Run(1, delegate (int x)\n        {\n        return x;\n            });\n    var g = (int x) =>\n    {\n    return x;\n    };\n    Run(x =>\n    {\n    return x;\n    });\n        }\n    }\n", &options);
+}

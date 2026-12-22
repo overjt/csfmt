@@ -238,7 +238,24 @@ pub(crate) fn format_newlines_with_cst(
                     // Give it that indentation now; the indentation pass keeps lambda braces
                     // where they are relative to their statement.
                     if let Some(indent) = lambda_brace_line_indent(cst, source, next_idx) {
-                        edit.replacement.push_str(indent);
+                        // The `{` of an anonymous method (not of a lambda) also gets the
+                        // `csharp_indent_braces` block of `IndentUserSettingsFormattingRule`:
+                        // the line operation places it one level past that line. (A `{`
+                        // already on its own line gets no line operation and stays.)
+                        if options.indent_braces
+                            && !crate::indent::is_lambda_body_block(cst, cst.tokens[next_idx].parent)
+                        {
+                            let cols = indent.chars().fold(0, |c, ch| {
+                                let tab = options.tab_width.max(1);
+                                if ch == '\t' { c - c % tab + tab } else { c + 1 }
+                            });
+                            edit.replacement.push_str(&crate::indent::render_indent(
+                                cols + options.indent_size.max(1),
+                                options,
+                            ));
+                        } else {
+                            edit.replacement.push_str(indent);
+                        }
                     }
                     edits.push(edit);
                 }
