@@ -341,8 +341,113 @@ impl Parser {
             out.push(SyntaxElement::Node(self.parse_attribute_list()));
         } else if self.looks_like_type_declaration() {
             out.push(SyntaxElement::Node(self.parse_type_declaration(Vec::new())));
+        } else if self.at_top_level_name_without_declarator() {
+            out.push(SyntaxElement::Node(self.parse_top_level_declaration_without_name()));
         } else {
             out.push(SyntaxElement::Node(self.parse_statement()));
+        }
+    }
+
+    /// `Name 43 ...` at the top level: a name followed by a token that ends the expression
+    /// `Name` without starting anything else. Roslyn's `ParseMemberDeclarationOrStatementCore`
+    /// rejects the statement it gets for it (a lone identifier missing its `;`, kept for
+    /// completion, `isAcceptableNonDeclarationStatement`), and after `ParseMemberName` finds no
+    /// name, parses a local declaration of type `Name` whose variable name is missing.
+    fn at_top_level_name_without_declarator(&self) -> bool {
+        self.at(SyntaxKind::Identifier)
+            && self.peek(1).is_some_and(|t| {
+                matches!(
+                    t.kind,
+                    SyntaxKind::NumericLiteral
+                        | SyntaxKind::StringLiteral
+                        | SyntaxKind::CharLiteral
+                        | SyntaxKind::OpenBrace
+                ) || (t.kind.is_keyword() && matches!(t.text.as_str(), "true" | "false" | "null"))
+            })
+    }
+
+    /// The local declaration of [`Parser::at_top_level_name_without_declarator`]. Like
+    /// Roslyn's `ParseVariableDeclarators`, the tokens after the missing name are skipped
+    /// (`SkipBadVariableListTokens`) up to a `,` (which starts the next declarator), a `;`, or
+    /// what ends a top-level member (`}`, the end of the file, or the start of a namespace
+    /// member: `IsNamespaceMemberStartOrStop`), so they can span lines.
+    fn parse_top_level_declaration_without_name(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        children.push(self.parse_type());
+        self.expected("expected variable name");
+        loop {
+            if self.at(SyntaxKind::Comma) {
+                self.bump_into(&mut children);
+                if self.at_ident_like() {
+                    self.bump_into(&mut children);
+                    if self.at_text("=") {
+                        self.bump_into(&mut children);
+                        let init = self.parse_variable_initializer();
+                        children.push(init);
+                    }
+                } else {
+                    self.expected("expected variable name");
+                }
+                continue;
+            }
+            if self.at(SyntaxKind::Semicolon) || self.at_namespace_member_start_or_stop() {
+                break;
+            }
+            while !self.at(SyntaxKind::Comma)
+                && !self.at(SyntaxKind::Semicolon)
+                && !self.at_namespace_member_start_or_stop()
+            {
+                self.skip_token("unexpected token in variable declaration", &mut children);
+            }
+        }
+        self.expect_kind(
+            SyntaxKind::Semicolon,
+            "expected ';' after local declaration",
+            &mut children,
+        );
+        SyntaxNode::new(SyntaxKind::LocalDeclarationStatement, children)
+    }
+
+    /// Roslyn's `IsNamespaceMemberStartOrStop` (or the end of the file): `}`, `extern`,
+    /// `using`, `namespace`, `partial` before a type or `namespace`, a type keyword, a
+    /// modifier of a type declaration, or `[`.
+    fn at_namespace_member_start_or_stop(&self) -> bool {
+        let Some(tok) = self.peek(0) else {
+            return true;
+        };
+        if tok.text == "partial" {
+            return self.peek(1).is_some_and(|next| {
+                matches!(
+                    next.text.as_str(),
+                    "class" | "struct" | "interface" | "enum" | "record" | "namespace"
+                )
+            });
+        }
+        match tok.kind {
+            SyntaxKind::Eof | SyntaxKind::CloseBrace | SyntaxKind::OpenBracket => true,
+            _ if tok.kind.is_keyword() => {
+                matches!(
+                    tok.text.as_str(),
+                    "extern"
+                        | "using"
+                        | "namespace"
+                        | "enum"
+                        | "delegate"
+                        | "class"
+                        | "interface"
+                        | "struct"
+                        | "abstract"
+                        | "internal"
+                        | "new"
+                        | "private"
+                        | "protected"
+                        | "public"
+                        | "sealed"
+                        | "static"
+                        | "unsafe"
+                )
+            }
+            _ => false,
         }
     }
 

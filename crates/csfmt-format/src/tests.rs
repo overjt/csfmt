@@ -5675,6 +5675,27 @@ fn query_ending_in_a_missing_token_spans_the_line_break_after_it() {
 }
 
 #[test]
+fn top_level_name_before_a_literal_skips_the_tokens_after_it() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401). At the top level, Roslyn parses
+    // `Foo 1 ...` as a local declaration of type `Foo` with a missing name and skips every
+    // token up to the next `;` (or `,`, `}`, a type declaration...), even on later lines: the
+    // skipped tokens are trivia that is left exactly as written.
+    let options = test_options();
+    assert_ws("Line  43  +  0x5;\nF( 1 );\n", "Line  43  +  0x5;\nF(1);\n", &options);
+    assert_ws(
+        "Foo  \"s\"   Bar\n    Baz( 1 );\n  Qux();\n",
+        "Foo  \"s\"   Bar\n    Baz( 1 );\nQux();\n",
+        &options,
+    );
+    assert_ws("Foo true\tx\n\tF( 1 );\n", "Foo true\tx\n\tF( 1 );\n", &options);
+    assert_ws(
+        "Foo 1\n        int x  =  2;\nF( 1 );\n",
+        "Foo 1\n        int x  =  2;\nF(1);\n",
+        &options,
+    );
+}
+
+#[test]
 fn binary_operator_without_left_operand_takes_a_missing_identifier() {
     // Verified with Roslyn's formatter (SDK 10.0.401 assemblies): in `x = > y`, ParseTerm
     // returns a missing identifier before `>`, so `=` and `>` keep their gap and `>` gets the

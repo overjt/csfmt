@@ -809,6 +809,41 @@ fn incomplete_queries_end_with_missing_tokens_like_roslyn() {
 }
 
 #[test]
+fn top_level_name_before_a_literal_is_a_declaration_with_a_missing_name() {
+    // Checked against Roslyn's tree: a `LocalDeclarationStatement` of type `Line` with a
+    // missing variable name, then the tokens up to `;`, `,`, `}`, the end of the file or a
+    // namespace member as skipped tokens.
+    let recoveries = |src: &str| -> Vec<(String, csfmt_syntax::Recovery)> {
+        let parsed = parse(src);
+        assert_eq!(parsed.syntax().text(), src);
+        parsed
+            .errors()
+            .iter()
+            .map(|e| (src[e.range.start..e.range.end].to_string(), e.recovery))
+            .collect()
+    };
+    use csfmt_syntax::Recovery::{MissingToken as M, SkippedToken as S};
+    let r = |pairs: &[(&str, csfmt_syntax::Recovery)]| -> Vec<(String, csfmt_syntax::Recovery)> {
+        pairs.iter().map(|&(t, r)| (t.to_string(), r)).collect()
+    };
+    assert_eq!(recoveries("Line 43 + 0x5;"), r(&[("43", M), ("43", S), ("+", S), ("0x5", S)]));
+    assert_eq!(recoveries("Line 43 , x;"), r(&[("43", M), ("43", S)]));
+    assert_eq!(
+        recoveries("Foo 1\nBar();\nclass D { }"),
+        r(&[("1", M), ("1", S), ("Bar", S), ("(", S), (")", S)])
+    );
+    assert_eq!(recoveries("Foo { x"), r(&[("{", M), ("{", S), ("x", S), ("", M)]));
+    // (`public` ends the declaration; what follows is not this recovery's.)
+    assert_eq!(
+        recoveries("Foo 1\npublic int x;")[..3],
+        r(&[("1", M), ("1", S), ("public", M)])
+    );
+    // Only at the top level: in a block, `Line` and `43` are two expression statements.
+    let parsed = parse("class C { void M() { Line 43; } }");
+    assert_eq!(count_descendants(parsed.syntax(), SyntaxKind::LocalDeclarationStatement), 0);
+}
+
+#[test]
 fn parses_linq_query_expressions() {
     let src = r#"
 class Queries
