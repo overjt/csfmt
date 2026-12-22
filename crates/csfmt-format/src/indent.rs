@@ -570,6 +570,9 @@ pub(crate) fn format_indent_with_cst<'a>(
             LineAnchor::Token(tok_idx) => {
                 let gap = if line > 0
                     && line_map.line_content(line - 1).trim_start().starts_with("///")
+                    && !shape_analyzer_formats_gap(cst, tok_idx, &line_map, &line_target_cols, options)
+                    && original.gap_has_whitespace_before_line_break(tok_idx, cst.tokens.len())
+                        != Some(true)
                 {
                     IndentGap::BelowDocComment
                 } else if cst.tokens[tok_idx].token.leading_trivia.iter().any(|t| {
@@ -579,7 +582,25 @@ pub(crate) fn format_indent_with_cst<'a>(
                 } else {
                     IndentGap::Whitespace
                 };
-                keeps_indentation_text(line_map.line_content(line), gap, target_cols, options)
+                let keeps =
+                    keeps_indentation_text(line_map.line_content(line), gap, target_cols, options);
+                // When Roslyn leaves this trivia alone (`CodeShapeAnalyzer`), the `///` lines
+                // keep their text too: the following ones may be indented with tabs, as long
+                // as they reach the column of the first.
+                if keeps
+                    && gap == IndentGap::BelowDocComment
+                    && options.indent_style == IndentStyle::Space
+                {
+                    let mut above = line;
+                    while above > 0
+                        && line_map.line_content(above - 1).trim_start().starts_with("///")
+                        && matches!(anchors[above - 1], LineAnchor::LeadingTrivia { owner_tok: Some(o), .. } if o == tok_idx)
+                    {
+                        above -= 1;
+                        line_indents[above] = None;
+                    }
+                }
+                keeps
             }
             _ => keeps_comment_text,
         };
@@ -2194,6 +2215,129 @@ fn brace_owner_start_line(
         return declaration_header_line(cst, line_map, parent_id);
     }
     declaration_header_line(cst, line_map, node_id)
+}
+
+/// Whether Roslyn's `CodeShapeAnalyzer.ShouldFormatMultiLine` asks to format the trivia
+/// before token `tok` (the previous token's trailing trivia and `tok`'s leading trivia),
+/// which starts its line: when an indentation holds a tab, a line ends with whitespace, a
+/// line holds only whitespace (both checked on the original text too, see
+/// `OriginalLayout::gap_has_whitespace_before_line_break`), a comment or `#region` starting a line moves, a directive is
+/// not at column 0, or a `///` line continuing a documentation comment is not at the column
+/// of its first line. The `///` lines of a documentation comment are one trivia that ends
+/// with their last line break, so the whitespace after them is never checked.
+fn shape_analyzer_formats_gap(
+    cst: &CstIndex<'_>,
+    tok: usize,
+    line_map: &LineMap<'_>,
+    line_target_cols: &[Option<usize>],
+    options: &FormatOptions,
+) -> bool {
+    let previous = tok.checked_sub(1).map(|p| cst.tokens[p].token);
+    let trivia: Vec<&SyntaxTrivia> = previous
+        .into_iter()
+        .flat_map(|p| p.trailing_trivia.iter())
+        .chain(cst.tokens[tok].token.leading_trivia.iter())
+        .collect();
+    let col_of = |t: &SyntaxTrivia| {
+        let line = line_map.line_of(t.range.start);
+        let offset = t.range.start - line_map.starts[line];
+        (line, visual_col_at(line_map.line_content(line), offset, options.tab_width))
+    };
+    // A comment or `#region` that starts a line and moves.
+    let moves = |t: &SyntaxTrivia| {
+        let (line, col) = col_of(t);
+        line_target_cols[line].is_some_and(|target| target != col)
+    };
+    let mut use_indentation = previous.is_none();
+    let mut indentation = 0usize;
+    let mut noisy = false;
+    let mut trailing_space = false;
+    let mut i = 0;
+    while i < trivia.len() {
+        let t = trivia[i];
+        match t.kind {
+            SyntaxKind::Whitespace => {
+                if !use_indentation || noisy {
+                    trailing_space = true;
+                } else if t.text.contains('\t') {
+                    return true;
+                } else {
+                    indentation += t.text.chars().count();
+                }
+            }
+            SyntaxKind::EndOfLine => {
+                if trailing_space || (indentation > 0 && !noisy) {
+                    return true;
+                }
+                use_indentation = true;
+                indentation = 0;
+                noisy = false;
+            }
+            SyntaxKind::XmlDocComment => {
+                noisy = true;
+                trailing_space = false;
+                if use_indentation && moves(t) {
+                    return true;
+                }
+                // The following `///` lines and their line breaks belong to the comment.
+                let mut j = i + 1;
+                loop {
+                    let mut k = j;
+                    if trivia.get(k).is_some_and(|t| t.kind == SyntaxKind::EndOfLine) {
+                        k += 1;
+                    } else {
+                        break;
+                    }
+                    if trivia.get(k).is_some_and(|t| t.kind == SyntaxKind::Whitespace) {
+                        k += 1;
+                    }
+                    match trivia.get(k) {
+                        Some(next) if next.kind == SyntaxKind::XmlDocComment => {
+                            if col_of(next).1 != indentation {
+                                return true;
+                            }
+                            j = k + 1;
+                        }
+                        _ => {
+                            j += 1;
+                            break;
+                        }
+                    }
+                }
+                i = j;
+                continue;
+            }
+            SyntaxKind::SingleLineComment | SyntaxKind::MultiLineComment => {
+                noisy = true;
+                trailing_space = false;
+                if use_indentation && moves(t) {
+                    return true;
+                }
+            }
+            SyntaxKind::PreprocessorDirective => {
+                let region = matches!(
+                    t.text.trim_start_matches('#').split_whitespace().next(),
+                    Some("region" | "endregion")
+                );
+                if !use_indentation || (if region { moves(t) } else { col_of(t).1 != 0 }) {
+                    return true;
+                }
+                // A directive ends with its line break.
+                indentation = 0;
+                noisy = false;
+                trailing_space = false;
+                if trivia.get(i + 1).is_some_and(|t| t.kind == SyntaxKind::EndOfLine) {
+                    i += 1;
+                }
+            }
+            _ => {
+                noisy = true;
+                trailing_space = false;
+            }
+        }
+        i += 1;
+    }
+    false
 }
 
 /// What precedes a token line's indentation since the previous token.

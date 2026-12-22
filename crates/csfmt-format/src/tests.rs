@@ -5947,3 +5947,24 @@ fn tabs_next_to_comments_become_spaces_where_roslyn_rewrites_the_trivia() {
     options.indent_style = IndentStyle::Tab;
     assert_ws(input, "class C\n{\n\tvoid M()\n\t{\n\t\tint     /**/ a = 1;\n\t\tint /**/\tb = 2;\n\t\tint /*x*/    /**/   c = 3;\n\t\tint d = 1;  // t1\n\t\tint e = 1;  // t2\n\t\tint f;\n\t\tint g = 1;  /* t3 */\n\t\tint h;\n\t}\n}\n", &options);
 }
+
+#[test]
+fn indentation_below_doc_comments_is_kept_only_when_roslyn_leaves_the_trivia_alone() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401), default options. Roslyn
+    // (`CodeShapeAnalyzer.ShouldFormatMultiLine`) leaves the whitespace after a `///` comment
+    // alone, tabs included, unless something else in the trivia needs formatting: a tab in
+    // an indentation before the comment, a moved comment, a `///` line off the column of the
+    // first, trailing whitespace or a whitespace-only line. Then the whole trivia is
+    // rewritten with spaces; otherwise the following `///` lines keep their tabs too.
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n    /// a\n\tvoid A() { }\n    /// b\n    /// b2\n\tvoid B() { }\n    /// c\n\t/// c2\n\tvoid C2() { }\n    /// d\n      /// d2\n\tvoid D() { }\n  /// e\n\tvoid E() { }\n    // x\n    /// f\n\tvoid F() { }\n    // x\n\t/// g\n\tvoid G() { }\n    void H() { } \n    /// h\n\tvoid H2() { }\n\n    /// i\n\t  void I() { }\n    /// j\n    \tvoid J() { }\n    /// k  \n\tvoid K() { }\n    /** l */\n\tvoid L() { }\n}\n",
+        "class C\n{\n    /// a\n\tvoid A() { }\n    /// b\n    /// b2\n\tvoid B() { }\n    /// c\n\t/// c2\n\tvoid C2() { }\n    /// d\n    /// d2\n    void D() { }\n    /// e\n    void E() { }\n    // x\n    /// f\n\tvoid F() { }\n    // x\n    /// g\n    void G() { }\n    void H() { }\n    /// h\n    void H2() { }\n\n    /// i\n    void I() { }\n    /// j\n    void J() { }\n    /// k  \n\tvoid K() { }\n    /** l */\n    void L() { }\n}\n",
+        &options,
+    );
+    assert_ws(
+        "class C\n{\n\t/// <summary>x</summary>\n\tpublic void M()\n\t{\n\t}\n}\n",
+        "class C\n{\n    /// <summary>x</summary>\n    public void M()\n    {\n    }\n}\n",
+        &options,
+    );
+}
