@@ -3477,7 +3477,16 @@ impl Parser {
         self.expect_kind(SyntaxKind::OpenBracket, "expected '['", &mut children);
         while !self.at_eof() && !self.at(SyntaxKind::CloseBracket) {
             let before = self.steps;
-            let expr = self.parse_expression();
+            let expr = if self.at_text("..") && self.can_start_expression_at(1) {
+                // A spread element `.. expr` takes a whole expression: `[.. a ?? []]` spreads
+                // `a ?? []`, unlike the range `..a ?? b` (`(..a) ?? b`).
+                let mut spread = Vec::new();
+                self.bump_into(&mut spread);
+                spread.push(self.parse_expression());
+                SyntaxElement::Node(SyntaxNode::new(SyntaxKind::PrefixUnaryExpression, spread))
+            } else {
+                self.parse_expression()
+            };
             children.push(expr);
             if self.at(SyntaxKind::Comma) {
                 self.bump_into(&mut children);
