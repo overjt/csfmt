@@ -2251,14 +2251,6 @@ enum IndentGap {
     AfterTrivia,
 }
 
-/// Whether Roslyn leaves a token line's indentation text alone for `target_cols`:
-/// - right below a `///` comment with space indentation, when it reaches that column (tab
-///   stops), whatever it holds;
-/// - after other comments or directives, when it reaches that column and suits the indent
-///   style (no tab with spaces; with tabs, no space before a tab and fewer spaces than a
-///   tab);
-/// - after plain whitespace with tab indentation, when it measures that column and has fewer
-///   spaces than a tab (`\t\t \t` stays; `\t    ` becomes `\t\t`).
 /// Whether the trivia between token `tok_idx` and the one before holds anything but
 /// whitespace and line breaks (Roslyn's `ComplexTrivia`).
 pub(crate) fn complex_gap(cst: &CstIndex<'_>, tok_idx: usize) -> bool {
@@ -2271,6 +2263,14 @@ pub(crate) fn complex_gap(cst: &CstIndex<'_>, tok_idx: usize) -> bool {
             .any(|t| !matches!(t.kind, SyntaxKind::Whitespace | SyntaxKind::EndOfLine))
 }
 
+/// Whether Roslyn leaves a token line's indentation text alone for `target_cols`:
+/// - right below a `///` comment with space indentation, when it reaches that column (tab
+///   stops), whatever it holds;
+/// - after other comments or directives, when it reaches that column and suits the indent
+///   style (no tab with spaces; with tabs, no space before a tab and fewer spaces than a
+///   tab);
+/// - after plain whitespace with tab indentation, when it measures that column and has fewer
+///   spaces than a tab (`\t\t \t` stays; `\t    ` becomes `\t\t`).
 fn keeps_indentation_text(
     line: &str,
     gap: IndentGap,
