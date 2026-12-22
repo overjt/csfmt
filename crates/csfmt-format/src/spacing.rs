@@ -378,22 +378,21 @@ fn desired_spacing(
     {
         return bool_space(options.space_between_method_declaration_name_and_open_parenthesis);
     }
+    // Inside the parentheses, SpacingFormattingRule checks only that the token's parent is a
+    // ParameterList (`IsOpenParenInParameterList`), so the parameter lists of lambdas
+    // (`(a, b) =>`, `() =>`) and anonymous methods (`delegate (int x)`) follow the declaration
+    // options too.
     if prev.kind == SyntaxKind::OpenParen
         && next.kind == SyntaxKind::CloseParen
         && prev_parent == next_parent
         && prev_pk == SyntaxKind::ParameterList
-        && is_method_like_decl(cst.parent_kind(prev_parent))
     {
         return bool_space(
             options.space_between_method_declaration_empty_parameter_list_parentheses,
         );
     }
-    if (prev.kind == SyntaxKind::OpenParen
-        && prev_pk == SyntaxKind::ParameterList
-        && is_method_like_decl(cst.parent_kind(prev_parent)))
-        || (next.kind == SyntaxKind::CloseParen
-            && next_pk == SyntaxKind::ParameterList
-            && is_method_like_decl(cst.parent_kind(next_parent)))
+    if (prev.kind == SyntaxKind::OpenParen && prev_pk == SyntaxKind::ParameterList)
+        || (next.kind == SyntaxKind::CloseParen && next_pk == SyntaxKind::ParameterList)
     {
         return bool_space(options.space_between_method_declaration_parameter_list_parentheses);
     }

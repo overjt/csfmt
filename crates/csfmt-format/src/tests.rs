@@ -5947,3 +5947,21 @@ fn tabs_next_to_comments_become_spaces_where_roslyn_rewrites_the_trivia() {
     options.indent_style = IndentStyle::Tab;
     assert_ws(input, "class C\n{\n\tvoid M()\n\t{\n\t\tint     /**/ a = 1;\n\t\tint /**/\tb = 2;\n\t\tint /*x*/    /**/   c = 3;\n\t\tint d = 1;  // t1\n\t\tint e = 1;  // t2\n\t\tint f;\n\t\tint g = 1;  /* t3 */\n\t\tint h;\n\t}\n}\n", &options);
 }
+
+#[test]
+fn lambda_and_anonymous_method_parameter_lists_follow_declaration_options() {
+    // Verified with `dotnet format whitespace`: SpacingFormattingRule spaces the inside of any
+    // ParameterList by the method declaration options, lambdas and anonymous methods included.
+    let input = "class C\n{\n    void M()\n    {\n        F((a, b) => a);\n        F(() => 1);\n        F(delegate () { });\n        F(delegate (int x) { });\n        F(async (x) => x);\n        F(static () => 1);\n        F(int (x) => x);\n        F((ref int x) => x);\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_between_method_declaration_parameter_list_parentheses = true;
+    let expected = "class C\n{\n    void M( )\n    {\n        F(( a, b ) => a);\n        F(() => 1);\n        F(delegate () { });\n        F(delegate ( int x ) { });\n        F(async ( x ) => x);\n        F(static () => 1);\n        F(int ( x ) => x);\n        F(( ref int x ) => x);\n    }\n}\n";
+    // (`void M()` takes the empty-list option, off here.)
+    let expected = expected.replace("void M( )", "void M()");
+    assert_ws(input, &expected, &opts);
+
+    let mut opts = test_options();
+    opts.space_between_method_declaration_empty_parameter_list_parentheses = true;
+    let expected = "class C\n{\n    void M( )\n    {\n        F((a, b) => a);\n        F(( ) => 1);\n        F(delegate ( ) { });\n        F(delegate (int x) { });\n        F(async (x) => x);\n        F(static ( ) => 1);\n        F(int (x) => x);\n        F((ref int x) => x);\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+}
