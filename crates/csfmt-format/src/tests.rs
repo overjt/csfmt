@@ -6184,3 +6184,27 @@ fn blank_lines_of_a_moving_block_comment_are_emptied() {
     );
     }
 }
+
+#[test]
+fn regions_are_reformatted_whenever_roslyn_formats_their_trivia() {
+    // As for a folder with no project: no preprocessor symbols. Checked with dotnet format whitespace (SDK 10.0.401). A #region in disabled code keeps its column (LineColumnRule.Preserve) but its whitespace is written again when the trivia is formatted (always with tabs, or for a tab in it); with tabs an #endregion at its own base indentation still takes its #region's.
+    {
+    let mut options = test_options();
+    options.preprocessor_symbols = Some(Vec::new());
+    assert_ws(
+        "namespace N\n{\n    class C\n    {\n        #region A\n        void M() { }\n    }\n    #endregion\n#if X\n    class D\n    {\n        #region B\n        void M() { }\n\t\t#endregion\n    }\n#endif\n    class E\n    {\n        #region C\n        void M() { }\n        #endregion\n    }\n}\n",
+        "namespace N\n{\n    class C\n    {\n        #region A\n        void M() { }\n    }\n        #endregion\n#if X\n    class D\n    {\n        #region B\n        void M() { }\n        #endregion\n    }\n#endif\n    class E\n    {\n        #region C\n        void M() { }\n        #endregion\n    }\n}\n",
+        &options,
+    );
+    }
+    {
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    options.preprocessor_symbols = Some(Vec::new());
+    assert_ws(
+        "namespace N\n{\n    class C\n    {\n        #region A\n        void M() { }\n    }\n    #endregion\n#if X\n    class D\n    {\n        #region B\n        void M() { }\n\t\t#endregion\n    }\n#endif\n    class E\n    {\n        #region C\n        void M() { }\n        #endregion\n    }\n}\n",
+        "namespace N\n{\n\tclass C\n\t{\n\t\t#region A\n\t\tvoid M() { }\n\t}\n\t\t#endregion\n#if X\n    class D\n    {\n\t\t#region B\n        void M() { }\n\t\t#endregion\n    }\n#endif\n\tclass E\n\t{\n\t\t#region C\n\t\tvoid M() { }\n\t\t#endregion\n\t}\n}\n",
+        &options,
+    );
+    }
+}

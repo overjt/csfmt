@@ -450,8 +450,10 @@ pub(crate) fn format_indent_with_cst<'a>(
                                 })
                         };
                         match if kept { RegionRule::Preserve } else { rule } {
+                            // `LineColumnRule.Preserve` keeps the column; the whitespace is
+                            // written again when the trivia is formatted (always with tabs).
                             RegionRule::Preserve => {
-                                keeps_comment_text = true;
+                                keeps_comment_text = !tabs && !ctx.gap_indentation_has_tab(*owner_tok);
                                 orig_cols[line]
                             }
                             // `#endregion` takes the indentation of its `#region`'s position
@@ -459,7 +461,10 @@ pub(crate) fn format_indent_with_cst<'a>(
                             // when it is not at the base indentation of its own position.
                             RegionRule::MatchRegion(region_owner) => {
                                 let default = base_at(*owner_tok);
-                                if orig_cols[line] == default {
+                                if orig_cols[line] == default
+                                    && !tabs
+                                    && !ctx.gap_indentation_has_tab(*owner_tok)
+                                {
                                     default
                                 } else {
                                     base_at(region_owner)
