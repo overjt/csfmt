@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::collections::VecDeque;
 
-use crate::{SyntaxElement, SyntaxError, SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
+use crate::{Recovery, SyntaxElement, SyntaxError, SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
 
 const MAX_RECURSION_DEPTH: usize = 1_000;
 /// Upper bound for the longest chain of binary/postfix operators folded into one expression
@@ -256,7 +256,7 @@ impl Parser {
         if self.at(kind) {
             self.bump_into(children)
         } else {
-            self.error(msg);
+            self.expected(msg);
             false
         }
     }
@@ -270,7 +270,7 @@ impl Parser {
         if self.at_text(text) {
             self.bump_into(children)
         } else {
-            self.error(msg);
+            self.expected(msg);
             false
         }
     }
@@ -279,7 +279,29 @@ impl Parser {
         self.errors.push(SyntaxError {
             message: msg.into(),
             range: self.current_range(),
+            recovery: Recovery::None,
         });
+    }
+
+    /// Reports a token expected before the current one, which Roslyn's parser would insert
+    /// as a zero-width missing token (see [`Recovery::MissingToken`]).
+    fn expected(&mut self, msg: impl Into<String>) {
+        self.errors.push(SyntaxError {
+            message: msg.into(),
+            range: self.current_range(),
+            recovery: Recovery::MissingToken,
+        });
+    }
+
+    /// Reports the current token as unexpected and steps over it into `children`, like
+    /// Roslyn's parser makes it skipped-tokens trivia (see [`Recovery::SkippedToken`]).
+    fn skip_token(&mut self, msg: impl Into<String>, children: &mut Vec<SyntaxElement>) {
+        self.errors.push(SyntaxError {
+            message: msg.into(),
+            range: self.current_range(),
+            recovery: Recovery::SkippedToken,
+        });
+        self.bump_into(children);
     }
 
     fn too_deep(&self) -> bool {
@@ -298,8 +320,7 @@ impl Parser {
             let before = self.steps;
             self.parse_top_level_item(&mut children);
             if self.steps == before {
-                self.error("unexpected token in compilation unit");
-                self.bump_into(&mut children);
+                self.skip_token("unexpected token in compilation unit", &mut children);
             }
         }
 
@@ -414,8 +435,7 @@ impl Parser {
                 let before = self.steps;
                 self.parse_namespace_member(&mut children);
                 if self.steps == before {
-                    self.error("unexpected token in file-scoped namespace");
-                    self.bump_into(&mut children);
+                    self.skip_token("unexpected token in file-scoped namespace", &mut children);
                 }
             }
             return SyntaxNode::new(SyntaxKind::FileScopedNamespaceDeclaration, children);
@@ -431,8 +451,7 @@ impl Parser {
                 let before = self.steps;
                 self.parse_namespace_member(&mut children);
                 if self.steps == before {
-                    self.error("unexpected token in namespace body");
-                    self.bump_into(&mut children);
+                    self.skip_token("unexpected token in namespace body", &mut children);
                 }
             }
             self.expect_kind(
@@ -458,8 +477,7 @@ impl Parser {
         } else if self.at(SyntaxKind::Semicolon) {
             out.push(SyntaxElement::Node(self.parse_empty_statement()));
         } else {
-            self.error("unexpected token in namespace");
-            self.bump_into(out);
+            self.skip_token("unexpected token in namespace", out);
         }
     }
 
@@ -491,7 +509,7 @@ impl Parser {
                 self.bump_into(&mut children);
             } else if !self.at(SyntaxKind::CloseBracket) {
                 if self.steps == before {
-                    self.error("expected ',' or ']' in attribute list");
+                    self.expected("expected ',' or ']' in attribute list");
                     self.bump_into(&mut children);
                 } else {
                     break;
@@ -615,7 +633,7 @@ impl Parser {
             self.bump_into(&mut children);
             SyntaxKind::InterfaceDeclaration
         } else {
-            self.error("expected type declaration keyword");
+            self.expected("expected type declaration keyword");
             if !self.at_eof() {
                 self.bump_into(&mut children);
             }
@@ -626,7 +644,7 @@ impl Parser {
         if self.at_ident_like() {
             self.bump_into(&mut children);
         } else {
-            self.error("expected type name");
+            self.expected("expected type name");
         }
 
         // Generic type parameters `<T, U>`
@@ -664,8 +682,7 @@ impl Parser {
                 let member = self.parse_member_declaration();
                 children.push(member);
                 if self.steps == before {
-                    self.error("unexpected token in type body");
-                    self.bump_into(&mut children);
+                    self.skip_token("unexpected token in type body", &mut children);
                 }
             }
             self.expect_kind(
@@ -694,7 +711,7 @@ impl Parser {
         if self.at_ident_like() {
             self.bump_into(&mut children);
         } else {
-            self.error("expected delegate name");
+            self.expected("expected delegate name");
         }
         if self.at_text("<") {
             children.push(SyntaxElement::Node(self.parse_type_parameter_list()));
@@ -720,7 +737,7 @@ impl Parser {
         if self.at_ident_like() {
             self.bump_into(&mut children);
         } else {
-            self.error("expected enum name");
+            self.expected("expected enum name");
         }
         if self.at(SyntaxKind::Colon) {
             children.push(SyntaxElement::Node(self.parse_base_list()));
@@ -742,8 +759,7 @@ impl Parser {
                     self.bump_into(&mut children);
                 } else if !self.at(SyntaxKind::CloseBrace) {
                     if self.steps == before {
-                        self.error("unexpected token in enum body");
-                        self.bump_into(&mut children);
+                        self.skip_token("unexpected token in enum body", &mut children);
                     } else {
                         break;
                     }
@@ -767,7 +783,7 @@ impl Parser {
         if self.at_ident_like() {
             self.bump_into(&mut children);
         } else {
-            self.error("expected enum member name");
+            self.expected("expected enum member name");
         }
         if self.at_text("=") {
             self.bump_into(&mut children);
@@ -796,8 +812,7 @@ impl Parser {
                 self.bump_into(&mut children);
             } else {
                 if self.steps == before {
-                    self.error("unexpected token in base list");
-                    self.bump_into(&mut children);
+                    self.skip_token("unexpected token in base list", &mut children);
                 }
                 break;
             }
@@ -821,15 +836,14 @@ impl Parser {
                 self.bump_into(&mut children);
             } else if !self.at_gt_split() {
                 if self.steps == before {
-                    self.error("unexpected token in type parameter list");
-                    self.bump_into(&mut children);
+                    self.skip_token("unexpected token in type parameter list", &mut children);
                 } else {
                     break;
                 }
             }
         }
         if !self.bump_gt_into(&mut children) {
-            self.error("expected '>' to close type parameter list");
+            self.expected("expected '>' to close type parameter list");
         }
         SyntaxNode::new(SyntaxKind::TypeParameterList, children)
     }
@@ -882,8 +896,7 @@ impl Parser {
                 self.bump_into(&mut children);
             } else {
                 if self.steps == before {
-                    self.error("unexpected token in generic constraint");
-                    self.bump_into(&mut children);
+                    self.skip_token("unexpected token in generic constraint", &mut children);
                 }
                 break;
             }
@@ -1000,6 +1013,25 @@ impl Parser {
             return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::IndexerDeclaration, children));
         }
 
+        // 6b'. No member name after the type (`T.S = Test(10);` in a type body): like Roslyn,
+        //      an incomplete member that ends after the type; the type body steps over what
+        //      follows until a member can start. Before `{` or `=>` Roslyn reads a property
+        //      with a missing name instead (`Task { get; }`), and `(` / `<` start a recovery
+        //      csfmt does not follow, so those (and `int[3] x;`, where csfmt's type stops
+        //      before a sized rank) go on as before.
+        if !self.at_ident_like()
+            && !self.at_kw("this")
+            && !self.at_operator_keyword()
+            && !self.at(SyntaxKind::OpenBracket)
+            && !self.at(SyntaxKind::OpenBrace)
+            && !self.at(SyntaxKind::OpenParen)
+            && !self.at_text("=>")
+            && !self.at_text("<")
+        {
+            self.error("expected member name");
+            return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::IncompleteMember, children));
+        }
+
         // 6c. Parse member name (supports explicit interface prefix `IFoo<T>.Bar` or `IFoo.this`)
         let is_explicit_indexer = self.parse_member_name(&mut children);
         if is_explicit_indexer && self.at(SyntaxKind::OpenBracket) {
@@ -1089,8 +1121,7 @@ impl Parser {
                 let member = self.parse_member_declaration();
                 children.push(member);
                 if self.steps == before {
-                    self.error("unexpected token in extension body");
-                    self.bump_into(&mut children);
+                    self.skip_token("unexpected token in extension body", &mut children);
                 }
             }
             self.expect_kind(
@@ -1234,7 +1265,7 @@ impl Parser {
         if self.at_kw("base") || self.at_kw("this") {
             self.bump_into(&mut children);
         } else {
-            self.error("expected 'base' or 'this'");
+            self.expected("expected 'base' or 'this'");
         }
         if self.at(SyntaxKind::OpenParen) {
             children.push(SyntaxElement::Node(self.parse_argument_list()));
@@ -1310,8 +1341,7 @@ impl Parser {
             let before = self.steps;
             children.push(SyntaxElement::Node(self.parse_accessor_declaration()));
             if self.steps == before {
-                self.error("unexpected token in accessor list");
-                self.bump_into(&mut children);
+                self.skip_token("unexpected token in accessor list", &mut children);
             }
         }
         self.expect_kind(
@@ -1343,7 +1373,7 @@ impl Parser {
             self.bump_into(&mut children);
             self.parse_method_or_accessor_body(&mut children);
         } else if !self.at(SyntaxKind::CloseBrace) && !self.at_eof() {
-            self.error("expected accessor ('get', 'set', 'init', 'add', 'remove')");
+            self.expected("expected accessor ('get', 'set', 'init', 'add', 'remove')");
             self.bump_into(&mut children);
         }
         SyntaxNode::new(SyntaxKind::AccessorDeclaration, children)
@@ -1412,8 +1442,7 @@ impl Parser {
                 self.bump_into(&mut children);
             } else if !self.at(SyntaxKind::CloseParen) {
                 if self.steps == before {
-                    self.error("unexpected token in parameter list");
-                    self.bump_into(&mut children);
+                    self.skip_token("unexpected token in parameter list", &mut children);
                 } else {
                     break;
                 }
@@ -1437,8 +1466,7 @@ impl Parser {
                 self.bump_into(&mut children);
             } else if !self.at(SyntaxKind::CloseBracket) {
                 if self.steps == before {
-                    self.error("unexpected token in indexer parameter list");
-                    self.bump_into(&mut children);
+                    self.skip_token("unexpected token in indexer parameter list", &mut children);
                 } else {
                     break;
                 }
@@ -1505,8 +1533,7 @@ impl Parser {
                 self.bump_into(&mut children);
             } else if !self.at(SyntaxKind::CloseParen) {
                 if self.steps == before {
-                    self.error("unexpected token in argument list");
-                    self.bump_into(&mut children);
+                    self.skip_token("unexpected token in argument list", &mut children);
                 } else {
                     break;
                 }
@@ -1528,7 +1555,7 @@ impl Parser {
         if self.at_text("?[") || self.at(SyntaxKind::OpenBracket) {
             self.bump_into(&mut children);
         } else {
-            self.error("expected '['");
+            self.expected("expected '['");
         }
         while !self.at_eof() && !self.at(SyntaxKind::CloseBracket) {
             let before = self.steps;
@@ -1537,8 +1564,7 @@ impl Parser {
                 self.bump_into(&mut children);
             } else if !self.at(SyntaxKind::CloseBracket) {
                 if self.steps == before {
-                    self.error("unexpected token in bracketed argument list");
-                    self.bump_into(&mut children);
+                    self.skip_token("unexpected token in bracketed argument list", &mut children);
                 } else {
                     break;
                 }
@@ -1632,12 +1658,15 @@ impl Parser {
 
     fn parse_simple_name(&mut self) -> SyntaxElement {
         if !self.at_ident_like() && !self.is_predefined_type_at(0) {
-            self.error("expected identifier");
-            return if let Some(tok) = self.bump() {
-                SyntaxElement::Token(tok)
-            } else {
-                SyntaxElement::Node(SyntaxNode::new(SyntaxKind::Error, Vec::new()))
-            };
+            if self.at_eof() {
+                self.expected("expected identifier");
+                return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::Error, Vec::new()));
+            }
+            // The token takes the name's place, so it is stepped over (Roslyn's tree has a
+            // missing identifier and makes the token skipped-tokens trivia).
+            let mut children = Vec::new();
+            self.skip_token("expected identifier", &mut children);
+            return children.pop().expect("skip_token bumps a token");
         }
         let ident = SyntaxElement::Token(self.bump().unwrap());
         if self.at_text("<") {
@@ -1771,8 +1800,7 @@ impl Parser {
                 self.bump_into(&mut children);
             } else if !self.at(SyntaxKind::CloseParen) {
                 if self.steps == before {
-                    self.error("unexpected token in tuple type");
-                    self.bump_into(&mut children);
+                    self.skip_token("unexpected token in tuple type", &mut children);
                 } else {
                     break;
                 }
@@ -1807,15 +1835,14 @@ impl Parser {
                 self.bump_into(&mut children);
             } else if !self.at_gt_split() {
                 if self.steps == before {
-                    self.error("unexpected token in type argument list");
-                    self.bump_into(&mut children);
+                    self.skip_token("unexpected token in type argument list", &mut children);
                 } else {
                     break;
                 }
             }
         }
         if !self.bump_gt_into(&mut children) {
-            self.error("expected '>' to close type argument list");
+            self.expected("expected '>' to close type argument list");
         }
         SyntaxNode::new(SyntaxKind::TypeArgumentList, children)
     }
@@ -1871,8 +1898,7 @@ impl Parser {
                     let before = self.steps;
                     children.push(SyntaxElement::Node(self.parse_statement()));
                     if self.steps == before {
-                        self.error("unexpected token in block");
-                        self.bump_into(&mut children);
+                        self.skip_token("unexpected token in block", &mut children);
                     }
                 }
                 self.depth -= 1;
@@ -1885,6 +1911,7 @@ impl Parser {
             self.errors.push(SyntaxError {
                 message: "unclosed '{' block".to_string(),
                 range: open_range,
+                recovery: Recovery::None,
             });
         }
         self.in_switch_arm_when = prev_when;
@@ -2039,7 +2066,7 @@ impl Parser {
                 if self.at_kw("case") || self.at_kw("default") {
                     children.push(SyntaxElement::Node(self.parse_switch_section()));
                 } else {
-                    self.error("expected 'case' or 'default' in switch statement");
+                    self.expected("expected 'case' or 'default' in switch statement");
                     self.bump_into(&mut children);
                 }
                 if self.steps == before {
@@ -2095,8 +2122,7 @@ impl Parser {
             let before = self.steps;
             children.push(SyntaxElement::Node(self.parse_statement()));
             if self.steps == before {
-                self.error("unexpected token in switch section");
-                self.bump_into(&mut children);
+                self.skip_token("unexpected token in switch section", &mut children);
             }
         }
         SyntaxNode::new(SyntaxKind::SwitchSection, children)
@@ -2471,9 +2497,12 @@ impl Parser {
         let before = self.steps;
         let expr = self.parse_expression();
         children.push(expr);
-        if self.steps == before && !self.at_eof() {
-            self.error("unexpected token in statement");
-            self.bump_into(&mut children);
+        if self.steps == before && self.at(SyntaxKind::CloseBrace) {
+            // An embedded statement missing before `}` (`if (x) }`): like Roslyn, an expression
+            // statement of missing tokens, leaving the `}` to the enclosing block.
+            self.expected("expected ';' after expression");
+        } else if self.steps == before && !self.at_eof() {
+            self.skip_token("unexpected token in statement", &mut children);
         } else {
             self.expect_kind(
                 SyntaxKind::Semicolon,
@@ -2564,6 +2593,12 @@ impl Parser {
         self.at_n_text(after_name, "=")
             || self.at_n(after_name, SyntaxKind::Semicolon)
             || self.at_n(after_name, SyntaxKind::Comma)
+            // Roslyn (`IsPossibleLocalDeclarationStatement`) takes a statement starting with a
+            // predefined type not followed by `.` or `(` for a declaration whatever follows
+            // the name: `int a b c;` is `int a` (missing `;`) then `b c;`.
+            || (self.is_predefined_type_at(idx)
+                && !self.at_n(idx + 1, SyntaxKind::Dot)
+                && !self.at_n(idx + 1, SyntaxKind::OpenParen))
     }
 
     fn skip_attributes_lookahead(&self, mut idx: usize) -> usize {
@@ -2893,6 +2928,9 @@ impl Parser {
                     } else if self.at(SyntaxKind::OpenBracket) {
                         // Null-conditional element access when `? .` or unusual spacing
                         children.push(SyntaxElement::Node(self.parse_bracketed_argument_list()));
+                    } else {
+                        // `x.` with no name: Roslyn's member access gets a missing identifier.
+                        self.expected("expected identifier after '.'");
                     }
                     lhs = SyntaxElement::Node(SyntaxNode::new(
                         SyntaxKind::MemberAccessExpression,
@@ -3220,13 +3258,15 @@ impl Parser {
                 | SyntaxKind::CloseBracket
                 | SyntaxKind::Comma
                 | SyntaxKind::Colon
-        ) {
-            self.error("expected expression");
+        ) || self.infix_binding_power().is_some()
+        {
+            // Before a binary operator (`> x`), Roslyn's ParseTerm also returns a missing
+            // identifier, and the operator then takes it as its left operand.
+            self.expected("expected expression");
             SyntaxElement::Node(SyntaxNode::new(SyntaxKind::Error, Vec::new()))
         } else {
-            self.error("unexpected token in expression");
             let mut children = Vec::new();
-            self.bump_into(&mut children);
+            self.skip_token("unexpected token in expression", &mut children);
             SyntaxElement::Node(SyntaxNode::new(SyntaxKind::Error, children))
         }
     }
@@ -3484,8 +3524,7 @@ impl Parser {
                 if self.token_starts_else_or_elif_branch(0) {
                     self.consume_preprocessor_alt_branch(&mut children);
                 } else if self.steps == before {
-                    self.error("unexpected token in initializer");
-                    self.bump_into(&mut children);
+                    self.skip_token("unexpected token in initializer", &mut children);
                 } else {
                     break;
                 }
@@ -3527,8 +3566,7 @@ impl Parser {
                 self.bump_into(&mut children);
             } else if !self.at(SyntaxKind::CloseBracket) {
                 if self.steps == before {
-                    self.error("unexpected token in collection expression");
-                    self.bump_into(&mut children);
+                    self.skip_token("unexpected token in collection expression", &mut children);
                 } else {
                     break;
                 }
@@ -3574,8 +3612,7 @@ impl Parser {
                 self.bump_into(&mut children);
             } else if !self.at(SyntaxKind::CloseParen) {
                 if self.steps == before {
-                    self.error("unexpected token in parenthesized expression");
-                    self.bump_into(&mut children);
+                    self.skip_token("unexpected token in parenthesized expression", &mut children);
                 } else {
                     break;
                 }
@@ -3770,8 +3807,7 @@ impl Parser {
                     self.bump_into(&mut children);
                 } else if !self.at(SyntaxKind::CloseBrace) {
                     if self.steps == before {
-                        self.error("unexpected token in switch expression");
-                        self.bump_into(&mut children);
+                        self.skip_token("unexpected token in switch expression", &mut children);
                     } else {
                         break;
                     }

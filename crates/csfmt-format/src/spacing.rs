@@ -5,7 +5,8 @@ use csfmt_syntax::{SyntaxElement, SyntaxError, SyntaxKind, SyntaxToken, TextRang
 
 use crate::TextEdit;
 use crate::cst::{
-    CstIndex, FrozenInitializers, apply_edits, is_collection_initializer, overlaps_any_error,
+    CstIndex, FrozenInitializers, MissingTokens, SkippedTokens, apply_edits,
+    is_collection_initializer, overlaps_any_error,
 };
 use crate::patterns::{PatternRole, PatternRoles};
 
@@ -32,6 +33,8 @@ pub(crate) fn format_spacing_with_cst(
     let frozen = FrozenInitializers::build(cst);
     let roles = PatternRoles::build(cst);
     let wrapped = wrapped_initializer_ranges(cst);
+    let missing = MissingTokens::build(cst, errors);
+    let skipped = SkippedTokens::build(cst, errors);
 
     for i in 0..cst.tokens.len() {
         // Roslyn always strips trailing horizontal whitespace immediately after a code token
@@ -46,7 +49,7 @@ pub(crate) fn format_spacing_with_cst(
                     )
                 })
             });
-        if !cst.is_in_error_node(i) && !frozen_before_comment {
+        if !cst.is_in_error_node(i) && !frozen_before_comment && !skipped.keeps_gap_before(i + 1) {
             let tok = cst.tokens[i].token;
             let at_eof = i + 1 == cst.tokens.len()
                 && cst.eof.is_none_or(|eof| eof.leading_trivia.is_empty());
@@ -82,7 +85,13 @@ pub(crate) fn format_spacing_with_cst(
         if wrapped.iter().any(|&(open, close)| open < j && j <= close) {
             continue;
         }
-        if cst.is_in_error_node(i) || cst.is_in_error_node(j) {
+        if cst.is_in_error_node(i) || cst.is_in_error_node(j) || skipped.keeps_gap_before(j) {
+            continue;
+        }
+        if missing.before(j) {
+            if let Some(edit) = expand_tabs_in_kept_gap(source, cst, i, j, options.tab_width) {
+                edits.push(edit);
+            }
             continue;
         }
 
@@ -143,6 +152,33 @@ fn wrapped_initializer_ranges(cst: &CstIndex<'_>) -> Vec<(usize, usize)> {
         }
     }
     ranges
+}
+
+/// Whitespace between tokens `i` and `j` on one line that no space operation touches (here,
+/// a gap around a missing token) is still rewritten by Roslyn when it holds a tab:
+/// `TriviaDataFactory` makes it a `ModifiedWhitespace` of the spaces the tabs expand to from
+/// the original column of token `i`, and `FormattedWhitespace` emits that as spaces.
+fn expand_tabs_in_kept_gap(
+    source: &str,
+    cst: &CstIndex<'_>,
+    i: usize,
+    j: usize,
+    tab_width: usize,
+) -> Option<TextEdit> {
+    let gap = TextRange::new(cst.tokens[i].token.range.end, cst.tokens[j].token.range.start);
+    let text = &source[gap.start..gap.end];
+    if !text.contains('\t') || !text.chars().all(csfmt_syntax::is_horizontal_whitespace) {
+        return None;
+    }
+    let tab_width = tab_width.max(1);
+    let line_start = source[..gap.start].rfind(['\n', '\r']).map_or(0, |p| p + 1);
+    let advance = |col: usize, c: char| if c == '\t' { col + tab_width - col % tab_width } else { col + 1 };
+    let start_col = source[line_start..gap.start].chars().fold(0, advance);
+    let end_col = text.chars().fold(start_col, advance);
+    Some(TextEdit {
+        range: gap,
+        replacement: " ".repeat(end_col - start_col),
+    })
 }
 
 /// If `tok`'s trailing trivia contains horizontal whitespace directly preceding an `EndOfLine`

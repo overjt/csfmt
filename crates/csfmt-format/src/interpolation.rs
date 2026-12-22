@@ -8,7 +8,7 @@
 //! wrapper document and spliced back.
 
 use csfmt_config::FormatOptions;
-use csfmt_syntax::{SyntaxKind, SyntaxNode, interpolation_holes};
+use csfmt_syntax::{Recovery, SyntaxKind, SyntaxNode, interpolation_holes};
 
 use crate::cst::{CstIndex, FrozenInitializers, LineMap, apply_edits};
 use crate::{FormatMode, TextEdit, format_str_with_mode, non_trivia_tokens_match};
@@ -139,9 +139,26 @@ fn format_expression(
     let body = shift_lines(&trimmed.replace("\r\n", "\n"), delta, "\n", &inner)?;
     let (prefix, suffix) = wrapper(&inner);
     let wrapped = format!("{prefix}{body}{suffix}");
-    if !csfmt_syntax::parse(&wrapped).ok() {
+    // Holes with syntax errors are formatted too, like Roslyn does; but when the expression
+    // ends with a missing or skipped token (`{x. }`, `{(a) ) }`), the whitespace before the
+    // hole's `}` is a gap Roslyn leaves as written.
+    let body_end = prefix.len() + body.len();
+    let parsed = csfmt_syntax::parse(&wrapped);
+    // A hole whose text holds more than one statement (`{\""); F(); }` in a broken string) is
+    // not an expression: Roslyn's parser stops at the first error and keeps the rest of the
+    // hole as skipped tokens, which the formatter leaves as written.
+    if !parsed.errors().is_empty() && has_top_level_semicolon(&parsed, prefix.len(), body_end) {
         return None;
     }
+    let keeps_trailing = parsed.errors().iter().any(|e| {
+        (e.recovery == Recovery::MissingToken && e.range.start == body_end)
+            || (e.recovery == Recovery::SkippedToken && e.range.end == body_end)
+    });
+    let trailing = if keeps_trailing {
+        &expression[expression.trim_end().len()..]
+    } else {
+        ""
+    };
     let formatted = format_str_with_mode(&wrapped, &inner, FormatMode::Whitespace).formatted;
     if !non_trivia_tokens_match(&wrapped, &formatted) {
         return None;
@@ -151,9 +168,26 @@ fn format_expression(
         .strip_suffix(suffix.as_str())?;
     if single_line {
         // A one-line expression stays on one line.
-        return (!body.contains('\n')).then(|| body.to_string());
+        return (!body.contains('\n')).then(|| format!("{body}{trailing}"));
     }
-    shift_lines(body, -delta, newline, &inner)
+    shift_lines(body, -delta, newline, &inner).map(|body| format!("{body}{trailing}"))
+}
+
+/// `true` when a `;` outside any brackets lies in `start..end` of the parsed wrapper.
+fn has_top_level_semicolon(parsed: &csfmt_syntax::Parse, start: usize, end: usize) -> bool {
+    let mut depth = 0isize;
+    for token in parsed.syntax().tokens() {
+        if token.range.start < start || token.range.end > end {
+            continue;
+        }
+        match token.kind {
+            SyntaxKind::OpenParen | SyntaxKind::OpenBracket | SyntaxKind::OpenBrace => depth += 1,
+            SyntaxKind::CloseParen | SyntaxKind::CloseBracket | SyntaxKind::CloseBrace => depth -= 1,
+            SyntaxKind::Semicolon if depth <= 0 => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Shifts the lines after the first of a hole expression by `delta` columns, except lines

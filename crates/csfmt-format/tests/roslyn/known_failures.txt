@@ -1,28 +1,17 @@
 # Roslyn test cases csfmt does not pass yet (category/name), one per line.
 # Regenerate with CSFMT_ROSLYN_BLESS=1 cargo test -p csfmt-format --test roslyn
-formatting/BugFix5602
-formatting/Bugfix_776513_CheckBraceIfNotMissingBeforeApplyingOperationForBracedBlocks
-formatting/ColumnOfVeryFirstToken
-formatting/ErrorHandling1
-formatting/Format4
 formatting/FormatPositionalPattern_FollowedByScope
 formatting/FormattingCodeWithBrokenLocalDeclarationShouldRespectFormatTabsOption
 formatting/FormattingNbsp
 formatting/IndentUserSettingNonDefaultTest
 formatting/IndentUserSettingNonDefaultTest_OpenBracesOfLambdaWithNoNewLine
-formatting/InterpolatedStrings13
 formatting/LineSpanDirective
 formatting/NewLineForOpenBracesDefault
-formatting/NoFormattingOnMissingTokens
 formatting/QueryContinuation2
 formatting/QueryExpression2
 formatting/QueryExpression4
 formatting/QueryExpressionInExpression
 formatting/ShouldFormatDocCommentWithIndentSameAsTabSizeWithUseTabTrue
-formatting/SpacingInSuppressNullableWarningExpression
-formatting/TestTab_0
-formatting/TestTab_1
-formatting/UnicodeWhitespace
 multiple_spans/FormatSpanNullReference01
 trivia/Comment16
 trivia/Comment18
@@ -36,7 +25,6 @@ trivia/DocComment11
 trivia/DocComment2
 trivia/DocComment4
 trivia/DocComment7
-trivia/FormatInvalidCode_1
 trivia/FormatInvalidCode_2
 trivia/MixAll
 trivia/MixCommentAndDocComment1

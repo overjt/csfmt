@@ -5523,3 +5523,147 @@ fn designation_commas_in_patterns_follow_the_comma_options() {
         &options,
     );
 }
+
+// =============================================================================
+// Code with syntax errors: Roslyn's missing and skipped tokens
+// =============================================================================
+
+#[test]
+fn gap_around_a_missing_token_is_left_as_written() {
+    // Verified with Roslyn's formatter (SDK 10.0.401 assemblies): no space or line operation
+    // applies next to a missing token, so `}` after `var x = 1` (missing `;`) keeps its
+    // column, and so does the gap between `1` and `y` (`x = 1 y = 2;`).
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        var x = 1\n            }\n}\n",
+        "class C\n{\n    void M()\n    {\n        var x = 1\n            }\n}\n",
+        &test_options(),
+    );
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        x  =  1    y  =  2;\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        x = 1    y = 2;\n    }\n}\n",
+        &test_options(),
+    );
+}
+
+#[test]
+fn missing_embedded_statement_leaves_the_close_brace_to_the_block() {
+    // Verified with Roslyn's formatter: `if (x)` and `while (true)` directly followed by `}`
+    // get an expression statement of missing tokens; the `}` closes the method and keeps the
+    // column it was written at.
+    let input = "class C\n{\n    void M()\n    {\n        if (x)\n    }\n\n    void N()\n    {\n        while (true)\n          }\n}\n";
+    assert_ws(input, input, &test_options());
+}
+
+#[test]
+fn predefined_type_starts_a_local_declaration_whatever_follows_the_name() {
+    // Verified with Roslyn's formatter: `int a b c;` is `int a` (missing `;`) then `b c;`,
+    // and `long d` followed by `F();` on the next line is a declaration missing its `;`.
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        int   a      b   c;\n        long  d\n            F();\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        int a      b c;\n        long d\n            F();\n    }\n}\n",
+        &test_options(),
+    );
+}
+
+#[test]
+fn lines_of_control_z_characters_are_blank_lines() {
+    // Verified with Roslyn's formatter (SDK 10.0.401 assemblies): `U+001A` is C# whitespace
+    // (`SyntaxFacts.IsWhitespace`), so lines holding only that are emptied like blank lines.
+    assert_ws(
+        "class C\n{\n  \u{1a}\n    int x;\n}\n\u{1a}\u{1a}\n",
+        "class C\n{\n\n    int x;\n}\n\n",
+        &test_options(),
+    );
+    assert_ws("\u{1a}\u{1a}\u{1a}", "", &test_options());
+}
+
+#[test]
+fn tabs_in_a_kept_gap_on_one_line_become_spaces() {
+    // Verified with Roslyn's formatter (SDK 10.0.401 assemblies): the gap around a missing
+    // `;` keeps its width, but its tabs are expanded to spaces from the original column.
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        F() \tG();\n        a\t= \tb\tc;\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        F()     G();\n        a = b   c;\n    }\n}\n",
+        &test_options(),
+    );
+}
+
+#[test]
+fn binary_operator_without_left_operand_takes_a_missing_identifier() {
+    // Verified with Roslyn's formatter (SDK 10.0.401 assemblies): in `x = > y`, ParseTerm
+    // returns a missing identifier before `>`, so `=` and `>` keep their gap and `>` gets the
+    // usual single space after it.
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        x =   >   y;\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        x =   > y;\n    }\n}\n",
+        &test_options(),
+    );
+}
+
+#[test]
+fn text_around_a_skipped_token_is_left_as_written() {
+    // Verified with Roslyn's formatter (SDK 10.0.401 assemblies): a token the parser steps
+    // over becomes skipped-tokens trivia, and trivia holding skipped tokens is never changed:
+    // the stray `)` keeps the spaces around it (trailing ones included) and `y` its column,
+    // like the `]` inside the argument list.
+    let input = "class C\n{\n    void M()\n    {\n        x = 1;   )   \n              y  =  2;\n        F(a,  ]   b);\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        x = 1;   )   \n              y = 2;\n        F(a,  ]   b);\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn token_in_place_of_a_name_is_skipped() {
+    // Verified with Roslyn's formatter (SDK 10.0.401 assemblies): `10` where a parameter's
+    // type is expected is skipped-tokens trivia, so the text around it is kept.
+    assert_ws(
+        "class A\n{\n    void M(  10  ,  int  a) { }\n}\n",
+        "class A\n{\n    void M(  10  , int a) { }\n}\n",
+        &test_options(),
+    );
+}
+
+#[test]
+fn member_type_without_a_name_is_an_incomplete_member() {
+    // Verified with Roslyn's formatter (SDK 10.0.401 assemblies): `X . Y` is an incomplete
+    // member (formatted as a qualified name), `=` is skipped, and `Z ( 1 );` a constructor
+    // whose `1` is skipped.
+    assert_ws(
+        "class A\n{\n        X  .  Y   =   Z ( 1 );\n}\n",
+        "class A\n{\n    X.Y   =   Z( 1 );\n}\n",
+        &test_options(),
+    );
+}
+
+#[test]
+fn member_type_before_a_brace_is_a_property_without_a_name() {
+    // Verified with Roslyn's formatter (SDK 10.0.401 assemblies): `public async Task {` is a
+    // property with a missing name (not an incomplete member), formatted as a property.
+    assert_ws(
+        "class B\n{\n    public async Task {\n        get {\n            throw null;\n        }\n    }\n    public static B Create()\n    {\n        throw null;\n    }\n}\n",
+        "class B\n{\n    public async Task\n    {\n        get\n        {\n            throw null;\n        }\n    }\n    public static B Create()\n    {\n        throw null;\n    }\n}\n",
+        &test_options(),
+    );
+}
+
+#[test]
+fn member_access_without_a_name_ends_with_a_missing_identifier() {
+    // Verified with Roslyn's formatter (SDK 10.0.401 assemblies): `a.` gets a missing
+    // identifier, so the gap after the dot is left as written.
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        x  =  a.   ;\n        F(b.  ,  c);\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        x = a.   ;\n        F(b.  , c);\n    }\n}\n",
+        &test_options(),
+    );
+}
+
+#[test]
+fn interpolation_holes_with_syntax_errors_are_formatted_around_them() {
+    // Verified with Roslyn's formatter (SDK 10.0.401 assemblies): the expression of a hole
+    // with a syntax error is formatted like any code; the whitespace before the hole's `}`
+    // is kept when the expression ends with a missing (`x.`, `(a ...`) or skipped token.
+    let input = "class C\n{\n    void M()\n    {\n        var a = $\"{ x. }\";\n        var b = $\"{ a +  }\";\n        var c = $\"{ F( a ,b }\";\n        var d = $\"{ (a+b) ) }\";\n        var e = $\"{ (a > 2?\"a\":\"b\"}\";\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var a = $\"{x. }\";\n        var b = $\"{a +  }\";\n        var c = $\"{F(a, b }\";\n        var d = $\"{(a + b) ) }\";\n        var e = $\"{(a > 2 ? \"a\" : \"b\"}\";\n    }\n}\n";
+    let res = format_str(input, &test_options());
+    assert_eq!(res.formatted, expected);
+    assert_eq!(format_str(expected, &test_options()).formatted, expected);
+}

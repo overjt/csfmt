@@ -30,6 +30,22 @@ impl TextRange {
 pub struct SyntaxError {
     pub message: String,
     pub range: TextRange,
+    /// What the parser did to recover, as Roslyn's parser would.
+    pub recovery: Recovery,
+}
+
+/// How the parser recovered from a [`SyntaxError`], in terms of Roslyn's tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Recovery {
+    /// Nothing that maps to a token of Roslyn's tree.
+    #[default]
+    None,
+    /// The parser expected a token here and went on as if it were present: Roslyn puts a
+    /// zero-width *missing* token right before `range.start` (`EatToken` with the wrong kind).
+    MissingToken,
+    /// The parser could not use the token at `range` and stepped over it: Roslyn makes such a
+    /// token `SkippedTokensTrivia` of the next token.
+    SkippedToken,
 }
 
 /// Leading or trailing trivia attached to a `SyntaxToken` (Roslyn model).

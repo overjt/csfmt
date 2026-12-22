@@ -150,6 +150,8 @@ pub enum SyntaxKind {
 
     // --- Composite Nodes: Fallback / Recovery ---
     TokenTree,
+    /// A member that is only a type (and modifiers), like Roslyn's `IncompleteMemberSyntax`.
+    IncompleteMember,
     Error,
 }
 

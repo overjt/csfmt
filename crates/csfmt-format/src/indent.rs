@@ -9,7 +9,8 @@ use csfmt_syntax::{SyntaxError, SyntaxKind, SyntaxNode, SyntaxToken, SyntaxTrivi
 
 use crate::indentation_tree::{OriginalLayout, TokenColumns};
 use crate::cst::{
-    CstIndex, FrozenInitializers, LineMap, PatternBraces, is_collection_initializer,
+    CstIndex, FrozenInitializers, LineMap, MissingTokens, PatternBraces, SkippedTokens,
+    is_collection_initializer,
     overlaps_any_error,
 };
 
@@ -226,6 +227,8 @@ pub(crate) fn format_indent_with_cst<'a>(
 
     let pattern_braces = PatternBraces::build(cst);
     let frozen = FrozenInitializers::build(cst);
+    let missing = MissingTokens::build(cst, errors);
+    let skipped = SkippedTokens::build(cst, errors);
     let ctx = IndentCtx {
         cst,
         line_map: &line_map,
@@ -243,7 +246,7 @@ pub(crate) fn format_indent_with_cst<'a>(
             continue;
         }
         let content = line_map.line_content(line);
-        if content.trim().is_empty() {
+        if is_blank(content) {
             continue;
         }
         if has_unclosed_block_error
@@ -278,10 +281,15 @@ pub(crate) fn format_indent_with_cst<'a>(
             LineAnchor::Token(tok_idx) => {
                 if cst.is_in_error_node(*tok_idx)
                     || cst.is_in_preprocessor_token_tree(cst.tokens[*tok_idx].parent)
+                    || skipped.keeps_gap_before(*tok_idx)
                 {
                     continue;
                 }
-                if let Some(pre_if_line) = mid_construct_else_anchor[line] {
+                if missing.before(*tok_idx) {
+                    // Roslyn applies no operation to a token after a missing token: the line
+                    // keeps its column (re-emitted with the configured indent style).
+                    orig_cols[line]
+                } else if let Some(pre_if_line) = mid_construct_else_anchor[line] {
                     (orig_cols[line] as isize + ctx.line_delta(pre_if_line, &line_target_cols))
                         .max(0) as usize
                 } else if let Some(start) = follows_lambda_attributes(cst, *tok_idx)
@@ -425,7 +433,7 @@ pub(crate) fn format_indent_with_cst<'a>(
             continue;
         }
 
-        if content.trim().is_empty() {
+        if is_blank(content) {
             // Whitespace-only lines inside a `/* */` comment are comment text: kept.
             if matches!(anchors[line], LineAnchor::MultilineCommentContinuation { .. }) {
                 out.push_str(content);
@@ -1448,6 +1456,14 @@ impl<'a> IndentCtx<'a> {
 
         cols
     }
+}
+
+/// Whether a line holds only whitespace, as C# defines it (Roslyn's `SyntaxFacts.IsWhitespace`
+/// also counts `U+001A` and `U+FEFF`, which Rust's `char::is_whitespace` does not).
+fn is_blank(content: &str) -> bool {
+    content
+        .chars()
+        .all(|c| c.is_whitespace() || csfmt_syntax::is_horizontal_whitespace(c))
 }
 
 pub(crate) fn render_indent(cols: usize, options: &FormatOptions) -> String {
