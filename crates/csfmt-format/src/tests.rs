@@ -6715,3 +6715,15 @@ fn anonymous_method_with_modifiers_is_parsed_and_spaced() {
     let expected = "class C\n{\n    void M()\n    {\n        F( async delegate () { await T(); } ,1 );\n        F( static delegate ( int x ) { return; } );\n    }\n}\n";
     assert_ws(input, expected, &opts);
 }
+
+#[test]
+fn conditional_element_access_keeps_its_spacing_in_an_ignored_declaration() {
+    // Verified with `dotnet format whitespace`: SuppressVariableDeclaration suppresses the
+    // `BeforeOpenSquareBracket` space of `x?[0]` inside a local declaration.
+    let input = "class C\n{\n    void M()\n    {\n        var v = x?[0];\n        _ = x?[0];\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_before_open_square_brackets = true;
+    opts.space_around_declaration_statements = DeclarationStatementSpacing::Ignore;
+    let expected = "class C\n{\n    void M()\n    {\n        var v = x?[0];\n        _ = x? [0];\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+}

@@ -145,6 +145,8 @@ pub(crate) fn format_spacing_with_cst(
                 && !cst.is_in_error_node(i)
                 && !cst.is_in_preprocessor_token_tree(cst.tokens[i].parent)
                 && !frozen.freezes_inside(i)
+                // (Not inside a declaration whose spacing `ignore` suppresses.)
+                && !(declarations[i] && declarations.get(i + 1).copied().unwrap_or(false))
             {
                 let at = tok.range.start + 1;
                 edits.push(TextEdit {
