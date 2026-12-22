@@ -1125,6 +1125,19 @@ fn declaration_statements_ignore_keeps_complex_trivia() {
     assert_eq!(format_str(expected, &opts).formatted, expected);
 }
 
+/// Interpolation holes are formatted whatever the options do to the wrapper they are
+/// formatted in (`void __M ()`). Verified with `dotnet format whitespace`.
+#[test]
+fn interpolation_holes_are_formatted_when_the_wrapper_is_respaced() {
+    let input = "class C\n{\n   void M()\n   {\n      var a = c2 is null ? string.Empty : $\"{'`'+c2.code+'`',-14}\";\n      x = $\"{a+b} {(c?d:e)}\";\n   }\n}\n";
+    let expected = "class C\n{\n    void M ()\n    {\n        var a = c2 is null ? string.Empty : $\"{'`' + c2.code + '`',-14}\";\n        x = $\"{a + b} {(c ? d : e)}\";\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_between_method_declaration_name_and_open_parenthesis = true;
+    let res = format_str(input, &opts);
+    assert_eq!(res.formatted, expected);
+    assert_eq!(format_str(expected, &opts).formatted, expected);
+}
+
 #[test]
 fn binary_operator_option_scope_matches_roslyn() {
     let input = "[Obsolete(A  =  1, B=2)]\nclass C\n{\n    int x  =  1+2;\n    void M(int p  =  4)\n    {\n        var a  =  1   *   2;\n        a    +=  1;\n        var o = new { A  =  1, B=2 };\n        var w = r with { A  =  1 };\n        var s = o  as  string;\n        var t = o  is  List<int>;\n        var u = o  is  null;\n        var v = o  is  string  z;\n    }\n}\n";

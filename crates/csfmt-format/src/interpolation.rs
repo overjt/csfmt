@@ -167,11 +167,14 @@ fn format_expression(
     if !non_trivia_tokens_match(&wrapped, &formatted) {
         return None;
     }
-    // The wrapper's own `=` follows `csharp_space_around_binary_operators` (`__h=` under
-    // `none`) like the hole's operators.
-    let body = formatted
-        .strip_prefix(prefix.as_str())
-        .or_else(|| formatted.strip_prefix(prefix.replace("__h = ", "__h=").as_str()))?
+    // The wrapper's own tokens follow the spacing options like the hole's (`void __M ()`,
+    // `__h=` under `space_around_binary_operators = none`): the body starts after `__h =`.
+    let after_target = formatted.find("__h")? + "__h".len();
+    let after_equals = formatted[after_target..]
+        .trim_start_matches([' ', '\t'])
+        .strip_prefix('=')?;
+    let body = after_equals
+        .trim_start_matches([' ', '\t'])
         .strip_suffix(suffix.as_str())?;
     if single_line {
         // A one-line expression stays on one line.
