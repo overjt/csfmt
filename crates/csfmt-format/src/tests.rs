@@ -6834,3 +6834,181 @@ fn a_member_modifier_ends_the_statements_of_a_block_like_roslyn() {
         &options,
     );
 }
+
+#[test]
+fn lambda_and_anonymous_method_parameter_lists_follow_declaration_options() {
+    // Verified with `dotnet format whitespace`: SpacingFormattingRule spaces the inside of any
+    // ParameterList by the method declaration options, lambdas and anonymous methods included.
+    let input = "class C\n{\n    void M()\n    {\n        F((a, b) => a);\n        F(() => 1);\n        F(delegate () { });\n        F(delegate (int x) { });\n        F(async (x) => x);\n        F(static () => 1);\n        F(int (x) => x);\n        F((ref int x) => x);\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_between_method_declaration_parameter_list_parentheses = true;
+    let expected = "class C\n{\n    void M( )\n    {\n        F(( a, b ) => a);\n        F(() => 1);\n        F(delegate () { });\n        F(delegate ( int x ) { });\n        F(async ( x ) => x);\n        F(static () => 1);\n        F(int ( x ) => x);\n        F(( ref int x ) => x);\n    }\n}\n";
+    // (`void M()` takes the empty-list option, off here.)
+    let expected = expected.replace("void M( )", "void M()");
+    assert_ws(input, &expected, &opts);
+
+    let mut opts = test_options();
+    opts.space_between_method_declaration_empty_parameter_list_parentheses = true;
+    let expected = "class C\n{\n    void M( )\n    {\n        F((a, b) => a);\n        F(( ) => 1);\n        F(delegate ( ) { });\n        F(delegate (int x) { });\n        F(async (x) => x);\n        F(static ( ) => 1);\n        F(int (x) => x);\n        F((ref int x) => x);\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn explicit_interface_specifier_dot_ignores_dot_options() {
+    // Verified with `dotnet format whitespace`: the `.` ending an explicit interface specifier
+    // is no member access or qualified name dot; the dots inside the specifier name are.
+    let input = "class C : System.IDisposable\n{\n    void System.IDisposable.Dispose() { }\n    int IFoo.P { get; }\n    int IFoo<int>.Q => 1;\n    event System.EventHandler IFoo.E { add { } remove { } }\n    int IFoo.this[int i] => i;\n    public static C IFoo.operator +(C a, C b) => a;\n    System.String P2 => null;\n    void M() { _ = this.P.ToString(); }\n}\n";
+    let mut opts = test_options();
+    opts.space_after_dot = true;
+    opts.space_before_dot = true;
+    let expected = "class C : System . IDisposable\n{\n    void System . IDisposable.Dispose() { }\n    int IFoo.P { get; }\n    int IFoo<int>.Q => 1;\n    event System . EventHandler IFoo.E { add { } remove { } }\n    int IFoo.this[int i] => i;\n    public static C IFoo.operator +(C a, C b) => a;\n    System . String P2 => null;\n    void M() { _ = this . P . ToString(); }\n}\n";
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn member_binding_dot_apart_from_its_question_mark_ignores_dot_options() {
+    // Verified with `dotnet format whitespace`: `x?\n.M` and `x? .M` bind a member
+    // (MemberBindingExpression), whose dot takes no space whatever the dot options say.
+    let input = "class C\n{\n    void M()\n    {\n        _ = a?\n            .Where(x => x.Ignored)\n            .Select(x => x);\n        _ = a? .b;\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_after_dot = true;
+    opts.space_before_dot = true;
+    let expected = "class C\n{\n    void M()\n    {\n        _ = a?\n            .Where(x => x . Ignored)\n            . Select(x => x);\n        _ = a?.b;\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn collection_expression_brackets_follow_square_bracket_options() {
+    // Verified with `dotnet format whitespace`: SpacingFormattingRule's list rules space a
+    // collection expression's `[` after `(` / `[` by `BeforeOpenSquareBracket`, its inside by
+    // `WithinSquareBrackets` / `BetweenEmptySquareBrackets`.
+    let input = "class C\n{\n    void M()\n    {\n        a = [];\n        a = [1, 2];\n        a = [[1], [2]];\n        a = [.. b, 3];\n        F(['_'], s);\n        a = ([1, 2]);\n        a = cond ? [1] : [];\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_between_square_brackets = true;
+    let expected = "class C\n{\n    void M()\n    {\n        a = [];\n        a = [ 1, 2 ];\n        a = [[ 1 ], [ 2 ] ];\n        a = [ .. b, 3 ];\n        F([ '_' ], s);\n        a = ([ 1, 2 ]);\n        a = cond ? [ 1 ] : [];\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+
+    let mut opts = test_options();
+    opts.space_between_empty_square_brackets = true;
+    let expected = "class C\n{\n    void M()\n    {\n        a = [ ];\n        a = [1, 2];\n        a = [[1], [2]];\n        a = [.. b, 3];\n        F(['_'], s);\n        a = ([1, 2]);\n        a = cond ? [1] : [ ];\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+
+    let mut opts = test_options();
+    opts.space_before_open_square_brackets = true;
+    let expected = "class C\n{\n    void M()\n    {\n        a = [];\n        a = [1, 2];\n        a = [ [1], [2]];\n        a = [.. b, 3];\n        F(['_'], s);\n        a = ([1, 2]);\n        a = cond ? [1] : [];\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn conditional_element_access_takes_before_open_square_bracket() {
+    // Verified with `dotnet format whitespace`: `x?[0]` is a `?` and the `[` of a bracketed
+    // argument list, spaced by `csharp_space_before_open_square_brackets`.
+    let input = "class C\n{\n    void M()\n    {\n        _ = x?[0];\n        _ = x?[0]?[1];\n        _ = x? [0];\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_before_open_square_brackets = true;
+    let expected = "class C\n{\n    void M()\n    {\n        _ = x? [0];\n        _ = x? [0]? [1];\n        _ = x? [0];\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+    assert_ws(input, "class C\n{\n    void M()\n    {\n        _ = x?[0];\n        _ = x?[0]?[1];\n        _ = x?[0];\n    }\n}\n", &test_options());
+}
+
+#[test]
+fn parenthesized_simple_name_before_bracket_is_an_element_access() {
+    // Verified with `dotnet format whitespace`: Roslyn's ScanCast does not let `[` follow an
+    // ambiguous `(x)` or `(A.B)` (an element access), only a clear type (`(int[])[1, 2]`).
+    let input = "class C\n{\n    void M()\n    {\n        _ = (x)[0];\n        _ = (A.B)[0];\n        _ = (List<int>)[1];\n        _ = (int[])[1, 2];\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_before_open_square_brackets = true;
+    let expected = "class C\n{\n    void M()\n    {\n        _ = (x) [0];\n        _ = (A.B) [0];\n        _ = (List<int>)[1];\n        _ = (int [])[1, 2];\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+    let mut opts = test_options();
+    opts.space_between_parentheses.expressions = true;
+    let expected = "class C\n{\n    void M()\n    {\n        _ = ( x )[0];\n        _ = ( A.B )[0];\n        _ = (List<int>)[1];\n        _ = (int[])[1, 2];\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn invocation_of_an_invocation_takes_method_call_name_option() {
+    // Verified with `dotnet format whitespace`: every ArgumentList `(` of an invocation takes
+    // `AfterMethodCallName`, after a `)` too.
+    let input = "class C\n{\n    void M()\n    {\n        _ = GetOrAdd(type)();\n        _ = f()(1)(2);\n        _ = (x as Func<int>)();\n        _ = ((Func<int>)x)();\n        _ = M(x)[0];\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_between_method_call_name_and_open_parenthesis = true;
+    let expected = "class C\n{\n    void M()\n    {\n        _ = GetOrAdd (type) ();\n        _ = f () (1) (2);\n        _ = (x as Func<int>) ();\n        _ = ((Func<int>)x) ();\n        _ = M (x)[0];\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn checked_expression_parentheses_ignore_expression_option() {
+    // Verified with `dotnet format whitespace`: a CheckedExpression's parentheses take no
+    // parenthesis option; the parenthesized expressions inside do.
+    let input = "class C\n{\n    void M()\n    {\n        _ = unchecked((long)x);\n        _ = unchecked((hash * 397) ^ b);\n        _ = checked(a + b);\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_between_parentheses.expressions = true;
+    let expected = "class C\n{\n    void M()\n    {\n        _ = unchecked((long)x);\n        _ = unchecked(( hash * 397 ) ^ b);\n        _ = checked(a + b);\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn extension_block_keyword_takes_no_space_before_its_parameter_list() {
+    // Verified with `dotnet format whitespace`: the declaration name option applies after an
+    // identifier or type parameter list; after `extension` TokenBasedFormattingRule removes
+    // the space.
+    let input = "static class C\n{\n    extension (IMock mock)\n    {\n    }\n    extension<T>(T x)\n    {\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_between_method_declaration_name_and_open_parenthesis = true;
+    let expected = "static class C\n{\n    extension(IMock mock)\n    {\n    }\n    extension<T> (T x)\n    {\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+    let expected = "static class C\n{\n    extension(IMock mock)\n    {\n    }\n    extension<T>(T x)\n    {\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn function_pointer_parameter_list_follows_declaration_parentheses_option() {
+    // Verified with `dotnet format whitespace`: SpacingFormattingRule spaces the inside of a
+    // FunctionPointerParameterList by `WithinMethodDeclarationParenthesis`.
+    let input = "unsafe class C\n{\n    delegate*<int, void> a;\n    delegate* unmanaged[Cdecl]<int, void> b;\n    delegate* managed<List<int>, void> c;\n    delegate*<void> d;\n    void M(delegate*<ref int, in int, int> f) { }\n}\n";
+    let mut opts = test_options();
+    opts.space_between_method_declaration_parameter_list_parentheses = true;
+    let expected = "unsafe class C\n{\n    delegate*< int, void > a;\n    delegate* unmanaged[Cdecl]< int, void > b;\n    delegate* managed< List<int>, void > c;\n    delegate*< void > d;\n    void M( delegate*< ref int, in int, int > f ) { }\n}\n";
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn makeref_reftype_and_refvalue_ignore_method_call_options() {
+    // Verified with `dotnet format whitespace`: MakeRef/RefType/RefValueExpression are no
+    // invocations, so no method call or comma option applies to their parentheses.
+    let input = "class C\n{\n    void M()\n    {\n        F(__makeref (x), __reftype( r ), __refvalue(r, int));\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_between_method_call_name_and_open_parenthesis = true;
+    opts.space_between_method_call_parameter_list_parentheses = true;
+    opts.space_after_comma = false;
+    opts.space_before_comma = true;
+    let expected = "class C\n{\n    void M ()\n    {\n        F ( __makeref(x) ,__reftype(r) ,__refvalue(r, int) );\n    }\n}\n";
+    assert_ws(input, &expected.replace("void M ()", "void M()"), &opts);
+}
+
+#[test]
+fn anonymous_method_with_modifiers_is_parsed_and_spaced() {
+    // Verified with `dotnet format whitespace`: `async delegate () { }` is an anonymous method;
+    // the comma and parentheses around it take their options.
+    let input = "class C\n{\n    void M()\n    {\n        F(async delegate () { await T(); }, 1);\n        F(static delegate (int x) { return; });\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_between_method_call_parameter_list_parentheses = true;
+    opts.space_between_method_declaration_parameter_list_parentheses = true;
+    opts.space_before_comma = true;
+    opts.space_after_comma = false;
+    let expected = "class C\n{\n    void M()\n    {\n        F( async delegate () { await T(); } ,1 );\n        F( static delegate ( int x ) { return; } );\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn conditional_element_access_keeps_its_spacing_in_an_ignored_declaration() {
+    // Verified with `dotnet format whitespace`: SuppressVariableDeclaration suppresses the
+    // `BeforeOpenSquareBracket` space of `x?[0]` inside a local declaration.
+    let input = "class C\n{\n    void M()\n    {\n        var v = x?[0];\n        _ = x?[0];\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_before_open_square_brackets = true;
+    opts.space_around_declaration_statements = DeclarationStatementSpacing::Ignore;
+    let expected = "class C\n{\n    void M()\n    {\n        var v = x?[0];\n        _ = x? [0];\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+}

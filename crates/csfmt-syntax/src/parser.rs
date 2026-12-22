@@ -3940,6 +3940,14 @@ impl Parser {
         {
             idx += 1;
         }
+        // `async delegate { }`, `static delegate (int x) { }`: an anonymous method with
+        // modifiers (a plain `delegate` is parsed elsewhere).
+        if idx > 0
+            && self.at_n_kw(idx, "delegate")
+            && (self.at_n(idx + 1, SyntaxKind::OpenParen) || self.at_n(idx + 1, SyntaxKind::OpenBrace))
+        {
+            return true;
+        }
         // Single untyped parameter: `x => ...`
         if self.at_n_ident_like(idx) && self.at_n_text(idx + 1, "=>") {
             return true;
@@ -4031,6 +4039,16 @@ impl Parser {
         }) && !self.at_n_text(1, "=>")
         {
             self.bump_into(&mut children);
+        }
+
+        // Anonymous method with modifiers: `async delegate (int x) { }`.
+        if self.at_kw("delegate") {
+            self.bump_into(&mut children);
+            if self.at(SyntaxKind::OpenParen) {
+                children.push(SyntaxElement::Node(self.parse_parameter_list()));
+            }
+            children.push(SyntaxElement::Node(self.parse_block()));
+            return SyntaxNode::new(SyntaxKind::LambdaExpression, children);
         }
 
         if self.at_ident_like() && self.at_n_text(1, "=>") {
@@ -4736,8 +4754,11 @@ impl Parser {
             | SyntaxKind::NumericLiteral
             | SyntaxKind::StringLiteral
             | SyntaxKind::CharLiteral
-            | SyntaxKind::OpenParen
-            | SyntaxKind::OpenBracket => true,
+            | SyntaxKind::OpenParen => true,
+            // A collection expression operand (`(int[])[1, 2]`) only after a type that cannot
+            // be an expression: Roslyn's ScanCast does not let `[` follow an ambiguous
+            // `(x)` / `(A.B)`, which stays an element access of a parenthesized expression.
+            SyntaxKind::OpenBracket => allow_ambiguous_sign,
             // A contextual keyword is an identifier to Roslyn's ScanCast (`(byte)and`,
             // `(string) group`), except a query keyword inside a query
             // (IsCurrentTokenQueryKeywordInQuery): `where (x) select x` is no cast. Pattern

@@ -929,9 +929,10 @@ fn brace_newline_setting(
             Some(SyntaxKind::AccessorDeclaration) => Some(flags.accessors),
             Some(SyntaxKind::LambdaExpression) => {
                 let parent_id = cst.nodes[node_id].parent?;
-                let first_tok = cst.nodes[parent_id].first_tok;
-                if first_tok < cst.tokens.len()
-                    && cst.tokens[first_tok].token.is_keyword("delegate")
+                // An anonymous method, also after modifiers (`async delegate { }`).
+                if cst
+                    .direct_child_tokens_iter(parent_id)
+                    .any(|t| cst.tokens[t].token.is_keyword("delegate"))
                 {
                     Some(flags.anonymous_methods)
                 } else {

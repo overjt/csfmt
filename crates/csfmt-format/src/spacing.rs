@@ -135,6 +135,27 @@ pub(crate) fn format_spacing_with_cst(
             }
         }
 
+        // csfmt reads `?[` as one token, Roslyn as a `?` followed by the `[` of a bracketed
+        // argument list, which takes `BeforeOpenSquareBracket` (`x? [0]`).
+        if options.space_before_open_square_brackets {
+            let tok = cst.tokens[i].token;
+            if tok.kind == SyntaxKind::Operator
+                && tok.text == "?["
+                && cst.nodes[cst.tokens[i].parent].kind == SyntaxKind::BracketedArgumentList
+                && !cst.is_in_error_node(i)
+                && !cst.is_in_preprocessor_token_tree(cst.tokens[i].parent)
+                && !frozen.freezes_inside(i)
+                // (Not inside a declaration whose spacing `ignore` suppresses.)
+                && !(declarations[i] && declarations.get(i + 1).copied().unwrap_or(false))
+            {
+                let at = tok.range.start + 1;
+                edits.push(TextEdit {
+                    range: TextRange::new(at, at),
+                    replacement: " ".to_string(),
+                });
+            }
+        }
+
         if i + 1 >= cst.tokens.len() {
             continue;
         }
@@ -415,6 +436,10 @@ fn desired_spacing(
         && !is_control_flow_header_node(prev_pk)
         // `operator (int, int)()`: the parameter list of a conversion operator to a tuple type.
         && next_pk != SyntaxKind::ParameterList
+        // `f(x)(y)`, `(x as F)()`: the argument list of an invocation takes `AfterMethodCallName`.
+        && !(next.kind == SyntaxKind::OpenParen
+            && next_pk == SyntaxKind::ArgumentList
+            && is_method_call_like(cst.parent_kind(next_parent)))
         // `(int, int)t`: a tuple type is never a cast.
         && prev_pk != SyntaxKind::TupleType
         && matches!(
@@ -454,22 +479,21 @@ fn desired_spacing(
     {
         return bool_space(options.space_between_method_declaration_name_and_open_parenthesis);
     }
+    // Inside the parentheses, SpacingFormattingRule checks only that the token's parent is a
+    // ParameterList (`IsOpenParenInParameterList`), so the parameter lists of lambdas
+    // (`(a, b) =>`, `() =>`) and anonymous methods (`delegate (int x)`) follow the declaration
+    // options too.
     if prev.kind == SyntaxKind::OpenParen
         && next.kind == SyntaxKind::CloseParen
         && prev_parent == next_parent
         && prev_pk == SyntaxKind::ParameterList
-        && is_method_like_decl(cst.parent_kind(prev_parent))
     {
         return bool_space(
             options.space_between_method_declaration_empty_parameter_list_parentheses,
         );
     }
-    if (prev.kind == SyntaxKind::OpenParen
-        && prev_pk == SyntaxKind::ParameterList
-        && is_method_like_decl(cst.parent_kind(prev_parent)))
-        || (next.kind == SyntaxKind::CloseParen
-            && next_pk == SyntaxKind::ParameterList
-            && is_method_like_decl(cst.parent_kind(next_parent)))
+    if (prev.kind == SyntaxKind::OpenParen && prev_pk == SyntaxKind::ParameterList)
+        || (next.kind == SyntaxKind::CloseParen && next_pk == SyntaxKind::ParameterList)
     {
         return bool_space(options.space_between_method_declaration_parameter_list_parentheses);
     }
@@ -477,6 +501,21 @@ fn desired_spacing(
     // -------------------------------------------------------------------------
     // 4. Method call argument list `(` ... `)`
     // -------------------------------------------------------------------------
+    // `__makeref(x)`, `__reftype(r)`, `__refvalue(r, int)` are no invocations in Roslyn
+    // (MakeRef/RefType/RefValueExpression): no method call option applies and
+    // TokenBasedFormattingRule leaves no space before `(` or inside the parentheses.
+    if (next.kind == SyntaxKind::OpenParen
+        && next_pk == SyntaxKind::ArgumentList
+        && is_ref_keyword_argument_list(cst, next_parent))
+        || (prev.kind == SyntaxKind::OpenParen
+            && prev_pk == SyntaxKind::ArgumentList
+            && is_ref_keyword_argument_list(cst, prev_parent))
+        || (next.kind == SyntaxKind::CloseParen
+            && next_pk == SyntaxKind::ArgumentList
+            && is_ref_keyword_argument_list(cst, next_parent))
+    {
+        return SpaceAction::None;
+    }
     if next.kind == SyntaxKind::OpenParen
         && next_pk == SyntaxKind::ArgumentList
         && is_method_call_like(cst.parent_kind(next_parent))
@@ -526,6 +565,18 @@ fn desired_spacing(
     // -------------------------------------------------------------------------
     // 5. Parentheses in expressions, control-flow conditions, and other forms
     // -------------------------------------------------------------------------
+    // `checked(x)` / `unchecked(x)` (parsed as a parenthesized expression led by the keyword)
+    // is a CheckedExpression in Roslyn: no parenthesis option, TokenBasedFormattingRule
+    // leaves no space inside.
+    if (prev.kind == SyntaxKind::OpenParen
+        && prev_pk == SyntaxKind::ParenthesizedExpression
+        && is_checked_expression(cst, prev_parent))
+        || (next.kind == SyntaxKind::CloseParen
+            && next_pk == SyntaxKind::ParenthesizedExpression
+            && is_checked_expression(cst, next_parent))
+    {
+        return SpaceAction::None;
+    }
     if (prev.kind == SyntaxKind::OpenParen && prev_pk == SyntaxKind::ParenthesizedExpression)
         || (next.kind == SyntaxKind::CloseParen && next_pk == SyntaxKind::ParenthesizedExpression)
     {
@@ -586,6 +637,14 @@ fn desired_spacing(
     {
         return SpaceAction::None;
     }
+    // `([1], 2)`: no parenthesis rule covers the `(` of a tuple, so the `[` of a collection
+    // expression after it takes `BeforeOpenSquareBracket`.
+    if prev.kind == SyntaxKind::OpenParen
+        && next.kind == SyntaxKind::OpenBracket
+        && next_pk == SyntaxKind::CollectionExpression
+    {
+        return bool_space(options.space_before_open_square_brackets);
+    }
     if prev.kind == SyntaxKind::OpenParen || next.kind == SyntaxKind::CloseParen {
         return SpaceAction::None;
     }
@@ -593,6 +652,29 @@ fn desired_spacing(
     // -------------------------------------------------------------------------
     // 6. Square brackets `[` and `]`
     // -------------------------------------------------------------------------
+    // Collection expressions (SpacingFormattingRule's list pattern rules and
+    // `HasFormattableBracketParent`): `[` takes `AfterComma` after a comma and one space after
+    // anything but `(` / `[`; after those (`[[1]]`; `(` cases reach here only when no
+    // parenthesis rule took them) `BeforeOpenSquareBracket`. Inside, `[]` takes
+    // `BetweenEmptySquareBrackets` and `[ x ]` `WithinSquareBrackets`.
+    if next.kind == SyntaxKind::OpenBracket && next_pk == SyntaxKind::CollectionExpression {
+        return match prev.kind {
+            SyntaxKind::Comma => bool_space(options.space_after_comma),
+            SyntaxKind::OpenParen | SyntaxKind::OpenBracket => {
+                bool_space(options.space_before_open_square_brackets)
+            }
+            _ => SpaceAction::Single,
+        };
+    }
+    if prev.kind == SyntaxKind::OpenBracket && prev_pk == SyntaxKind::CollectionExpression {
+        if next.kind == SyntaxKind::CloseBracket && next_parent == prev_parent {
+            return bool_space(options.space_between_empty_square_brackets);
+        }
+        return bool_space(options.space_between_square_brackets);
+    }
+    if next.kind == SyntaxKind::CloseBracket && next_pk == SyntaxKind::CollectionExpression {
+        return bool_space(options.space_between_square_brackets);
+    }
     let next_is_index_or_array_bracket = next.kind == SyntaxKind::OpenBracket
         && matches!(
             next_pk,
@@ -694,10 +776,19 @@ fn desired_spacing(
     // -------------------------------------------------------------------------
     // 7. Dot `.` and member-access / scope operators `?.`, `->`, `::`, `?[`
     // -------------------------------------------------------------------------
+    // The `.` of an explicit interface specifier (`void IFoo.Bar()`) is neither a member
+    // access nor a qualified name dot (`IsDotInMemberAccessOrQualifiedName`), so the dot
+    // options skip it and TokenBasedFormattingRule leaves no space on either side.
     if prev.kind == SyntaxKind::Dot {
+        if is_explicit_interface_dot(cst, i) || is_member_binding_dot(cst, i) {
+            return SpaceAction::None;
+        }
         return bool_space(options.space_after_dot);
     }
     if next.kind == SyntaxKind::Dot {
+        if is_explicit_interface_dot(cst, j) || is_member_binding_dot(cst, j) {
+            return SpaceAction::None;
+        }
         return bool_space(options.space_before_dot);
     }
     if matches!(prev.text.as_str(), "?." | "->" | "::")
@@ -801,6 +892,17 @@ fn desired_spacing(
     // -------------------------------------------------------------------------
     // 11. Generics `<` and `>`
     // -------------------------------------------------------------------------
+    // `delegate*<int, void>`: SpacingFormattingRule spaces the inside of a
+    // FunctionPointerParameterList by `WithinMethodDeclarationParenthesis`.
+    if (prev.text == "<"
+        && prev_pk == SyntaxKind::TypeArgumentList
+        && is_function_pointer_parameter_list(cst, prev_parent))
+        || (next.text == ">"
+            && next_pk == SyntaxKind::TypeArgumentList
+            && is_function_pointer_parameter_list(cst, next_parent))
+    {
+        return bool_space(options.space_between_method_declaration_parameter_list_parentheses);
+    }
     if next.text == "<"
         && matches!(
             next_pk,
@@ -1074,6 +1176,9 @@ fn is_compact_element_of_multi_line_initializer(cst: &CstIndex<'_>, node_id: usi
 /// TokenBasedFormattingRule's spacing: none before, one after.
 fn comma_has_custom_spacing(cst: &CstIndex<'_>, comma: usize) -> bool {
     let parent = cst.tokens[comma].parent;
+    if is_ref_keyword_argument_list(cst, parent) {
+        return false;
+    }
     match cst.nodes[parent].kind {
         SyntaxKind::AttributeList
         | SyntaxKind::EnumDeclaration
@@ -1327,6 +1432,96 @@ fn is_type_test(cst: &CstIndex<'_>, is_idx: usize) -> bool {
                 | SyntaxKind::ArrayType
         ),
     }
+}
+
+/// Whether the `.` at `tok_idx` ends an explicit interface specifier: the dot of the member
+/// name `QualifiedName` of a method, property, event, indexer or operator declaration
+/// (`System.IDisposable.Dispose`, `IFoo<T>.P`, `IFoo.this`, `I<C>.operator +`), which the
+/// parser builds as `QualifiedName(specifier . name)` right after the member's type. Dots
+/// inside the specifier name itself (`System.IDisposable`) are qualified name dots.
+fn is_explicit_interface_dot(cst: &CstIndex<'_>, tok_idx: usize) -> bool {
+    let qn = cst.tokens[tok_idx].parent;
+    if cst.nodes[qn].kind != SyntaxKind::QualifiedName {
+        return false;
+    }
+    let Some(decl) = cst.nodes[qn].parent else {
+        return false;
+    };
+    if !matches!(
+        cst.nodes[decl].kind,
+        SyntaxKind::MethodDeclaration
+            | SyntaxKind::PropertyDeclaration
+            | SyntaxKind::EventDeclaration
+            | SyntaxKind::IndexerDeclaration
+            | SyntaxKind::OperatorDeclaration
+    ) {
+        return false;
+    }
+    let (first, last) = (cst.nodes[qn].first_tok, cst.nodes[qn].last_tok);
+    // `I<C>.operator +`, `implicit I<C>.operator C`: the specifier ends with its dot.
+    if last == tok_idx + 1 {
+        return true;
+    }
+    // Otherwise the name follows the member's type: the token before it belongs to a type
+    // node, or is a type written as one token. A qualified name after modifiers, attributes
+    // or `event` is the member's type.
+    let Some(before) = first.checked_sub(1) else {
+        return false;
+    };
+    let mut owner = cst.tokens[before].parent;
+    if owner == decl {
+        let tok = cst.tokens[before].token;
+        return tok.kind == SyntaxKind::Identifier
+            || (tok.kind.is_keyword()
+                && (is_predefined_type_keyword(&tok.text)
+                    || matches!(tok.text.as_str(), "void" | "dynamic" | "nint" | "nuint")));
+    }
+    while let Some(p) = cst.nodes[owner].parent {
+        if p == decl {
+            return cst.nodes[owner].kind != SyntaxKind::AttributeList;
+        }
+        owner = p;
+    }
+    false
+}
+
+/// The `.` of a conditional access written apart from its `?` (`x?\n    .Member`, `x? .M`):
+/// a MemberBindingExpression dot in Roslyn, not a member access one
+/// (`IsDotInMemberAccessOrQualifiedName`), so TokenBasedFormattingRule leaves no space on
+/// either side whatever the dot options say. (A joined `?.` is a single token here.)
+fn is_member_binding_dot(cst: &CstIndex<'_>, tok_idx: usize) -> bool {
+    tok_idx > 0 && {
+        let q = cst.tokens[tok_idx - 1].token;
+        q.kind == SyntaxKind::Operator && q.text == "?"
+    }
+}
+
+/// The `<...>` of a function pointer type, which the parser builds as a `TypeArgumentList` in
+/// a `GenericName` led by `delegate` (`delegate* unmanaged[Cdecl]<int, void>`).
+fn is_function_pointer_parameter_list(cst: &CstIndex<'_>, list: usize) -> bool {
+    cst.nodes[list].parent.is_some_and(|name| {
+        cst.nodes[name].kind == SyntaxKind::GenericName
+            && cst.tokens[cst.nodes[name].first_tok].token.is_keyword("delegate")
+    })
+}
+
+/// The parentheses of `__makeref(x)`, `__reftype(r)` or `__refvalue(r, T)`, which the parser
+/// builds as the argument list of an invocation.
+fn is_ref_keyword_argument_list(cst: &CstIndex<'_>, list: usize) -> bool {
+    cst.nodes[list].kind == SyntaxKind::ArgumentList
+        && cst.nodes[list].first_tok.checked_sub(1).is_some_and(|k| {
+            matches!(
+                cst.tokens[k].token.text.as_str(),
+                "__makeref" | "__reftype" | "__refvalue"
+            )
+        })
+}
+
+/// A `checked(...)` / `unchecked(...)` expression, which the parser builds as a
+/// `ParenthesizedExpression` whose first token is the keyword.
+fn is_checked_expression(cst: &CstIndex<'_>, node_id: usize) -> bool {
+    let first = cst.tokens[cst.nodes[node_id].first_tok].token;
+    first.is_keyword("checked") || first.is_keyword("unchecked")
 }
 
 fn is_predefined_type_keyword(text: &str) -> bool {
