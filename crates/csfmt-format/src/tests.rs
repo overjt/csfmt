@@ -49,6 +49,17 @@ fn assert_ws(input: &str, expected: &str, options: &FormatOptions) {
     assert!(second.edits.is_empty());
 }
 
+/// Like `assert_ws`, for inputs where dotnet format is not idempotent: formatting the output
+/// again gives what dotnet format gives on its own output (`expected_again`).
+fn assert_ws_twice(input: &str, expected: &str, expected_again: &str, options: &FormatOptions) {
+    let first = format_str(input, options);
+    assert_eq!(first.formatted, expected, "formatted output mismatch");
+    assert!(non_trivia_tokens_match(input, &first.formatted));
+    assert_eq!(apply_edits(input, first.edits.clone()), first.formatted);
+    let second = format_str(&first.formatted, options);
+    assert_eq!(second.formatted, expected_again, "second pass mismatch");
+}
+
 /// Helper for using-sorting tests: verifies `FormatMode::Whitespace` never reorders `using`
 /// directives (Roslyn IDE0055 parity), while `FormatMode::Style` sorts & groups them with
 /// idempotency, token multiset invariance, and exact `edits` reconstruction.
@@ -5798,6 +5809,56 @@ fn continuations_in_a_lambda_body_on_an_argument_line_keep_roslyns_first_shift()
     options.indent_size = 2;
     assert_ws("class C\n{\n    void M()\n    {\n            builder.CreateTable(\n                name: \"CartItems\",\n                constraints: table =>\n                {\n                    table.ForeignKey(\n                        name: \"FK\",\n                        column: x => x.CartId);\n                });\n            services\n                .Configure(() => {\n                        G(1,\n                          2);\n                    });\n        Run(\n                x =>\n                {\n                    G(1,\n                      2);\n                });\n    }\n}\n", "class C\n{\n  void M()\n  {\n    builder.CreateTable(\n        name: \"CartItems\",\n        constraints: table =>\n        {\n          table.ForeignKey(\n                      name: \"FK\",\n                      column: x => x.CartId);\n        });\n    services\n        .Configure(() =>\n        {\n          G(1,\n                    2);\n        });\n    Run(\n            x =>\n            {\n              G(1,\n                    2);\n            });\n  }\n}\n", &options);
     assert_ws("class C\n{\n    void M()\n    {\n            builder.CreateTable(\n                name: \"CartItems\",\n                constraints: table =>\n                {\n                    table.ForeignKey(\n                        name: \"FK\");\n                });\n            builder.CreateTable(\n                name: \"CartItems\",\n                columns: table => new\n                {\n                    Id = 1\n                },\n                constraints: table =>\n                {\n                    table.ForeignKey(\n                        name: \"FK\");\n                });\n            builder.CreateTable(\n                columns: new\n                {\n                    Id = 1\n                },\n                constraints: table =>\n                {\n                    table.ForeignKey(\n                        name: \"FK\");\n                });\n            builder.CreateTable(\n                columns: F(() =>\n                {\n                    Id = 1;\n                }),\n                constraints: table =>\n                {\n                    table.ForeignKey(\n                        name: \"FK\");\n                });\n    }\n}\n", "class C\n{\n  void M()\n  {\n    builder.CreateTable(\n        name: \"CartItems\",\n        constraints: table =>\n        {\n          table.ForeignKey(\n                      name: \"FK\");\n        });\n    builder.CreateTable(\n        name: \"CartItems\",\n        columns: table => new\n        {\n          Id = 1\n        },\n        constraints: table =>\n        {\n          table.ForeignKey(\n                      name: \"FK\");\n        });\n    builder.CreateTable(\n        columns: new\n        {\n          Id = 1\n        },\n        constraints: table =>\n        {\n          table.ForeignKey(\n                      name: \"FK\");\n        });\n    builder.CreateTable(\n        columns: F(() =>\n        {\n          Id = 1;\n        }),\n        constraints: table =>\n        {\n          table.ForeignKey(\n                      name: \"FK\");\n        });\n  }\n}\n", &options);
+}
+
+#[test]
+fn an_outer_lambda_body_shifts_nested_lambda_bodies_before_their_own_lines_do() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401), twice where it is not
+    // idempotent. Roslyn indents a lambda body from the original place of the line of its
+    // `{` when that line is left to its anchor (a continuation, or a `{` already on its own
+    // line), then its last pass moves the relative indent blocks in the order they start:
+    // the outermost lambda whose line its anchor moved shifts the whole body, nested lambda
+    // bodies included, and the lines it moves are not moved again by the inner lambdas.
+    let mut fluent = test_options();
+    fluent.indent_style = IndentStyle::Tab;
+    fluent.tab_width = 2;
+    fluent.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    assert_ws_twice(
+        "class C\n{\n\tvoid M()\n\t{\n\t\tv.RuleSet(\"x\", () =>\n\t\t{\n\n\t\t\tv.RuleFor(x => x.S).NotNull()\n\t\t\t\t.DependentRules(() =>\n\t\t\t\t{\n\t\t\t\t\tv.RuleFor(x => x.F).NotNull()\n\t\t\t\t\t\t.DependentRules(() =>\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\tv.RuleFor(x => x.A).NotNull();\n\t\t\t\t\t\t});\n\t\t\t\t});\n\t\t});\n\t}\n}\n",
+        "class C {\n\t\tvoid M() {\n\t\t\t\tv.RuleSet(\"x\", () => {\n\n\t\t\t\t\t\tv.RuleFor(x => x.S).NotNull()\n\t\t\t\t\t\t\t.DependentRules(() => {\n\t\t\t\t\t\t\t\t\tv.RuleFor(x => x.F).NotNull()\n\t\t\t\t\t\t\t.DependentRules(() => {\n\t\t\t\t\t\t\t\t\t\t\tv.RuleFor(x => x.A).NotNull();\n\t\t\t\t\t\t\t\t\t});\n\t\t\t\t\t\t\t});\n\t\t\t\t});\n\t\t}\n}\n",
+        "class C {\n\t\tvoid M() {\n\t\t\t\tv.RuleSet(\"x\", () => {\n\n\t\t\t\t\t\tv.RuleFor(x => x.S).NotNull()\n\t\t\t\t\t\t\t.DependentRules(() => {\n\t\t\t\t\t\t\t\t\tv.RuleFor(x => x.F).NotNull()\n\t\t\t\t\t\t\t.DependentRules(() => {\n\t\t\t\t\t\t\t\t\tv.RuleFor(x => x.A).NotNull();\n\t\t\t\t\t\t\t});\n\t\t\t\t\t\t\t});\n\t\t\t\t});\n\t\t}\n}\n",
+        &fluent,
+    );
+    let mut options = test_options();
+    options.indent_size = 2;
+    // An outer `{` already on its own line, lambdas on a statement line and on a
+    // continuation line.
+    assert_ws_twice(
+        "class C\n{\n\tvoid M()\n\t{\n\t\tv.RuleSet(\"x\", () =>\n\t\t{\n\t\t\tFoo(() =>\n\t\t\t{\n\t\t\t\tBar();\n\t\t\t});\n\t\t\tFoo(1)\n\t\t\t\t.Baz(() =>\n\t\t\t\t{\n\t\t\t\t\tBar();\n\t\t\t\t});\n\t\t});\n\t}\n}\n",
+        "class C\n{\n  void M()\n  {\n    v.RuleSet(\"x\", () =>\n    {\n      Foo(() =>\n          {\n          Bar();\n        });\n      Foo(1)\n              .Baz(() =>\n              {\n              Bar();\n            });\n    });\n  }\n}\n",
+        "class C\n{\n  void M()\n  {\n    v.RuleSet(\"x\", () =>\n    {\n      Foo(() =>\n          {\n            Bar();\n          });\n      Foo(1)\n              .Baz(() =>\n              {\n                Bar();\n              });\n    });\n  }\n}\n",
+        &options,
+    );
+    // `{` moved to its own line (a line operation): three nested lambdas.
+    assert_ws(
+        "class C\n{\n\tvoid M()\n\t{\n\t\tv.RuleFor(x => x.S).NotNull()\n\t\t\t.DependentRules(() => {\n\t\t\t\tv.RuleFor(x => x.F).NotNull()\n\t\t\t\t\t.DependentRules(() => {\n\t\t\t\t\t\tv.RuleFor(x => x.G).NotNull()\n\t\t\t\t\t\t\t.DependentRules(() => {\n\t\t\t\t\t\t\t\tv.RuleFor(x => x.A).NotNull();\n\t\t\t\t\t\t\t});\n\t\t\t\t\t});\n\t\t\t});\n\t}\n}\n",
+        "class C\n{\n  void M()\n  {\n    v.RuleFor(x => x.S).NotNull()\n        .DependentRules(() =>\n        {\n          v.RuleFor(x => x.F).NotNull()\n                  .DependentRules(() =>\n                {\n                  v.RuleFor(x => x.G).NotNull()\n                          .DependentRules(() =>\n                        {\n                          v.RuleFor(x => x.A).NotNull();\n                        });\n                });\n        });\n  }\n}\n",
+        &options,
+    );
+    // A statement inside an `if` in the lambda body; a `{` moved to its own line under a
+    // lambda on the statement line.
+    assert_ws(
+        "class C\n{\n\tvoid M()\n\t{\n\t\tv.RuleFor(x => x.S).NotNull()\n\t\t\t.DependentRules(() => {\n\t\t\t\tif (a)\n\t\t\t\t{\n\t\t\t\t\tv.RuleFor(x => x.F).NotNull()\n\t\t\t\t\t\t.DependentRules(() => {\n\t\t\t\t\t\t\tv.RuleFor(x => x.A).NotNull();\n\t\t\t\t\t\t})\n\t\t\t\t\t\t.Other();\n\t\t\t\t}\n\t\t\t\tv.RuleFor(x => x.F).NotNull().DependentRules(() => {\n\t\t\t\t\tGo();\n\t\t\t\t});\n\t\t\t});\n\t}\n}\n",
+        "class C\n{\n  void M()\n  {\n    v.RuleFor(x => x.S).NotNull()\n        .DependentRules(() =>\n        {\n          if (a)\n          {\n            v.RuleFor(x => x.F).NotNull()\n                    .DependentRules(() =>\n                    {\n                      v.RuleFor(x => x.A).NotNull();\n                    })\n                    .Other();\n          }\n          v.RuleFor(x => x.F).NotNull().DependentRules(() =>\n          {\n            Go();\n          });\n        });\n  }\n}\n",
+        &options,
+    );
+    // A `{` already on its own line under a lambda on the statement line is anchored to it.
+    assert_ws_twice(
+        "class C\n{\n\tvoid M()\n\t{\n\t\tv.RuleFor(x => x.S).NotNull()\n\t\t\t.DependentRules(() =>\n\t\t\t{\n\t\t\t\tv.RuleFor(x => x.F).NotNull().DependentRules(() =>\n\t\t\t\t{\n\t\t\t\t\tGo();\n\t\t\t\t});\n\t\t\t\tFoo(() =>\n\t\t\t\t{\n\t\t\t\t\tGo();\n\t\t\t\t});\n\t\t\t\tFoo(1, () =>\n\t\t\t\t{\n\t\t\t\t\tGo();\n\t\t\t\t});\n\t\t\t});\n\t}\n}\n",
+        "class C\n{\n  void M()\n  {\n    v.RuleFor(x => x.S).NotNull()\n        .DependentRules(() =>\n        {\n          v.RuleFor(x => x.F).NotNull().DependentRules(() =>\n              {\n              Go();\n            });\n          Foo(() =>\n              {\n              Go();\n            });\n          Foo(1, () =>\n              {\n              Go();\n            });\n        });\n  }\n}\n",
+        "class C\n{\n  void M()\n  {\n    v.RuleFor(x => x.S).NotNull()\n        .DependentRules(() =>\n        {\n          v.RuleFor(x => x.F).NotNull().DependentRules(() =>\n              {\n                Go();\n              });\n          Foo(() =>\n              {\n                Go();\n              });\n          Foo(1, () =>\n              {\n                Go();\n              });\n        });\n  }\n}\n",
+        &options,
+    );
 }
 
 #[test]
