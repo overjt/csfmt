@@ -376,13 +376,30 @@ fn is_auto_generated(root: &SyntaxNode) -> bool {
 }
 
 /// Zero-allocation check that two CSTs have the exact same sequence of non-trivia tokens.
+///
+/// csfmt's lexer reads an adjacent `?.` / `?[` as one token, but Roslyn has no such token: a
+/// conditional access is a `?` token followed by `.` / `[`, whatever trivia sits between them.
+/// Both spellings are therefore compared as the `?` and the `.` / `[` they are made of, so that
+/// joining `x ? .y` into `x?.y` keeps the token sequence.
 fn syntax_tokens_match(a: &SyntaxNode, b: &SyntaxNode) -> bool {
-    let mut ia = a.tokens().filter(|t| t.kind != SyntaxKind::Eof);
-    let mut ib = b.tokens().filter(|t| t.kind != SyntaxKind::Eof);
+    fn pieces(t: &csfmt_syntax::SyntaxToken) -> impl Iterator<Item = (SyntaxKind, &str)> {
+        let split = match t.text.as_str() {
+            "?." if t.kind == SyntaxKind::Operator => Some(SyntaxKind::Dot),
+            "?[" if t.kind == SyntaxKind::Operator => Some(SyntaxKind::OpenBracket),
+            _ => None,
+        };
+        let first = match split {
+            Some(_) => (SyntaxKind::Operator, &t.text[..1]),
+            None => (t.kind, t.text.as_str()),
+        };
+        std::iter::once(first).chain(split.map(|kind| (kind, &t.text[1..])))
+    }
+    let mut ia = a.tokens().filter(|t| t.kind != SyntaxKind::Eof).flat_map(pieces);
+    let mut ib = b.tokens().filter(|t| t.kind != SyntaxKind::Eof).flat_map(pieces);
     loop {
         match (ia.next(), ib.next()) {
-            (Some(ta), Some(tb)) => {
-                if ta.kind != tb.kind || !same_text_modulo_line_endings(&ta.text, &tb.text) {
+            (Some((ka, ta)), Some((kb, tb))) => {
+                if ka != kb || !same_text_modulo_line_endings(ta, tb) {
                     return false;
                 }
             }

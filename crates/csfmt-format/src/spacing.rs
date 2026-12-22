@@ -440,12 +440,16 @@ fn desired_spacing(
     {
         return SpaceAction::None;
     }
-    // Multiline null-conditional `expr?\n    .Member`: `?` is tokenized separately from `.`.
+    // Null-conditional `?` tokenized separately from its `.` / `[` (trivia between them, e.g.
+    // `expr?\n    .Member` or `x ? [0]`): Roslyn gives the `?` of a ConditionalAccessExpression
+    // no space before it (TokenBasedFormattingRule, "spacing between the identifier and the
+    // conditional operator").
     if next.text == "?"
-        && cst
-            .tokens
-            .get(j + 1)
-            .is_some_and(|t| t.token.kind == SyntaxKind::Dot)
+        && cst.tokens.get(j + 1).is_some_and(|t| {
+            t.token.kind == SyntaxKind::Dot
+                || (t.token.kind == SyntaxKind::OpenBracket
+                    && next_pk == SyntaxKind::ElementAccessExpression)
+        })
     {
         return SpaceAction::None;
     }
@@ -879,6 +883,18 @@ fn would_merge(cst: &CstIndex<'_>, i: usize, j: usize) -> bool {
             cst.nodes[cst.tokens[j].parent].kind,
             SyntaxKind::TypeArgumentList | SyntaxKind::TypeParameterList
         )
+    {
+        return false;
+    }
+
+    // Null-conditional access `x ? . y` / `x ? [0]`: Roslyn has no `?.` / `?[` token, so joining
+    // the `?` to its `.` or `[` keeps the same tree (csfmt's lexer then reads one `?.` / `?[`).
+    if prev.text == "?"
+        && matches!(
+            cst.nodes[cst.tokens[i].parent].kind,
+            SyntaxKind::MemberAccessExpression | SyntaxKind::ElementAccessExpression
+        )
+        && matches!(next.kind, SyntaxKind::Dot | SyntaxKind::OpenBracket)
     {
         return false;
     }
