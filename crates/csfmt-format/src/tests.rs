@@ -6099,3 +6099,17 @@ fn makeref_reftype_and_refvalue_ignore_method_call_options() {
     let expected = "class C\n{\n    void M ()\n    {\n        F ( __makeref(x) ,__reftype(r) ,__refvalue(r, int) );\n    }\n}\n";
     assert_ws(input, &expected.replace("void M ()", "void M()"), &opts);
 }
+
+#[test]
+fn anonymous_method_with_modifiers_is_parsed_and_spaced() {
+    // Verified with `dotnet format whitespace`: `async delegate () { }` is an anonymous method;
+    // the comma and parentheses around it take their options.
+    let input = "class C\n{\n    void M()\n    {\n        F(async delegate () { await T(); }, 1);\n        F(static delegate (int x) { return; });\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_between_method_call_parameter_list_parentheses = true;
+    opts.space_between_method_declaration_parameter_list_parentheses = true;
+    opts.space_before_comma = true;
+    opts.space_after_comma = false;
+    let expected = "class C\n{\n    void M()\n    {\n        F( async delegate () { await T(); } ,1 );\n        F( static delegate ( int x ) { return; } );\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+}

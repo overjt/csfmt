@@ -3655,6 +3655,14 @@ impl Parser {
         {
             idx += 1;
         }
+        // `async delegate { }`, `static delegate (int x) { }`: an anonymous method with
+        // modifiers (a plain `delegate` is parsed elsewhere).
+        if idx > 0
+            && self.at_n_kw(idx, "delegate")
+            && (self.at_n(idx + 1, SyntaxKind::OpenParen) || self.at_n(idx + 1, SyntaxKind::OpenBrace))
+        {
+            return true;
+        }
         // Single untyped parameter: `x => ...`
         if self.at_n_ident_like(idx) && self.at_n_text(idx + 1, "=>") {
             return true;
@@ -3746,6 +3754,16 @@ impl Parser {
         }) && !self.at_n_text(1, "=>")
         {
             self.bump_into(&mut children);
+        }
+
+        // Anonymous method with modifiers: `async delegate (int x) { }`.
+        if self.at_kw("delegate") {
+            self.bump_into(&mut children);
+            if self.at(SyntaxKind::OpenParen) {
+                children.push(SyntaxElement::Node(self.parse_parameter_list()));
+            }
+            children.push(SyntaxElement::Node(self.parse_block()));
+            return SyntaxNode::new(SyntaxKind::LambdaExpression, children);
         }
 
         if self.at_ident_like() && self.at_n_text(1, "=>") {

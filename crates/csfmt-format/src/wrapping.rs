@@ -109,7 +109,12 @@ impl Generator<'_, '_> {
     }
 
     fn is_anonymous_method(&self, node_id: usize) -> bool {
-        self.is_lambda(node_id) && self.cst.tokens[self.first(node_id)].token.is_keyword("delegate")
+        // `delegate { }`, also after modifiers (`async delegate { }`).
+        self.is_lambda(node_id)
+            && self
+                .cst
+                .direct_child_tokens_iter(node_id)
+                .any(|t| self.cst.tokens[t].token.is_keyword("delegate"))
     }
 
     /// `IsLambdaBodyBlock`: the block of a lambda (not of an anonymous method).
