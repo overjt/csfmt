@@ -89,7 +89,14 @@ pub(crate) fn format_newlines_with_cst(
                             set_directive(&mut directives, first, GapDirective::EnsureNewline);
                         }
                     } else if cst.tokens[first - 1].token.kind == SyntaxKind::CloseBrace {
-                        set_directive(&mut directives, first, GapDirective::RemoveNewline);
+                        // `} else` joins only when the `}` is the if's own; the `}` of an
+                        // embedded `for` body keeps (or gets) its line break.
+                        let directive = if close_brace_belongs_to_if(cst, node_id) {
+                            GapDirective::RemoveNewline
+                        } else {
+                            GapDirective::RoslynLineBreak
+                        };
+                        set_directive(&mut directives, first, directive);
                     }
                 }
             }
@@ -428,8 +435,26 @@ fn roslyn_line_operations(
                 set_directive(directives, after, GapDirective::RoslynLineBreak);
             }
         }
+        // `; else` (the `}` of the if's own block is `NewLineUserSettingFormattingRule`'s).
+        SyntaxKind::ElseClause => {
+            let first = node.first_tok;
+            if first > 0
+                && first < count
+                && cst.tokens[first - 1].token.kind == SyntaxKind::Semicolon
+            {
+                set_directive(directives, first, GapDirective::RoslynLineBreak);
+            }
+        }
         _ => {}
     }
+}
+
+/// Whether the `}` before an `else` closes a node that hangs directly off the `if` (its own
+/// block, or a `switch`): Roslyn compares `}.Parent.Parent` with `else.Parent.Parent`.
+fn close_brace_belongs_to_if(cst: &CstIndex<'_>, else_clause: usize) -> bool {
+    let first = cst.nodes[else_clause].first_tok;
+    let brace_owner = cst.tokens[first - 1].parent;
+    cst.nodes[brace_owner].parent == cst.nodes[else_clause].parent
 }
 
 fn handle_brace_container(

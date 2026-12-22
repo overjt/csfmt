@@ -5066,3 +5066,71 @@ fn switch_sections_and_arms_break_lines_like_roslyn_by_default() {
 "#;
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn else_line_breaks_follow_the_brace_owner_and_the_semicolon() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401). `; else` always breaks (unless
+    // the `if` was on one line); with `csharp_new_line_before_else = false`, `} else` joins
+    // only when the `}` closes the if's own block or a `switch` hanging off it. `else` and
+    // `if` on separate lines indent the `if` like any embedded statement.
+    let input = r#"class C
+{
+    void M(int x)
+    {
+        if (x > 1)
+            for (int i = 0; i < 3; i++) {
+                F();
+            } else
+            F();
+        if (x > 2) {
+            F();
+        }
+        else
+            F();
+        if (x > 3)
+            switch (x) {
+                case 1: break;
+            } else
+            F();
+        if (x > 4)
+            F();      else
+            F();
+        if (x > 5) F(); else F();
+        if (x > 6) { }
+        else
+if (x > 7) { }
+    }
+}
+"#;
+    let expected = r#"class C {
+    void M(int x) {
+        if (x > 1)
+            for (int i = 0; i < 3; i++) {
+                F();
+            }
+        else
+            F();
+        if (x > 2) {
+            F();
+        } else
+            F();
+        if (x > 3)
+            switch (x) {
+                case 1: break;
+            } else
+            F();
+        if (x > 4)
+            F();
+        else
+            F();
+        if (x > 5) F(); else F();
+        if (x > 6) { } else
+            if (x > 7) { }
+    }
+}
+"#;
+    let mut options = test_options();
+    options.new_line_before_else = false;
+    options.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    assert_ws(input, expected, &options);
+}
