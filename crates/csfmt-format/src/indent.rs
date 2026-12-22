@@ -694,7 +694,22 @@ pub(crate) fn format_indent_with_cst<'a>(
             // Whitespace-only lines inside a `/* */` comment are comment text: kept. So are
             // those of a frozen initializer's trivia that holds a comment: Roslyn suppresses
             // spacing there and leaves such trivia alone (`ComplexTrivia.ShouldFormat`).
-            if matches!(anchors[line], LineAnchor::MultilineCommentContinuation { .. })
+            // When the comment moves, Roslyn (`ReindentStartOfXmlDocumentationComment`)
+            // empties them.
+            let comment_stays = match anchors[line] {
+                LineAnchor::MultilineCommentContinuation { open_line, orig_open_cols, .. } => {
+                    // (Every line of a comment has the delta of its other lines.)
+                    (line..num_lines)
+                        .take_while(|&l| matches!(anchors[l], LineAnchor::MultilineCommentContinuation { open_line: o, .. } if o == open_line))
+                        .find_map(|l| cont_delta[l])
+                        .unwrap_or_else(|| {
+                        line_target_cols[open_line].unwrap_or(orig_open_cols) as isize
+                            - orig_open_cols as isize
+                    }) == 0
+                }
+                _ => false,
+            };
+            if comment_stays
                 || frozen_comment_lines.as_ref().is_some_and(|lines| lines[line])
             {
                 out.push_str(content);

@@ -6162,3 +6162,25 @@ fn comments_before_a_moving_token_move_with_it() {
     );
     }
 }
+
+#[test]
+fn blank_lines_of_a_moving_block_comment_are_emptied() {
+    // Checked with dotnet format whitespace (SDK 10.0.401). When a block comment moves, ReindentStartOfXmlDocumentationComment empties its whitespace-only lines; a comment that stays (after a token on its line) keeps them.
+    {
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n      /*\n        a\n      \n\t\n        b\n   \n      */\n      void M()\n      {\n            int x; /* p\n            \n               q */\n      }\n    /*\n      \n    */\n    int Y;\n}\n",
+        "class C\n{\n    /*\n      a\n\n\n      b\n\n    */\n    void M()\n    {\n        int x; /* p\n            \n               q */\n    }\n    /*\n      \n    */\n    int Y;\n}\n",
+        &options,
+    );
+    }
+    {
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "class C\n{\n      /*\n        a\n      \n\t\n        b\n   \n      */\n      void M()\n      {\n            int x; /* p\n            \n               q */\n      }\n    /*\n      \n    */\n    int Y;\n}\n",
+        "class C\n{\n\t/*\n\t  a\n\n\n\t  b\n\n\t*/\n\tvoid M()\n\t{\n\t\tint x; /* p\n            \n               q */\n\t}\n\t/*\n      \n    */\n\tint Y;\n}\n",
+        &options,
+    );
+    }
+}
