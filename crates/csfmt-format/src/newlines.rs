@@ -261,8 +261,26 @@ pub(crate) fn format_newlines_with_cst(
                     // the line where the lambda begins (`}, y =>\n{` keeps `{` under `}`).
                     // Give it that indentation now; the indentation pass keeps lambda braces
                     // where they are relative to their statement.
-                    if let Some(indent) = lambda_brace_line_indent(cst, source, next_idx, options) {
-                        edit.replacement = format!("{eol}{indent}");
+                    if let Some(indent) = lambda_brace_line_indent(cst, source, next_idx) {
+                        // The `{` of an anonymous method (not of a lambda) also gets the
+                        // `csharp_indent_braces` block of `IndentUserSettingsFormattingRule`:
+                        // the line operation places it one level past that line. (A `{`
+                        // already on its own line gets no line operation and stays.)
+                        if options.indent_braces
+                            && !crate::indent::is_lambda_body_block(cst, cst.tokens[next_idx].parent)
+                        {
+                            let cols = indent.chars().fold(0, |c, ch| {
+                                let tab = options.tab_width.max(1);
+                                if ch == '\t' { c - c % tab + tab } else { c + 1 }
+                            });
+                            let braces = crate::indent::render_indent(
+                                cols + options.indent_size.max(1),
+                                options,
+                            );
+                            edit.replacement = format!("{eol}{braces}");
+                        } else {
+                            edit.replacement = format!("{eol}{indent}");
+                        }
                     }
                     edits.push(edit);
                 }
@@ -1163,12 +1181,7 @@ fn handle_single_line_statements(
 }
 
 /// For the `{` of a lambda block, the leading whitespace of the line where the lambda starts.
-fn lambda_brace_line_indent(
-    cst: &CstIndex<'_>,
-    source: &str,
-    brace_idx: usize,
-    options: &FormatOptions,
-) -> Option<String> {
+fn lambda_brace_line_indent<'s>(cst: &CstIndex<'_>, source: &'s str, brace_idx: usize) -> Option<&'s str> {
     let token = &cst.tokens[brace_idx];
     if token.token.kind != SyntaxKind::OpenBrace {
         return None;
@@ -1187,16 +1200,7 @@ fn lambda_brace_line_indent(
         .bytes()
         .take_while(|b| *b == b' ' || *b == b'\t')
         .count();
-    let mut indent = source[line_start..line_start + indent_len].to_string();
-    // The `{` of an anonymous method (not of a lambda) moved to its own line gets its line
-    // operation's indentation, one more level with `csharp_indent_braces`.
-    let anonymous_method = cst
-        .direct_child_tokens_iter(block.parent?)
-        .any(|t| cst.tokens[t].token.is_keyword("delegate"));
-    if options.indent_braces && anonymous_method {
-        indent.push_str(&" ".repeat(options.indent_size));
-    }
-    Some(indent)
+    Some(&source[line_start..line_start + indent_len])
 }
 
 /// The group of a using directive for `dotnet_separate_import_directive_groups`: its form
