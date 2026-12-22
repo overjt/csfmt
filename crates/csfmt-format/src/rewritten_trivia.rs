@@ -68,12 +68,14 @@ pub(crate) fn apply(
         }
         let at_eof = i + 1 == after_tokens.len();
         let old_gap = gap(&before_tokens);
-        let rewritten = comparable(&old_gap, at_eof) != comparable(&new_gap, at_eof)
-            || has_doc_comment_followed_by_directive(&new_gap)
+        // Spans Roslyn's trivia formatter reformats, and spans only rewritten (the SDK
+        // rewrites a documentation comment directly followed by a directive, but does not
+        // format the directives there).
+        let formatted = comparable(&old_gap, at_eof) != comparable(&new_gap, at_eof)
             || continues_trailing_comment(&new_gap, after, after_tokens[i], options.tab_width)
             || (comment_before_continuation(&cst, i, &new_gap, after, options.tab_width)
                 && !original.keeps_comments(i, cst.tokens.len(), &columns));
-        if !rewritten {
+        if !formatted && !has_doc_comment_followed_by_directive(&new_gap) {
             continue;
         }
         let start = new_gap[0].range.start;
@@ -88,8 +90,11 @@ pub(crate) fn apply(
                 SyntaxKind::MultiLineComment if newline.is_some() => {
                     push_with_line_breaks(&mut out, &trivia.text, newline.unwrap_or("\n"));
                 }
-                SyntaxKind::PreprocessorDirective => {
+                SyntaxKind::PreprocessorDirective if formatted => {
                     out.push_str(&normalize_directive(&trivia.text));
+                }
+                SyntaxKind::PreprocessorDirective if !has_message(&trivia.text) => {
+                    out.push_str(trivia.text.trim_end_matches([' ', '\t']));
                 }
                 _ => out.push_str(&trivia.text),
             }
@@ -478,5 +483,18 @@ mod tests {
         ] {
             assert_eq!(normalize_directive(input), expected, "{input}");
         }
+    }
+
+    #[test]
+    fn directives_of_spans_only_rewritten_for_a_doc_comment_are_not_formatted() {
+        // Verified with `dotnet format whitespace` (Polly): the span is rewritten because a
+        // documentation comment is followed by a directive, but its directives keep their
+        // spacing.
+        let text = "namespace N;\n\n#pragma warning disable CA1033,S4039 // why\n\n/// <summary>x</summary>\n#pragma warning disable X\npublic class C\n{\n}\n";
+        let options = FormatOptions {
+            preprocessor_symbols: Some(Vec::new()),
+            ..FormatOptions::default()
+        };
+        assert_eq!(apply(text, text, None, &options), text);
     }
 }
