@@ -5900,6 +5900,23 @@ fn lines_with_line_operations_in_nested_lambda_bodies_follow_the_outer_lambda() 
 }
 
 #[test]
+fn an_expression_bodied_lambda_shifts_its_body_with_its_moved_line() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401), twice where it is not
+    // idempotent. The expression body of a lambda is an indent block relative to the first
+    // token on the line of the lambda's first token: when that line's anchor moved it, the
+    // last pass shifts the whole body (here an initializer and the lambda body in it) with
+    // it, before the blocks inside it.
+    let mut options = test_options();
+    options.indent_size = 2;
+    assert_ws_twice(
+        "class C\n{\n\tvoid M()\n\t{\n\t\tvar o = new Foo\n\t\t{\n\t\t\tHandler = () =>\n\t\t\t{\n\t\t\t\tv.RuleFor(x => x.S)\n\t\t\t\t\t.DependentRules(() =>\n\t\t\t\t\t{\n\t\t\t\t\t\tGo();\n\t\t\t\t\t});\n\t\t\t},\n\t\t};\n\t\tv.RuleFor(x => x.S)\n\t\t\t.DependentRules(() => new Foo\n\t\t\t{\n\t\t\t\tHandler = () =>\n\t\t\t\t{\n\t\t\t\t\tGo();\n\t\t\t\t},\n\t\t\t});\n\t}\n}\n",
+        "class C\n{\n  void M()\n  {\n    var o = new Foo\n    {\n      Handler = () =>\n      {\n        v.RuleFor(x => x.S)\n                  .DependentRules(() =>\n                  {\n                Go();\n              });\n      },\n    };\n    v.RuleFor(x => x.S)\n        .DependentRules(() => new Foo\n        {\n          Handler = () =>\n              {\n              Go();\n            },\n        });\n  }\n}\n",
+        "class C\n{\n  void M()\n  {\n    var o = new Foo\n    {\n      Handler = () =>\n      {\n        v.RuleFor(x => x.S)\n                  .DependentRules(() =>\n                  {\n                    Go();\n                  });\n      },\n    };\n    v.RuleFor(x => x.S)\n        .DependentRules(() => new Foo\n        {\n          Handler = () =>\n              {\n                Go();\n              },\n        });\n  }\n}\n",
+        &options,
+    );
+}
+
+#[test]
 fn property_pattern_in_a_combined_header_pattern_aligns_with_its_first_token() {
     // Checked with `dotnet format whitespace` (SDK 10.0.401): in `x is null or T\n{`, the
     // property pattern's alignment block is relative to `null`'s line (one level deeper on

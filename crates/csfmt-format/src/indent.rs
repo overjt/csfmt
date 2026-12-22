@@ -1024,12 +1024,32 @@ impl<'a> IndentCtx<'a> {
         let cst = self.cst;
         outer
             .iter()
-            .filter(|&&id| {
-                cst.nodes[id].kind == SyntaxKind::Block
+            .filter_map(|&id| {
+                let node = &cst.nodes[id];
+                if node.kind == SyntaxKind::Block
                     && cst.parent_kind(id) == Some(SyntaxKind::LambdaExpression)
-                    && cst.brace_pair(id).is_some_and(|(open, _)| open < tok_idx)
+                {
+                    return cst
+                        .brace_pair(id)
+                        .is_some_and(|(open, _)| open < tok_idx)
+                        .then(|| self.lambda_body_shift(id, computed));
+                }
+                // An expression body is an indent block relative to the first token on the
+                // line of the lambda's first token too.
+                if node.kind == SyntaxKind::LambdaExpression
+                    && let Some(body) = cst.direct_child_nodes_iter(id).last()
+                    && cst.nodes[body].kind != SyntaxKind::Block
+                    && cst.nodes[body].first_tok <= tok_idx
+                {
+                    let head_line = first_token_line(cst, self.line_map, id);
+                    return Some(if self.anchored_line(head_line) {
+                        self.line_delta(head_line, computed)
+                    } else {
+                        0
+                    });
+                }
+                None
             })
-            .map(|&id| self.lambda_body_shift(id, computed))
             .find(|&d| d != 0)
     }
 
