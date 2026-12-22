@@ -5696,6 +5696,26 @@ fn top_level_name_before_a_literal_skips_the_tokens_after_it() {
 }
 
 #[test]
+fn switch_expression_arms_continue_past_a_missing_comma() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401). Roslyn's switch expression
+    // keeps reading arms until `}`: after `1 => 2,` the statement `F();` is an arm (`F()`, a
+    // missing `=>` and expression, and the `;` taken as its `,`), indented like an arm, and
+    // the method's `}` closes the switch expression.
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        var s = x switch\n        {\n            1 => 2,\n        F();\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        var s = x switch\n        {\n            1 => 2,\n            F();\n    }\n}\n",
+        &options,
+    );
+    // `;` between arms and `case 1:` (an errant `case` skipped, `:` read as `=>`) leave the
+    // gaps around them as written.
+    let semicolons = "class C\n{\n    int M(int x)\n    {\n        var s = x switch\n        {\n            1 => 2;\n            3 => 4;\n        };\n    }\n}\n";
+    assert_ws(semicolons, semicolons, &options);
+    let case = "class C\n{\n    int M(int x)\n    {\n        var s = x switch\n        {\n            case 1: 2,\n        };\n    }\n}\n";
+    assert_ws(case, case, &options);
+}
+
+#[test]
 fn binary_operator_without_left_operand_takes_a_missing_identifier() {
     // Verified with Roslyn's formatter (SDK 10.0.401 assemblies): in `x = > y`, ParseTerm
     // returns a missing identifier before `>`, so `=` and `>` keep their gap and `>` gets the

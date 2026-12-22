@@ -3905,17 +3905,26 @@ impl Parser {
             "expected '{' in switch expression",
             &mut children,
         ) {
+            // Roslyn's `parseSwitchExpressionArms`: arms follow each other until `}`, with a
+            // missing `,` between two arms and a `;` taken as a `,` (a missing comma before
+            // the skipped `;`). An arm that consumes nothing (its pattern, `=>` and expression
+            // all missing) is dropped and ends the list.
             while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
                 let before = self.steps;
-                children.push(SyntaxElement::Node(self.parse_switch_expression_arm()));
+                let errors_before = self.errors.len();
+                let arm = self.parse_switch_expression_arm();
+                if self.steps == before && !self.at(SyntaxKind::Comma) {
+                    self.errors.truncate(errors_before);
+                    break;
+                }
+                children.push(SyntaxElement::Node(arm));
                 if self.at(SyntaxKind::Comma) {
                     self.bump_into(&mut children);
-                } else if !self.at(SyntaxKind::CloseBrace) {
-                    if self.steps == before {
-                        self.skip_token("unexpected token in switch expression", &mut children);
-                    } else {
-                        break;
-                    }
+                } else if self.at(SyntaxKind::Semicolon) {
+                    self.expected("expected ',' between switch expression arms");
+                    self.skip_token("';' in switch expression", &mut children);
+                } else if !self.at(SyntaxKind::CloseBrace) && !self.at_eof() {
+                    self.expected("expected ',' between switch expression arms");
                 }
             }
             self.expect_kind(
@@ -3930,6 +3939,11 @@ impl Parser {
 
     fn parse_switch_expression_arm(&mut self) -> SyntaxNode {
         let mut children = Vec::new();
+        // Like Roslyn, help out a switch statement being converted: an errant `case` is
+        // skipped and a `:` is taken as `=>` (a missing `=>` before the skipped `:`).
+        if self.at_kw("case") {
+            self.skip_token("'case' in switch expression arm", &mut children);
+        }
         self.parse_nested_pattern(&mut children);
         if self.at_kw("when") {
             self.bump_into(&mut children);
@@ -3938,7 +3952,12 @@ impl Parser {
             children.push(self.parse_expression());
             self.in_switch_arm_when = prev_when;
         }
-        self.expect_text("=>", "expected '=>' in switch arm", &mut children);
+        if self.at(SyntaxKind::Colon) {
+            self.expected("expected '=>' in switch arm");
+            self.skip_token("':' in switch expression arm", &mut children);
+        } else {
+            self.expect_text("=>", "expected '=>' in switch arm", &mut children);
+        }
         if !self.at(SyntaxKind::Comma) && !self.at(SyntaxKind::CloseBrace) && !self.at_eof() {
             children.push(self.parse_expression());
         }

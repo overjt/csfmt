@@ -844,6 +844,33 @@ fn top_level_name_before_a_literal_is_a_declaration_with_a_missing_name() {
 }
 
 #[test]
+fn switch_expression_arms_recover_like_roslyn() {
+    // Checked against Roslyn's tree (`parseSwitchExpressionArms`).
+    let arms = |src: &str| -> (usize, Vec<(String, csfmt_syntax::Recovery)>) {
+        let parsed = parse(src);
+        assert_eq!(parsed.syntax().text(), src);
+        let errors = parsed
+            .errors()
+            .iter()
+            .map(|e| (src[e.range.start..e.range.end].to_string(), e.recovery))
+            .collect();
+        (count_descendants(parsed.syntax(), SyntaxKind::SwitchExpressionArm), errors)
+    };
+    use csfmt_syntax::Recovery::{MissingToken as M, SkippedToken as S};
+    // A statement after the last arm is one more arm; `;` is a missing `,` plus a skipped `;`.
+    let (n, errors) = arms("class C { void M() { var s = x switch { 1 => 2, F(); } }");
+    assert_eq!(n, 2);
+    assert_eq!(errors[..4], [(";".into(), M), (";".into(), M), (";".into(), M), (";".into(), S)]);
+    // Two arms without a `,` between them.
+    assert_eq!(arms("class C { object M() => x switch { 1 => 2 3 => 4 }; }"), (2, vec![("3".into(), M)]));
+    // An errant `case` is skipped and `:` is read as `=>`.
+    assert_eq!(
+        arms("class C { object M() => x switch { case 1: 2 }; }"),
+        (1, vec![("case".into(), S), (":".into(), M), (":".into(), S)])
+    );
+}
+
+#[test]
 fn parses_linq_query_expressions() {
     let src = r#"
 class Queries

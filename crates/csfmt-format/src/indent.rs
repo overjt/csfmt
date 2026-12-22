@@ -83,12 +83,12 @@ pub(crate) fn format_indent_with_cst<'a>(
     let has_unclosed_block_error = errors
         .iter()
         .any(|e| e.message.contains("unclosed") || e.message.contains("expected '}'"));
-    // A missing token does not keep its line: Roslyn only leaves the gap around it as
-    // written (`MissingTokens`), so the first token of a line with a missing token later on
-    // is indented like any other.
+    // Missing and skipped tokens do not keep their line: Roslyn only leaves the gap around a
+    // missing token (`MissingTokens`) and the trivia holding a skipped token (`SkippedTokens`)
+    // as written, so the first token of a line with one later on is indented like any other.
     let protecting_errors: Vec<SyntaxError> = errors
         .iter()
-        .filter(|e| e.recovery != csfmt_syntax::Recovery::MissingToken)
+        .filter(|e| e.recovery == csfmt_syntax::Recovery::None)
         .cloned()
         .collect();
 
