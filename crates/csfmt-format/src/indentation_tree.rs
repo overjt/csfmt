@@ -1803,6 +1803,9 @@ pub(crate) struct OriginalLayout<'s> {
     source: &'s str,
     options: &'s FormatOptions,
     built: std::cell::OnceCell<Option<Layout>>,
+    /// Per token of the document before the whitespace passes: whether a line of the trivia
+    /// before it ends with whitespace (see `gap_has_whitespace_before_line_break`).
+    whitespace_before_line_breaks: std::cell::OnceCell<Vec<bool>>,
     /// Per token: whether it starts a line (after a line break in the trivia before it).
     line_starts: std::cell::OnceCell<Vec<bool>>,
 }
@@ -1827,8 +1830,38 @@ impl<'s> OriginalLayout<'s> {
             source,
             options,
             built: std::cell::OnceCell::new(),
+            whitespace_before_line_breaks: std::cell::OnceCell::new(),
             line_starts: std::cell::OnceCell::new(),
         }
+    }
+
+    /// Whether a line of the trivia before token `tok` (the previous token's trailing trivia
+    /// and `tok`'s leading trivia), before the whitespace passes removed it, ends with
+    /// whitespace: trailing whitespace or a line holding only whitespace, which always makes
+    /// `CodeShapeAnalyzer` format that trivia. `None` when `token_count` does not match.
+    pub(crate) fn gap_has_whitespace_before_line_break(
+        &self,
+        tok: usize,
+        token_count: usize,
+    ) -> Option<bool> {
+        let flags = self.whitespace_before_line_breaks.get_or_init(|| {
+            let parse = crate::parse_source(self.source, self.options);
+            let cst = CstIndex::build(parse.syntax());
+            (0..cst.tokens.len())
+                .map(|i| {
+                    let previous = i.checked_sub(1).map(|p| cst.tokens[p].token);
+                    let trivia: Vec<_> = previous
+                        .into_iter()
+                        .flat_map(|p| p.trailing_trivia.iter())
+                        .chain(cst.tokens[i].token.leading_trivia.iter())
+                        .collect();
+                    trivia.windows(2).any(|w| {
+                        w[0].kind == SyntaxKind::Whitespace && w[1].kind == SyntaxKind::EndOfLine
+                    })
+                })
+                .collect()
+        });
+        (flags.len() == token_count).then(|| flags[tok])
     }
 
     /// Whether token `tok` started a line before formatting. `None` when `token_count` does

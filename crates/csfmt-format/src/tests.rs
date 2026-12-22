@@ -6442,6 +6442,27 @@ fn moved_else_and_catch_keep_their_continuation_lines_anchored_like_roslyn() {
 }
 
 #[test]
+fn indentation_below_doc_comments_is_kept_only_when_roslyn_leaves_the_trivia_alone() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401), default options. Roslyn
+    // (`CodeShapeAnalyzer.ShouldFormatMultiLine`) leaves the whitespace after a `///` comment
+    // alone, tabs included, unless something else in the trivia needs formatting: a tab in
+    // an indentation before the comment, a moved comment, a `///` line off the column of the
+    // first, trailing whitespace or a whitespace-only line. Then the whole trivia is
+    // rewritten with spaces; otherwise the following `///` lines keep their tabs too.
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n    /// a\n\tvoid A() { }\n    /// b\n    /// b2\n\tvoid B() { }\n    /// c\n\t/// c2\n\tvoid C2() { }\n    /// d\n      /// d2\n\tvoid D() { }\n  /// e\n\tvoid E() { }\n    // x\n    /// f\n\tvoid F() { }\n    // x\n\t/// g\n\tvoid G() { }\n    void H() { } \n    /// h\n\tvoid H2() { }\n\n    /// i\n\t  void I() { }\n    /// j\n    \tvoid J() { }\n    /// k  \n\tvoid K() { }\n    /** l */\n\tvoid L() { }\n}\n",
+        "class C\n{\n    /// a\n\tvoid A() { }\n    /// b\n    /// b2\n\tvoid B() { }\n    /// c\n\t/// c2\n\tvoid C2() { }\n    /// d\n    /// d2\n    void D() { }\n    /// e\n    void E() { }\n    // x\n    /// f\n\tvoid F() { }\n    // x\n    /// g\n    void G() { }\n    void H() { }\n    /// h\n    void H2() { }\n\n    /// i\n    void I() { }\n    /// j\n    void J() { }\n    /// k  \n\tvoid K() { }\n    /** l */\n    void L() { }\n}\n",
+        &options,
+    );
+    assert_ws(
+        "class C\n{\n\t/// <summary>x</summary>\n\tpublic void M()\n\t{\n\t}\n}\n",
+        "class C\n{\n    /// <summary>x</summary>\n    public void M()\n    {\n    }\n}\n",
+        &options,
+    );
+}
+
+#[test]
 fn indent_braces_moves_only_the_anonymous_method_braces_roslyn_places() {
     // Checked with `dotnet format whitespace` (SDK 10.0.401): `csharp_indent_braces` gives
     // the braces of an anonymous method (not of a lambda) an indent block, but a `{` already
@@ -6628,6 +6649,298 @@ fn token_after_the_close_brace_of_a_block_type_or_accessor_goes_on_a_new_line() 
         "class C\n{\n    int P\n    {\n        get { return 1; }\n        set { }\n    }\n    event System.Action E\n    {\n        add { }\n        remove { }\n    }\n    void M()\n    {\n        void L() { }\n        L();\n        checked { F(); }\n        unchecked { F(); }\n        { F(); }\n        F();\n        lock (this) { }\n        F();\n    }\n    void F() { }\n}\n",
         &options,
     );
+}
+
+#[test]
+fn roslyn_formats_the_trivia_before_frozen_initializers_like_other_trivia() {
+    // Checked with dotnet format whitespace (SDK 10.0.401). The gap before a collection expression's [ is not spacing-suppressed (only between its brackets): when CodeShapeAnalyzer formats its comments or directives, [ keeps its column and its whitespace is rewritten; the gap before a brace initializer's { is suppressed and kept; comments at their statement's column move when the trivia is formatted (tabs).
+    {
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n\tint[] a =\n\t// c\n\t{\n\t\t1,\n\t\t// d\n\t\t2,\n\t};\n\tint[] b =\n\t\t// c\n\t[\n\t\t1,\n\t];\n\tint[] e =\n    // c\n\t  [\n\t\t1,\n\t];\n\tList<int> f = new List<int>\n#if X\n#endif\n\t{\n\t\t1,\n\t};\n    int[] g =\n    /* c */\t[\n\t\t1,\n\t];\n    int[] h =\n    // c\n    \t[\n\t\t1,\n\t];\n}\n",
+        "class C\n{\n    int[] a =\n\t// c\n\t{\n        1,\n\t\t// d\n\t\t2,\n    };\n    int[] b =\n    // c\n    [\n        1,\n    ];\n    int[] e =\n      // c\n      [\n        1,\n    ];\n    List<int> f = new List<int>\n#if X\n#endif\n\t{\n        1,\n    };\n    int[] g =\n    /* c */\t[\n        1,\n    ];\n    int[] h =\n        // c\n        [\n        1,\n    ];\n}\n",
+        &options,
+    );
+    }
+    {
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "class C\n{\n\tint[] a =\n\t// c\n\t{\n\t\t1,\n\t\t// d\n\t\t2,\n\t};\n\tint[] b =\n\t\t// c\n\t[\n\t\t1,\n\t];\n\tint[] e =\n    // c\n\t  [\n\t\t1,\n\t];\n\tList<int> f = new List<int>\n#if X\n#endif\n\t{\n\t\t1,\n\t};\n    int[] g =\n    /* c */\t[\n\t\t1,\n\t];\n    int[] h =\n    // c\n    \t[\n\t\t1,\n\t];\n}\n",
+        "class C\n{\n\tint[] a =\n\t// c\n\t{\n\t\t1,\n\t\t// d\n\t\t2,\n\t};\n\tint[] b =\n\t// c\n\t[\n\t\t1,\n\t];\n\tint[] e =\n\t  // c\n\t  [\n\t\t1,\n\t];\n\tList<int> f = new List<int>\n#if X\n#endif\n\t{\n\t\t1,\n\t};\n\tint[] g =\n\t/* c */    [\n\t\t1,\n\t];\n\tint[] h =\n\t\t// c\n\t\t[\n\t\t1,\n\t];\n}\n",
+        &options,
+    );
+    }
+    {
+    let mut options = test_options();
+    options.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    assert_ws(
+        "class C\n{\n\tint[] a =\n\t// c\n\t{\n\t\t1,\n\t\t// d\n\t\t2,\n\t};\n\tint[] b =\n\t\t// c\n\t[\n\t\t1,\n\t];\n\tint[] e =\n    // c\n\t  [\n\t\t1,\n\t];\n\tList<int> f = new List<int>\n#if X\n#endif\n\t{\n\t\t1,\n\t};\n    int[] g =\n    /* c */\t[\n\t\t1,\n\t];\n    int[] h =\n    // c\n    \t[\n\t\t1,\n\t];\n}\n",
+        "class C {\n    int[] a =\n\t// c\n\t{\n        1,\n\t\t// d\n\t\t2,\n    };\n    int[] b =\n    // c\n    [\n        1,\n    ];\n    int[] e =\n      // c\n      [\n        1,\n    ];\n    List<int> f = new List<int>\n#if X\n#endif\n\t{\n        1,\n    };\n    int[] g =\n    /* c */\t[\n        1,\n    ];\n    int[] h =\n        // c\n        [\n        1,\n    ];\n}\n",
+        &options,
+    );
+    }
+    {
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n    int[] b =\n        // c\n    [\n        1,\n    ];\n    int[] e =\n    // c\n        [\n        1,\n    ];\n    int[] h =\n            // c\n          [\n        1,\n    ];\n    void M()\n    {\n        F(\n            // c\n            [\n                1,\n            ]);\n        F(\n  // c\n\t\t\t[\n                1,\n            ]);\n        int[] x =\n#if X\n#endif\n          // c\n\t\t\t[\n                1,\n            ];\n    }\n}\n",
+        "class C\n{\n    int[] b =\n    // c\n    [\n        1,\n    ];\n    int[] e =\n    // c\n        [\n        1,\n    ];\n    int[] h =\n          // c\n          [\n        1,\n    ];\n    void M()\n    {\n        F(\n            // c\n            [\n                1,\n            ]);\n        F(\n            // c\n            [\n                1,\n            ]);\n        int[] x =\n#if X\n#endif\n            // c\n            [\n                1,\n            ];\n    }\n}\n",
+        &options,
+    );
+    }
+    {
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "class C\n{\n    int[] b =\n        // c\n    [\n        1,\n    ];\n    int[] e =\n    // c\n        [\n        1,\n    ];\n    int[] h =\n            // c\n          [\n        1,\n    ];\n    void M()\n    {\n        F(\n            // c\n            [\n                1,\n            ]);\n        F(\n  // c\n\t\t\t[\n                1,\n            ]);\n        int[] x =\n#if X\n#endif\n          // c\n\t\t\t[\n                1,\n            ];\n    }\n}\n",
+        "class C\n{\n\tint[] b =\n\t// c\n\t[\n\t\t1,\n\t];\n\tint[] e =\n\t\t// c\n\t\t[\n\t\t1,\n\t];\n\tint[] h =\n\t\t  // c\n\t\t  [\n\t\t1,\n\t];\n\tvoid M()\n\t{\n\t\tF(\n\t\t\t// c\n\t\t\t[\n\t\t\t\t1,\n\t\t\t]);\n\t\tF(\n\t\t\t// c\n\t\t\t[\n\t\t\t\t1,\n\t\t\t]);\n\t\tint[] x =\n#if X\n#endif\n\t\t\t// c\n\t\t\t[\n\t\t\t\t1,\n\t\t\t];\n\t}\n}\n",
+        &options,
+    );
+    }
+    {
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n\tvoid M()\n\t{\n\t\tint x =\n\t\t// c\n\t\t\t1;\n\t\tint y = 1\n\t\t// c\n\t\t\t+ 2;\n\t\tint[] z =\n\t\t// c\n\t\t\t[\n\t\t\t1];\n\t}\n}\n",
+        "class C\n{\n    void M()\n    {\n        int x =\n            // c\n            1;\n        int y = 1\n            // c\n            + 2;\n        int[] z =\n            // c\n            [\n            1];\n    }\n}\n",
+        &options,
+    );
+    }
+    {
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "class C\n{\n\tvoid M()\n\t{\n\t\tint x =\n\t\t// c\n\t\t\t1;\n\t\tint y = 1\n\t\t// c\n\t\t\t+ 2;\n\t\tint[] z =\n\t\t// c\n\t\t\t[\n\t\t\t1];\n\t}\n}\n",
+        "class C\n{\n\tvoid M()\n\t{\n\t\tint x =\n\t\t\t// c\n\t\t\t1;\n\t\tint y = 1\n\t\t\t// c\n\t\t\t+ 2;\n\t\tint[] z =\n\t\t\t// c\n\t\t\t[\n\t\t\t1];\n\t}\n}\n",
+        &options,
+    );
+    }
+    {
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n    int[] g =\n    /* c */\t[\n\t\t1,\n\t];\n    int[] h =\n\t/* c */\t[\n\t\t1,\n\t];\n    int[] i = /* c */\t[\n\t\t1,\n\t];\n    int[] j =\n    /* c */\t[1];\n}\n",
+        "class C\n{\n    int[] g =\n    /* c */\t[\n        1,\n    ];\n    int[] h =\n    /* c */    [\n        1,\n    ];\n    int[] i = /* c */\t[\n        1,\n    ];\n    int[] j =\n    /* c */\t[1];\n}\n",
+        &options,
+    );
+    }
+    {
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "class C\n{\n    int[] g =\n    /* c */\t[\n\t\t1,\n\t];\n    int[] h =\n\t/* c */\t[\n\t\t1,\n\t];\n    int[] i = /* c */\t[\n\t\t1,\n\t];\n    int[] j =\n    /* c */\t[1];\n}\n",
+        "class C\n{\n\tint[] g =\n\t/* c */    [\n\t\t1,\n\t];\n\tint[] h =\n\t/* c */    [\n\t\t1,\n\t];\n\tint[] i = /* c */\t[\n\t\t1,\n\t];\n\tint[] j =\n\t/* c */    [1];\n}\n",
+        &options,
+    );
+    }
+    {
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        int a = 1 +\n\t\t/* c */\t2;\n        int b = 1 +\n        /* c */\t2;\n        int d = 1 + \n        /* c */\t2;\n        F(1,\n\t\t\t/* c */\t2);\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        int a = 1 +\n        /* c */    2;\n        int b = 1 +\n        /* c */\t2;\n        int d = 1 +\n        /* c */    2;\n        F(1,\n            /* c */    2);\n    }\n}\n",
+        &options,
+    );
+    }
+    {
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        int a = 1 +\n\t\t/* c */\t2;\n        int b = 1 +\n        /* c */\t2;\n        int d = 1 + \n        /* c */\t2;\n        F(1,\n\t\t\t/* c */\t2);\n    }\n}\n",
+        "class C\n{\n\tvoid M()\n\t{\n\t\tint a = 1 +\n\t\t/* c */    2;\n\t\tint b = 1 +\n\t\t/* c */    2;\n\t\tint d = 1 +\n\t\t/* c */    2;\n\t\tF(1,\n\t\t\t/* c */    2);\n\t}\n}\n",
+        &options,
+    );
+    }
+}
+
+#[test]
+fn array_initializer_open_braces_move_with_their_statement() {
+    // Checked with dotnet format whitespace (SDK 10.0.401). The { of an array initializer (x =\n{) or of new[] moves with the anchor of its statement or member, alone (contents and } stay); new[] on a continuation line moves both braces with its line, like new int[].
+    {
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n      static readonly string[] A =\n         {\n            \"a\", \"b\",\n         };\n      int[] P { get; } =\n         {\n            1,\n         };\n      void M()\n      {\n            int[] x =\n               {\n                  1,\n               }, y =\n                  {\n                     2\n                  };\n            var z = new[]\n               {\n                  1,\n               };\n            int[] w = new int[]\n               {\n                  1,\n               };\n      }\n}\n",
+        "class C\n{\n    static readonly string[] A =\n       {\n            \"a\", \"b\",\n         };\n    int[] P { get; } =\n       {\n            1,\n         };\n    void M()\n    {\n        int[] x =\n           {\n                  1,\n               }, y =\n              {\n                     2\n                  };\n        var z = new[]\n           {\n                  1,\n               };\n        int[] w = new int[]\n           {\n                  1,\n           };\n    }\n}\n",
+        &options,
+    );
+    }
+    {
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "class C\n{\n      static readonly string[] A =\n         {\n            \"a\", \"b\",\n         };\n      int[] P { get; } =\n         {\n            1,\n         };\n      void M()\n      {\n            int[] x =\n               {\n                  1,\n               }, y =\n                  {\n                     2\n                  };\n            var z = new[]\n               {\n                  1,\n               };\n            int[] w = new int[]\n               {\n                  1,\n               };\n      }\n}\n",
+        "class C\n{\n\tstatic readonly string[] A =\n\t   {\n\t\t\t\"a\", \"b\",\n\t\t };\n\tint[] P { get; } =\n\t   {\n\t\t\t1,\n\t\t };\n\tvoid M()\n\t{\n\t\tint[] x =\n\t\t   {\n\t\t\t\t  1,\n\t\t\t   }, y =\n\t\t\t  {\n\t\t\t\t\t 2\n\t\t\t\t  };\n\t\tvar z = new[]\n\t\t   {\n\t\t\t\t  1,\n\t\t\t   };\n\t\tint[] w = new int[]\n\t\t   {\n\t\t\t\t  1,\n\t\t   };\n\t}\n}\n",
+        &options,
+    );
+    }
+    {
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n      void M()\n      {\n            F(1,\n               new[]\n                  {\n                     1,\n                  });\n            var o = new D\n               {\n                  Items =\n                     {\n                        1, 2\n                     },\n               };\n            int[] r = // c\n               {\n                  1\n               };\n            F(new[] {\n                  1 });\n      }\n      [A(new[]\n         {\n            1\n         })]\n      int Z;\n}\n",
+        "class C\n{\n    void M()\n    {\n        F(1,\n           new[]\n              {\n                     1,\n              });\n        var o = new D\n        {\n            Items =\n                     {\n                        1, 2\n                     },\n        };\n        int[] r = // c\n           {\n                  1\n               };\n        F(new[] {\n                  1 });\n    }\n    [A(new[]\n       {\n            1\n         })]\n    int Z;\n}\n",
+        &options,
+    );
+    }
+    {
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "class C\n{\n      void M()\n      {\n            F(1,\n               new[]\n                  {\n                     1,\n                  });\n            var o = new D\n               {\n                  Items =\n                     {\n                        1, 2\n                     },\n               };\n            int[] r = // c\n               {\n                  1\n               };\n            F(new[] {\n                  1 });\n      }\n      [A(new[]\n         {\n            1\n         })]\n      int Z;\n}\n",
+        "class C\n{\n\tvoid M()\n\t{\n\t\tF(1,\n\t\t   new[]\n\t\t\t  {\n\t\t\t\t\t 1,\n\t\t\t  });\n\t\tvar o = new D\n\t\t{\n\t\t\tItems =\n\t\t\t\t\t {\n\t\t\t\t\t\t1, 2\n\t\t\t\t\t },\n\t\t};\n\t\tint[] r = // c\n\t\t   {\n\t\t\t\t  1\n\t\t\t   };\n\t\tF(new[] {\n\t\t\t\t  1 });\n\t}\n\t[A(new[]\n\t   {\n\t\t\t1\n\t\t })]\n\tint Z;\n}\n",
+        &options,
+    );
+    }
+    {
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n      static List<int> L = new List<int>\n         {\n            1,\n         };\n      void M()\n      {\n            var o = new List<int>\n               {\n                  1,\n               };\n            F(1,\n               new List<int>\n                  {\n                     1,\n                  });\n            var z = new[]\n               {\n                  1,\n               };\n      }\n}\n",
+        "class C\n{\n    static List<int> L = new List<int>\n         {\n            1,\n         };\n    void M()\n    {\n        var o = new List<int>\n               {\n                  1,\n               };\n        F(1,\n           new List<int>\n              {\n                     1,\n              });\n        var z = new[]\n           {\n                  1,\n               };\n    }\n}\n",
+        &options,
+    );
+    }
+    {
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "class C\n{\n      static List<int> L = new List<int>\n         {\n            1,\n         };\n      void M()\n      {\n            var o = new List<int>\n               {\n                  1,\n               };\n            F(1,\n               new List<int>\n                  {\n                     1,\n                  });\n            var z = new[]\n               {\n                  1,\n               };\n      }\n}\n",
+        "class C\n{\n\tstatic List<int> L = new List<int>\n\t\t {\n\t\t\t1,\n\t\t };\n\tvoid M()\n\t{\n\t\tvar o = new List<int>\n\t\t\t   {\n\t\t\t\t  1,\n\t\t\t   };\n\t\tF(1,\n\t\t   new List<int>\n\t\t\t  {\n\t\t\t\t\t 1,\n\t\t\t  });\n\t\tvar z = new[]\n\t\t   {\n\t\t\t\t  1,\n\t\t\t   };\n\t}\n}\n",
+        &options,
+    );
+    }
+}
+
+#[test]
+fn comments_before_a_moving_token_move_with_it() {
+    // Checked with dotnet format whitespace (SDK 10.0.401). Comments at their base indentation before a continuation token stay only while that token does not move: a token that moves gets its trivia formatted (ComplexTrivia.WithIndentation), comments at its column.
+    {
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n   void M()\n   {\n      var t = new Faker()\n         //a\n         //b\n         .A()\n         // c\n         .B();\n      var u = F(1,\n         // d\n         2);\n   }\n}\n",
+        "class C\n{\n    void M()\n    {\n        var t = new Faker()\n           //a\n           //b\n           .A()\n           // c\n           .B();\n        var u = F(1,\n           // d\n           2);\n    }\n}\n",
+        &options,
+    );
+    }
+    {
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "class C\n{\n   void M()\n   {\n      var t = new Faker()\n         //a\n         //b\n         .A()\n         // c\n         .B();\n      var u = F(1,\n         // d\n         2);\n   }\n}\n",
+        "class C\n{\n\tvoid M()\n\t{\n\t\tvar t = new Faker()\n\t\t   //a\n\t\t   //b\n\t\t   .A()\n\t\t   // c\n\t\t   .B();\n\t\tvar u = F(1,\n\t\t   // d\n\t\t   2);\n\t}\n}\n",
+        &options,
+    );
+    }
+    {
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        var t = new Faker()\n            //a\n            .A()\n                // c\n            .B();\n        var u = F(1,\n            // d\n            2);\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        var t = new Faker()\n            //a\n            .A()\n            // c\n            .B();\n        var u = F(1,\n            // d\n            2);\n    }\n}\n",
+        &options,
+    );
+    }
+    {
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        var t = new Faker()\n            //a\n            .A()\n                // c\n            .B();\n        var u = F(1,\n            // d\n            2);\n    }\n}\n",
+        "class C\n{\n\tvoid M()\n\t{\n\t\tvar t = new Faker()\n\t\t\t//a\n\t\t\t.A()\n\t\t\t// c\n\t\t\t.B();\n\t\tvar u = F(1,\n\t\t\t// d\n\t\t\t2);\n\t}\n}\n",
+        &options,
+    );
+    }
+}
+
+#[test]
+fn blank_lines_of_a_moving_block_comment_are_emptied() {
+    // Checked with dotnet format whitespace (SDK 10.0.401). When a block comment moves, ReindentStartOfXmlDocumentationComment empties its whitespace-only lines; a comment that stays (after a token on its line) keeps them.
+    {
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n      /*\n        a\n      \n\t\n        b\n   \n      */\n      void M()\n      {\n            int x; /* p\n            \n               q */\n      }\n    /*\n      \n    */\n    int Y;\n}\n",
+        "class C\n{\n    /*\n      a\n\n\n      b\n\n    */\n    void M()\n    {\n        int x; /* p\n            \n               q */\n    }\n    /*\n      \n    */\n    int Y;\n}\n",
+        &options,
+    );
+    }
+    {
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "class C\n{\n      /*\n        a\n      \n\t\n        b\n   \n      */\n      void M()\n      {\n            int x; /* p\n            \n               q */\n      }\n    /*\n      \n    */\n    int Y;\n}\n",
+        "class C\n{\n\t/*\n\t  a\n\n\n\t  b\n\n\t*/\n\tvoid M()\n\t{\n\t\tint x; /* p\n            \n               q */\n\t}\n\t/*\n      \n    */\n\tint Y;\n}\n",
+        &options,
+    );
+    }
+}
+
+#[test]
+fn regions_are_reformatted_whenever_roslyn_formats_their_trivia() {
+    // As for a folder with no project: no preprocessor symbols. Checked with dotnet format whitespace (SDK 10.0.401). A #region in disabled code keeps its column (LineColumnRule.Preserve) but its whitespace is written again when the trivia is formatted (always with tabs, or for a tab in it); with tabs an #endregion at its own base indentation still takes its #region's.
+    {
+    let mut options = test_options();
+    options.preprocessor_symbols = Some(Vec::new());
+    assert_ws(
+        "namespace N\n{\n    class C\n    {\n        #region A\n        void M() { }\n    }\n    #endregion\n#if X\n    class D\n    {\n        #region B\n        void M() { }\n\t\t#endregion\n    }\n#endif\n    class E\n    {\n        #region C\n        void M() { }\n        #endregion\n    }\n}\n",
+        "namespace N\n{\n    class C\n    {\n        #region A\n        void M() { }\n    }\n        #endregion\n#if X\n    class D\n    {\n        #region B\n        void M() { }\n        #endregion\n    }\n#endif\n    class E\n    {\n        #region C\n        void M() { }\n        #endregion\n    }\n}\n",
+        &options,
+    );
+    }
+    {
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    options.preprocessor_symbols = Some(Vec::new());
+    assert_ws(
+        "namespace N\n{\n    class C\n    {\n        #region A\n        void M() { }\n    }\n    #endregion\n#if X\n    class D\n    {\n        #region B\n        void M() { }\n\t\t#endregion\n    }\n#endif\n    class E\n    {\n        #region C\n        void M() { }\n        #endregion\n    }\n}\n",
+        "namespace N\n{\n\tclass C\n\t{\n\t\t#region A\n\t\tvoid M() { }\n\t}\n\t\t#endregion\n#if X\n    class D\n    {\n\t\t#region B\n        void M() { }\n\t\t#endregion\n    }\n#endif\n\tclass E\n\t{\n\t\t#region C\n\t\tvoid M() { }\n\t\t#endregion\n\t}\n}\n",
+        &options,
+    );
+    }
+}
+
+#[test]
+fn directives_are_formatted_in_every_span_roslyn_formats_with_tabs() {
+    // Checked with dotnet format whitespace (SDK 10.0.401): with tabs, every span of comments or directives before a token starting a line is formatted, so its directives lose their trailing whitespace even when nothing else changes.
+    {
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    options.preprocessor_symbols = Some(Vec::new());
+    assert_ws(
+        "class C\n{\n\tvoid M()\n\t{\n#if X  \n\t\tint a;\n#endif  \n\t\tint b; // c  \n#pragma warning disable CS1  \n\t\tint d;\n\t}\n#if Y\n    int E;\n#endif    \n}\n",
+        "class C\n{\n\tvoid M()\n\t{\n#if X\n\t\tint a;\n#endif\n\t\tint b; // c  \n#pragma warning disable CS1\n\t\tint d;\n\t}\n#if Y\n    int E;\n#endif\n}\n",
+        &options,
+    );
+    }
+}
+
+#[test]
+fn implicit_array_braces_move_with_the_line_of_new() {
+    // Checked with dotnet format whitespace (SDK 10.0.401): the braces of new[] move with the line of new, its } only when that line does not start the statement.
+    {
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n      void M()\n      {\n            F(\n               () =>\n               {\n                  G();\n               }, new[]\n               {\n                  \"a\",\n               });\n      }\n}\n",
+        "class C\n{\n    void M()\n    {\n        F(\n           () =>\n           {\n               G();\n           }, new[]\n           {\n                  \"a\",\n           });\n    }\n}\n",
+        &options,
+    );
+    }
+    {
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "class C\n{\n      void M()\n      {\n            F(\n               () =>\n               {\n                  G();\n               }, new[]\n               {\n                  \"a\",\n               });\n      }\n}\n",
+        "class C\n{\n\tvoid M()\n\t{\n\t\tF(\n\t\t   () =>\n\t\t   {\n\t\t\t   G();\n\t\t   }, new[]\n\t\t   {\n\t\t\t\t  \"a\",\n\t\t   });\n\t}\n}\n",
+        &options,
+    );
+    }
+}
+
+#[test]
+fn format_pragma_regions_keep_their_directives_with_tabs() {
+    // Checked with dotnet format whitespace (SDK 10.0.401): with tabs, directives in a #pragma warning disable format region keep their trailing whitespace.
+    {
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    options.preprocessor_symbols = Some(Vec::new());
+    assert_ws(
+        "class C\n{\n#pragma warning disable format \n\tint a;  \n#if X  \n#endif  \n\tint b;\n#pragma warning restore format  \n#if Y  \n#endif  \n\tint c;\n}\n",
+        "class C\n{\n#pragma warning disable format \n\tint a;  \n#if X  \n#endif  \n\tint b;\n#pragma warning restore format  \n#if Y  \n#endif  \n\tint c;\n}\n",
+        &options,
+    );
+    }
 }
 
 #[test]

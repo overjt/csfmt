@@ -341,6 +341,22 @@ pub(crate) fn format_indent_with_cst<'a>(
                     && reindented_collection_brace(cst, *tok_idx, options))
                 .then(|| ctx.enclosing_construct_start_line(*tok_idx))
                 .flatten();
+                // A brace that does not move after comments or directives keeps its text:
+                // spacing is suppressed in that trivia (`ComplexTrivia.ShouldFormat`).
+                let unmoved_after_trivia = |shift_line: usize| {
+                    ctx.line_delta(shift_line, &line_target_cols) == 0
+                        && *tok_idx > 0
+                        && cst.has_comment_or_directive_between(*tok_idx - 1, *tok_idx)
+                };
+                if start.is_some_and(unmoved_after_trivia)
+                    || frozen
+                        .is_outer_delimiter(*tok_idx)
+                        .then(|| ctx.shifted_initializer_brace_line(*tok_idx))
+                        .flatten()
+                        .is_some_and(unmoved_after_trivia)
+                {
+                    continue;
+                }
                 let edge_anchor = start
                     .is_none()
                     .then(|| frozen.is_collection_expression_edge(cst, *tok_idx))
@@ -365,14 +381,34 @@ pub(crate) fn format_indent_with_cst<'a>(
                     // with space indentation, U+00A0, ...) at the column it measures: a tab
                     // is `tab_width` columns, other whitespace than spaces none.
                     leading_ws_cols(content, options.tab_width)
+                } else if cst.tokens[*tok_idx].token.kind == SyntaxKind::OpenBracket
+                    && frozen.is_outer_delimiter(*tok_idx)
+                    && (tabs
+                        || shape_analyzer_formats_gap(cst, *tok_idx, &line_map, &line_target_cols, options)
+                        || original.gap_has_whitespace_before_line_break(*tok_idx, cst.tokens.len())
+                            == Some(true))
+                {
+                    // Spacing is not suppressed before the `[` of a collection expression (only
+                    // between its brackets): when `CodeShapeAnalyzer` asks to format the
+                    // comments or directives before it, the trivia formatter keeps the
+                    // column of `[` (tab stops) and rewrites its whitespace.
+                    orig_cols[line]
                 } else {
                     continue;
                 }
             }
+            // Spacing is suppressed from the gap before a frozen brace initializer's `{`
+            // (`ComplexTrivia.ShouldFormat`): its comment lines stay as written.
             LineAnchor::LeadingTrivia {
                 owner_tok: Some(owner),
                 ..
-            } if frozen.freezes_inside(*owner) => {
+            } if frozen.freezes_inside(*owner)
+                || (cst.tokens[*owner].token.kind == SyntaxKind::OpenBrace
+                    && frozen.is_outer_delimiter(*owner)) =>
+            {
+                if !frozen.freezes_inside(*owner) {
+                    continue;
+                }
                 // The comments before the first element or the `]` of a frozen collection
                 // expression get its new indentation when its anchor moves (Roslyn rewrites
                 // the trivia of that unsuppressed pair).
@@ -480,8 +516,10 @@ pub(crate) fn format_indent_with_cst<'a>(
                                 })
                         };
                         match if kept { RegionRule::Preserve } else { rule } {
+                            // `LineColumnRule.Preserve` keeps the column; the whitespace is
+                            // written again when the trivia is formatted (always with tabs).
                             RegionRule::Preserve => {
-                                keeps_comment_text = true;
+                                keeps_comment_text = !tabs && !ctx.gap_indentation_has_tab(*owner_tok);
                                 orig_cols[line]
                             }
                             // `#endregion` takes the indentation of its `#region`'s position
@@ -489,7 +527,10 @@ pub(crate) fn format_indent_with_cst<'a>(
                             // when it is not at the base indentation of its own position.
                             RegionRule::MatchRegion(region_owner) => {
                                 let default = base_at(*owner_tok);
-                                if orig_cols[line] == default {
+                                if orig_cols[line] == default
+                                    && !tabs
+                                    && !ctx.gap_indentation_has_tab(*owner_tok)
+                                {
                                     default
                                 } else {
                                     base_at(region_owner)
@@ -567,10 +608,18 @@ pub(crate) fn format_indent_with_cst<'a>(
                     };
                     aligned_comment_cols[line] = aligned;
                     // A comment before a continuation token that sits exactly where its
-                    // statement or member starts stays there (Roslyn keeps it).
+                    // statement or member starts stays there (Roslyn keeps it), unless
+                    // Roslyn formats the trivia anyway (`CodeShapeAnalyzer`: always with
+                    // tabs, or for a tab in an indentation or whitespace before a line break).
                     let at_construct_start = (aligned.is_none() && orig_cols[line] != normal)
                         .then_some(*owner_tok)
                         .flatten()
+                        .filter(|&owner| {
+                            !tabs
+                                && !ctx.gap_indentation_has_tab(Some(owner))
+                                && original.gap_has_whitespace_before_line_break(owner, cst.tokens.len())
+                                    != Some(true)
+                        })
                             .and_then(|t| ctx.continued_construct_start_line(t))
                             .filter(|&start| start < line && orig_cols[start] == orig_cols[line])
                             .map(|start| ctx.line_target(start, &line_target_cols));
@@ -585,7 +634,11 @@ pub(crate) fn format_indent_with_cst<'a>(
                             SyntaxKind::SingleLineComment | SyntaxKind::MultiLineComment
                         )
                         && owner_tok.is_some_and(|owner| {
-                            (ctx.continued_construct_start_line(owner).is_some()
+                            // (A token that moves gets its trivia formatted anyway:
+                            // `ComplexTrivia.WithIndentation`.)
+                            normal
+                                == orig_cols[line_map.line_of(cst.tokens[owner].token.range.start)]
+                                && (ctx.continued_construct_start_line(owner).is_some()
                                 || ctx.closing_delimiter_stays(owner, &line_target_cols, &mut path_buf, &mut cont_lines_buf))
                                 && original.keeps_comments(
                                     owner,
@@ -636,6 +689,9 @@ pub(crate) fn format_indent_with_cst<'a>(
             LineAnchor::Token(tok_idx) => {
                 let gap = if line > 0
                     && line_map.line_content(line - 1).trim_start().starts_with("///")
+                    && !shape_analyzer_formats_gap(cst, tok_idx, &line_map, &line_target_cols, options)
+                    && original.gap_has_whitespace_before_line_break(tok_idx, cst.tokens.len())
+                        != Some(true)
                 {
                     IndentGap::BelowDocComment
                 } else if cst.tokens[tok_idx].token.leading_trivia.iter().any(|t| {
@@ -652,8 +708,25 @@ pub(crate) fn format_indent_with_cst<'a>(
                     && complex_gap(cst, tok_idx)
                     && leading_ws_cols(line_map.line_content(line), options.tab_width)
                         == target_cols;
-                complex_suppressed
-                    || keeps_indentation_text(line_map.line_content(line), gap, target_cols, options)
+                let keeps = complex_suppressed
+                    || keeps_indentation_text(line_map.line_content(line), gap, target_cols, options);
+                // When Roslyn leaves this trivia alone (`CodeShapeAnalyzer`), the `///` lines
+                // keep their text too: the following ones may be indented with tabs, as long
+                // as they reach the column of the first.
+                if keeps
+                    && gap == IndentGap::BelowDocComment
+                    && options.indent_style == IndentStyle::Space
+                {
+                    let mut above = line;
+                    while above > 0
+                        && line_map.line_content(above - 1).trim_start().starts_with("///")
+                        && matches!(anchors[above - 1], LineAnchor::LeadingTrivia { owner_tok: Some(o), .. } if o == tok_idx)
+                    {
+                        above -= 1;
+                        line_indents[above] = None;
+                    }
+                }
+                keeps
             }
             _ => keeps_comment_text,
         };
@@ -732,7 +805,22 @@ pub(crate) fn format_indent_with_cst<'a>(
             // Whitespace-only lines inside a `/* */` comment are comment text: kept. So are
             // those of a frozen initializer's trivia that holds a comment: Roslyn suppresses
             // spacing there and leaves such trivia alone (`ComplexTrivia.ShouldFormat`).
-            if matches!(anchors[line], LineAnchor::MultilineCommentContinuation { .. })
+            // When the comment moves, Roslyn (`ReindentStartOfXmlDocumentationComment`)
+            // empties them.
+            let comment_stays = match anchors[line] {
+                LineAnchor::MultilineCommentContinuation { open_line, orig_open_cols, .. } => {
+                    // (Every line of a comment has the delta of its other lines.)
+                    (line..num_lines)
+                        .take_while(|&l| matches!(anchors[l], LineAnchor::MultilineCommentContinuation { open_line: o, .. } if o == open_line))
+                        .find_map(|l| cont_delta[l])
+                        .unwrap_or_else(|| {
+                        line_target_cols[open_line].unwrap_or(orig_open_cols) as isize
+                            - orig_open_cols as isize
+                    }) == 0
+                }
+                _ => false,
+            };
+            if comment_stays
                 || frozen_comment_lines.as_ref().is_some_and(|lines| lines[line])
             {
                 out.push_str(content);
@@ -2637,6 +2725,129 @@ fn brace_owner_start_line(
     declaration_header_line(cst, line_map, node_id)
 }
 
+/// Whether Roslyn's `CodeShapeAnalyzer.ShouldFormatMultiLine` asks to format the trivia
+/// before token `tok` (the previous token's trailing trivia and `tok`'s leading trivia),
+/// which starts its line: when an indentation holds a tab, a line ends with whitespace, a
+/// line holds only whitespace (both checked on the original text too, see
+/// `OriginalLayout::gap_has_whitespace_before_line_break`), a comment or `#region` starting a line moves, a directive is
+/// not at column 0, or a `///` line continuing a documentation comment is not at the column
+/// of its first line. The `///` lines of a documentation comment are one trivia that ends
+/// with their last line break, so the whitespace after them is never checked.
+fn shape_analyzer_formats_gap(
+    cst: &CstIndex<'_>,
+    tok: usize,
+    line_map: &LineMap<'_>,
+    line_target_cols: &[Option<usize>],
+    options: &FormatOptions,
+) -> bool {
+    let previous = tok.checked_sub(1).map(|p| cst.tokens[p].token);
+    let trivia: Vec<&SyntaxTrivia> = previous
+        .into_iter()
+        .flat_map(|p| p.trailing_trivia.iter())
+        .chain(cst.tokens[tok].token.leading_trivia.iter())
+        .collect();
+    let col_of = |t: &SyntaxTrivia| {
+        let line = line_map.line_of(t.range.start);
+        let offset = t.range.start - line_map.starts[line];
+        (line, visual_col_at(line_map.line_content(line), offset, options.tab_width))
+    };
+    // A comment or `#region` that starts a line and moves.
+    let moves = |t: &SyntaxTrivia| {
+        let (line, col) = col_of(t);
+        line_target_cols[line].is_some_and(|target| target != col)
+    };
+    let mut use_indentation = previous.is_none();
+    let mut indentation = 0usize;
+    let mut noisy = false;
+    let mut trailing_space = false;
+    let mut i = 0;
+    while i < trivia.len() {
+        let t = trivia[i];
+        match t.kind {
+            SyntaxKind::Whitespace => {
+                if !use_indentation || noisy {
+                    trailing_space = true;
+                } else if t.text.contains('\t') {
+                    return true;
+                } else {
+                    indentation += t.text.chars().count();
+                }
+            }
+            SyntaxKind::EndOfLine => {
+                if trailing_space || (indentation > 0 && !noisy) {
+                    return true;
+                }
+                use_indentation = true;
+                indentation = 0;
+                noisy = false;
+            }
+            SyntaxKind::XmlDocComment => {
+                noisy = true;
+                trailing_space = false;
+                if use_indentation && moves(t) {
+                    return true;
+                }
+                // The following `///` lines and their line breaks belong to the comment.
+                let mut j = i + 1;
+                loop {
+                    let mut k = j;
+                    if trivia.get(k).is_some_and(|t| t.kind == SyntaxKind::EndOfLine) {
+                        k += 1;
+                    } else {
+                        break;
+                    }
+                    if trivia.get(k).is_some_and(|t| t.kind == SyntaxKind::Whitespace) {
+                        k += 1;
+                    }
+                    match trivia.get(k) {
+                        Some(next) if next.kind == SyntaxKind::XmlDocComment => {
+                            if col_of(next).1 != indentation {
+                                return true;
+                            }
+                            j = k + 1;
+                        }
+                        _ => {
+                            j += 1;
+                            break;
+                        }
+                    }
+                }
+                i = j;
+                continue;
+            }
+            SyntaxKind::SingleLineComment | SyntaxKind::MultiLineComment => {
+                noisy = true;
+                trailing_space = false;
+                if use_indentation && moves(t) {
+                    return true;
+                }
+            }
+            SyntaxKind::PreprocessorDirective => {
+                let region = matches!(
+                    t.text.trim_start_matches('#').split_whitespace().next(),
+                    Some("region" | "endregion")
+                );
+                if !use_indentation || (if region { moves(t) } else { col_of(t).1 != 0 }) {
+                    return true;
+                }
+                // A directive ends with its line break.
+                indentation = 0;
+                noisy = false;
+                trailing_space = false;
+                if trivia.get(i + 1).is_some_and(|t| t.kind == SyntaxKind::EndOfLine) {
+                    i += 1;
+                }
+            }
+            _ => {
+                noisy = true;
+                trailing_space = false;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 /// What precedes a token line's indentation since the previous token.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum IndentGap {
@@ -2870,7 +3081,9 @@ fn reindented_collection_brace(cst: &CstIndex<'_>, tok_idx: usize, options: &For
         && cst.tokens[tok_idx - 1].token.text == "="
         && matches!(
             parent_kind,
-            SyntaxKind::LocalDeclarationStatement | SyntaxKind::FieldDeclaration
+            SyntaxKind::LocalDeclarationStatement
+                | SyntaxKind::FieldDeclaration
+                | SyntaxKind::PropertyDeclaration
         )
         && is_collection_initializer(cst, node)
     {
