@@ -5062,3 +5062,19 @@ fn frozen_initializer_trivia_with_a_comment_keeps_its_blank_line_whitespace() {
     let expected = "class C\n{\n    void M()\n    {\n        F(new[]\n        {\n            A(1),\n            \n            // b\n            A(2),\n\n            A(3),\n        });\n    }\n}\n";
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn tabs_next_to_comments_become_spaces_where_roslyn_rewrites_the_trivia() {
+    // Verified with `dotnet format whitespace`: a single-line trivia is rewritten when a tab
+    // comes before its first comment, a multi-line one with tabs or when the next token
+    // moves; each whitespace keeps the width it has from where the trivia before it starts.
+    let input = "class C\n{\n    void M()\n    {\n      int\t\t/**/ a = 1;\n        int /**/\tb = 2;\n        int\t/*x*/\t/**/\tc = 3;\n        int d = 1;\t// t1\n        int e = 1;\t// t2\n          int f;\n        int g = 1;\t/* t3 */\n        int h;\n    }\n}\n";
+    let mut options = test_options();
+    options.tab_width = 4;
+    assert_ws(input, "class C\n{\n    void M()\n    {\n        int     /**/ a = 1;\n        int /**/\tb = 2;\n        int /*x*/    /**/   c = 3;\n        int d = 1;\t// t1\n        int e = 1;  // t2\n        int f;\n        int g = 1;\t/* t3 */\n        int h;\n    }\n}\n", &options);
+    options.tab_width = 8;
+    assert_ws(input, "class C\n{\n    void M()\n    {\n        int             /**/ a = 1;\n        int /**/\tb = 2;\n        int     /*x*/        /**/   c = 3;\n        int d = 1;\t// t1\n        int e = 1;      // t2\n        int f;\n        int g = 1;\t/* t3 */\n        int h;\n    }\n}\n", &options);
+    options.tab_width = 4;
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(input, "class C\n{\n\tvoid M()\n\t{\n\t\tint     /**/ a = 1;\n\t\tint /**/\tb = 2;\n\t\tint /*x*/    /**/   c = 3;\n\t\tint d = 1;  // t1\n\t\tint e = 1;  // t2\n\t\tint f;\n\t\tint g = 1;  /* t3 */\n\t\tint h;\n\t}\n}\n", &options);
+}

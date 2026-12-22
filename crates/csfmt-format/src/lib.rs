@@ -9,6 +9,7 @@
 //!   and never alters the interior of raw (`"""..."""`) or verbatim (`@"..."`) string literals.
 
 mod changes;
+mod comment_tabs;
 mod cst;
 mod diff;
 mod hygiene;
@@ -202,6 +203,19 @@ pub fn format_str_with_mode(
                 accept_ws_pass(&mut current, &mut cached_parse, next_in);
             }
         }
+    }
+
+    // Tabs next to comments between two tokens that Roslyn rewrites as spaces (only lines
+    // with a tab after code and a comment can have one).
+    if current.lines().any(|l| {
+        let l = l.trim_start_matches(csfmt_syntax::is_horizontal_whitespace);
+        l.contains('\t') && (l.contains("//") || l.contains("/*"))
+    }) {
+        let p = cached_parse.get_or_insert_with(|| parse_source(&current, options));
+        let cst = cst::CstIndex::build(p.syntax());
+        let next = comment_tabs::expand(&current, &cst, &before_whitespace, options);
+        drop(cst);
+        accept_ws_pass(&mut current, &mut cached_parse, next);
     }
 
     // Pass 4c: Expressions inside interpolated string holes.
