@@ -9,7 +9,8 @@ use csfmt_syntax::{SyntaxError, SyntaxKind, SyntaxNode, SyntaxToken, SyntaxTrivi
 
 use crate::indentation_tree::{OriginalLayout, TokenColumns};
 use crate::cst::{
-    CstIndex, FrozenInitializers, LineMap, MissingTokens, PatternBraces, is_collection_initializer,
+    CstIndex, FrozenInitializers, LineMap, MissingTokens, PatternBraces, SkippedTokens,
+    is_collection_initializer,
     overlaps_any_error,
 };
 
@@ -220,6 +221,7 @@ pub(crate) fn format_indent_with_cst<'a>(
     let pattern_braces = PatternBraces::build(cst);
     let frozen = FrozenInitializers::build(cst);
     let missing = MissingTokens::build(cst, errors);
+    let skipped = SkippedTokens::build(cst, errors);
     let ctx = IndentCtx {
         cst,
         line_map: &line_map,
@@ -272,6 +274,7 @@ pub(crate) fn format_indent_with_cst<'a>(
             LineAnchor::Token(tok_idx) => {
                 if cst.is_in_error_node(*tok_idx)
                     || cst.is_in_preprocessor_token_tree(cst.tokens[*tok_idx].parent)
+                    || skipped.keeps_gap_before(*tok_idx)
                 {
                     continue;
                 }

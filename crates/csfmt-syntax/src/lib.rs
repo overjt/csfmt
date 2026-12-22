@@ -19,7 +19,7 @@ pub use lexer::{
 pub use parser::{DEFAULT_STACK_BUDGET, set_thread_stack_budget};
 pub use line_index::{LineCol, LineIndex};
 pub use tree::{
-    Descendants, SyntaxElement, SyntaxError, SyntaxNode, SyntaxToken, SyntaxTrivia, TextRange,
+    Descendants, Recovery, SyntaxElement, SyntaxError, SyntaxNode, SyntaxToken, SyntaxTrivia, TextRange,
     Tokens,
 };
 

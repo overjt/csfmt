@@ -8,8 +8,8 @@ use csfmt_syntax::{SyntaxError, SyntaxKind, SyntaxToken, TextRange};
 use crate::TextEdit;
 use crate::wrapping::WrappingSuppression;
 use crate::cst::{
-    CstIndex, FrozenInitializers, MissingTokens, PatternBraces, apply_edits, overlaps_any_error,
-    target_eol,
+    CstIndex, FrozenInitializers, MissingTokens, PatternBraces, SkippedTokens, apply_edits,
+    overlaps_any_error, target_eol,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,6 +205,7 @@ pub(crate) fn format_newlines_with_cst(
 
     let frozen = FrozenInitializers::build(cst);
     let missing = MissingTokens::build(cst, errors);
+    let skipped = SkippedTokens::build(cst, errors);
     // With either preserve option off, follow Roslyn's suppress operations exactly: a gap
     // inside one that was on one line is never broken.
     let suppression = (!options.preserve_single_line_blocks
@@ -222,6 +223,8 @@ pub(crate) fn format_newlines_with_cst(
         if cst.is_in_error_node(prev_idx)
             || cst.is_in_error_node(next_idx)
             || missing.before(next_idx)
+            || skipped.keeps_gap_before(next_idx)
+            || skipped.keeps_gap_before(next_idx)
         {
             continue;
         }
@@ -322,6 +325,7 @@ pub(crate) fn format_newlines_with_cst(
             || directives.get(&next_idx) == Some(&GapDirective::RemoveNewline)
             || cst.is_in_error_node(next_idx)
             || missing.before(next_idx)
+            || skipped.keeps_gap_before(next_idx)
             || !starts_structural_line(cst, next_idx)
         {
             continue;
@@ -354,6 +358,7 @@ pub(crate) fn format_newlines_with_cst(
             || cst.tokens[next].token.kind == SyntaxKind::Eof
             || cst.is_in_error_node(next)
             || missing.before(next)
+            || skipped.keeps_gap_before(next)
             || cst.tokens_on_same_line(semi, next)
             || cst.has_comment_or_directive_between(semi, next)
             || directives.contains_key(&next)

@@ -4,7 +4,9 @@ use csfmt_config::{BinaryOperatorSpacing, DeclarationStatementSpacing, FormatOpt
 use csfmt_syntax::{SyntaxError, SyntaxKind, SyntaxToken, TextRange};
 
 use crate::TextEdit;
-use crate::cst::{CstIndex, FrozenInitializers, MissingTokens, apply_edits, overlaps_any_error};
+use crate::cst::{
+    CstIndex, FrozenInitializers, MissingTokens, SkippedTokens, apply_edits, overlaps_any_error,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SpaceAction {
@@ -28,6 +30,7 @@ pub(crate) fn format_spacing_with_cst(
     let mut edits = Vec::new();
     let frozen = FrozenInitializers::build(cst);
     let missing = MissingTokens::build(cst, errors);
+    let skipped = SkippedTokens::build(cst, errors);
 
     for i in 0..cst.tokens.len() {
         // Roslyn always strips trailing horizontal whitespace immediately after a code token
@@ -42,7 +45,7 @@ pub(crate) fn format_spacing_with_cst(
                     )
                 })
             });
-        if !cst.is_in_error_node(i) && !frozen_before_comment {
+        if !cst.is_in_error_node(i) && !frozen_before_comment && !skipped.keeps_gap_before(i + 1) {
             let tok = cst.tokens[i].token;
             let at_eof = i + 1 == cst.tokens.len()
                 && cst.eof.is_none_or(|eof| eof.leading_trivia.is_empty());
@@ -68,7 +71,7 @@ pub(crate) fn format_spacing_with_cst(
         if !frozen.is_empty() && frozen.freezes_gap_before(j) {
             continue;
         }
-        if cst.is_in_error_node(i) || cst.is_in_error_node(j) {
+        if cst.is_in_error_node(i) || cst.is_in_error_node(j) || skipped.keeps_gap_before(j) {
             continue;
         }
         if missing.before(j) {

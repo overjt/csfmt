@@ -5014,3 +5014,14 @@ fn binary_operator_without_left_operand_takes_a_missing_identifier() {
         &test_options(),
     );
 }
+
+#[test]
+fn text_around_a_skipped_token_is_left_as_written() {
+    // Verified with Roslyn's formatter (SDK 10.0.401 assemblies): a token the parser steps
+    // over becomes skipped-tokens trivia, and trivia holding skipped tokens is never changed:
+    // the stray `)` keeps the spaces around it (trailing ones included) and `y` its column,
+    // like the `]` inside the argument list.
+    let input = "class C\n{\n    void M()\n    {\n        x = 1;   )   \n              y  =  2;\n        F(a,  ]   b);\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        x = 1;   )   \n              y = 2;\n        F(a,  ]   b);\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}

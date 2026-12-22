@@ -81,7 +81,7 @@ pub fn format_razor_str(
                 all_errors.push(SyntaxError {
                     message: err.message,
                     range: TextRange::new(mapped_start, mapped_end),
-                    missing_token: err.missing_token,
+                    recovery: err.recovery,
                 });
             }
         }

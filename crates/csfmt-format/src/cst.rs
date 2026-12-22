@@ -534,7 +534,7 @@ pub(crate) fn target_eol(source: &str, options: &FormatOptions) -> &'static str 
 }
 
 /// Tokens that directly follow a zero-width missing token of Roslyn's tree (a token the
-/// parser expected and did not find: `SyntaxError::missing_token`).
+/// parser expected and did not find: `Recovery::MissingToken`).
 ///
 /// Roslyn's format engine applies no space or line operation to a token pair with a missing
 /// token (`ApplySpaceAndWrappingOperationsBody`: "in error case, we leave code as user
@@ -549,7 +549,7 @@ pub(crate) struct MissingTokens {
 impl MissingTokens {
     pub(crate) fn build(cst: &CstIndex<'_>, errors: &[csfmt_syntax::SyntaxError]) -> Self {
         let mut before = Vec::new();
-        for error in errors.iter().filter(|e| e.missing_token) {
+        for error in errors.iter().filter(|e| e.recovery == csfmt_syntax::Recovery::MissingToken) {
             let offset = error.range.start;
             let idx = cst.tokens.partition_point(|t| t.token.range.start < offset);
             let found = if idx < cst.tokens.len() {
@@ -570,6 +570,44 @@ impl MissingTokens {
     /// Whether a missing token sits between token `idx - 1` and token `idx`.
     pub(crate) fn before(&self, idx: usize) -> bool {
         self.before.get(idx).copied().unwrap_or(false)
+    }
+}
+
+/// Tokens the parser stepped over (`Recovery::SkippedToken`), which Roslyn's tree holds as
+/// `SkippedTokensTrivia` of the next token.
+///
+/// The trivia between two real tokens that contains skipped tokens is left exactly as written
+/// (`ContainsSkippedTokensOrText` makes `ComplexTrivia` refuse every change): the gaps on both
+/// sides of a skipped token keep their text, trailing whitespace included, and so does the
+/// indentation of a line that starts with one or right after one.
+pub(crate) struct SkippedTokens {
+    /// Indexed by token index in `CstIndex::tokens`; empty when no token was skipped.
+    skipped: Vec<bool>,
+}
+
+impl SkippedTokens {
+    pub(crate) fn build(cst: &CstIndex<'_>, errors: &[csfmt_syntax::SyntaxError]) -> Self {
+        let mut skipped = Vec::new();
+        for error in errors.iter().filter(|e| e.recovery == csfmt_syntax::Recovery::SkippedToken) {
+            let offset = error.range.start;
+            let idx = cst.tokens.partition_point(|t| t.token.range.start < offset);
+            if idx < cst.tokens.len() && cst.tokens[idx].token.range.start == offset {
+                if skipped.is_empty() {
+                    skipped = vec![false; cst.tokens.len()];
+                }
+                skipped[idx] = true;
+            }
+        }
+        Self { skipped }
+    }
+
+    pub(crate) fn is_skipped(&self, idx: usize) -> bool {
+        self.skipped.get(idx).copied().unwrap_or(false)
+    }
+
+    /// Whether the gap between token `idx - 1` and token `idx` is skipped-tokens trivia.
+    pub(crate) fn keeps_gap_before(&self, idx: usize) -> bool {
+        self.is_skipped(idx) || (idx > 0 && self.is_skipped(idx - 1))
     }
 }
 
