@@ -16,7 +16,7 @@
 //! (every `///` line) and disabled text; those inside a `/* */` comment are rewritten. Observed with SDK 10.0.401, which also always
 //! rewrites a span that holds a documentation comment directly followed by a directive.
 
-use csfmt_config::FormatOptions;
+use csfmt_config::{BinaryOperatorSpacing, FormatOptions};
 use csfmt_syntax::{SyntaxKind, SyntaxToken, SyntaxTrivia};
 
 use crate::indentation_tree::{OriginalLayout, TokenColumns};
@@ -100,7 +100,7 @@ pub(crate) fn apply(
                     push_with_line_breaks(&mut out, &trivia.text, newline.unwrap_or("\n"));
                 }
                 SyntaxKind::PreprocessorDirective => {
-                    out.push_str(&normalize_directive(&trivia.text));
+                    out.push_str(&normalize_directive(&trivia.text, options));
                 }
                 _ => out.push_str(&trivia.text),
             }
@@ -183,7 +183,10 @@ fn comparable(gap: &[SyntaxTrivia], at_eof: bool) -> String {
 /// of `#region`, `#endregion`, `#error` and `#warning` and a trailing `//` comment (with
 /// the whitespace before it) are trivia of the end of the directive: kept as they are.
 /// After `#`, an unknown word is a bad directive: one space, the rest kept.
-pub(crate) fn normalize_directive(text: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn normalize_directive<'a>(
+    text: &'a str,
+    options: &FormatOptions,
+) -> std::borrow::Cow<'a, str> {
     use std::borrow::Cow;
     let trimmed = || Cow::Borrowed(text.trim_end_matches([' ', '\t']));
     let Some(body) = text.strip_prefix('#') else {
@@ -213,7 +216,7 @@ pub(crate) fn normalize_directive(text: &str) -> std::borrow::Cow<'_, str> {
             return trimmed();
         }
         "define" | "undef" | "if" | "elif" | "else" | "endif" | "nullable" | "pragma"
-        | "line" => match normalize_directive_arguments(rest) {
+        | "line" => match normalize_directive_arguments(rest, matches!(keyword, "if" | "elif"), options) {
             Some(args) => format!("#{keyword}{args}"),
             None => return trimmed(),
         },
@@ -225,9 +228,19 @@ pub(crate) fn normalize_directive(text: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// The tokens after a directive keyword, spaced like Roslyn (see [`normalize_directive`]),
-/// with a leading space when there is any; `None` for text it does not recognize.
-fn normalize_directive_arguments(rest: &str) -> Option<String> {
-    let mut tokens: Vec<&str> = Vec::new();
+/// with a leading space when there is any; `None` for text it does not recognize. The
+/// binary operators of `#if`/`#elif` expressions follow `csharp_space_around_binary_operators`
+/// like code (`SpacingFormattingRule`): none around them under `none`, the whitespace as
+/// written under `ignore`; their parentheses follow `csharp_space_between_parentheses =
+/// expressions` (`ParenthesizedExpression`).
+fn normalize_directive_arguments(
+    rest: &str,
+    expression: bool,
+    options: &FormatOptions,
+) -> Option<String> {
+    // Each token with the whitespace written before it.
+    let mut tokens: Vec<(&str, &str)> = Vec::new();
+    let mut gap_start = 0;
     let mut comment: Option<&str> = None;
     let mut i = 0;
     let bytes = rest.as_bytes();
@@ -262,16 +275,30 @@ fn normalize_directive_arguments(rest: &str) -> Option<String> {
             }
             _ => return None,
         }
-        tokens.push(&rest[start..i]);
+        tokens.push((&rest[gap_start..start], &rest[start..i]));
+        gap_start = i;
     }
     let mut out = String::with_capacity(rest.len());
     let mut previous: Option<&str> = None;
-    for token in tokens {
+    let binary = |t: &str| matches!(t, "||" | "&&" | "==" | "!=");
+    for (gap, token) in tokens {
         // One space everywhere (between words, after a comma, around binary operators)
         // but before a comma or `)` and after `(` or a unary `!`.
         let space = previous
             .is_none_or(|prev| !(token == "," || token == ")" || prev == "(" || prev == "!"));
-        if space {
+        let around_binary = space && (binary(token) || previous.is_some_and(binary));
+        let within_parens = expression && (token == ")" || previous == Some("("));
+        if within_parens {
+            if options.space_between_parentheses.expressions {
+                out.push(' ');
+            }
+        } else if around_binary {
+            match options.space_around_binary_operators {
+                BinaryOperatorSpacing::BeforeAndAfter => out.push(' '),
+                BinaryOperatorSpacing::None => {}
+                BinaryOperatorSpacing::Ignore => out.push_str(gap),
+            }
+        } else if space {
             out.push(' ');
         }
         out.push_str(token);
@@ -536,7 +563,7 @@ mod tests {
             ("#  endregion  ", "#endregion"),
             ("#foo   bar  ", "# foo   bar  "),
         ] {
-            assert_eq!(normalize_directive(input), expected, "{input}");
+            assert_eq!(normalize_directive(input, &FormatOptions::default()), expected, "{input}");
         }
     }
 

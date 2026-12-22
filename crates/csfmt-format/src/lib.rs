@@ -288,7 +288,7 @@ pub fn format_str_with_mode(
         let directive_with_trailing_whitespace = body.contains('#')
             && body.lines().any(|l| {
                 let l = l.trim_start();
-                l.starts_with('#') && rewritten_trivia::normalize_directive(l) != l
+                l.starts_with('#') && rewritten_trivia::normalize_directive(l, options) != l
             });
         let other_line_breaks = newline.is_some_and(|nl| {
             if nl == "\n" {

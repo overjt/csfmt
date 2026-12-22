@@ -1806,6 +1806,8 @@ pub(crate) struct OriginalLayout<'s> {
     /// Per token of the document before the whitespace passes: whether a line of the trivia
     /// before it ends with whitespace (see `gap_has_whitespace_before_line_break`).
     whitespace_before_line_breaks: std::cell::OnceCell<Vec<bool>>,
+    /// Per token: whether it starts a line (after a line break in the trivia before it).
+    line_starts: std::cell::OnceCell<Vec<bool>>,
 }
 
 struct Layout {
@@ -1829,6 +1831,7 @@ impl<'s> OriginalLayout<'s> {
             options,
             built: std::cell::OnceCell::new(),
             whitespace_before_line_breaks: std::cell::OnceCell::new(),
+            line_starts: std::cell::OnceCell::new(),
         }
     }
 
@@ -1859,6 +1862,27 @@ impl<'s> OriginalLayout<'s> {
                 .collect()
         });
         (flags.len() == token_count).then(|| flags[tok])
+    }
+
+    /// Whether token `tok` started a line before formatting. `None` when `token_count` does
+    /// not match the document's tokens.
+    pub(crate) fn starts_line(&self, tok: usize, token_count: usize) -> Option<bool> {
+        let starts = self.line_starts.get_or_init(|| {
+            let parse = crate::parse_source(self.source, self.options);
+            let cst = CstIndex::build(parse.syntax());
+            let mut prev_end = 0;
+            cst.tokens
+                .iter()
+                .map(|e| {
+                    let range = e.token.range;
+                    let starts = range.start == 0
+                        || self.source[prev_end.min(range.start)..range.start].contains('\n');
+                    prev_end = range.end;
+                    starts
+                })
+                .collect()
+        });
+        (starts.len() == token_count).then(|| starts[tok])
     }
 
     fn layout(&self) -> Option<&Layout> {
