@@ -878,10 +878,11 @@ fn binary_operators_unary_operators_generics_and_token_merge_safety() {
     let expected_ba = "class C\n{\n    void M(int a, int b, bool flag)\n    {\n        var x = a + b * 2 - -b;\n        var y = !flag && ~a == -1;\n        var list = new List<Dictionary<string, int>>();\n        var slice = arr[0..5];\n    }\n}\n";
     assert_ws(input, expected_ba, &test_options());
 
-    // None: binary ops collapse, unary intact, generics intact, and `- -b` stays `- -b` (never `--b`!)
+    // None: binary ops collapse (not a declarator's `=`), unary intact, generics intact, and
+    // `- -b` stays `- -b` (never `--b`!)
     let mut opts_none = test_options();
     opts_none.space_around_binary_operators = BinaryOperatorSpacing::None;
-    let expected_none = "class C\n{\n    void M(int a, int b, bool flag)\n    {\n        var x=a+b*2- -b;\n        var y=!flag&&~a==-1;\n        var list=new List<Dictionary<string, int>>();\n        var slice=arr[0..5];\n    }\n}\n";
+    let expected_none = "class C\n{\n    void M(int a, int b, bool flag)\n    {\n        var x = a+b*2- -b;\n        var y = !flag&&~a==-1;\n        var list = new List<Dictionary<string, int>>();\n        var slice = arr[0..5];\n    }\n}\n";
     assert_ws(input, expected_none, &opts_none);
 
     // Ignore: preserves existing operator spacing
@@ -909,8 +910,171 @@ fn square_brackets_comma_dot_and_for_semicolon_spacing() {
     opts.space_before_semicolon_in_for_statement = true;
     opts.space_after_semicolon_in_for_statement = false;
 
-    let expected_custom = "class C\n{\n    void M(int [ ] a ,int [,] grid)\n    {\n        var x = a [ 0 ] . ToString();\n        for (int i = 0 ;i < 10 ;i++)\n        {\n        }\n    }\n}\n";
+    let expected_custom = "class C\n{\n    void M(int [ ] a ,int [ , ] grid)\n    {\n        var x = a [ 0 ] . ToString();\n        for (int i = 0 ;i < 10 ;i++)\n        {\n        }\n    }\n}\n";
     assert_ws(expected_default, expected_custom, &opts);
+}
+
+/// A rank specifier holds an omitted array size after `[` and after each `,`; Roslyn spaces
+/// those by `csharp_space_between_empty_square_brackets` and ignores the comma options there.
+/// `new[,]` has no omitted sizes: its commas follow the comma and square bracket options.
+#[test]
+fn omitted_array_sizes_follow_empty_square_brackets_option() {
+    let input = "class C\n{\n    void M()\n    {\n        var a = new[,] { { 1 } };\n        var b = new[ , , ] { };\n        var c = new int[ , ] { };\n        int[ ][ , ] d;\n    }\n}\n";
+
+    let mut opts = test_options();
+    opts.space_between_square_brackets = true;
+    opts.space_after_comma = false;
+    let expected = "class C\n{\n    void M()\n    {\n        var a = new[ , ] { { 1 } };\n        var b = new[ ,, ] { };\n        var c = new int[,] { };\n        int[][,] d;\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+
+    let mut opts = test_options();
+    opts.space_between_empty_square_brackets = true;
+    opts.space_before_comma = true;
+    let expected = "class C\n{\n    void M()\n    {\n        var a = new[,] { { 1 } };\n        var b = new[, ,] { };\n        var c = new int[ , ] { };\n        int[ ][ , ] d;\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+}
+
+/// Roslyn's `IsEmptyForStatement` branch spaces every token after `for` in `for (;;)` by the
+/// for-semicolon options, including `)` before the body; a non-empty header is unaffected.
+#[test]
+fn empty_for_statement_spacing_follows_semicolon_options() {
+    let input = "class C\n{\n    void M()\n    {\n        for(;;) x++;\n        for ( ; ; ) { }\n        for (;;)  { x++; }\n        for (int i = 0;;) { }\n    }\n}\n";
+
+    let mut opts = test_options();
+    opts.space_after_semicolon_in_for_statement = false;
+    let expected = "class C\n{\n    void M()\n    {\n        for (;;)x++;\n        for (;;){ }\n        for (;;){ x++; }\n        for (int i = 0;;) { }\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+
+    let mut opts = test_options();
+    opts.space_before_semicolon_in_for_statement = true;
+    let expected = "class C\n{\n    void M()\n    {\n        for ( ; ; ) x++;\n        for ( ; ; ) { }\n        for ( ; ; ) { x++; }\n        for (int i = 0 ; ;) { }\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+
+    let mut opts = test_options();
+    opts.space_before_semicolon_in_for_statement = true;
+    opts.space_after_semicolon_in_for_statement = false;
+    opts.space_after_keywords_in_control_flow_statements = false;
+    opts.space_between_parentheses.control_flow_statements = true;
+    let expected = "class C\n{\n    void M()\n    {\n        for( ; ;)x++;\n        for( ; ;){ }\n        for( ; ;){ x++; }\n        for( int i = 0 ;; ) { }\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+}
+
+/// Roslyn spaces attribute argument lists (`AttributeArgumentList`), `new(...)`, `nameof(...)`
+/// (invocations) and `typeof`/`sizeof`/`default` (`IsFunctionLikeKeywordExpressionKind`) by
+/// the method call options; `checked(...)` is not a call.
+#[test]
+fn method_call_options_cover_attributes_and_function_like_keywords() {
+    let input = "[Bar(A=1,B=2), Baz(), Qux]\nclass Program\n{\n    void M()\n    {\n        var a = typeof(A);\n        var c = default(A);\n        var d = sizeof(A);\n        var e = nameof(a);\n        var f = checked(a + 1);\n        Program g = new(1);\n        Program h = new();\n        var k = typeof(  List<>  );\n        var l = default;\n    }\n}\n";
+
+    let mut opts = test_options();
+    opts.space_between_method_call_parameter_list_parentheses = true;
+    opts.space_between_method_call_name_and_open_parenthesis = true;
+    opts.space_between_method_call_empty_parameter_list_parentheses = true;
+    let expected = "[Bar ( A = 1, B = 2 ), Baz ( ), Qux]\nclass Program\n{\n    void M()\n    {\n        var a = typeof ( A );\n        var c = default ( A );\n        var d = sizeof ( A );\n        var e = nameof ( a );\n        var f = checked(a + 1);\n        Program g = new ( 1 );\n        Program h = new ( );\n        var k = typeof ( List<> );\n        var l = default;\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+
+    let expected = "[Bar(A = 1, B = 2), Baz(), Qux]\nclass Program\n{\n    void M()\n    {\n        var a = typeof(A);\n        var c = default(A);\n        var d = sizeof(A);\n        var e = nameof(a);\n        var f = checked(a + 1);\n        Program g = new(1);\n        Program h = new();\n        var k = typeof(List<>);\n        var l = default;\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+/// The parameter list of a conversion operator to a tuple type follows
+/// `csharp_space_between_method_declaration_name_and_open_parenthesis` (it is not a cast).
+#[test]
+fn conversion_operator_to_tuple_type_spaces_parameter_list() {
+    let input = "class C\n{\n    public static implicit operator (int, int)() => throw null;\n    public static explicit operator (int, int) (C c) => throw null;\n}\n";
+    let mut opts = test_options();
+    opts.space_between_method_declaration_name_and_open_parenthesis = true;
+    let expected = "class C\n{\n    public static implicit operator (int, int) () => throw null;\n    public static explicit operator (int, int) (C c) => throw null;\n}\n";
+    assert_ws(input, expected, &opts);
+    let expected = "class C\n{\n    public static implicit operator (int, int)() => throw null;\n    public static explicit operator (int, int)(C c) => throw null;\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+/// Only binary and assignment expressions follow `csharp_space_around_binary_operators`:
+/// a declarator's `=` (EqualsValueClause) and `NameEquals` (`new { A = 1 }`, `[Attr(A = 1)]`)
+/// keep one space, and `as`/`is T` keep at least one under `none` and are preserved under
+/// `ignore`, unlike `is` patterns.
+#[test]
+fn binary_operator_option_scope_matches_roslyn() {
+    let input = "[Obsolete(A  =  1, B=2)]\nclass C\n{\n    int x  =  1+2;\n    void M(int p  =  4)\n    {\n        var a  =  1   *   2;\n        a    +=  1;\n        var o = new { A  =  1, B=2 };\n        var w = r with { A  =  1 };\n        var s = o  as  string;\n        var t = o  is  List<int>;\n        var u = o  is  null;\n        var v = o  is  string  z;\n    }\n}\n";
+
+    let mut opts = test_options();
+    opts.space_around_binary_operators = BinaryOperatorSpacing::None;
+    let expected = "[Obsolete(A = 1, B = 2)]\nclass C\n{\n    int x = 1+2;\n    void M(int p = 4)\n    {\n        var a = 1*2;\n        a+=1;\n        var o = new { A = 1, B = 2 };\n        var w = r with { A=1 };\n        var s = o as string;\n        var t = o is List<int>;\n        var u = o is null;\n        var v = o is string z;\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+
+    let mut opts = test_options();
+    opts.space_around_binary_operators = BinaryOperatorSpacing::Ignore;
+    let expected = "[Obsolete(A = 1, B = 2)]\nclass C\n{\n    int x = 1+2;\n    void M(int p = 4)\n    {\n        var a = 1   *   2;\n        a    +=  1;\n        var o = new { A = 1, B = 2 };\n        var w = r with { A  =  1 };\n        var s = o  as  string;\n        var t = o  is  List<int>;\n        var u = o is null;\n        var v = o is string z;\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+}
+
+/// Roslyn's comma options only cover `IsCommaWithCustomSpacing` commas (argument, parameter and
+/// type argument lists, initializers, tuples, collections, brackets, list patterns); other
+/// commas get no space before and one after. A comma before a list pattern or collection
+/// expression always follows `AfterComma`.
+#[test]
+fn comma_options_cover_only_roslyn_custom_spacing_commas() {
+    let mut opts = test_options();
+    opts.space_before_comma = true;
+    opts.space_after_comma = false;
+    let input = "using System;\n[A, B]\n[assembly: X(1, 2)]\nenum E { A, B, C }\nclass C<T, U> : I1, I2 where T : class, new()\n{\n    int a, b;\n    Dictionary<int, string> d;\n    Func<int, int> f = (x) => x;\n    void M<V, W>(int p, int q)\n    {\n        int i = 0, j = 1;\n        for (i = 0, j = 1; i < 2; i++, j++) { }\n        var s = x switch { 1 => 1, 2 => 2, _ => 3 };\n        var t = (1, 2);\n        (int, int) u = t;\n        var (k, l) = t;\n        var o = new { A = 1, B = 2 };\n        var arr = new[] { 1, 2 };\n        int[] col = [1, 2];\n        var e = x[1, 2];\n        if (x is { A: 1, B: 2 }) { }\n        if (x is Point(1, 2)) { }\n        if (x is [1, 2]) { }\n        var q = from a in b orderby a.X, a.Y select a;\n        var g = typeof(Dictionary<,>);\n        delegate*<int, int> fp;\n        M(p: 1, q: 2);\n        var str = $\"{a,5}\";\n    }\n    int this[int a, int b] => 0;\n}\n";
+    let expected = "using System;\n[A, B]\n[assembly: X(1 ,2)]\nenum E { A, B, C }\nclass C<T, U> : I1, I2 where T : class, new()\n{\n    int a, b;\n    Dictionary<int ,string> d;\n    Func<int ,int> f = (x) => x;\n    void M<V, W>(int p ,int q)\n    {\n        int i = 0, j = 1;\n        for (i = 0, j = 1; i < 2; i++, j++) { }\n        var s = x switch { 1 => 1, 2 => 2, _ => 3 };\n        var t = (1 ,2);\n        (int ,int) u = t;\n        var (k ,l) = t;\n        var o = new { A = 1 ,B = 2 };\n        var arr = new[] { 1 ,2 };\n        int[] col = [1 ,2];\n        var e = x[1 ,2];\n        if (x is { A: 1, B: 2 }) { }\n        if (x is Point(1, 2)) { }\n        if (x is [1 ,2]) { }\n        var q = from a in b orderby a.X, a.Y select a;\n        var g = typeof(Dictionary<,>);\n        delegate*<int ,int> fp;\n        M(p: 1 ,q: 2);\n        var str = $\"{a,5}\";\n    }\n    int this[int a ,int b] => 0;\n}\n";
+    assert_ws(input, expected, &opts);
+    let input = "class C\n{\n    int[] a = [1], b = [2];\n    void M()\n    {\n        var s = x switch { (1, 2) => 1, [3, 4] => 2, _ => 4 };\n    }\n}\n";
+    let expected = "class C\n{\n    int[] a = [1], b = [2];\n    void M()\n    {\n        var s = x switch { (1, 2) => 1,[3 ,4] => 2, _ => 4 };\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+}
+
+/// SuppressFormattingRule suppresses spacing from the token before an array or collection
+/// initializer's `{` through its `}` when that span is on multiple lines, so a single-line
+/// initializer that starts its own line keeps its spacing; object initializers do not.
+#[test]
+fn single_line_initializer_on_its_own_line_keeps_its_spacing() {
+    let input = "class C\n{\n    private static readonly double[] A =\n        {-39.696830d, 220.946098d};\n    private static readonly double[] B = {-39.696830d, 220.946098d};\n\n    void M()\n    {\n        var a = new List<int>\n            {1,  2};\n        var d = new int[]\n            {  1,2  };\n        M(new[]\n            {1, 2});\n    }\n}\n";
+    let expected = "class C\n{\n    private static readonly double[] A =\n        {-39.696830d, 220.946098d};\n    private static readonly double[] B = { -39.696830d, 220.946098d };\n\n    void M()\n    {\n        var a = new List<int>\n            {1,  2};\n        var d = new int[]\n            {  1,2  };\n        M(new[]\n            {1, 2});\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+/// Interpolation holes are formatted under any indentation settings (the wrapper they are
+/// formatted in follows `indent_size` and `indent_style`).
+#[test]
+fn interpolation_holes_are_formatted_with_any_indentation() {
+    let mut opts = test_options();
+    opts.indent_size = 3;
+    let input = "class C\n{\n   void M()\n   {\n      var a = c2 is null ? string.Empty : $\"{'`'+c2.code+'`',-14}\";\n   }\n}\n";
+    let expected = "class C\n{\n   void M()\n   {\n      var a = c2 is null ? string.Empty : $\"{'`' + c2.code + '`',-14}\";\n   }\n}\n";
+    let res = format_str(input, &opts);
+    assert_eq!(res.formatted, expected);
+    assert_eq!(format_str(expected, &opts).formatted, expected);
+
+    let mut opts = test_options();
+    opts.indent_style = IndentStyle::Tab;
+    let input = "class C\n{\n\tvoid M()\n\t{\n\t\tvar b = $\"{x+y}\";\n\t}\n}\n";
+    let expected = "class C\n{\n\tvoid M()\n\t{\n\t\tvar b = $\"{x + y}\";\n\t}\n}\n";
+    let res = format_str(input, &opts);
+    assert_eq!(res.formatted, expected);
+    assert_eq!(format_str(expected, &opts).formatted, expected);
+}
+
+/// A lambda with a tuple return type (`(A, B) ((A, B) t) => t`) parses as a lambda, and a
+/// tuple type's `)` is never a cast: `(int, int)t` gets a space.
+#[test]
+fn lambda_with_tuple_return_type_and_tuple_typed_names() {
+    let input = "class Program\n{\n    object F = Func((A,B)((A,B)t)=>t);\n    void M((int,int)t) { (int,int)v = default; var w = ((int,int))x; }\n}\n";
+    let expected = "class Program\n{\n    object F = Func((A, B) ((A, B) t) => t);\n    void M((int, int) t) { (int, int) v = default; var w = ((int, int))x; }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+/// Roslyn reads an identifier after `delegate*` that is followed by `[` or `<` as a misspelled
+/// calling convention and leaves the space around it as written; the rest is formatted.
+#[test]
+fn function_pointer_with_unrecognized_calling_convention() {
+    let input = "unsafe class C\n{\n    delegate *invalid [ Cdecl ,  Thiscall ] < int ,  int > a;\n    delegate *   foo   <int> c;\n    void M(delegate*bad<int> p) { }\n}\n";
+    let expected = "unsafe class C\n{\n    delegate*invalid [Cdecl, Thiscall]<int, int> a;\n    delegate*   foo   <int> c;\n    void M(delegate*bad<int> p) { }\n}\n";
+    let res = format_str(input, &test_options());
+    assert_eq!(res.formatted, expected);
+    assert_eq!(format_str(expected, &test_options()).formatted, expected);
 }
 
 #[test]
@@ -5343,4 +5507,19 @@ fn one_line_braces_move_when_their_construct_spans_lines() {
     let input = "class C\n{\n    void M(C c)\n    {\n        var e = c\n            with { P = 1 };\n        var f = c with { P = 1 };\n        G(1,\n            c with { P = 1 });\n        G(1,\n            new C { P = 1 });\n    }\n}\n";
     let expected = "class C\n{\n    void M(C c)\n    {\n        var e = c\n            with\n        { P = 1 };\n        var f = c with { P = 1 };\n        G(1,\n            c with { P = 1 });\n        G(1,\n            new C { P = 1 });\n    }\n}\n";
     assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn designation_commas_in_patterns_follow_the_comma_options() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): Roslyn's `IsCommaWithCustomSpacing`
+    // covers parenthesized variable designations, nested ones included, while the commas of
+    // positional patterns keep TokenBasedFormattingRule's spacing.
+    let input = "class C\n{\n    bool M(object v)\n    {\n        return v is var ( a , ( b , c ) ) && v is (1 , var (d , e)) && v is { P : var (f , g) };\n    }\n    int S(object o) => o switch { var (a , b) => 1, (1 , 2) => 2, _ => 3 };\n}\n";
+    let mut options = test_options();
+    options.space_before_comma = true;
+    assert_ws(
+        input,
+        "class C\n{\n    bool M(object v)\n    {\n        return v is var (a , (b , c)) && v is (1, var (d , e)) && v is { P: var (f , g) };\n    }\n    int S(object o) => o switch { var (a , b) => 1, (1, 2) => 2, _ => 3 };\n}\n",
+        &options,
+    );
 }

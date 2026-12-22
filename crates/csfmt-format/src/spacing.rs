@@ -1,10 +1,12 @@
 //! Pass 3: Horizontal token spacing rules over the CST (`csharp_space_*`).
 
 use csfmt_config::{BinaryOperatorSpacing, DeclarationStatementSpacing, FormatOptions};
-use csfmt_syntax::{SyntaxError, SyntaxKind, SyntaxToken, TextRange};
+use csfmt_syntax::{SyntaxElement, SyntaxError, SyntaxKind, SyntaxToken, TextRange};
 
 use crate::TextEdit;
-use crate::cst::{CstIndex, FrozenInitializers, apply_edits, overlaps_any_error};
+use crate::cst::{
+    CstIndex, FrozenInitializers, apply_edits, is_collection_initializer, overlaps_any_error,
+};
 use crate::patterns::{PatternRole, PatternRoles};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +31,7 @@ pub(crate) fn format_spacing_with_cst(
     let mut edits = Vec::new();
     let frozen = FrozenInitializers::build(cst);
     let roles = PatternRoles::build(cst);
+    let wrapped = wrapped_initializer_ranges(cst);
 
     for i in 0..cst.tokens.len() {
         // Roslyn always strips trailing horizontal whitespace immediately after a code token
@@ -76,6 +79,9 @@ pub(crate) fn format_spacing_with_cst(
         {
             continue;
         }
+        if wrapped.iter().any(|&(open, close)| open < j && j <= close) {
+            continue;
+        }
         if cst.is_in_error_node(i) || cst.is_in_error_node(j) {
             continue;
         }
@@ -110,6 +116,33 @@ pub(crate) fn format_spacing_with_cst(
     }
 
     apply_edits(source, edits)
+}
+
+/// Single-line array and collection initializers whose `{` starts a new line after the
+/// previous token (`int[] a =\n    {1, 2};`). SuppressFormattingRule suppresses spacing from the
+/// token before `{` through `}` when that span is on multiple lines, so Roslyn keeps the
+/// spacing inside such an initializer as written (multi-line ones are `FrozenInitializers`).
+fn wrapped_initializer_ranges(cst: &CstIndex<'_>) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    for node_id in 0..cst.nodes.len() {
+        if cst.nodes[node_id].kind != SyntaxKind::InitializerExpression
+            || cst.parent_kind(node_id) == Some(SyntaxKind::InitializerExpression)
+            || !(is_collection_initializer(cst, node_id)
+                || cst.parent_kind(node_id) == Some(SyntaxKind::AssignmentExpression))
+        {
+            continue;
+        }
+        let Some((open, close)) = cst.brace_pair(node_id) else {
+            continue;
+        };
+        if open > 0
+            && !cst.tokens_on_same_line(open - 1, open)
+            && !cst.has_newline_within(open, close)
+        {
+            ranges.push((open, close));
+        }
+    }
+    ranges
 }
 
 /// If `tok`'s trailing trivia contains horizontal whitespace directly preceding an `EndOfLine`
@@ -207,6 +240,10 @@ fn desired_spacing(
         && existing.is_empty()
         && !options.space_after_cast
         && !is_control_flow_header_node(prev_pk)
+        // `operator (int, int)()`: the parameter list of a conversion operator to a tuple type.
+        && next_pk != SyntaxKind::ParameterList
+        // `(int, int)t`: a tuple type is never a cast.
+        && prev_pk != SyntaxKind::TupleType
         && matches!(
             next.kind,
             SyntaxKind::Identifier
@@ -261,7 +298,6 @@ fn desired_spacing(
     if next.kind == SyntaxKind::OpenParen
         && next_pk == SyntaxKind::ArgumentList
         && is_method_call_like(cst.parent_kind(next_parent))
-        && !prev.is_keyword("new")
     {
         return bool_space(options.space_between_method_call_name_and_open_parenthesis);
     }
@@ -282,6 +318,28 @@ fn desired_spacing(
     {
         return bool_space(options.space_between_method_call_parameter_list_parentheses);
     }
+    // `typeof`, `sizeof` and `default` are treated like a method call
+    // (`IsFunctionLikeKeywordExpressionKind`), and `nameof(x)` is an invocation in Roslyn.
+    if is_function_like_keyword_expression(next_pk) && next_parent == prev_parent {
+        if next.kind == SyntaxKind::OpenParen {
+            return bool_space(options.space_between_method_call_name_and_open_parenthesis);
+        }
+        if next.kind == SyntaxKind::CloseParen && prev.kind != SyntaxKind::OpenParen {
+            return bool_space(options.space_between_method_call_parameter_list_parentheses);
+        }
+    }
+    if prev.kind == SyntaxKind::OpenParen && is_function_like_keyword_expression(prev_pk) {
+        if next.kind == SyntaxKind::CloseParen
+            && next_parent == prev_parent
+            && prev_pk == SyntaxKind::NameOfExpression
+        {
+            return bool_space(options.space_between_method_call_empty_parameter_list_parentheses);
+        }
+        return bool_space(options.space_between_method_call_parameter_list_parentheses);
+    }
+    if next.kind == SyntaxKind::CloseParen && is_function_like_keyword_expression(next_pk) {
+        return bool_space(options.space_between_method_call_parameter_list_parentheses);
+    }
 
     // -------------------------------------------------------------------------
     // 5. Parentheses in expressions, control-flow conditions, and other forms
@@ -294,17 +352,24 @@ fn desired_spacing(
         }
         return bool_space(options.space_between_parentheses.expressions);
     }
-    // `for (;;)`: Roslyn keeps a space after the second header semicolon before `)` only
-    // when all three sections are empty (`for (; ; )`); `for (int i = 0; ;)` and
-    // `for (var i = 0; i < n;)` get none.
-    if prev.kind == SyntaxKind::Semicolon
-        && prev_pk == SyntaxKind::ForStatement
-        && next.kind == SyntaxKind::CloseParen
-        && next_pk == SyntaxKind::ForStatement
-        && i > 1
-        && cst.tokens[i - 1].token.kind == SyntaxKind::Semicolon
-        && cst.tokens[i - 2].token.kind == SyntaxKind::OpenParen
+    // `for (;;)`: SpacingFormattingRule gives every token after the `for` keyword of an empty
+    // for statement (`IsEmptyForStatement`) its own spacing: `BeforeSemicolonsInForStatement`
+    // before the first `;` (and before the second one when that option is set), otherwise
+    // `AfterSemicolonsInForStatement`, which also covers `;)` and `)` before the body
+    // (`for (;;)x++;` when it is off). `for (int i = 0; ;)` is not empty: its `;)` gets none.
+    if prev_pk == SyntaxKind::ForStatement
+        && matches!(
+            prev.kind,
+            SyntaxKind::OpenParen | SyntaxKind::Semicolon | SyntaxKind::CloseParen
+        )
+        && is_empty_for_statement(cst, prev_parent)
     {
+        if next.kind == SyntaxKind::Semicolon
+            && (prev.kind != SyntaxKind::Semicolon
+                || options.space_before_semicolon_in_for_statement)
+        {
+            return bool_space(options.space_before_semicolon_in_for_statement);
+        }
         return bool_space(options.space_after_semicolon_in_for_statement);
     }
     if (prev.kind == SyntaxKind::OpenParen && is_control_flow_header_node(prev_pk))
@@ -315,16 +380,14 @@ fn desired_spacing(
         }
         return bool_space(options.space_between_parentheses.control_flow_statements);
     }
-    // `typeof(`, `nameof(`, `sizeof(`, `default(`, `checked(`, `unchecked(`, `new(`, `[Attr(`
+    // `checked(`, `unchecked(` and the forms above when they are not parsed as such.
     // Note: `new (T1, T2)[]` has `next_pk == TupleType`, which keeps a space after `new`,
     // whereas `new(...)` (`ArgumentList`) and `where T : new()` (`TypeParameterConstraintClause`) do not.
     if next.kind == SyntaxKind::OpenParen
         && (matches!(
             prev.text.as_str(),
             "typeof" | "nameof" | "sizeof" | "default" | "checked" | "unchecked"
-        ) || (prev.is_keyword("new") && next_pk != SyntaxKind::TupleType)
-            || (next_pk == SyntaxKind::ArgumentList
-                && cst.parent_kind(next_parent) == Some(SyntaxKind::Attribute)))
+        ) || (prev.is_keyword("new") && next_pk != SyntaxKind::TupleType))
     {
         return SpaceAction::None;
     }
@@ -387,24 +450,8 @@ fn desired_spacing(
     if prev_is_index_or_array_bracket && next_is_index_or_array_close {
         return bool_space(options.space_between_empty_square_brackets);
     }
-    // Implicitly typed multidimensional array `new[, ,]`: Roslyn separates consecutive
-    // commas with a space (but `int[,,]` and `new int[,,]` stay compact).
-    if prev_pk == SyntaxKind::ArrayCreationExpression
-        && prev.kind == SyntaxKind::Comma
-        && next.kind == SyntaxKind::Comma
-    {
-        let mut k = i;
-        while k > 0 && cst.tokens[k].token.kind == SyntaxKind::Comma {
-            k -= 1;
-        }
-        if cst.tokens[k].token.kind == SyntaxKind::OpenBracket
-            && k > 0
-            && cst.tokens[k - 1].token.is_keyword("new")
-        {
-            return SpaceAction::Single;
-        }
-    }
-    // Multidimensional array rank `int[,]`: no spaces around commas inside rank brackets
+    // Rank specifier with only commas: `int[,]`, `new int[,]` and the implicitly typed
+    // `new[,]`.
     if matches!(
         prev_pk,
         SyntaxKind::ArrayType | SyntaxKind::ArrayCreationExpression
@@ -412,7 +459,28 @@ fn desired_spacing(
         && next.kind == SyntaxKind::Comma)
         || (prev.kind == SyntaxKind::Comma && next.kind == SyntaxKind::CloseBracket))
     {
-        return SpaceAction::None;
+        let mut k = i;
+        while k > 0 && cst.tokens[k].token.kind == SyntaxKind::Comma {
+            k -= 1;
+        }
+        if prev_pk == SyntaxKind::ArrayCreationExpression
+            && cst.tokens[k].token.kind == SyntaxKind::OpenBracket
+            && k > 0
+            && cst.tokens[k - 1].token.is_keyword("new")
+        {
+            // `new[,]` (ImplicitArrayCreationExpression) has no size expressions: its commas
+            // are ordinary bracket commas (`AfterComma`, then `WithinSquareBrackets` next to
+            // the brackets).
+            if prev.kind == SyntaxKind::Comma && next.kind == SyntaxKind::Comma {
+                return bool_space(options.space_after_comma);
+            }
+            return bool_space(options.space_between_square_brackets);
+        }
+        // An array rank specifier holds an OmittedArraySizeExpressionToken (zero width) after
+        // `[` and after each `,`. SpacingFormattingRule spaces `[`/`,` before such a token by
+        // `BetweenEmptySquareBrackets` ("also treat [,] as empty") and excludes commas next to
+        // it from the comma options, leaving no space before `,` and `]`.
+        return bool_space(options.space_between_empty_square_brackets);
     }
     if prev_is_index_or_array_bracket || next_is_index_or_array_close {
         return bool_space(options.space_between_square_brackets);
@@ -471,9 +539,24 @@ fn desired_spacing(
         return SpaceAction::None;
     }
     if next.kind == SyntaxKind::Comma {
+        if !comma_has_custom_spacing(cst, j) {
+            return SpaceAction::None;
+        }
         return bool_space(options.space_before_comma);
     }
     if prev.kind == SyntaxKind::Comma {
+        // A list pattern or collection expression after any comma: `AfterComma`.
+        let next_starts_list = next.kind == SyntaxKind::OpenBracket
+            && matches!(
+                next_pk,
+                SyntaxKind::CollectionExpression
+                    | SyntaxKind::BinaryExpression
+                    | SyntaxKind::SwitchExpressionArm
+                    | SyntaxKind::SwitchLabel
+            );
+        if !next_starts_list && !comma_has_custom_spacing(cst, i) {
+            return SpaceAction::Single;
+        }
         return bool_space(options.space_after_comma);
     }
 
@@ -635,6 +718,12 @@ fn desired_spacing(
     {
         return match options.space_around_binary_operators {
             BinaryOperatorSpacing::BeforeAndAfter => SpaceAction::Single,
+            // "At least one space is required for the `as` & `is` keyword".
+            BinaryOperatorSpacing::None
+                if prev.kind == SyntaxKind::Keyword || next.kind == SyntaxKind::Keyword =>
+            {
+                SpaceAction::Single
+            }
             BinaryOperatorSpacing::None => SpaceAction::None,
             BinaryOperatorSpacing::Ignore => SpaceAction::Preserve,
         };
@@ -790,6 +879,103 @@ fn is_compact_element_of_multi_line_initializer(cst: &CstIndex<'_>, node_id: usi
         && is_compact_brace_initializer(cst, node_id)
 }
 
+/// Roslyn's `IsCommaWithCustomSpacing`: the comma options cover the commas of argument,
+/// parameter and type argument lists, initializers (anonymous objects included), collection
+/// expressions, tuples, deconstructions, brackets and list patterns. Other commas (attribute
+/// lists, enum members, type parameters, base and constraint lists, declarators, `for`
+/// sections, switch expression arms, property and positional patterns, `orderby`) get
+/// TokenBasedFormattingRule's spacing: none before, one after.
+fn comma_has_custom_spacing(cst: &CstIndex<'_>, comma: usize) -> bool {
+    let parent = cst.tokens[comma].parent;
+    match cst.nodes[parent].kind {
+        SyntaxKind::AttributeList
+        | SyntaxKind::EnumDeclaration
+        | SyntaxKind::TypeParameterList
+        | SyntaxKind::BaseList
+        | SyntaxKind::TypeParameterConstraintClause
+        | SyntaxKind::FieldDeclaration
+        | SyntaxKind::EventDeclaration
+        | SyntaxKind::LocalDeclarationStatement
+        | SyntaxKind::ForStatement
+        | SyntaxKind::UsingStatement
+        | SyntaxKind::FixedStatement
+        | SyntaxKind::SwitchExpression
+        | SyntaxKind::QueryClause => false,
+        // Patterns are flat here: only a list pattern's `[` makes its commas custom.
+        SyntaxKind::BinaryExpression
+        | SyntaxKind::SwitchExpressionArm
+        | SyntaxKind::SwitchLabel => {
+            let first = cst.nodes[parent].first_tok;
+            let mut depth = 0usize;
+            for k in (first..comma).rev() {
+                match cst.tokens[k].token.kind {
+                    SyntaxKind::CloseParen | SyntaxKind::CloseBracket | SyntaxKind::CloseBrace => {
+                        depth += 1;
+                    }
+                    SyntaxKind::OpenParen | SyntaxKind::OpenBracket | SyntaxKind::OpenBrace => {
+                        if depth == 0 {
+                            return cst.tokens[k].token.kind == SyntaxKind::OpenBracket
+                                || is_designation_paren(cst, first, k);
+                        }
+                        depth -= 1;
+                    }
+                    _ => {}
+                }
+            }
+            true
+        }
+        _ => true,
+    }
+}
+
+/// `true` when the `(` at token `open` starts a parenthesized variable designation inside a
+/// flat pattern: `var (a, b)`, or a nested `(b, c)` in `var (a, (b, c))`. Roslyn's
+/// `IsCommaWithCustomSpacing` covers the commas of those designations.
+fn is_designation_paren(cst: &CstIndex<'_>, first: usize, open: usize) -> bool {
+    if open <= first {
+        return false;
+    }
+    let before = &cst.tokens[open - 1].token;
+    if before.text == "var" {
+        return true;
+    }
+    if !matches!(before.kind, SyntaxKind::OpenParen | SyntaxKind::Comma) {
+        return false;
+    }
+    // Find the `(` that encloses `open` and check that one.
+    let mut depth = 0usize;
+    for k in (first..open).rev() {
+        match cst.tokens[k].token.kind {
+            SyntaxKind::CloseParen | SyntaxKind::CloseBracket | SyntaxKind::CloseBrace => depth += 1,
+            SyntaxKind::OpenParen | SyntaxKind::OpenBracket | SyntaxKind::OpenBrace => {
+                if depth == 0 {
+                    return cst.tokens[k].token.kind == SyntaxKind::OpenParen
+                        && is_designation_paren(cst, first, k);
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// `for (;;)`: a for statement with no declaration, initializers, condition or incrementors.
+fn is_empty_for_statement(cst: &CstIndex<'_>, for_node: usize) -> bool {
+    let first = cst.nodes[for_node].first_tok;
+    let kinds = [
+        SyntaxKind::OpenParen,
+        SyntaxKind::Semicolon,
+        SyntaxKind::Semicolon,
+        SyntaxKind::CloseParen,
+    ];
+    kinds.iter().enumerate().all(|(k, &kind)| {
+        cst.tokens
+            .get(first + 1 + k)
+            .is_some_and(|t| t.token.kind == kind && t.parent == for_node)
+    })
+}
+
 fn bool_space(enabled: bool) -> SpaceAction {
     if enabled {
         SpaceAction::Single
@@ -847,11 +1033,22 @@ fn is_compact_brace_initializer(cst: &CstIndex<'_>, init_node_id: usize) -> bool
     open_end == first_inner_start && last_inner_end == close_start
 }
 
+/// `typeof(T)`, `sizeof(T)` (both `TypeOfExpression` here), `default(T)` and `nameof(x)`.
+fn is_function_like_keyword_expression(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        SyntaxKind::TypeOfExpression | SyntaxKind::DefaultExpression | SyntaxKind::NameOfExpression
+    )
+}
+
+/// Owners of an argument list spaced by the method call options (Roslyn's `ArgumentList` and
+/// `AttributeArgumentList`).
 fn is_method_call_like(parent_kind: Option<SyntaxKind>) -> bool {
     matches!(
         parent_kind,
         Some(
-            SyntaxKind::InvocationExpression
+            SyntaxKind::Attribute
+                | SyntaxKind::InvocationExpression
                 | SyntaxKind::ObjectCreationExpression
                 | SyntaxKind::ConstructorInitializer
                 | SyntaxKind::BaseList
@@ -873,23 +1070,97 @@ fn is_descendant_of(cst: &CstIndex<'_>, mut node_id: usize, ancestor: usize) -> 
 
 fn is_binary_or_assignment_operator_token(cst: &CstIndex<'_>, tok_idx: usize) -> bool {
     let tok = cst.tokens[tok_idx].token;
+    let parent = cst.tokens[tok_idx].parent;
+    let pk = cst.nodes[parent].kind;
+    if tok.kind == SyntaxKind::Keyword {
+        // `o as T` is always a binary expression; `o is T` only when the right side is a type
+        // (an IsExpression), not a pattern (`o is null`, `o is T t`: IsPatternExpression).
+        return pk == SyntaxKind::BinaryExpression
+            && (tok.text == "as" || (tok.text == "is" && is_type_test(cst, tok_idx)));
+    }
     if tok.kind != SyntaxKind::Operator {
         return false;
     }
-    let pk = cst.nodes[cst.tokens[tok_idx].parent].kind;
+    // The `=` of a variable declarator, parameter default or enum member (an EqualsValueClause)
+    // is not a binary operator: Roslyn spaces it by TokenBasedFormattingRule's single space.
     match pk {
         SyntaxKind::BinaryExpression => {
             // Exclude `..` (range) and relational patterns inside `is > 0`
             tok.text != ".." && is_direct_infix_operator(cst, tok_idx)
         }
-        SyntaxKind::AssignmentExpression => true,
-        SyntaxKind::FieldDeclaration
-        | SyntaxKind::LocalDeclarationStatement
-        | SyntaxKind::PropertyDeclaration
-        | SyntaxKind::Parameter
-        | SyntaxKind::EnumMemberDeclaration => tok.text == "=",
+        SyntaxKind::AssignmentExpression => !is_name_equals(cst, parent),
         _ => false,
     }
+}
+
+/// `new { A = 1 }` and `[Attr(A = 1)]`: Roslyn parses these as `NameEquals`, not as an
+/// assignment, so their `=` gets TokenBasedFormattingRule's single space.
+fn is_name_equals(cst: &CstIndex<'_>, assignment: usize) -> bool {
+    let Some(p) = cst.nodes[assignment].parent else {
+        return false;
+    };
+    match cst.nodes[p].kind {
+        SyntaxKind::InitializerExpression => {
+            cst.parent_kind(p) == Some(SyntaxKind::AnonymousObjectCreationExpression)
+        }
+        SyntaxKind::Argument => cst.nodes[p].parent.is_some_and(|list| {
+            cst.nodes[list].kind == SyntaxKind::ArgumentList
+                && cst.parent_kind(list) == Some(SyntaxKind::Attribute)
+        }),
+        _ => false,
+    }
+}
+
+/// `o is T` where everything after `is` is a single type (Roslyn's IsExpression).
+fn is_type_test(cst: &CstIndex<'_>, is_idx: usize) -> bool {
+    let parent = cst.tokens[is_idx].parent;
+    let is_tok = cst.tokens[is_idx].token;
+    let mut rest = cst.nodes[parent]
+        .node
+        .children()
+        .iter()
+        .skip_while(|e| !e.as_token().is_some_and(|t| std::ptr::eq(t, is_tok)))
+        .skip(1)
+        .filter(|e| !e.kind().is_trivia());
+    let (Some(rhs), None) = (rest.next(), rest.next()) else {
+        return false;
+    };
+    match rhs {
+        SyntaxElement::Token(t) => match t.kind {
+            SyntaxKind::Identifier => true,
+            SyntaxKind::Keyword => is_predefined_type_keyword(&t.text),
+            _ => false,
+        },
+        SyntaxElement::Node(n) => matches!(
+            n.kind(),
+            SyntaxKind::GenericName
+                | SyntaxKind::QualifiedName
+                | SyntaxKind::MemberAccessExpression
+                | SyntaxKind::NullableType
+                | SyntaxKind::ArrayType
+        ),
+    }
+}
+
+fn is_predefined_type_keyword(text: &str) -> bool {
+    matches!(
+        text,
+        "bool"
+            | "byte"
+            | "sbyte"
+            | "char"
+            | "decimal"
+            | "double"
+            | "float"
+            | "int"
+            | "uint"
+            | "long"
+            | "ulong"
+            | "short"
+            | "ushort"
+            | "object"
+            | "string"
+    )
 }
 
 /// Distinguishes infix binary operator in `BinaryExpression` from a relational pattern operator
