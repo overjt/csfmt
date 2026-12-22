@@ -6059,6 +6059,48 @@ fn close_brace_before_while_or_a_parenthesized_expression_follows_the_close_brac
 }
 
 #[test]
+fn members_in_a_namespace_are_parsed_like_roslyn() {
+    // Verified with `dotnet format whitespace`. Roslyn's `ParseNamespaceBody` reads anything
+    // but a using, a namespace or a type as a member: methods and fields in a namespace are
+    // formatted as members. The template's `$` cannot start a type, so it is skipped;
+    // `(BenchmarkName)` is an incomplete member (its one-element tuple type has errors, so
+    // `{` does not start a property) and the `{` after it is skipped, which leaves the
+    // methods in the namespace.
+    let options = test_options();
+    assert_ws(
+        "using System;\nusing BenchmarkDotNet;\nusing BenchmarkDotNet.Attributes;\n\nnamespace _BenchmarkProjectName_\n{\n#if(config)\n    [Config(typeof(BenchmarkConfig))]\n#endif\n    public class $(BenchmarkName)\n    {\n        [Benchmark]\n        public void Scenario1()\n        {\n            // Implement your benchmark here\n        }\n\n        [Benchmark]\n        public void Scenario2()\n        {\n            // Implement your benchmark here\n        }\n    }\n}\n",
+        "using System;\nusing BenchmarkDotNet;\nusing BenchmarkDotNet.Attributes;\n\nnamespace _BenchmarkProjectName_\n{\n#if(config)\n    [Config(typeof(BenchmarkConfig))]\n#endif\n    public class $(BenchmarkName)\n    {\n        [Benchmark]\n    public void Scenario1()\n    {\n        // Implement your benchmark here\n    }\n\n    [Benchmark]\n    public void Scenario2()\n    {\n        // Implement your benchmark here\n    }\n}\n}\n",
+        &options,
+    );
+    assert_ws(
+        "namespace N\n{\n    void M()\n    {\n    }\n    int  x;\n    class D { }\n}\n",
+        "namespace N\n{\n    void M()\n    {\n    }\n    int x;\n    class D { }\n}\n",
+        &options,
+    );
+    assert_ws(
+        "namespace N\n{\n    class D { } $ \n    int  y;\n}\n",
+        "namespace N\n{\n    class D { } $ \n    int y;\n}\n",
+        &options,
+    );
+    // After a type, an incomplete member is kept; before any member, what cannot start a
+    // member after it (`{`) makes it skipped tokens (`ReduceIncompleteMembers`). Either way
+    // the `}` after the skipped `{` closes the namespace.
+    assert_ws(
+        "namespace N\n{\n    class D { }\n    (A) {\n    }\n    void M()   { }\n}\n",
+        "namespace N\n{\n    class D { }\n    (A) {\n    }\nvoid M() { }\n}\n",
+        &options,
+    );
+    assert_ws(
+        "namespace N\n{\n    (A)\n    {\n    }\n    void M()\n    {\n    }\n}\n",
+        "namespace N\n{\n    (A)\n    {\n    }\nvoid M()\n{\n}\n}\n",
+        &options,
+    );
+    // With a modifier, `(A) {` is a property with a missing name.
+    let property = "class C\n{\n    (A) {\n    }\n    public (A) { get; }\n}\n";
+    assert_ws(property, property, &options);
+}
+
+#[test]
 fn a_member_modifier_ends_the_statements_of_a_block_like_roslyn() {
     // Verified with `dotnet format whitespace`. Roslyn's `ParseStatements` stops at a token
     // that cannot start a statement but can start a member of the enclosing namespace or
@@ -6073,6 +6115,12 @@ fn a_member_modifier_ends_the_statements_of_a_block_like_roslyn() {
     assert_ws(
         "class C\n{\n    int P\n    {\n        get\n        {\n            public int  x;\n        }\n    }\n}\n",
         "class C\n{\n    int P\n    {\n        get\n        {\n            public int x;\n}\n    }\n}\n",
+        &options,
+    );
+    // A method in a namespace (here a `union` declaration Roslyn 10.0.401 does not know).
+    assert_ws(
+        "namespace N\n{\n    public record UnionMember();\n\n    public readonly union GeneratedUnionType(UnionMember, int)\n    {\n        public override string ToString() => $\"{nameof(GeneratedUnionType)}\";\n    }\n\n    [Union]\n    public class CustomUnionType\n    {\n    }\n}\n",
+        "namespace N\n{\n    public record UnionMember();\n\n    public readonly union GeneratedUnionType(UnionMember, int)\n    {\n        public override string ToString() => $\"{nameof(GeneratedUnionType)}\";\n}\n\n[Union]\npublic class CustomUnionType\n{\n}\n}\n",
         &options,
     );
     // `namespace` ends the type too; its contents are left alone.
