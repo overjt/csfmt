@@ -296,8 +296,9 @@ pub(crate) fn format_indent_with_cst<'a>(
             LineAnchor::Token(tok_idx) if frozen.freezes_line_starting_at(*tok_idx) => {
                 // With `object_collection_array_initializers = false`, Roslyn shifts some braces
                 // of a collection or array initializer with their statement (not the contents).
-                let start = (frozen.is_outer_delimiter(*tok_idx)
+                let start = ((frozen.is_outer_delimiter(*tok_idx)
                     && reindented_collection_brace(cst, *tok_idx, options))
+                    || shifted_collection_expression_line(cst, &frozen, *tok_idx))
                 .then(|| ctx.enclosing_construct_start_line(*tok_idx))
                 .flatten();
                 if let Some(start) = start {
@@ -319,6 +320,29 @@ pub(crate) fn format_indent_with_cst<'a>(
                     leading_ws_cols(content, options.tab_width)
                 } else {
                     continue;
+                }
+            }
+            // A comment line before a shifted line of a collection expression goes to the
+            // column that line's token gets, when it moves (Roslyn rewrites the trivia of a
+            // token whose indentation changes only).
+            LineAnchor::LeadingTrivia {
+                trivia,
+                owner_tok: Some(owner),
+            } if matches!(
+                trivia.kind,
+                SyntaxKind::SingleLineComment | SyntaxKind::MultiLineComment
+            ) && shifted_collection_expression_line(cst, &frozen, *owner) =>
+            {
+                let owner_line = line_map.line_of(cst.tokens[*owner].token.range.start);
+                let delta = (first_tok_on_line[owner_line] == Some(*owner))
+                    .then(|| ctx.enclosing_construct_start_line(*owner))
+                    .flatten()
+                    .map(|start| ctx.line_delta(start, &line_target_cols));
+                match delta {
+                    Some(delta) if delta != 0 => {
+                        (orig_cols[owner_line] as isize + delta).max(0) as usize
+                    }
+                    _ => continue,
                 }
             }
             LineAnchor::LeadingTrivia {
@@ -2399,6 +2423,30 @@ fn compute_mid_construct_else_anchors(
 /// statement (with `object_collection_array_initializers = false`) although it keeps the
 /// contents: the `{`
 /// of `new X() {`, `new[] {`, `new int[] {` and `int[] a = {`, and the `}` of `new int[] {`.
+/// Lines of a multi-line collection expression that move with their statement or member
+/// (by its anchor delta) although Roslyn suppresses the formatting inside the brackets
+/// (`AddSuppressAllOperationIfOnMultipleLine` from `[` to `]`): the gaps at both edges of
+/// that span are not edge-exclusively inside it, so the line of `[`, of the first element
+/// after `[` and of `]` shift; `]` after a trailing comma does not (the comma's line
+/// operation places it first, at its column). The other elements keep their columns.
+fn shifted_collection_expression_line(
+    cst: &CstIndex<'_>,
+    frozen: &FrozenInitializers,
+    tok_idx: usize,
+) -> bool {
+    let Some((open, close)) = frozen.range_of(tok_idx) else {
+        return false;
+    };
+    if cst.tokens[open].token.kind != SyntaxKind::OpenBracket
+        || cst.nodes[cst.tokens[open].parent].kind != SyntaxKind::CollectionExpression
+    {
+        return false;
+    }
+    tok_idx == open
+        || (tok_idx == open + 1 && tok_idx != close)
+        || (tok_idx == close && cst.tokens[close - 1].token.kind != SyntaxKind::Comma)
+}
+
 fn reindented_collection_brace(cst: &CstIndex<'_>, tok_idx: usize, options: &FormatOptions) -> bool {
     if options
         .new_line_before_open_brace

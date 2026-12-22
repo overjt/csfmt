@@ -5964,3 +5964,19 @@ fn close_brace_of_a_block_puts_the_next_token_on_a_new_line() {
     let expected = "class C\n{\n    public class R\n    {\n        public int A\n        {\n            get; set;\n        }\n        public int B\n        {\n            get; set;\n        }\n    }\n    public class T\n    {\n        void M()\n        {\n        }\n        int x;\n    }\n}\n";
     assert_ws(input, expected, &options);
 }
+
+#[test]
+fn multi_line_collection_expression_edges_move_with_their_statement() {
+    // Verified with `dotnet format whitespace`: Roslyn suppresses formatting from `[` to `]`
+    // of a multi-line collection expression, but the gaps at both edges are not inside that
+    // span: the lines of `[`, of the first element and of `]` (not after a trailing comma)
+    // shift with their statement, a comment before `]` with them; the other elements keep
+    // their columns.
+    let input = "class C\n{\n    void N()\n    {\n          var b = F(1,\n              [\n                  C(1),\n                  C(2)\n                  // last\n              ]);\n          int[] d = [\n              1,\n              2,\n              ];\n    }\n}\n";
+    let expected = "class C\n{\n    void N()\n    {\n        var b = F(1,\n            [\n                C(1),\n                  C(2)\n            // last\n            ]);\n        int[] d = [\n            1,\n              2,\n              ];\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+    let mut options = test_options();
+    options.indent_size = 2;
+    let expected = "class C\n{\n  void N()\n  {\n    var b = F(1,\n        [\n            C(1),\n                  C(2)\n        // last\n        ]);\n    int[] d = [\n        1,\n              2,\n              ];\n  }\n}\n";
+    assert_ws(input, expected, &options);
+}
