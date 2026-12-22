@@ -879,11 +879,12 @@ fn binary_operators_unary_operators_generics_and_token_merge_safety() {
     assert_ws(input, expected_ba, &test_options());
 
     // None: binary ops collapse (not a declarator's `=`), unary intact, generics intact, and
-    // `- -b` stays `- -b` (never `--b`!)
+    // `- -b` becomes `--b` like dotnet format does (see
+    // `binary_operators_none_joins_operators_into_other_tokens_like_dotnet_format`).
     let mut opts_none = test_options();
     opts_none.space_around_binary_operators = BinaryOperatorSpacing::None;
-    let expected_none = "class C\n{\n    void M(int a, int b, bool flag)\n    {\n        var x = a+b*2- -b;\n        var y = !flag&&~a==-1;\n        var list = new List<Dictionary<string, int>>();\n        var slice = arr[0..5];\n    }\n}\n";
-    assert_ws(input, expected_none, &opts_none);
+    let expected_none = "class C\n{\n    void M(int a, int b, bool flag)\n    {\n        var x = a+b*2--b;\n        var y = !flag&&~a==-1;\n        var list = new List<Dictionary<string, int>>();\n        var slice = arr[0..5];\n    }\n}\n";
+    assert_eq!(format_str(input, &opts_none).formatted, expected_none);
 
     // Ignore: preserves existing operator spacing
     let mut opts_ignore = test_options();
@@ -6036,4 +6037,21 @@ fn binary_operators_join_operators_when_the_tokens_stay_the_same() {
         "class C\n{\n    void M()\n    {\n        var y3 = a---b;\n        var y4 = a+++b;\n        var y6 = c&&&d;\n        var y8 = a**p;\n    }\n}\n",
         &options,
     );
+}
+
+#[test]
+fn binary_operators_none_joins_operators_into_other_tokens_like_dotnet_format() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): with
+    // `csharp_space_around_binary_operators = none` Roslyn removes the space next to a
+    // binary operator even when the tokens then lex differently (`2 - -b` -> `2--b`), also
+    // inside interpolation holes; not in `#pragma warning disable format` regions, across
+    // lines or around a comment. Two unary operators keep their space (`- -b`).
+    let mut options = test_options();
+    options.space_around_binary_operators = BinaryOperatorSpacing::None;
+    let input = "class C\n{\n    void M()\n    {\n        var x1 = 2 - -b;\n        var x3 = 2 - --b;\n        var x5 = c & &d;\n        var x7 = a - - -b;\n        var x8 = a- -b;\n        var y5 = a-- - -b;\n        var x2 = a - /*c*/ -b;\n        var x3 = a -\n            -b;\n        M(a - -b, a + +b);\n#pragma warning disable format\n        var y1 = a - -b;\n#pragma warning restore format\n        var y2 = $\"{a - -b} {a + b}\";\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var x1 = 2--b;\n        var x3 = 2---b;\n        var x5 = c&&d;\n        var x7 = a-- -b;\n        var x8 = a--b;\n        var y5 = a----b;\n        var x2 = a- /*c*/ -b;\n        var x3 = a-\n            -b;\n        M(a--b, a++b);\n#pragma warning disable format\n        var y1 = a - -b;\n#pragma warning restore format\n        var y2 = $\"{a--b} {a+b}\";\n    }\n}\n";
+    assert_eq!(format_str(input, &options).formatted, expected);
+    // The default spacing keeps the tokens.
+    let kept = "class C\n{\n    void M()\n    {\n        var x1 = 2 - -b;\n        var y2 = $\"{a - -b}\";\n    }\n}\n";
+    assert_ws(kept, kept, &test_options());
 }

@@ -197,6 +197,55 @@ pub(crate) fn format_spacing_with_cst(
     apply_edits(source, edits)
 }
 
+/// Gaps between two operators where Roslyn removes the space with
+/// `csharp_space_around_binary_operators = none` although the lexer then reads other tokens
+/// (`SpacingFormattingRule` does not check it): `2 - -b` becomes `2--b`, `c & &d` `c&&d`,
+/// `a - --b` `a---b`. The spacing pass keeps one space there (every pass must keep the
+/// tokens); the caller joins them once all passes are done.
+pub(crate) fn token_changing_operator_joins(
+    cst: &CstIndex<'_>,
+    errors: &[SyntaxError],
+    source: &str,
+    options: &FormatOptions,
+) -> Vec<TextRange> {
+    let mut joins = Vec::new();
+    if options.space_around_binary_operators != BinaryOperatorSpacing::None || cst.tokens.len() < 2
+    {
+        return joins;
+    }
+    let frozen = FrozenInitializers::build(cst);
+    let roles = PatternRoles::build(cst);
+    let wrapped = wrapped_initializer_ranges(cst);
+    let missing = MissingTokens::build(cst, errors);
+    let skipped = SkippedTokens::build(cst, errors);
+    for i in 0..cst.tokens.len() - 1 {
+        let j = i + 1;
+        if !(is_binary_or_assignment_operator_token(cst, i)
+            || is_binary_or_assignment_operator_token(cst, j))
+            || !cst.tokens_on_same_line(i, j)
+            || cst.has_comment_or_directive_between(i, j)
+            || frozen.freezes_gap_before(j)
+            || wrapped.iter().any(|&(open, close)| open < j && j <= close)
+            || cst.is_in_error_node(i)
+            || cst.is_in_error_node(j)
+            || skipped.keeps_gap_before(j)
+            || missing.before(j)
+            || !would_merge(cst, i, j)
+        {
+            continue;
+        }
+        let gap = TextRange::new(cst.tokens[i].token.range.end, cst.tokens[j].token.range.start);
+        if overlaps_any_error(gap, errors) {
+            continue;
+        }
+        let existing = &source[gap.start..gap.end];
+        if desired_spacing(cst, &roles, i, j, existing, options) == SpaceAction::None {
+            joins.push(gap);
+        }
+    }
+    joins
+}
+
 /// Single-line array and collection initializers whose `{` starts a new line after the
 /// previous token (`int[] a =\n    {1, 2};`). SuppressFormattingRule suppresses spacing from the
 /// token before `{` through `}` when that span is on multiple lines, so Roslyn keeps the
