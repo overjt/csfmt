@@ -6074,3 +6074,14 @@ fn extension_block_keyword_takes_no_space_before_its_parameter_list() {
     let expected = "static class C\n{\n    extension(IMock mock)\n    {\n    }\n    extension<T>(T x)\n    {\n    }\n}\n";
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn function_pointer_parameter_list_follows_declaration_parentheses_option() {
+    // Verified with `dotnet format whitespace`: SpacingFormattingRule spaces the inside of a
+    // FunctionPointerParameterList by `WithinMethodDeclarationParenthesis`.
+    let input = "unsafe class C\n{\n    delegate*<int, void> a;\n    delegate* unmanaged[Cdecl]<int, void> b;\n    delegate* managed<List<int>, void> c;\n    delegate*<void> d;\n    void M(delegate*<ref int, in int, int> f) { }\n}\n";
+    let mut opts = test_options();
+    opts.space_between_method_declaration_parameter_list_parentheses = true;
+    let expected = "unsafe class C\n{\n    delegate*< int, void > a;\n    delegate* unmanaged[Cdecl]< int, void > b;\n    delegate* managed< List<int>, void > c;\n    delegate*< void > d;\n    void M( delegate*< ref int, in int, int > f ) { }\n}\n";
+    assert_ws(input, expected, &opts);
+}

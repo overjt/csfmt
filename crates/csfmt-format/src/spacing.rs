@@ -794,6 +794,17 @@ fn desired_spacing(
     // -------------------------------------------------------------------------
     // 11. Generics `<` and `>`
     // -------------------------------------------------------------------------
+    // `delegate*<int, void>`: SpacingFormattingRule spaces the inside of a
+    // FunctionPointerParameterList by `WithinMethodDeclarationParenthesis`.
+    if (prev.text == "<"
+        && prev_pk == SyntaxKind::TypeArgumentList
+        && is_function_pointer_parameter_list(cst, prev_parent))
+        || (next.text == ">"
+            && next_pk == SyntaxKind::TypeArgumentList
+            && is_function_pointer_parameter_list(cst, next_parent))
+    {
+        return bool_space(options.space_between_method_declaration_parameter_list_parentheses);
+    }
     if next.text == "<"
         && matches!(
             next_pk,
@@ -1388,6 +1399,15 @@ fn is_member_binding_dot(cst: &CstIndex<'_>, tok_idx: usize) -> bool {
         let q = cst.tokens[tok_idx - 1].token;
         q.kind == SyntaxKind::Operator && q.text == "?"
     }
+}
+
+/// The `<...>` of a function pointer type, which the parser builds as a `TypeArgumentList` in
+/// a `GenericName` led by `delegate` (`delegate* unmanaged[Cdecl]<int, void>`).
+fn is_function_pointer_parameter_list(cst: &CstIndex<'_>, list: usize) -> bool {
+    cst.nodes[list].parent.is_some_and(|name| {
+        cst.nodes[name].kind == SyntaxKind::GenericName
+            && cst.tokens[cst.nodes[name].first_tok].token.is_keyword("delegate")
+    })
 }
 
 /// A `checked(...)` / `unchecked(...)` expression, which the parser builds as a
