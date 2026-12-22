@@ -1078,6 +1078,44 @@ impl<'a> IndentCtx<'a> {
                     if open_line < tok_line && open_starts_line {
                         return self.line_target(open_line, computed);
                     }
+                    // A `}` gets a line operation (`TokenBasedFormattingRule`), and the braces
+                    // of a lambda body, an anonymous object or the initializer of an object
+                    // creation or `with` expression are an alignment block relative to the
+                    // first token on the line of their base token (`{` itself for a lambda
+                    // body, else `new` or the first token of the expression): a `}` closing a
+                    // `{` that ends a line aligns with that line.
+                    let alignment_base = if open_line >= tok_line {
+                        None
+                    } else if kind == SyntaxKind::Block
+                        && cst.parent_kind(node_id) == Some(SyntaxKind::LambdaExpression)
+                    {
+                        Some(open_idx)
+                    } else if kind == SyntaxKind::AnonymousObjectCreationExpression {
+                        Some(node.first_tok)
+                    } else if kind == SyntaxKind::InitializerExpression
+                        && !is_collection_initializer(cst, node_id)
+                    {
+                        node.parent
+                            .filter(|&p| {
+                                matches!(
+                                    cst.nodes[p].kind,
+                                    SyntaxKind::ObjectCreationExpression
+                                        | SyntaxKind::AnonymousObjectCreationExpression
+                                        | SyntaxKind::WithExpression
+                                )
+                            })
+                            .map(|p| cst.nodes[p].first_tok)
+                    } else {
+                        None
+                    };
+                    if let Some(base) = alignment_base {
+                        let base_line = line_map.line_of(cst.tokens[base].token.range.start);
+                        let mut cols = self.line_target(base_line, computed);
+                        if self.braces_indented(node_id) {
+                            cols += unit;
+                        }
+                        return cols;
+                    }
                     if let Some(stmt_line) = active_stmt_anchor_line {
                         let owner_start_line = brace_owner_start_line(cst, line_map, path, pos);
                         if owner_start_line > stmt_line {
