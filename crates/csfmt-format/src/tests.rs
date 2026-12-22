@@ -6208,3 +6208,18 @@ fn regions_are_reformatted_whenever_roslyn_formats_their_trivia() {
     );
     }
 }
+
+#[test]
+fn directives_are_formatted_in_every_span_roslyn_formats_with_tabs() {
+    // Checked with dotnet format whitespace (SDK 10.0.401): with tabs, every span of comments or directives before a token starting a line is formatted, so its directives lose their trailing whitespace even when nothing else changes.
+    {
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    options.preprocessor_symbols = Some(Vec::new());
+    assert_ws(
+        "class C\n{\n\tvoid M()\n\t{\n#if X  \n\t\tint a;\n#endif  \n\t\tint b; // c  \n#pragma warning disable CS1  \n\t\tint d;\n\t}\n#if Y\n    int E;\n#endif    \n}\n",
+        "class C\n{\n\tvoid M()\n\t{\n#if X\n\t\tint a;\n#endif\n\t\tint b; // c  \n#pragma warning disable CS1\n\t\tint d;\n\t}\n#if Y\n    int E;\n#endif\n}\n",
+        &options,
+    );
+    }
+}

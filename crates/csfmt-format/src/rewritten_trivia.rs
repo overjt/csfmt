@@ -51,6 +51,7 @@ pub(crate) fn apply(
         text: after,
         tab_width: options.tab_width,
     };
+    let frozen = crate::cst::FrozenInitializers::build(&cst);
     let mut out = String::with_capacity(after.len());
     let mut cursor = 0;
     for i in 0..after_tokens.len() {
@@ -70,6 +71,7 @@ pub(crate) fn apply(
         let old_gap = gap(&before_tokens);
         let rewritten = comparable(&old_gap, at_eof) != comparable(&new_gap, at_eof)
             || has_doc_comment_followed_by_directive(&new_gap)
+            || formatted_with_tabs(&cst, &frozen, i, &new_gap, after, options)
             || continues_trailing_comment(&new_gap, after, after_tokens[i], options.tab_width)
             || (comment_before_continuation(&cst, i, &new_gap, after, options.tab_width)
                 && !original.keeps_comments(i, cst.tokens.len(), &columns));
@@ -102,6 +104,37 @@ pub(crate) fn apply(
     }
     out.push_str(&after[cursor..]);
     out
+}
+
+/// With `indent_style = tab`, Roslyn formats every trivia span holding comments or
+/// directives before a token that starts a line (`ComplexTrivia.ShouldFormat`), changed or
+/// not, unless spacing is suppressed there (inside a multi-line initializer and before its
+/// `{`).
+fn formatted_with_tabs(
+    cst: &crate::cst::CstIndex<'_>,
+    frozen: &crate::cst::FrozenInitializers,
+    i: usize,
+    gap: &[SyntaxTrivia],
+    text: &str,
+    options: &FormatOptions,
+) -> bool {
+    if options.indent_style != csfmt_config::IndentStyle::Tab
+        || i == 0
+        || i >= cst.tokens.len()
+        || !gap.iter().any(|t| !matches!(t.kind, SyntaxKind::Whitespace | SyntaxKind::EndOfLine))
+    {
+        return false;
+    }
+    let token = cst.tokens[i].token;
+    if frozen.freezes_gap_before(i)
+        && !(token.kind == SyntaxKind::OpenBracket && frozen.is_outer_delimiter(i))
+    {
+        return false;
+    }
+    let start = token.range.start;
+    let line_start = text[..start].rfind(['\n', '\r']).map_or(0, |p| p + 1);
+    line_start > cst.tokens[i - 1].token.range.end
+        && text[line_start..start].chars().all(csfmt_syntax::is_horizontal_whitespace)
 }
 
 fn push_with_line_breaks(out: &mut String, text: &str, newline: &str) {
