@@ -5013,3 +5013,13 @@ fn comments_before_a_closing_paren_take_its_indentation() {
     let expected = "class C\n{\n    void M()\n    {\n        F(a,\n            b\n        // at the paren\n        );\n        G(a,\n            b\n        // misplaced\n        // misplaced 2\n        );\n        H(a,\n            b\n        // at the argument level\n        );\n    }\n}\n";
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn regions_before_continuations_get_the_base_indentation_of_their_position() {
+    // Verified with `dotnet format whitespace`: `PreserveLinesWithDefaultIndentation` puts a
+    // `#region` before a continuation token at `GetBaseIndentation` (the statement's level),
+    // and leaves it alone when it already is there.
+    let input = "class C\n{\n    void M()\n    {\n        var t = B.Create()\n            #region a\n\n            .With(x => x\n                .Y())\n\n            #endregion\n            .Build();\n        var u = B.Create()\n        #region b\n            .With(1)\n        #endregion\n            .Build();\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var t = B.Create()\n        #region a\n\n            .With(x => x\n                .Y())\n\n        #endregion\n            .Build();\n        var u = B.Create()\n        #region b\n            .With(1)\n        #endregion\n            .Build();\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}

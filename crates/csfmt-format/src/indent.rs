@@ -331,7 +331,38 @@ pub(crate) fn format_indent_with_cst<'a>(
                     if trimmed_after_hash.starts_with("region")
                         || trimmed_after_hash.starts_with("endregion")
                     {
-                        match regions.get_or_insert_with(|| RegionRules::build(cst, source, options)).rule(trivia.range.start) {
+                        let rule = regions.get_or_insert_with(|| RegionRules::build(cst, source, options)).rule(trivia.range.start);
+                        let columns = FormattedColumns {
+                            cst,
+                            line_map: &line_map,
+                            line_target_cols: &line_target_cols,
+                            first_tok_on_line: &first_tok_on_line,
+                            tab_width: options.tab_width,
+                        };
+                        // Before a token that continues its statement, Roslyn leaves the
+                        // trivia alone when each comment and region sits at its base
+                        // indentation (see the comments below).
+                        let kept = !matches!(rule, RegionRule::Preserve)
+                            && owner_tok.is_some_and(|owner| {
+                                ctx.continued_construct_start_line(owner).is_some()
+                                    && original.keeps_comments(owner, cst.tokens.len(), &columns)
+                            });
+                        // `GetBaseIndentation` at a directive before `owner`: before a token
+                        // that continues its statement, the statement's level.
+                        let mut base_at = |owner: Option<usize>| {
+                            owner
+                                .filter(|&o| ctx.continued_construct_start_line(o).is_some())
+                                .and_then(|o| original.base_indentation_before(o, cst.tokens.len(), &columns))
+                                .unwrap_or_else(|| {
+                                    ctx.indent_cols_for_leading_trivia(
+                                        owner,
+                                        &line_target_cols,
+                                        &mut path_buf,
+                                        &mut cont_lines_buf,
+                                    )
+                                })
+                        };
+                        match if kept { RegionRule::Preserve } else { rule } {
                             RegionRule::Preserve => {
                                 keeps_comment_text = true;
                                 orig_cols[line]
@@ -340,29 +371,14 @@ pub(crate) fn format_indent_with_cst<'a>(
                             // when Roslyn reformats its trivia, i.e. (`CodeShapeAnalyzer`)
                             // when it is not at the base indentation of its own position.
                             RegionRule::MatchRegion(region_owner) => {
-                                let default = ctx.indent_cols_for_leading_trivia(
-                                    *owner_tok,
-                                    &line_target_cols,
-                                    &mut path_buf,
-                                    &mut cont_lines_buf,
-                                );
+                                let default = base_at(*owner_tok);
                                 if orig_cols[line] == default {
                                     default
                                 } else {
-                                    ctx.indent_cols_for_leading_trivia(
-                                        region_owner,
-                                        &line_target_cols,
-                                        &mut path_buf,
-                                        &mut cont_lines_buf,
-                                    )
+                                    base_at(region_owner)
                                 }
                             }
-                            RegionRule::Default => ctx.indent_cols_for_leading_trivia(
-                                *owner_tok,
-                                &line_target_cols,
-                                &mut path_buf,
-                                &mut cont_lines_buf,
-                            ),
+                            RegionRule::Default => base_at(*owner_tok),
                         }
                     } else {
                         // `#if`, `#else`, `#elif`, `#endif`, `#pragma`, `#nullable`, `#define`, etc.
