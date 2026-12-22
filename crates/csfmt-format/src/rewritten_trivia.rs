@@ -16,7 +16,7 @@
 //! (every `///` line) and disabled text; those inside a `/* */` comment are rewritten. Observed with SDK 10.0.401, which also always
 //! rewrites a span that holds a documentation comment directly followed by a directive.
 
-use csfmt_config::FormatOptions;
+use csfmt_config::{BinaryOperatorSpacing, FormatOptions};
 use csfmt_syntax::{SyntaxKind, SyntaxToken, SyntaxTrivia};
 
 use crate::indentation_tree::{OriginalLayout, TokenColumns};
@@ -78,6 +78,17 @@ pub(crate) fn apply(
         }
         let start = new_gap[0].range.start;
         out.push_str(&after[cursor..start]);
+        // Roslyn measures from the original text (`TreeData.GetOriginalColumn`).
+        let span_start = if i == 0 {
+            0
+        } else {
+            let token = before_tokens[i - 1];
+            column(before, token.range.start, options.tab_width) + token.text.chars().count()
+        };
+        let mut old_directives = old_gap
+            .iter()
+            .filter(|t| t.kind == SyntaxKind::PreprocessorDirective)
+            .map(|t| column(before, t.range.start, options.tab_width));
         let mut owned_line_break = false;
         for trivia in &new_gap {
             match trivia.kind {
@@ -89,7 +100,11 @@ pub(crate) fn apply(
                     push_with_line_breaks(&mut out, &trivia.text, newline.unwrap_or("\n"));
                 }
                 SyntaxKind::PreprocessorDirective => {
-                    out.push_str(&normalize_directive(&trivia.text));
+                    let columns = DirectiveColumns {
+                        span_start,
+                        directive: old_directives.next().unwrap_or(0),
+                    };
+                    out.push_str(&normalize_directive(&trivia.text, options, columns));
                 }
                 _ => out.push_str(&trivia.text),
             }
@@ -132,16 +147,43 @@ fn comparable(gap: &[SyntaxTrivia], at_eof: bool) -> String {
     }
 }
 
+/// Where a directive of a rewritten span stands, for the widths Roslyn gives the whitespace
+/// it rewrites (see [`normalize_directive`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct DirectiveColumns {
+    /// The original column after the token before the span (`AbstractTriviaFormatter`'s
+    /// initial column, which `CSharpStructuredTriviaFormatEngine` gets), 0 at the start of
+    /// the file.
+    pub(crate) span_start: usize,
+    /// The original column of the directive's `#`.
+    pub(crate) directive: usize,
+}
+
 /// A directive as Roslyn's `CSharpStructuredTriviaFormatEngine` formats it in a rewritten
-/// span, with the default spacing options (verified with `dotnet format whitespace`):
-/// no space between `#` and the keyword (`StructuredTriviaFormattingRule`) nor before the
-/// end of the directive, one space between words and around binary operators, none inside
-/// parentheses, after `!` or before a comma (`#if (A || B) && !C`,
-/// `#line (1, 1) - (1, 100) 5 "a.razor"`, `#pragma warning disable CS1, CS2`). The message
-/// of `#region`, `#endregion`, `#error` and `#warning` and a trailing `//` comment (with
-/// the whitespace before it) are trivia of the end of the directive: kept as they are.
+/// span (verified with `dotnet format whitespace`): no space between `#` and the keyword
+/// (`StructuredTriviaFormattingRule`) nor before the end of the directive, one space between
+/// words, after a comma and around the `-` of `#line`, none after `(`, before `)` or a comma
+/// (`#line (1, 1) - (1, 100) 5 "a.razor"`, `#pragma warning disable CS1, CS2`). The
+/// expression of `#if` and `#elif` follows the user's options like code
+/// (`SpacingFormattingRule`): `csharp_space_after_keywords_in_control_flow_statements`
+/// between `#if` and `(`, `csharp_space_between_parentheses = expressions` inside
+/// parentheses and `csharp_space_around_binary_operators` around `&&`, `||`, `==`, `!=`
+/// (`ignore` keeps the original width, as spaces); nothing after `!`. The comma options do
+/// not apply (the commas are not in an argument list).
+///
+/// The message of `#region`, `#endregion`, `#error` and `#warning` is kept as it is. A `//`
+/// comment at the end (also right after one of those keywords) keeps its text and the
+/// whitespace before it, unless that whitespace holds a tab (`ShouldFormatSingleLine`):
+/// then Roslyn writes it as spaces up to the next tab stop counted from
+/// `columns.span_start` plus the formatted directive's width, and appends to the comment as
+/// many spaces as the original whitespace and comment were wide (observed:
+/// `#if A\t// c` after `int x = 1;` at column 8 becomes `#if A    // c       `).
 /// After `#`, an unknown word is a bad directive: one space, the rest kept.
-pub(crate) fn normalize_directive(text: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn normalize_directive<'a>(
+    text: &'a str,
+    options: &FormatOptions,
+    columns: DirectiveColumns,
+) -> std::borrow::Cow<'a, str> {
     use std::borrow::Cow;
     let trimmed = || Cow::Borrowed(text.trim_end_matches([' ', '\t']));
     let Some(body) = text.strip_prefix('#') else {
@@ -155,39 +197,85 @@ pub(crate) fn normalize_directive(text: &str) -> std::borrow::Cow<'_, str> {
     if keyword.is_empty() {
         return trimmed();
     }
-    let normalized = match keyword {
+    let rest_offset = text.len() - rest.len();
+    let after_keyword = rest.trim_start_matches([' ', '\t']);
+    let comment_after_keyword = after_keyword.starts_with("//");
+    let (head, tail) = match keyword {
+        "region" | "endregion" | "error" | "warning" if comment_after_keyword => {
+            (format!("#{keyword}"), Some(rest_offset))
+        }
         "region" | "endregion" | "error" | "warning" => {
-            if has_message(text) {
-                format!("#{keyword}{rest}")
+            if after_keyword.trim_end().is_empty() {
+                (format!("#{keyword}"), None)
             } else {
-                format!("#{keyword}")
+                // A message: kept, trailing whitespace included.
+                let normalized = format!("#{keyword}{rest}");
+                return if normalized == text { Cow::Borrowed(text) } else { Cow::Owned(normalized) };
             }
         }
         // Anything after `#else` or `#endif` but a comment is skipped text: left alone.
-        "else" | "endif"
-            if !rest.trim_start_matches([' ', '\t']).is_empty()
-                && !rest.trim_start_matches([' ', '\t']).starts_with("//") =>
-        {
+        "else" | "endif" if !after_keyword.is_empty() && !comment_after_keyword => {
             return trimmed();
         }
         "define" | "undef" | "if" | "elif" | "else" | "endif" | "nullable" | "pragma"
-        | "line" => match normalize_directive_arguments(rest) {
-            Some(args) => format!("#{keyword}{args}"),
-            None => return trimmed(),
-        },
+        | "line" => {
+            let Some((args, comment)) =
+                normalize_directive_arguments(keyword, rest, text, rest_offset, options, columns)
+            else {
+                return trimmed();
+            };
+            (format!("#{keyword}{args}"), comment)
+        }
         _ if rest.starts_with(|c: char| c.is_alphanumeric() || c == '_') => return trimmed(),
-        _ if rest.trim().is_empty() => format!("# {keyword}"),
-        _ => format!("# {keyword}{rest}"),
+        _ if comment_after_keyword => (format!("# {keyword}"), Some(rest_offset)),
+        _ if rest.trim().is_empty() => (format!("# {keyword}"), None),
+        _ => (format!("# {keyword}{rest}"), None),
     };
+    let mut normalized = head;
+    if let Some(start) = tail {
+        // `text[start..]`: the whitespace before the comment, then the comment.
+        let tail = &text[start..];
+        let ws_len = tail.len() - tail.trim_start_matches([' ', '\t']).len();
+        let (ws, comment) = tail.split_at(ws_len);
+        if ws.contains('\t') {
+            let tab_width = options.tab_width.max(1);
+            let at = columns.span_start + normalized.chars().count();
+            let spaces = advance(at, ws, tab_width) - at;
+            let original_end = advance(columns.directive, &text[..start], tab_width);
+            let trail = advance(original_end, tail, tab_width) - original_end;
+            normalized.push_str(&" ".repeat(spaces));
+            normalized.push_str(comment);
+            normalized.push_str(&" ".repeat(trail));
+        } else {
+            normalized.push_str(tail);
+        }
+    }
     if normalized == text { Cow::Borrowed(text) } else { Cow::Owned(normalized) }
 }
 
+/// The column after `text` written from column `col` (tabs to the next tab stop).
+fn advance(col: usize, text: &str, tab_width: usize) -> usize {
+    text.chars()
+        .fold(col, |col, c| if c == '\t' { col + tab_width - col % tab_width } else { col + 1 })
+}
+
 /// The tokens after a directive keyword, spaced like Roslyn (see [`normalize_directive`]),
-/// with a leading space when there is any; `None` for text it does not recognize.
-fn normalize_directive_arguments(rest: &str) -> Option<String> {
-    let mut tokens: Vec<&str> = Vec::new();
-    let mut comment: Option<&str> = None;
+/// with a leading space when there is any, and the offset in `text` (the whole directive,
+/// where `rest` starts at `rest_offset`) of the whitespace before a trailing comment; `None`
+/// for text it does not recognize.
+fn normalize_directive_arguments(
+    keyword: &str,
+    rest: &str,
+    text: &str,
+    rest_offset: usize,
+    options: &FormatOptions,
+    columns: DirectiveColumns,
+) -> Option<(String, Option<usize>)> {
+    // (token, offset of the whitespace before it, in `rest`)
+    let mut tokens: Vec<(&str, usize)> = Vec::new();
+    let mut comment: Option<usize> = None;
     let mut i = 0;
+    let mut ws_start = 0;
     let bytes = rest.as_bytes();
     while i < rest.len() {
         let c = bytes[i];
@@ -198,9 +286,7 @@ fn normalize_directive_arguments(rest: &str) -> Option<String> {
                 continue;
             }
             b'/' if bytes.get(i + 1) == Some(&b'/') => {
-                // The comment keeps the whitespace before it.
-                let ws_start = rest[..i].trim_end_matches([' ', '\t']).len();
-                comment = Some(&rest[ws_start..]);
+                comment = Some(rest_offset + ws_start);
                 break;
             }
             b'"' => {
@@ -220,36 +306,51 @@ fn normalize_directive_arguments(rest: &str) -> Option<String> {
             }
             _ => return None,
         }
-        tokens.push(&rest[start..i]);
+        tokens.push((&rest[start..i], ws_start));
+        ws_start = i;
     }
+    let expression = matches!(keyword, "if" | "elif");
+    let tab_width = options.tab_width.max(1);
+    let binary = |t: &str| matches!(t, "&&" | "||" | "==" | "!=");
     let mut out = String::with_capacity(rest.len());
     let mut previous: Option<&str> = None;
-    for token in tokens {
-        // One space everywhere (between words, after a comma, around binary operators)
-        // but before a comma or `)` and after `(` or a unary `!`.
-        let space = previous
-            .is_none_or(|prev| !(token == "," || token == ")" || prev == "(" || prev == "!"));
-        if space {
-            out.push(' ');
-        }
+    for (token, ws_start) in tokens {
+        let spaces = match previous {
+            // `#if (`: like `if (`; `#elif (` gets the default space.
+            None if expression && token == "(" && keyword == "if" => {
+                usize::from(options.space_after_keywords_in_control_flow_statements)
+            }
+            None => 1,
+            Some(prev) if expression && (prev == "(" || token == ")") => {
+                usize::from(options.space_between_parentheses.expressions)
+            }
+            Some("!") => 0,
+            Some(prev) if expression && (binary(prev) || binary(token)) => {
+                match options.space_around_binary_operators {
+                    BinaryOperatorSpacing::BeforeAndAfter => 1,
+                    BinaryOperatorSpacing::None => 0,
+                    // `PreserveSpaces`: the original width, measured in the original line.
+                    BinaryOperatorSpacing::Ignore => {
+                        let ws_end = ws_start + rest[ws_start..].len()
+                            - rest[ws_start..].trim_start_matches([' ', '\t']).len();
+                        let from = advance(
+                            columns.directive,
+                            &text[..rest_offset + ws_start],
+                            tab_width,
+                        );
+                        advance(from, &rest[ws_start..ws_end], tab_width) - from
+                    }
+                }
+            }
+            // One space everywhere else (between words, after a comma) but before a comma
+            // or `)` and after `(`.
+            Some(prev) => usize::from(!(token == "," || token == ")" || prev == "(")),
+        };
+        out.extend(std::iter::repeat_n(' ', spaces));
         out.push_str(token);
         previous = Some(token);
     }
-    if let Some(comment) = comment {
-        out.push_str(comment);
-    }
-    Some(out)
-}
-
-/// `#region`, `#endregion`, `#error` and `#warning` with text after the keyword: the text,
-/// trailing whitespace included, is the directive's message.
-fn has_message(directive: &str) -> bool {
-    let text = directive.trim_start().trim_start_matches('#').trim_start();
-    let keyword_len = text
-        .find(|c: char| !c.is_ascii_alphabetic())
-        .unwrap_or(text.len());
-    matches!(&text[..keyword_len], "region" | "endregion" | "error" | "warning")
-        && !text[keyword_len..].trim().is_empty()
+    Some((out, comment))
 }
 
 fn column(text: &str, offset: usize, tab_width: usize) -> usize {
@@ -494,7 +595,11 @@ mod tests {
             ("#  endregion  ", "#endregion"),
             ("#foo   bar  ", "# foo   bar  "),
         ] {
-            assert_eq!(normalize_directive(input), expected, "{input}");
+            assert_eq!(
+                normalize_directive(input, &FormatOptions::default(), DirectiveColumns::default()),
+                expected,
+                "{input}"
+            );
         }
     }
 

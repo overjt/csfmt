@@ -5947,3 +5947,79 @@ fn tabs_next_to_comments_become_spaces_where_roslyn_rewrites_the_trivia() {
     options.indent_style = IndentStyle::Tab;
     assert_ws(input, "class C\n{\n\tvoid M()\n\t{\n\t\tint     /**/ a = 1;\n\t\tint /**/\tb = 2;\n\t\tint /*x*/    /**/   c = 3;\n\t\tint d = 1;  // t1\n\t\tint e = 1;  // t2\n\t\tint f;\n\t\tint g = 1;  /* t3 */\n\t\tint h;\n\t}\n}\n", &options);
 }
+
+#[test]
+fn directive_expressions_follow_the_spacing_options_in_rewritten_spans() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): the misindented `x++;`
+    // makes Roslyn rewrite the span, and `CSharpStructuredTriviaFormatEngine` spaces the
+    // `#if`/`#elif` expressions with the user's options; `#line` and `#pragma` keep the
+    // default spacing (their commas are not in argument lists).
+    let input = "class C\n{\n    void M()\n    {\n        x++;\n#if(A)\n#elif(B)\n#elif ( (B) )\n#elif !(A)\n#elif A&&(B)\n#elif A\t||\tB\n#elif true==false\n#elif A  !=B\n#endif\n#line (1,1)-(1,100) 5 \"a.razor\"\n#pragma warning disable CS1,CS2\n          x++;\n    }\n}\n";
+    let expected = |directives: &str| {
+        format!("class C\n{{\n    void M()\n    {{\n        x++;\n{directives}#line (1, 1) - (1, 100) 5 \"a.razor\"\n#pragma warning disable CS1, CS2\n        x++;\n    }}\n}}\n")
+    };
+    assert_ws(
+        input,
+        &expected("#if (A)\n#elif (B)\n#elif ((B))\n#elif !(A)\n#elif A && (B)\n#elif A || B\n#elif true == false\n#elif A != B\n#endif\n"),
+        &test_options(),
+    );
+    let mut options = test_options();
+    options.space_between_parentheses = ParenthesesSpacing {
+        expressions: true,
+        ..ParenthesesSpacing::default()
+    };
+    assert_ws(
+        input,
+        &expected("#if ( A )\n#elif ( B )\n#elif ( ( B ) )\n#elif !( A )\n#elif A && ( B )\n#elif A || B\n#elif true == false\n#elif A != B\n#endif\n"),
+        &options,
+    );
+    let mut options = test_options();
+    options.space_between_parentheses = ParenthesesSpacing {
+        control_flow_statements: true,
+        type_casts: true,
+        ..ParenthesesSpacing::default()
+    };
+    options.space_after_comma = false;
+    options.space_before_comma = true;
+    assert_ws(
+        input,
+        &expected("#if (A)\n#elif (B)\n#elif ((B))\n#elif !(A)\n#elif A && (B)\n#elif A || B\n#elif true == false\n#elif A != B\n#endif\n"),
+        &options,
+    );
+    let mut options = test_options();
+    options.space_around_binary_operators = BinaryOperatorSpacing::None;
+    assert_ws(
+        input,
+        &expected("#if (A)\n#elif (B)\n#elif ((B))\n#elif !(A)\n#elif A&&(B)\n#elif A||B\n#elif true==false\n#elif A!=B\n#endif\n"),
+        &options,
+    );
+    // `ignore` keeps the original widths, tabs written as spaces.
+    let mut options = test_options();
+    options.space_around_binary_operators = BinaryOperatorSpacing::Ignore;
+    assert_ws(
+        input,
+        &expected("#if (A)\n#elif (B)\n#elif ((B))\n#elif !(A)\n#elif A&&(B)\n#elif A ||  B\n#elif true==false\n#elif A  !=B\n#endif\n"),
+        &options,
+    );
+    let mut options = test_options();
+    options.space_after_keywords_in_control_flow_statements = false;
+    assert_ws(
+        input,
+        &expected("#if(A)\n#elif (B)\n#elif ((B))\n#elif !(A)\n#elif A && (B)\n#elif A || B\n#elif true == false\n#elif A != B\n#endif\n"),
+        &options,
+    );
+}
+
+#[test]
+fn tabs_before_directive_comments_in_rewritten_spans_become_spaces() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): a tab in the whitespace
+    // before a directive's `//` comment makes Roslyn format it (`ShouldFormatSingleLine`).
+    // The whitespace is measured from the original column after the token before the span
+    // plus the formatted directive's width, and the comment gets as many trailing spaces as
+    // the original whitespace and comment were wide.
+    let input = "#define X\t// c\n#nullable enable\t// c\n  class C\n{\n    void M()\n    {\n\tint  x = 1;\n#if A\t// c\n#endif\n          x++;\n        x++;\n#region\t// c\n#endregion\t// d\n#region R\t// c\n#endregion R\t// d\n#error\t// c\n#warning x\t// c\n#warning\t// c\n#foo\t// c\n#if A\t// c  \n#endif\n#pragma warning disable\t// c\n#undef X\t// c\n  #if (A||B)\t//\tc\n#endif\n#if A /* c */\t// d\n#endif\n#if A // c\t\n#endif\n          x++;\n    }\n}\n";
+    let expected = "#define X   // c       \n#nullable enable    // c        \nclass C\n{\n    void M()\n    {\n        int x = 1;\n#if A    // c       \n#endif\n        x++;\n        x++;\n        #region // c     \n        #endregion  // d      \n        #region R\t// c\n        #endregion R\t// d\n#error  // c      \n#warning x\t// c\n#warning    // c        \n# foo   // c        \n#if A   // c           \n#endif\n#pragma warning disable // c     \n#undef X    // c        \n#if (A || B)    //\tc         \n#endif\n#if A /* c */\t// d\n#endif\n#if A // c\t\n#endif\n        x++;\n    }\n}\n";
+    let mut options = test_options();
+    options.preprocessor_symbols = Some(Vec::new());
+    assert_ws(input, expected, &options);
+}
