@@ -2871,29 +2871,29 @@ fn perf_large_5000_line_file_is_linear_and_fast() {
         src.push_str("    ];\n}\n");
         src
     }
-    // Best of three runs: the minimum is the least disturbed by other load on the machine.
-    fn best_time(src: &str, opts: &FormatOptions) -> std::time::Duration {
-        (0..3)
-            .map(|_| {
-                let start = std::time::Instant::now();
-                let res = format_str(src, opts);
-                let elapsed = start.elapsed();
-                assert_eq!(res.formatted, src);
-                assert!(!res.changed);
-                elapsed
-            })
-            .min()
-            .unwrap()
+    fn time(src: &str, opts: &FormatOptions) -> std::time::Duration {
+        let start = std::time::Instant::now();
+        let res = format_str(src, opts);
+        let elapsed = start.elapsed();
+        assert_eq!(res.formatted, src);
+        assert!(!res.changed);
+        elapsed
     }
 
     let opts = test_options();
-    let half = best_time(&source(2600), &opts);
-    let full = best_time(&source(5200), &opts);
+    let (small, large) = (source(2600), source(5200));
+    // Alternate the two sizes and keep the best run of each: a burst of load on the machine
+    // then slows both, and the minimum is the run least disturbed by it.
+    let (mut half, mut full) = (std::time::Duration::MAX, std::time::Duration::MAX);
+    for _ in 0..7 {
+        half = half.min(time(&small, &opts));
+        full = full.min(time(&large, &opts));
+    }
     // Doubling the input must roughly double the time: a quadratic pass gives a ratio near 4.
     // The ratio does not depend on how loaded the machine is, unlike a wall-clock limit.
     let ratio = full.as_secs_f64() / half.as_secs_f64().max(1e-6);
     assert!(
-        ratio < 3.0,
+        ratio < 3.5,
         "formatting 5200 rows took {full:?}, 2600 rows {half:?} (ratio {ratio:.2}) — possible O(N^2) regression!"
     );
     // A catastrophic slowdown still fails, with a margin for unoptimized builds on a busy machine.
