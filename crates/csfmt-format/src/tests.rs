@@ -1036,6 +1036,27 @@ fn single_line_initializer_on_its_own_line_keeps_its_spacing() {
     assert_ws(input, expected, &test_options());
 }
 
+/// Interpolation holes are formatted under any indentation settings (the wrapper they are
+/// formatted in follows `indent_size` and `indent_style`).
+#[test]
+fn interpolation_holes_are_formatted_with_any_indentation() {
+    let mut opts = test_options();
+    opts.indent_size = 3;
+    let input = "class C\n{\n   void M()\n   {\n      var a = c2 is null ? string.Empty : $\"{'`'+c2.code+'`',-14}\";\n   }\n}\n";
+    let expected = "class C\n{\n   void M()\n   {\n      var a = c2 is null ? string.Empty : $\"{'`' + c2.code + '`',-14}\";\n   }\n}\n";
+    let res = format_str(input, &opts);
+    assert_eq!(res.formatted, expected);
+    assert_eq!(format_str(expected, &opts).formatted, expected);
+
+    let mut opts = test_options();
+    opts.indent_style = IndentStyle::Tab;
+    let input = "class C\n{\n\tvoid M()\n\t{\n\t\tvar b = $\"{x+y}\";\n\t}\n}\n";
+    let expected = "class C\n{\n\tvoid M()\n\t{\n\t\tvar b = $\"{x + y}\";\n\t}\n}\n";
+    let res = format_str(input, &opts);
+    assert_eq!(res.formatted, expected);
+    assert_eq!(format_str(expected, &opts).formatted, expected);
+}
+
 #[test]
 fn collapses_horizontal_spaces_respecting_declaration_ignore_and_eol_comments() {
     let input = "class C\n{\n    int   x   =   1;   // aligned comment\n    float foo =   2;   // second comment\n}\n";

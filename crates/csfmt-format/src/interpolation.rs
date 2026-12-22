@@ -13,9 +13,22 @@ use csfmt_syntax::{SyntaxKind, SyntaxNode, interpolation_holes};
 use crate::cst::{CstIndex, FrozenInitializers, LineMap, apply_edits};
 use crate::{FormatMode, TextEdit, format_str_with_mode, non_trivia_tokens_match};
 
-/// Wrapper around a hole expression; the expression starts a statement at two levels.
+/// Wrapper around a hole expression, for parsing only; the expression starts a statement.
 const PREFIX: &str = "class __C\n{\n    void __M()\n    {\n        __h = ";
 const SUFFIX: &str = ";\n    }\n}\n";
+
+/// The wrapper used to format a hole expression: the expression starts a statement at two
+/// indentation levels, written the way the formatter writes it under `options` (so the
+/// formatted wrapper still begins and ends with the same text).
+fn wrapper(options: &FormatOptions) -> (String, String) {
+    let level = options.indent_size.max(1) as usize;
+    let one = crate::indent::render_indent(level, options);
+    let two = crate::indent::render_indent(2 * level, options);
+    (
+        format!("class __C\n{{\n{one}void __M()\n{one}{{\n{two}__h = "),
+        format!(";\n{one}}}\n}}\n"),
+    )
+}
 
 pub(crate) fn format_holes(source: &str, root: &SyntaxNode, options: &FormatOptions) -> String {
     let has_candidates = root.tokens().any(|t| is_interpolated_string(&t.text));
@@ -124,7 +137,8 @@ fn format_expression(
     let statement_cols = 2 * inner.indent_size.max(1) as isize;
     let delta = statement_cols - base_cols as isize;
     let body = shift_lines(&trimmed.replace("\r\n", "\n"), delta, "\n", &inner)?;
-    let wrapped = format!("{PREFIX}{body}{SUFFIX}");
+    let (prefix, suffix) = wrapper(&inner);
+    let wrapped = format!("{prefix}{body}{suffix}");
     if !csfmt_syntax::parse(&wrapped).ok() {
         return None;
     }
@@ -132,7 +146,9 @@ fn format_expression(
     if !non_trivia_tokens_match(&wrapped, &formatted) {
         return None;
     }
-    let body = formatted.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?;
+    let body = formatted
+        .strip_prefix(prefix.as_str())?
+        .strip_suffix(suffix.as_str())?;
     if single_line {
         // A one-line expression stays on one line.
         return (!body.contains('\n')).then(|| body.to_string());
