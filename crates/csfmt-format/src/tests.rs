@@ -5033,3 +5033,22 @@ fn comment_lines_below_trailing_comments_follow_them_away_from_base_indentation(
     let expected = "class C\n{\n    public const int A = 1, // a\n        B = 2, // b\n               // continues b\n               // and more\n        C = 3;\n\n    void M()\n    {\n        var s = \"x\" + // first\n                      // second\n                \"y\";\n    }\n}\n";
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn trailing_empty_lines_follow_dotnet_formats_final_newline_formatter() {
+    // Verified with `dotnet format whitespace`: with `insert_final_newline = false` every
+    // trailing empty line is removed; unset, the line breaks left once the last line's
+    // whitespace is gone are kept.
+    let ends_with_spaces = "class C\n{\n}\n\n   ";
+    let ends_with_blank_lines = "class C\n{\n}\n\n\n";
+    let mut options = test_options();
+    options.insert_final_newline = Some(false);
+    assert_ws(ends_with_spaces, "class C\n{\n}", &options);
+    assert_ws(ends_with_blank_lines, "class C\n{\n}", &options);
+    options.insert_final_newline = Some(true);
+    assert_ws(ends_with_spaces, "class C\n{\n}\n\n", &options);
+    assert_ws(ends_with_blank_lines, ends_with_blank_lines, &options);
+    options.insert_final_newline = None;
+    assert_ws(ends_with_spaces, "class C\n{\n}\n\n", &options);
+    assert_ws(ends_with_blank_lines, ends_with_blank_lines, &options);
+}
