@@ -4968,3 +4968,14 @@ fn missing_embedded_statement_leaves_the_close_brace_to_the_block() {
     let input = "class C\n{\n    void M()\n    {\n        if (x)\n    }\n\n    void N()\n    {\n        while (true)\n          }\n}\n";
     assert_ws(input, input, &test_options());
 }
+
+#[test]
+fn predefined_type_starts_a_local_declaration_whatever_follows_the_name() {
+    // Verified with Roslyn's formatter: `int a b c;` is `int a` (missing `;`) then `b c;`,
+    // and `long d` followed by `F();` on the next line is a declaration missing its `;`.
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        int   a      b   c;\n        long  d\n            F();\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        int a      b c;\n        long d\n            F();\n    }\n}\n",
+        &test_options(),
+    );
+}

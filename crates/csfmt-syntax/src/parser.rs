@@ -2555,6 +2555,12 @@ impl Parser {
         self.at_n_text(after_name, "=")
             || self.at_n(after_name, SyntaxKind::Semicolon)
             || self.at_n(after_name, SyntaxKind::Comma)
+            // Roslyn (`IsPossibleLocalDeclarationStatement`) takes a statement starting with a
+            // predefined type not followed by `.` or `(` for a declaration whatever follows
+            // the name: `int a b c;` is `int a` (missing `;`) then `b c;`.
+            || (self.is_predefined_type_at(idx)
+                && !self.at_n(idx + 1, SyntaxKind::Dot)
+                && !self.at_n(idx + 1, SyntaxKind::OpenParen))
     }
 
     fn skip_attributes_lookahead(&self, mut idx: usize) -> usize {
