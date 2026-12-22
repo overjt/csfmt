@@ -5036,3 +5036,26 @@ fn token_in_place_of_a_name_is_skipped() {
         &test_options(),
     );
 }
+
+#[test]
+fn member_type_without_a_name_is_an_incomplete_member() {
+    // Verified with Roslyn's formatter (SDK 10.0.401 assemblies): `X . Y` is an incomplete
+    // member (formatted as a qualified name), `=` is skipped, and `Z ( 1 );` a constructor
+    // whose `1` is skipped.
+    assert_ws(
+        "class A\n{\n        X  .  Y   =   Z ( 1 );\n}\n",
+        "class A\n{\n    X.Y   =   Z( 1 );\n}\n",
+        &test_options(),
+    );
+}
+
+#[test]
+fn member_type_before_a_brace_is_a_property_without_a_name() {
+    // Verified with Roslyn's formatter (SDK 10.0.401 assemblies): `public async Task {` is a
+    // property with a missing name (not an incomplete member), formatted as a property.
+    assert_ws(
+        "class B\n{\n    public async Task {\n        get {\n            throw null;\n        }\n    }\n    public static B Create()\n    {\n        throw null;\n    }\n}\n",
+        "class B\n{\n    public async Task\n    {\n        get\n        {\n            throw null;\n        }\n    }\n    public static B Create()\n    {\n        throw null;\n    }\n}\n",
+        &test_options(),
+    );
+}

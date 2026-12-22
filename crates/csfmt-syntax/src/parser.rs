@@ -999,6 +999,25 @@ impl Parser {
             return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::IndexerDeclaration, children));
         }
 
+        // 6b'. No member name after the type (`T.S = Test(10);` in a type body): like Roslyn,
+        //      an incomplete member that ends after the type; the type body steps over what
+        //      follows until a member can start. Before `{` or `=>` Roslyn reads a property
+        //      with a missing name instead (`Task { get; }`), and `(` / `<` start a recovery
+        //      csfmt does not follow, so those (and `int[3] x;`, where csfmt's type stops
+        //      before a sized rank) go on as before.
+        if !self.at_ident_like()
+            && !self.at_kw("this")
+            && !self.at_operator_keyword()
+            && !self.at(SyntaxKind::OpenBracket)
+            && !self.at(SyntaxKind::OpenBrace)
+            && !self.at(SyntaxKind::OpenParen)
+            && !self.at_text("=>")
+            && !self.at_text("<")
+        {
+            self.error("expected member name");
+            return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::IncompleteMember, children));
+        }
+
         // 6c. Parse member name (supports explicit interface prefix `IFoo<T>.Bar` or `IFoo.this`)
         let is_explicit_indexer = self.parse_member_name(&mut children);
         if is_explicit_indexer && self.at(SyntaxKind::OpenBracket) {

@@ -3,7 +3,6 @@
 formatting/ConversionOperator_CorrectlySpaceArgumentList_302a11
 formatting/ConversionOperator_CorrectlySpaceArgumentList_b3510e
 formatting/EmbeddedStatementElse
-formatting/Format4
 formatting/FormatElseIfOnSeparateLines
 formatting/FormatListPattern_2
 formatting/FormatListPattern_Parentheses_2
