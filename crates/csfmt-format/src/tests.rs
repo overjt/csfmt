@@ -4993,3 +4993,15 @@ fn if_on_the_line_after_else_is_indented_as_an_embedded_statement() {
     let expected = "class C\n{\n    int M()\n    {\n        if (a)\n        {\n            return 1;\n        }\n        else\n            if (b)\n            {\n                return 2;\n            }\n            else if (c)\n            {\n                return 3;\n            }\n        if (a)\n            return 1;\n        else // note\n            if (b)\n                return 2;\n#if !X\n        if (a)\n            return 1;\n        else\n#endif\n            if (b)\n                return 2;\n        return 0;\n    }\n}\n";
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn active_else_branch_of_an_evaluated_if_directive_is_formatted_like_other_code() {
+    // Verified with `dotnet format whitespace --folder` (no symbols defined): the `#if` branch
+    // is disabled text and the `if` of the active `#else` branch is the else's embedded
+    // statement, indented under it.
+    let input = "class C\n{\n    void M()\n    {\n        if (a)\n        {\n            x = 1;\n        }\n        else /* c */\n#if NETSTANDARD2_0\n        {\n            minor = 5;\n        }\n#else\n        if (major == 2)\n        {\n            major = 3;\n        }\n#endif\n        if (b)\n#if X\n            F();\n#else\n        G();\n#endif\n        return;\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        if (a)\n        {\n            x = 1;\n        }\n        else /* c */\n#if NETSTANDARD2_0\n        {\n            minor = 5;\n        }\n#else\n            if (major == 2)\n            {\n                major = 3;\n            }\n#endif\n        if (b)\n#if X\n            F();\n#else\n            G();\n#endif\n        return;\n    }\n}\n";
+    let mut options = test_options();
+    options.preprocessor_symbols = Some(Vec::new());
+    assert_eq!(format_str(input, &options).formatted, expected);
+}
