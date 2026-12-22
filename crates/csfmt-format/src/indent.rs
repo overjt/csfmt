@@ -2699,31 +2699,13 @@ fn is_lambda_body_block(cst: &CstIndex<'_>, node_id: usize) -> bool {
 
 /// Whether token `tok` (first on its line) follows the `}` of a lambda or anonymous method
 /// body and `TokenBasedFormattingRule.GetAdjustNewLinesOperation` gives the pair a line
-/// operation (not before `;`, `,`, `.`, `=`, a parenthesis, bracket or brace).
+/// operation (`newlines::breaks_after_close_brace`).
 fn follows_lambda_body(cst: &CstIndex<'_>, tok: usize) -> bool {
     let Some(prev) = tok.checked_sub(1) else {
         return false;
     };
-    if cst.tokens[prev].token.kind != SyntaxKind::CloseBrace {
-        return false;
-    }
     let block = cst.tokens[prev].parent;
-    if cst.nodes[block].kind != SyntaxKind::Block
-        || cst.parent_kind(block) != Some(SyntaxKind::LambdaExpression)
-    {
-        return false;
-    }
-    let next = cst.tokens[tok].token;
-    !matches!(
-        next.kind,
-        SyntaxKind::Semicolon
-            | SyntaxKind::Comma
-            | SyntaxKind::Dot
-            | SyntaxKind::OpenParen
-            | SyntaxKind::CloseParen
-            | SyntaxKind::OpenBracket
-            | SyntaxKind::CloseBracket
-            | SyntaxKind::OpenBrace
-            | SyntaxKind::CloseBrace
-    ) && next.text != "="
+    cst.nodes[block].kind == SyntaxKind::Block
+        && cst.parent_kind(block) == Some(SyntaxKind::LambdaExpression)
+        && crate::newlines::breaks_after_close_brace(cst, prev)
 }

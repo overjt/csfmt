@@ -6080,3 +6080,189 @@ fn tabs_next_to_comments_become_spaces_where_roslyn_rewrites_the_trivia() {
     options.indent_style = IndentStyle::Tab;
     assert_ws(input, "class C\n{\n\tvoid M()\n\t{\n\t\tint     /**/ a = 1;\n\t\tint /**/\tb = 2;\n\t\tint /*x*/    /**/   c = 3;\n\t\tint d = 1;  // t1\n\t\tint e = 1;  // t2\n\t\tint f;\n\t\tint g = 1;  /* t3 */\n\t\tint h;\n\t}\n}\n", &options);
 }
+
+#[test]
+fn token_after_the_close_brace_of_a_block_type_or_accessor_goes_on_a_new_line() {
+    // Verified with `dotnet format whitespace`: `TokenBasedFormattingRule` asks for a line
+    // break after a `}` that does not close an expression, unless a suppress operation that
+    // was on one line holds the gap (`if (a) { F(); }` is a statement on one line, the gap
+    // after it is not).
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n    void M(bool a)\n    {\n        if (a) { F(); } F();\n        if (a)\n        {\n            F();\n        } F();\n    }\n    void F() { }\n}\n",
+        "class C\n{\n    void M(bool a)\n    {\n        if (a) { F(); }\n        F();\n        if (a)\n        {\n            F();\n        }\n        F();\n    }\n    void F() { }\n}\n",
+        &options,
+    );
+    assert_ws(
+        "class A { } class B { }\nclass D\n{\n    void M() { } void N() { }\n    int P { get; set; } int Q;\n    int R { get; set; } = 3;\n}\n",
+        "class A { }\nclass B { }\nclass D\n{\n    void M() { }\n    void N() { }\n    int P { get; set; }\n    int Q;\n    int R { get; set; } = 3;\n}\n",
+        &options,
+    );
+    assert_ws(
+        "class C\n{\n    int P\n    {\n        get { return 1; } set { }\n    }\n    event System.Action E\n    {\n        add { } remove { }\n    }\n    void M()\n    {\n        void L() { } L();\n        checked { F(); } unchecked { F(); }\n        { F(); } F();\n        lock (this) { } F();\n    }\n    void F() { }\n}\n",
+        "class C\n{\n    int P\n    {\n        get { return 1; }\n        set { }\n    }\n    event System.Action E\n    {\n        add { }\n        remove { }\n    }\n    void M()\n    {\n        void L() { }\n        L();\n        checked { F(); }\n        unchecked { F(); }\n        { F(); }\n        F();\n        lock (this) { }\n        F();\n    }\n    void F() { }\n}\n",
+        &options,
+    );
+}
+
+#[test]
+fn close_brace_of_an_expression_or_before_a_continuation_keeps_the_next_token() {
+    // Verified with `dotnet format whitespace`: no line break after the `}` of an
+    // initializer, nor before `;`, an argument's `,` or `)`, and a statement on one line
+    // suppresses the others (`? () => { } : null`).
+    let input = "class C\n{\n    void M()\n    {\n        System.Action a = () => { F(); }; G(() => { F(); }, 1);\n        var b = new[] { () => { }, () => { } };\n        G(delegate { F(); });\n        var c = a == null ? () => { } : null;\n        G(() => { F(); }\n        );\n    }\n    void F() { }\n    void G(object o, int i = 0) { }\n}\n";
+    assert_ws(input, input, &test_options());
+}
+
+#[test]
+fn token_moved_after_a_lambda_body_takes_the_indentation_of_its_indent_blocks() {
+    // Verified with `dotnet format whitespace`: the `)` of a tuple and the `:` of a
+    // conditional get the `} *` line operation (the `)` of an argument list does not).
+    let input = "class C\n{\n    void M(bool a)\n    {\n        var t = (1,\n            () => { });\n        var u = (1,\n            () => { }\n            );\n        G(() =>\n        {\n        }\n            );\n        var x = a\n            ? () => { }\n              : null;\n    }\n    void G(params object[] o) { }\n}\n";
+    let expected = "class C\n{\n    void M(bool a)\n    {\n        var t = (1,\n            () => { }\n        );\n        var u = (1,\n            () => { }\n        );\n        G(() =>\n        {\n        }\n            );\n        var x = a\n            ? () => { }\n        : null;\n    }\n    void G(params object[] o) { }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn whitespace_after_a_missing_token_is_rewritten_with_one_line_break_more() {
+    // Verified with `dotnet format whitespace`: `a\n        F();` has a missing identifier
+    // and `;` after `a`. Roslyn counts the line break before them in the whitespace before
+    // `F` too, and writes that whitespace out again when it cannot use it as it is.
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    options.tab_width = 4;
+    assert_ws(
+        "class C\n{\n    void M(object a)\n    {\n        a\n        F();\n    }\n}\n",
+        "class C\n{\n\tvoid M(object a)\n\t{\n\t\ta\n\n\t\tF();\n\t}\n}\n",
+        &options,
+    );
+    assert_ws(
+        "class C\n{\n    int M(object a)\n    {\n        return 1\n        }\n    void N()\n    {\n    }\n}\n",
+        "class C\n{\n\tint M(object a)\n\t{\n\t\treturn 1\n\n\t\t}\n\tvoid N()\n\t{\n\t}\n}\n",
+        &options,
+    );
+    // Spaces then a tab in one whitespace trivia are used as they are with tabs.
+    assert_ws(
+        "class C\n{\n    int M(object a)\n    {\n        a\n  \tF();\n    }\n}\n",
+        "class C\n{\n\tint M(object a)\n\t{\n\t\ta\n  \tF();\n\t}\n}\n",
+        &options,
+    );
+    let options = test_options();
+    // A tab with spaces indentation (one tab is `tab_width` columns) and whitespace before
+    // a line break.
+    assert_ws(
+        "class C\n{\n    int M(object a)\n    {\n        a\n  \tF();\n    }\n}\n",
+        "class C\n{\n    int M(object a)\n    {\n        a\n\n      F();\n    }\n}\n",
+        &options,
+    );
+    assert_ws(
+        "class C\n{\n    int M(object a)\n    {\n        a\n    \n        F();\n    }\n}\n",
+        "class C\n{\n    int M(object a)\n    {\n        a\n\n\n        F();\n    }\n}\n",
+        &options,
+    );
+    // Whitespace Roslyn can use as it is stays.
+    let unchanged = "class C\n{\n    void M(object a)\n    {\n        a\n\n        F();\n    }\n}\n";
+    assert_ws(unchanged, unchanged, &options);
+}
+
+#[test]
+fn close_brace_before_while_or_a_parenthesized_expression_follows_the_close_brace_rule() {
+    // Verified with `dotnet format whitespace`: with
+    // `csharp_preserve_single_line_statements = false` no other rule splits two statements
+    // after a `}`: `} while` gets no line break (the do-while case of
+    // `TokenBasedFormattingRule`), and the `(` of a parenthesized expression gets one (only
+    // its `)` is exempt).
+    let mut options = test_options();
+    options.preserve_single_line_statements = false;
+    assert_ws(
+        "class C\n{\n    void M(bool a)\n    {\n        while (a) { } while (a) { }\n    }\n}\n",
+        "class C\n{\n    void M(bool a)\n    {\n        while (a)\n        { } while (a)\n        { }\n    }\n}\n",
+        &options,
+    );
+    assert_ws(
+        "class C\n{\n    void M(bool a)\n    {\n        { } while (a) F();\n    }\n}\n",
+        "class C\n{\n    void M(bool a)\n    {\n        { } while (a)\n            F();\n    }\n}\n",
+        &options,
+    );
+    assert_ws(
+        "class C\n{\n    void M(bool a)\n    {\n        { } (a ? this : null).F();\n    }\n}\n",
+        "class C\n{\n    void M(bool a)\n    {\n        { }\n        (a ? this : null).F();\n    }\n}\n",
+        &options,
+    );
+}
+
+#[test]
+fn members_in_a_namespace_are_parsed_like_roslyn() {
+    // Verified with `dotnet format whitespace`. Roslyn's `ParseNamespaceBody` reads anything
+    // but a using, a namespace or a type as a member: methods and fields in a namespace are
+    // formatted as members. The template's `$` cannot start a type, so it is skipped;
+    // `(BenchmarkName)` is an incomplete member (its one-element tuple type has errors, so
+    // `{` does not start a property) and the `{` after it is skipped, which leaves the
+    // methods in the namespace.
+    let options = test_options();
+    assert_ws(
+        "using System;\nusing BenchmarkDotNet;\nusing BenchmarkDotNet.Attributes;\n\nnamespace _BenchmarkProjectName_\n{\n#if(config)\n    [Config(typeof(BenchmarkConfig))]\n#endif\n    public class $(BenchmarkName)\n    {\n        [Benchmark]\n        public void Scenario1()\n        {\n            // Implement your benchmark here\n        }\n\n        [Benchmark]\n        public void Scenario2()\n        {\n            // Implement your benchmark here\n        }\n    }\n}\n",
+        "using System;\nusing BenchmarkDotNet;\nusing BenchmarkDotNet.Attributes;\n\nnamespace _BenchmarkProjectName_\n{\n#if(config)\n    [Config(typeof(BenchmarkConfig))]\n#endif\n    public class $(BenchmarkName)\n    {\n        [Benchmark]\n    public void Scenario1()\n    {\n        // Implement your benchmark here\n    }\n\n    [Benchmark]\n    public void Scenario2()\n    {\n        // Implement your benchmark here\n    }\n}\n}\n",
+        &options,
+    );
+    assert_ws(
+        "namespace N\n{\n    void M()\n    {\n    }\n    int  x;\n    class D { }\n}\n",
+        "namespace N\n{\n    void M()\n    {\n    }\n    int x;\n    class D { }\n}\n",
+        &options,
+    );
+    assert_ws(
+        "namespace N\n{\n    class D { } $ \n    int  y;\n}\n",
+        "namespace N\n{\n    class D { } $ \n    int y;\n}\n",
+        &options,
+    );
+    // After a type, an incomplete member is kept; before any member, what cannot start a
+    // member after it (`{`) makes it skipped tokens (`ReduceIncompleteMembers`). Either way
+    // the `}` after the skipped `{` closes the namespace.
+    assert_ws(
+        "namespace N\n{\n    class D { }\n    (A) {\n    }\n    void M()   { }\n}\n",
+        "namespace N\n{\n    class D { }\n    (A) {\n    }\nvoid M() { }\n}\n",
+        &options,
+    );
+    assert_ws(
+        "namespace N\n{\n    (A)\n    {\n    }\n    void M()\n    {\n    }\n}\n",
+        "namespace N\n{\n    (A)\n    {\n    }\nvoid M()\n{\n}\n}\n",
+        &options,
+    );
+    // With a modifier, `(A) {` is a property with a missing name.
+    let property = "class C\n{\n    (A) {\n    }\n    public (A) { get; }\n}\n";
+    assert_ws(property, property, &options);
+}
+
+#[test]
+fn a_member_modifier_ends_the_statements_of_a_block_like_roslyn() {
+    // Verified with `dotnet format whitespace`. Roslyn's `ParseStatements` stops at a token
+    // that cannot start a statement but can start a member of the enclosing namespace or
+    // type (`IsTerminator`): the block gets a missing `}` and the rest is read as members.
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        public int  x;\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        public int x;\n}\n}\n",
+        &options,
+    );
+    // An accessor list stops there too.
+    assert_ws(
+        "class C\n{\n    int P\n    {\n        get\n        {\n            public int  x;\n        }\n    }\n}\n",
+        "class C\n{\n    int P\n    {\n        get\n        {\n            public int x;\n}\n    }\n}\n",
+        &options,
+    );
+    // A method in a namespace (here a `union` declaration Roslyn 10.0.401 does not know).
+    assert_ws(
+        "namespace N\n{\n    public record UnionMember();\n\n    public readonly union GeneratedUnionType(UnionMember, int)\n    {\n        public override string ToString() => $\"{nameof(GeneratedUnionType)}\";\n    }\n\n    [Union]\n    public class CustomUnionType\n    {\n    }\n}\n",
+        "namespace N\n{\n    public record UnionMember();\n\n    public readonly union GeneratedUnionType(UnionMember, int)\n    {\n        public override string ToString() => $\"{nameof(GeneratedUnionType)}\";\n}\n\n[Union]\npublic class CustomUnionType\n{\n}\n}\n",
+        &options,
+    );
+    // `namespace` ends the type too; its contents are left alone.
+    let nested_namespace = "class C\n{\n    void M()\n    {\n        namespace X { }\n    }\n}\n";
+    assert_ws(nested_namespace, nested_namespace, &options);
+    // Modifiers of local functions and local constants start statements.
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        static int L() => 1;\n        const int  K = 1;\n        extern static void E();\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        static int L() => 1;\n        const int K = 1;\n        extern static void E();\n    }\n}\n",
+        &options,
+    );
+}

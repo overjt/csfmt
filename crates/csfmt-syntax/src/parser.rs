@@ -66,6 +66,10 @@ struct Parser {
     depth: usize,
     in_query: usize,
     in_switch_arm_when: bool,
+    /// Whether a member of a type is being parsed (Roslyn's
+    /// `TerminatorState.IsPossibleMemberStartOrStop`), which widens the tokens that end a
+    /// statement list (`ends_statement_list`).
+    in_type_member: bool,
     stack_base: usize,
     stack_budget: usize,
     max_expression_chain: usize,
@@ -85,6 +89,7 @@ impl Parser {
             depth: 0,
             in_query: 0,
             in_switch_arm_when: false,
+            in_type_member: false,
             stack_base: stack_position(),
             stack_budget,
             max_expression_chain: (stack_budget / STACK_BYTES_PER_TREE_LEVEL)
@@ -431,13 +436,15 @@ impl Parser {
         // File-scoped namespace: `namespace Foo.Bar;`
         if self.at(SyntaxKind::Semicolon) {
             self.bump_into(&mut children);
+            let mut body = NamespaceBody::default();
             while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
                 let before = self.steps;
-                self.parse_namespace_member(&mut children);
+                self.parse_namespace_member(&mut children, &mut body);
                 if self.steps == before {
                     self.skip_token("unexpected token in file-scoped namespace", &mut children);
                 }
             }
+            children.append(&mut body.pending);
             return SyntaxNode::new(SyntaxKind::FileScopedNamespaceDeclaration, children);
         }
 
@@ -447,13 +454,15 @@ impl Parser {
             "expected '{' or ';' in namespace declaration",
             &mut children,
         ) {
+            let mut body = NamespaceBody::default();
             while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
                 let before = self.steps;
-                self.parse_namespace_member(&mut children);
+                self.parse_namespace_member(&mut children, &mut body);
                 if self.steps == before {
                     self.skip_token("unexpected token in namespace body", &mut children);
                 }
             }
+            children.append(&mut body.pending);
             self.expect_kind(
                 SyntaxKind::CloseBrace,
                 "expected '}' to close namespace",
@@ -467,17 +476,83 @@ impl Parser {
         SyntaxNode::new(SyntaxKind::NamespaceDeclaration, children)
     }
 
-    fn parse_namespace_member(&mut self, out: &mut Vec<SyntaxElement>) {
+    fn parse_namespace_member(&mut self, out: &mut Vec<SyntaxElement>, body: &mut NamespaceBody) {
         if self.is_using_directive() {
+            self.reduce_incomplete_members(out, body);
             out.push(SyntaxElement::Node(self.parse_using_directive()));
         } else if self.at_kw("namespace") {
+            out.append(&mut body.pending);
             out.push(SyntaxElement::Node(self.parse_namespace_declaration()));
+            body.seen_members = true;
         } else if self.looks_like_type_declaration() {
+            out.append(&mut body.pending);
             out.push(SyntaxElement::Node(self.parse_type_declaration(Vec::new())));
+            body.seen_members = true;
         } else if self.at(SyntaxKind::Semicolon) {
             out.push(SyntaxElement::Node(self.parse_empty_statement()));
+        } else if self.at_kw("extern") && self.at_n_text(1, "alias") {
+            // Not parsed: its tokens are stepped over.
+            while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
+                let semicolon = self.at(SyntaxKind::Semicolon);
+                self.skip_token("unexpected token in namespace", out);
+                if semicolon {
+                    break;
+                }
+            }
         } else {
-            self.skip_token("unexpected token in namespace", out);
+            // Like Roslyn's `ParseNamespaceBody`, anything else is read as a member (a method
+            // or field in a namespace is the binder's error, not the parser's). An incomplete
+            // member before any other member waits: what cannot start a member after it turns
+            // it into skipped tokens too.
+            let before = self.steps;
+            let errors_before = self.errors.len();
+            let outer = std::mem::replace(&mut self.in_type_member, false);
+            let member = self.parse_member_declaration();
+            self.in_type_member = outer;
+            if self.steps == before {
+                self.reduce_incomplete_members(out, body);
+                self.skip_token("unexpected token in namespace", out);
+            } else if !body.seen_members
+                && matches!(&member, SyntaxElement::Node(n) if n.kind() == SyntaxKind::IncompleteMember)
+            {
+                if body.pending.is_empty() {
+                    body.pending_errors = errors_before;
+                }
+                body.pending.push(member);
+            } else {
+                out.append(&mut body.pending);
+                out.push(member);
+                body.seen_members = true;
+            }
+        }
+    }
+
+    /// `ReduceIncompleteMembers`: the pending incomplete members of a namespace body become
+    /// skipped tokens.
+    fn reduce_incomplete_members(&mut self, out: &mut Vec<SyntaxElement>, body: &mut NamespaceBody) {
+        if body.pending.is_empty() {
+            return;
+        }
+        // Their missing tokens go with them.
+        let mut index = 0;
+        self.errors.retain(|e| {
+            let keep = index < body.pending_errors || e.recovery != Recovery::MissingToken;
+            index += 1;
+            keep
+        });
+        for member in body.pending.drain(..) {
+            let SyntaxElement::Node(node) = member else {
+                out.push(member);
+                continue;
+            };
+            for token in node.tokens() {
+                self.errors.push(SyntaxError {
+                    message: "unexpected token in namespace".into(),
+                    range: token.range,
+                    recovery: Recovery::SkippedToken,
+                });
+                out.push(SyntaxElement::Token(token.clone()));
+            }
         }
     }
 
@@ -678,11 +753,19 @@ impl Parser {
             &mut children,
         ) {
             while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
+                // What can start a namespace member but no type member ends the type
+                // (`IsNamespaceMemberStartOrStop`): the `}` is missing.
+                if self.at_kw("namespace") || self.at_kw("using") {
+                    break;
+                }
                 let before = self.steps;
+                let outer = std::mem::replace(&mut self.in_type_member, true);
                 let member = self.parse_member_declaration();
-                children.push(member);
+                self.in_type_member = outer;
                 if self.steps == before {
                     self.skip_token("unexpected token in type body", &mut children);
+                } else {
+                    children.push(member);
                 }
             }
             self.expect_kind(
@@ -996,7 +1079,23 @@ impl Parser {
         }
 
         // 6. Member starting with a type (field, property, method, indexer, operator)
+        //    Roslyn's `ParseReturnType` does not step over a token that cannot start a type
+        //    (punctuation, a literal, a bad token such as the `$` of `$(Name)`): with no
+        //    attribute or modifier before it, nothing is parsed and the caller skips the
+        //    token (`IsNoneOrIncompleteMember`).
+        if children.is_empty()
+            && !self.at_eof()
+            && !self.current().is_keyword()
+            && !self.at_ident_like()
+            && !self.at(SyntaxKind::OpenParen)
+        {
+            return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::IncompleteMember, children));
+        }
         let member_ty = self.parse_type();
+        // A one-element tuple type (`(T)`): Roslyn's parser inserts a missing `,` and a missing
+        // element before its `)`, and the type's errors keep `(T) {` from looking like a
+        // property (`looksLikePropertyType`).
+        let one_element_tuple = self.report_one_element_tuple(&member_ty);
         children.push(member_ty);
 
         // 6a. Overloadable operator: `public static Foo operator +(Foo a, Foo b) => ...;`
@@ -1019,14 +1118,20 @@ impl Parser {
         //      with a missing name instead (`Task { get; }`), and `(` / `<` start a recovery
         //      csfmt does not follow, so those (and `int[3] x;`, where csfmt's type stops
         //      before a sized rank) go on as before.
-        if !self.at_ident_like()
-            && !self.at_kw("this")
-            && !self.at_operator_keyword()
-            && !self.at(SyntaxKind::OpenBracket)
-            && !self.at(SyntaxKind::OpenBrace)
-            && !self.at(SyntaxKind::OpenParen)
-            && !self.at_text("=>")
-            && !self.at_text("<")
+        //      Without modifiers, a type with errors is no property type either: `(T) {` is an
+        //      incomplete member and the `{` is skipped.
+        let erroneous_property_type = one_element_tuple
+            && !has_modifiers
+            && (self.at(SyntaxKind::OpenBrace) || self.at_text("=>"));
+        if erroneous_property_type
+            || (!self.at_ident_like()
+                && !self.at_kw("this")
+                && !self.at_operator_keyword()
+                && !self.at(SyntaxKind::OpenBracket)
+                && !self.at(SyntaxKind::OpenBrace)
+                && !self.at(SyntaxKind::OpenParen)
+                && !self.at_text("=>")
+                && !self.at_text("<"))
         {
             self.error("expected member name");
             return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::IncompleteMember, children));
@@ -1118,10 +1223,13 @@ impl Parser {
         ) {
             while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
                 let before = self.steps;
+                let outer = std::mem::replace(&mut self.in_type_member, true);
                 let member = self.parse_member_declaration();
-                children.push(member);
+                self.in_type_member = outer;
                 if self.steps == before {
                     self.skip_token("unexpected token in extension body", &mut children);
+                } else {
+                    children.push(member);
                 }
             }
             self.expect_kind(
@@ -1338,6 +1446,12 @@ impl Parser {
         let mut children = Vec::new();
         self.expect_kind(SyntaxKind::OpenBrace, "expected '{'", &mut children);
         while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
+            // A member start that is no accessor modifier ends the list (missing `}`).
+            if self.ends_statement_list()
+                && !matches!(self.current_text(), "private" | "protected" | "internal")
+            {
+                break;
+            }
             let before = self.steps;
             children.push(SyntaxElement::Node(self.parse_accessor_declaration()));
             if self.steps == before {
@@ -1786,6 +1900,37 @@ impl Parser {
         self.at_n(i, SyntaxKind::CloseBracket)
     }
 
+    /// When `ty` is a tuple type with one element (`(T)`), reports the `,` and the element
+    /// Roslyn's parser inserts as missing tokens before its `)`.
+    fn report_one_element_tuple(&mut self, ty: &SyntaxElement) -> bool {
+        let SyntaxElement::Node(node) = ty else {
+            return false;
+        };
+        if node.kind() != SyntaxKind::TupleType {
+            return false;
+        }
+        let has_comma = node
+            .children()
+            .iter()
+            .any(|c| matches!(c, SyntaxElement::Token(t) if t.kind == SyntaxKind::Comma));
+        let Some(close) = node.children().last().and_then(|c| match c {
+            SyntaxElement::Token(t) if t.kind == SyntaxKind::CloseParen => Some(t.range),
+            _ => None,
+        }) else {
+            return false;
+        };
+        // `(`, the element (and its name), `)`.
+        if node.children().len() < 3 || has_comma {
+            return false;
+        }
+        self.errors.push(SyntaxError {
+            message: "expected ',' in tuple type".into(),
+            range: close,
+            recovery: Recovery::MissingToken,
+        });
+        true
+    }
+
     fn parse_tuple_type(&mut self) -> SyntaxNode {
         let mut children = Vec::new();
         self.expect_kind(SyntaxKind::OpenParen, "expected '('", &mut children);
@@ -1895,6 +2040,9 @@ impl Parser {
             } else {
                 self.depth += 1;
                 while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
+                    if self.ends_statement_list() {
+                        break;
+                    }
                     let before = self.steps;
                     children.push(SyntaxElement::Node(self.parse_statement()));
                     if self.steps == before {
@@ -1907,6 +2055,8 @@ impl Parser {
 
         if self.at(SyntaxKind::CloseBrace) {
             self.bump_into(&mut children);
+        } else if opened && self.ends_statement_list() {
+            self.expected("missing '}' before a member declaration");
         } else {
             self.errors.push(SyntaxError {
                 message: "unclosed '{' block".to_string(),
@@ -1917,6 +2067,28 @@ impl Parser {
         self.in_switch_arm_when = prev_when;
 
         SyntaxNode::new(SyntaxKind::Block, children)
+    }
+
+    /// Roslyn's `ParseStatements` stops at a token that cannot start a statement when
+    /// `IsTerminator` holds for it: one that can start a namespace member
+    /// (`IsNamespaceMemberStartOrStop`, always on) or, in a member of a type, one that can
+    /// start a member (`IsPossibleMemberStartOrStop`). The block then gets a missing `}` and
+    /// the enclosing body reads the rest as members (`void M() {\n public int x;` ends `M`).
+    /// Only keywords that never start a statement are listed (`static`, `extern`, `const`,
+    /// `unsafe`, `readonly`, `new`, `delegate`... do).
+    fn ends_statement_list(&self) -> bool {
+        let Some(token) = self.peek(0) else {
+            return false;
+        };
+        if !token.kind.is_keyword() {
+            return false;
+        }
+        match token.text.as_str() {
+            "public" | "private" | "protected" | "internal" | "abstract" | "sealed" | "class"
+            | "struct" | "interface" | "enum" | "namespace" => true,
+            "override" | "virtual" | "event" | "implicit" | "explicit" => self.in_type_member,
+            _ => false,
+        }
     }
 
     fn parse_statement(&mut self) -> SyntaxNode {
@@ -2065,6 +2237,8 @@ impl Parser {
                 let before = self.steps;
                 if self.at_kw("case") || self.at_kw("default") {
                     children.push(SyntaxElement::Node(self.parse_switch_section()));
+                } else if self.ends_statement_list() {
+                    break;
                 } else {
                     self.expected("expected 'case' or 'default' in switch statement");
                     self.bump_into(&mut children);
@@ -2118,6 +2292,7 @@ impl Parser {
             && !self.at(SyntaxKind::CloseBrace)
             && !self.at_kw("case")
             && !self.at_kw("default")
+            && !self.ends_statement_list()
         {
             let before = self.steps;
             children.push(SyntaxElement::Node(self.parse_statement()));
@@ -4707,4 +4882,16 @@ fn preprocessor_directive_name(text: &str) -> &str {
         .split(|c: char| !c.is_ascii_alphabetic())
         .next()
         .unwrap_or("")
+}
+
+/// What Roslyn's `ParseNamespaceBodyWorker` tracks for the incomplete members of a namespace
+/// body.
+#[derive(Default)]
+struct NamespaceBody {
+    /// A member, type or namespace has been added (`seen >= NamespaceParts.MembersAndStatements`).
+    seen_members: bool,
+    /// Incomplete members not added yet (`pendingIncompleteMembers`).
+    pending: Vec<SyntaxElement>,
+    /// `errors.len()` before the first pending member was parsed.
+    pending_errors: usize,
 }
