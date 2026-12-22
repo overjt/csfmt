@@ -247,7 +247,6 @@ fn desired_spacing(
     if next.kind == SyntaxKind::OpenParen
         && next_pk == SyntaxKind::ArgumentList
         && is_method_call_like(cst.parent_kind(next_parent))
-        && !prev.is_keyword("new")
     {
         return bool_space(options.space_between_method_call_name_and_open_parenthesis);
     }
@@ -266,6 +265,28 @@ fn desired_spacing(
             && next_pk == SyntaxKind::ArgumentList
             && is_method_call_like(cst.parent_kind(next_parent)))
     {
+        return bool_space(options.space_between_method_call_parameter_list_parentheses);
+    }
+    // `typeof`, `sizeof` and `default` are treated like a method call
+    // (`IsFunctionLikeKeywordExpressionKind`), and `nameof(x)` is an invocation in Roslyn.
+    if is_function_like_keyword_expression(next_pk) && next_parent == prev_parent {
+        if next.kind == SyntaxKind::OpenParen {
+            return bool_space(options.space_between_method_call_name_and_open_parenthesis);
+        }
+        if next.kind == SyntaxKind::CloseParen && prev.kind != SyntaxKind::OpenParen {
+            return bool_space(options.space_between_method_call_parameter_list_parentheses);
+        }
+    }
+    if prev.kind == SyntaxKind::OpenParen && is_function_like_keyword_expression(prev_pk) {
+        if next.kind == SyntaxKind::CloseParen
+            && next_parent == prev_parent
+            && prev_pk == SyntaxKind::NameOfExpression
+        {
+            return bool_space(options.space_between_method_call_empty_parameter_list_parentheses);
+        }
+        return bool_space(options.space_between_method_call_parameter_list_parentheses);
+    }
+    if next.kind == SyntaxKind::CloseParen && is_function_like_keyword_expression(next_pk) {
         return bool_space(options.space_between_method_call_parameter_list_parentheses);
     }
 
@@ -308,16 +329,14 @@ fn desired_spacing(
         }
         return bool_space(options.space_between_parentheses.control_flow_statements);
     }
-    // `typeof(`, `nameof(`, `sizeof(`, `default(`, `checked(`, `unchecked(`, `new(`, `[Attr(`
+    // `checked(`, `unchecked(` and the forms above when they are not parsed as such.
     // Note: `new (T1, T2)[]` has `next_pk == TupleType`, which keeps a space after `new`,
     // whereas `new(...)` (`ArgumentList`) and `where T : new()` (`TypeParameterConstraintClause`) do not.
     if next.kind == SyntaxKind::OpenParen
         && (matches!(
             prev.text.as_str(),
             "typeof" | "nameof" | "sizeof" | "default" | "checked" | "unchecked"
-        ) || (prev.is_keyword("new") && next_pk != SyntaxKind::TupleType)
-            || (next_pk == SyntaxKind::ArgumentList
-                && cst.parent_kind(next_parent) == Some(SyntaxKind::Attribute)))
+        ) || (prev.is_keyword("new") && next_pk != SyntaxKind::TupleType))
     {
         return SpaceAction::None;
     }
@@ -787,11 +806,22 @@ fn is_compact_brace_initializer(cst: &CstIndex<'_>, init_node_id: usize) -> bool
     open_end == first_inner_start && last_inner_end == close_start
 }
 
+/// `typeof(T)`, `sizeof(T)` (both `TypeOfExpression` here), `default(T)` and `nameof(x)`.
+fn is_function_like_keyword_expression(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        SyntaxKind::TypeOfExpression | SyntaxKind::DefaultExpression | SyntaxKind::NameOfExpression
+    )
+}
+
+/// Owners of an argument list spaced by the method call options (Roslyn's `ArgumentList` and
+/// `AttributeArgumentList`).
 fn is_method_call_like(parent_kind: Option<SyntaxKind>) -> bool {
     matches!(
         parent_kind,
         Some(
-            SyntaxKind::InvocationExpression
+            SyntaxKind::Attribute
+                | SyntaxKind::InvocationExpression
                 | SyntaxKind::ObjectCreationExpression
                 | SyntaxKind::ConstructorInitializer
                 | SyntaxKind::BaseList

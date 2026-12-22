@@ -958,6 +958,24 @@ fn empty_for_statement_spacing_follows_semicolon_options() {
     assert_ws(input, expected, &opts);
 }
 
+/// Roslyn spaces attribute argument lists (`AttributeArgumentList`), `new(...)`, `nameof(...)`
+/// (invocations) and `typeof`/`sizeof`/`default` (`IsFunctionLikeKeywordExpressionKind`) by
+/// the method call options; `checked(...)` is not a call.
+#[test]
+fn method_call_options_cover_attributes_and_function_like_keywords() {
+    let input = "[Bar(A=1,B=2), Baz(), Qux]\nclass Program\n{\n    void M()\n    {\n        var a = typeof(A);\n        var c = default(A);\n        var d = sizeof(A);\n        var e = nameof(a);\n        var f = checked(a + 1);\n        Program g = new(1);\n        Program h = new();\n        var k = typeof(  List<>  );\n        var l = default;\n    }\n}\n";
+
+    let mut opts = test_options();
+    opts.space_between_method_call_parameter_list_parentheses = true;
+    opts.space_between_method_call_name_and_open_parenthesis = true;
+    opts.space_between_method_call_empty_parameter_list_parentheses = true;
+    let expected = "[Bar ( A = 1, B = 2 ), Baz ( ), Qux]\nclass Program\n{\n    void M()\n    {\n        var a = typeof ( A );\n        var c = default ( A );\n        var d = sizeof ( A );\n        var e = nameof ( a );\n        var f = checked(a + 1);\n        Program g = new ( 1 );\n        Program h = new ( );\n        var k = typeof ( List<> );\n        var l = default;\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+
+    let expected = "[Bar(A = 1, B = 2), Baz(), Qux]\nclass Program\n{\n    void M()\n    {\n        var a = typeof(A);\n        var c = default(A);\n        var d = sizeof(A);\n        var e = nameof(a);\n        var f = checked(a + 1);\n        Program g = new(1);\n        Program h = new();\n        var k = typeof(List<>);\n        var l = default;\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
 #[test]
 fn collapses_horizontal_spaces_respecting_declaration_ignore_and_eol_comments() {
     let input = "class C\n{\n    int   x   =   1;   // aligned comment\n    float foo =   2;   // second comment\n}\n";
