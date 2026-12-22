@@ -265,6 +265,8 @@ pub(crate) fn format_indent_with_cst<'a>(
         options,
         unit_cols,
         pattern_braces: &pattern_braces,
+        original,
+        for_trivia: std::cell::Cell::new(false),
     };
     let mut path_buf: Vec<usize> = Vec::with_capacity(32);
     let mut cont_lines_buf: Vec<usize> = Vec::with_capacity(16);
@@ -809,6 +811,11 @@ struct IndentCtx<'a> {
     options: &'a FormatOptions,
     unit_cols: usize,
     pattern_braces: &'a PatternBraces,
+    original: &'a OriginalLayout<'a>,
+    /// Set while placing comment lines: Roslyn formats trivia after every token has moved,
+    /// from the indent blocks over the tokens' final columns, so the shift of an outer lambda
+    /// body (`lambda_brace_line_cols`) does not apply to them.
+    for_trivia: std::cell::Cell<bool>,
 }
 
 impl<'a> IndentCtx<'a> {
@@ -916,24 +923,36 @@ impl<'a> IndentCtx<'a> {
         }
     }
 
-    /// For a statement starting on `stmt_line` directly in the body of a lambda whose
-    /// first line is a continuation of its own statement: how far Roslyn moves that line
-    /// (and the lambda body with it) only after the anchors. The statement is first indented
-    /// from the lambda line's original place, its continuation lines are anchored to it
-    /// then, and the later move of the lambda line
-    /// (`ApplyBaseTokenIndentationChangesFromTo`) does not reach them.
+    /// For a statement starting on `stmt_line` in the body of a lambda: how far Roslyn moves
+    /// that line (and the lambda body with it) only after the anchors. The statement is
+    /// first indented from the original place of the lambda line, its continuation lines
+    /// are anchored to it then, and the later move of the lambda body
+    /// (`ApplyBaseTokenIndentationChangesFromTo`, `outer_lambda_shift`) does not reach them.
+    /// A switch expression arm has a line operation like a statement; with `items`,
+    /// `stmt_line` may also start an initializer item, which has one too.
     fn late_lambda_shift(
         &self,
         stmt_line: usize,
         path: &[usize],
         computed: &[Option<usize>],
+        items: bool,
     ) -> Option<isize> {
         let cst = self.cst;
         let line_map = self.line_map;
-        let stmt = path.iter().rev().copied().find(|&id| {
+        let stmt_pos = path.iter().rposition(|&id| {
             let k = cst.nodes[id].kind;
-            k.is_statement() && first_token_line(cst, line_map, id) == stmt_line
+            (k.is_statement()
+                || k == SyntaxKind::SwitchExpressionArm
+                || (items && cst.parent_kind(id) == Some(SyntaxKind::InitializerExpression)))
+                && first_token_line(cst, line_map, id) == stmt_line
         })?;
+        let stmt = path[stmt_pos];
+        let stmt_first = cst.nodes[stmt].first_tok;
+        if self.first_tok_on_line[stmt_line] == Some(stmt_first) {
+            // A statement starting its line has a line operation: every lambda body around
+            // it may shift it.
+            return self.outer_lambda_shift(&path[..stmt_pos], stmt_first, computed);
+        }
         let block = cst.nodes[stmt].parent?;
         if cst.nodes[block].kind != SyntaxKind::Block {
             return None;
@@ -959,6 +978,124 @@ impl<'a> IndentCtx<'a> {
         }
         let late = self.line_delta(lambda_line, computed);
         (late != 0).then_some(late)
+    }
+
+    /// Whether the first token of `line` is one Roslyn's first pass leaves where it was, for
+    /// its anchor to move it (`AnchorOperationCandidate`): a token continuing its statement
+    /// that already started a line (no line operation, or `ForceLinesIfOnSingleLine` between
+    /// tokens already apart, like a lambda's `{`). Not an initializer item nor a token after
+    /// a lambda body, which get line operations, nor a switch expression arm.
+    fn anchored_line(&self, line: usize) -> bool {
+        let cst = self.cst;
+        let Some(first) = self.first_tok_on_line[line] else {
+            return false;
+        };
+        let item = first.checked_sub(1).is_some_and(|prev| {
+            matches!(
+                cst.tokens[prev].token.kind,
+                SyntaxKind::OpenBrace | SyntaxKind::Comma
+            ) && matches!(
+                cst.nodes[cst.tokens[prev].parent].kind,
+                SyntaxKind::InitializerExpression
+                    | SyntaxKind::AnonymousObjectCreationExpression
+                    | SyntaxKind::SwitchExpression
+            )
+        });
+        let lambda_open = cst.tokens[first].token.kind == SyntaxKind::OpenBrace
+            && cst.nodes[cst.tokens[first].parent].kind == SyntaxKind::Block
+            && cst.parent_kind(cst.tokens[first].parent) == Some(SyntaxKind::LambdaExpression);
+        !item
+            && !follows_lambda_body(cst, first)
+            && (lambda_open || self.continued_construct_start_line(first).is_some())
+            && self.original.starts_line(first, cst.tokens.len()).unwrap_or(true)
+    }
+
+    /// The shift Roslyn's last pass (`ApplyBaseTokenIndentationChangesFromTo` over the
+    /// relative indent blocks) gives the tokens of the body of the lambda or anonymous method
+    /// whose body is `block`, when no outer block moved them first: its alignment blocks are
+    /// relative to the first token on the line of the lambda's first token, then of `{`, and
+    /// carry the shift of that token when its anchor moved it.
+    fn lambda_body_shift(&self, block: usize, computed: &[Option<usize>]) -> isize {
+        let cst = self.cst;
+        let (Some((open, _)), Some(lambda)) = (cst.brace_pair(block), cst.nodes[block].parent)
+        else {
+            return 0;
+        };
+        let head_line = first_token_line(cst, self.line_map, lambda);
+        let open_line = self.line_map.line_of(cst.tokens[open].token.range.start);
+        for line in [head_line, open_line] {
+            if self.anchored_line(line) {
+                let delta = self.line_delta(line, computed);
+                if delta != 0 {
+                    return delta;
+                }
+            }
+        }
+        0
+    }
+
+    /// The shift Roslyn's last pass gives a token, below the lambda bodies of `outer` (the
+    /// nodes enclosing it, outermost first) that are past their `{`: the relative indent
+    /// blocks are taken in the order they start, so the outermost lambda whose base moved
+    /// shifts the whole body, nested lambdas included, before their own blocks are reached
+    /// (a token is moved once). Lines their anchors moved before are not moved again.
+    fn outer_lambda_shift(
+        &self,
+        outer: &[usize],
+        tok_idx: usize,
+        computed: &[Option<usize>],
+    ) -> Option<isize> {
+        let cst = self.cst;
+        outer
+            .iter()
+            .filter_map(|&id| {
+                let node = &cst.nodes[id];
+                if node.kind == SyntaxKind::Block
+                    && cst.parent_kind(id) == Some(SyntaxKind::LambdaExpression)
+                {
+                    return cst
+                        .brace_pair(id)
+                        .is_some_and(|(open, _)| open < tok_idx)
+                        .then(|| self.lambda_body_shift(id, computed));
+                }
+                // An expression body is an indent block relative to the first token on the
+                // line of the lambda's first token too.
+                if node.kind == SyntaxKind::LambdaExpression
+                    && let Some(body) = cst.direct_child_nodes_iter(id).last()
+                    && cst.nodes[body].kind != SyntaxKind::Block
+                    && cst.nodes[body].first_tok <= tok_idx
+                {
+                    let head_line = first_token_line(cst, self.line_map, id);
+                    return Some(if self.anchored_line(head_line) {
+                        self.line_delta(head_line, computed)
+                    } else {
+                        0
+                    });
+                }
+                None
+            })
+            .find(|&d| d != 0)
+    }
+
+    /// Where Roslyn puts the line of the `{` of a lambda body (`block`, at `path[pos]`) as a
+    /// base for the body and `}`: its current place, unless an outer lambda shifts the body
+    /// (`outer_lambda_shift`) while the line was left to its anchor: the body was then indented
+    /// from the line's original place before anchors, and moves with the outer lambda.
+    fn lambda_brace_line_cols(
+        &self,
+        path: &[usize],
+        pos: usize,
+        open_line: usize,
+        tok_idx: usize,
+        computed: &[Option<usize>],
+    ) -> usize {
+        if !self.for_trivia.get()
+            && self.anchored_line(open_line)
+            && let Some(shift) = self.outer_lambda_shift(&path[..pos], tok_idx, computed)
+        {
+            return (self.orig_cols[open_line] as isize + shift).max(0) as usize;
+        }
+        self.line_target(open_line, computed)
     }
 
     fn continued_construct_start_line(&self, tok_idx: usize) -> Option<usize> {
@@ -1000,7 +1137,9 @@ impl<'a> IndentCtx<'a> {
             return 0;
         };
         let tok = self.cst.tokens[tok_idx].token;
+        self.for_trivia.set(true);
         let owner_cols = self.indent_cols_of_token(tok_idx, computed, path_buf, cont_lines_buf);
+        self.for_trivia.set(false);
 
         // Comments immediately preceding `}` sit inside the block that `}` closes.
         if tok.kind == SyntaxKind::CloseBrace {
@@ -1449,8 +1588,36 @@ impl<'a> IndentCtx<'a> {
             if let Some((open_idx, close_idx)) = cst.brace_pair(node_id) {
                 let open_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
                 let open_starts_line = self.first_tok_on_line[open_line] == Some(open_idx);
+                let lambda_body = kind == SyntaxKind::Block
+                    && cst.parent_kind(node_id) == Some(SyntaxKind::LambdaExpression);
 
                 if tok_idx == open_idx {
+                    // A lambda's `{` that Roslyn moves to its own line gets a line operation:
+                    // it is indented from the line of the lambda's first token (its alignment
+                    // block) before anchors, then shifted with an outer lambda body
+                    // (`outer_lambda_shift`), not with that line's anchor.
+                    // So it goes where that line ends up, unless the line was left to its
+                    // anchor and an outer lambda shifts the body.
+                    if lambda_body
+                        && open_starts_line
+                        && self.original.starts_line(open_idx, cst.tokens.len()) == Some(false)
+                        && let Some(lambda) = node.parent
+                        && let head_line = first_token_line(cst, line_map, lambda)
+                        && head_line < open_line
+                    {
+                        let mut cols = if self.anchored_line(head_line)
+                            && let Some(shift) =
+                                self.outer_lambda_shift(&path[..pos], tok_idx, computed)
+                        {
+                            (self.orig_cols[head_line] as isize + shift).max(0) as usize
+                        } else {
+                            self.line_target(head_line, computed)
+                        };
+                        if self.braces_indented(node_id) {
+                            cols += unit;
+                        }
+                        return cols;
+                    }
                     // Roslyn aligns a switch expression's `{` with the first token of the
                     // line where the switch expression (its governing expression) starts,
                     // and the `{` of an object initializer or anonymous type with the line
@@ -1504,9 +1671,20 @@ impl<'a> IndentCtx<'a> {
                         let owner_start_line = brace_owner_start_line(cst, line_map, path, pos);
                         let orig_stmt = self.orig_cols[stmt_line];
                         let target_stmt = self.line_target(stmt_line, computed);
-                        let stmt_delta = target_stmt as isize - orig_stmt as isize;
-                        let body_block = kind == SyntaxKind::Block
-                            && cst.parent_kind(node_id) == Some(SyntaxKind::LambdaExpression);
+                        let mut stmt_delta = target_stmt as isize - orig_stmt as isize;
+                        let body_block = lambda_body;
+                        // A lambda's `{` already on its own line is anchored to the lambda's
+                        // first token: it moves as its statement did before an outer lambda
+                        // body shifted it.
+                        if lambda_body
+                            && open_starts_line
+                            && self.original.starts_line(open_idx, cst.tokens.len()) != Some(false)
+                            && let Some(late) =
+                                self.late_lambda_shift(stmt_line, path, computed, true)
+                            && stmt_delta != late
+                        {
+                            stmt_delta -= late;
+                        }
                         if owner_start_line > stmt_line {
                             anchored_body_brace = body_block;
                             // Roslyn keeps a continuation brace where it was relative to
@@ -1550,7 +1728,11 @@ impl<'a> IndentCtx<'a> {
                 if tok_idx == close_idx {
                     // When `{` started its own line earlier, align `}` directly with `{`.
                     if open_line < tok_line && open_starts_line {
-                        let open_cols = self.line_target(open_line, computed);
+                        let open_cols = if lambda_body {
+                            self.lambda_brace_line_cols(path, pos, open_line, tok_idx, computed)
+                        } else {
+                            self.line_target(open_line, computed)
+                        };
                         return if self.braces_indented(node_id)
                             && braces_align_with_open_brace_line(cst, node_id)
                         {
@@ -1591,7 +1773,11 @@ impl<'a> IndentCtx<'a> {
                     };
                     if let Some(base) = alignment_base {
                         let base_line = line_map.line_of(cst.tokens[base].token.range.start);
-                        let mut cols = self.line_target(base_line, computed);
+                        let mut cols = if lambda_body {
+                            self.lambda_brace_line_cols(path, pos, base_line, tok_idx, computed)
+                        } else {
+                            self.line_target(base_line, computed)
+                        };
                         if self.braces_indented(node_id) {
                             cols += unit;
                         }
@@ -1635,7 +1821,11 @@ impl<'a> IndentCtx<'a> {
                             || open_line_closes())
                         && active_stmt_anchor_line.is_some_and(|l| l < open_line)
                     {
-                        cols = self.line_target(open_line, computed);
+                        cols = if lambda_body {
+                            self.lambda_brace_line_cols(path, pos, open_line, tok_idx, computed)
+                        } else {
+                            self.line_target(open_line, computed)
+                        };
                         if kind != SyntaxKind::Block || options.indent_block_contents {
                             cols += unit;
                         }
@@ -1644,7 +1834,11 @@ impl<'a> IndentCtx<'a> {
                         continue;
                     }
                     if open_line < tok_line && open_starts_line {
-                        let brace_col = self.line_target(open_line, computed);
+                        let brace_col = if lambda_body {
+                            self.lambda_brace_line_cols(path, pos, open_line, tok_idx, computed)
+                        } else {
+                            self.line_target(open_line, computed)
+                        };
                         cols = if self.braces_indented(node_id)
                             && !braces_align_with_open_brace_line(cst, node_id)
                         {
@@ -2077,7 +2271,7 @@ impl<'a> IndentCtx<'a> {
                 && !is_non_continuation_token(cst, tok_idx)
             {
                 stmt_delta = self.line_delta(outer, computed);
-            } else if let Some(late) = self.late_lambda_shift(stmt_line, path, computed)
+            } else if let Some(late) = self.late_lambda_shift(stmt_line, path, computed, false)
                 && stmt_delta != late
             {
                 // (A line the anchor leaves where it is is not recorded as moved, so the
