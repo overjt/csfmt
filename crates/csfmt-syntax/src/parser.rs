@@ -3630,6 +3630,11 @@ impl Parser {
 
     fn looks_like_tuple_var_element(&self) -> bool {
         if let Some(after_ty) = self.scan_type_lookahead(0) {
+            // A pointer type cannot be a tuple element type: `(p * s)` and `(a * b, c)` are
+            // multiplications, as Roslyn parses them.
+            if (0..after_ty).any(|k| self.peek(k).is_some_and(|t| t.text == "*")) {
+                return false;
+            }
             return self.at_n_ident_like(after_ty)
                 && matches!(
                     self.peek(after_ty + 1).map(|t| t.kind),

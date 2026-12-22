@@ -1009,6 +1009,17 @@ fn binary_operator_none_joins_keyword_operands() {
     assert_ws(input, expected, &opts);
 }
 
+/// `(p * s)` is a multiplication (a pointer type cannot be a tuple element type), so its `*`
+/// follows the binary operator option. Verified with `dotnet format whitespace`.
+#[test]
+fn parenthesized_multiplication_is_a_binary_expression() {
+    let input = "class C\n{\n    void M()\n    {\n        x = (p * s) + m;\n        x = -(p * s);\n        x = (p * s, q * r);\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        x=(p*s)+m;\n        x=-(p*s);\n        x=(p*s, q*r);\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_around_binary_operators = BinaryOperatorSpacing::None;
+    assert_ws(input, expected, &opts);
+}
+
 #[test]
 fn binary_operator_option_scope_matches_roslyn() {
     let input = "[Obsolete(A  =  1, B=2)]\nclass C\n{\n    int x  =  1+2;\n    void M(int p  =  4)\n    {\n        var a  =  1   *   2;\n        a    +=  1;\n        var o = new { A  =  1, B=2 };\n        var w = r with { A  =  1 };\n        var s = o  as  string;\n        var t = o  is  List<int>;\n        var u = o  is  null;\n        var v = o  is  string  z;\n    }\n}\n";
