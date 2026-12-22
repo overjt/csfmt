@@ -144,7 +144,7 @@ pub(crate) fn format_indent_with_cst<'a>(
                         }
                         if end_line > start_line {
                             let orig_open_cols = orig_cols[start_line];
-                            let start = comment_start(trivia, owner_tok.map_or(cst.tokens.len(), |o| o).checked_sub(1));
+                            let start = comment_start(trivia, owner_tok.unwrap_or(cst.tokens.len()).checked_sub(1));
                             for slot in anchors.iter_mut().take(end_line + 1).skip(start_line + 1) {
                                 *slot = LineAnchor::MultilineCommentContinuation {
                                     open_line: start_line,
