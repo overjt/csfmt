@@ -583,6 +583,51 @@ impl<'a> IndentCtx<'a> {
         }
     }
 
+    /// For a statement starting on `stmt_line` directly in the body of a lambda whose
+    /// first line is a continuation of its own statement: how far Roslyn moves that line
+    /// (and the lambda body with it) only after the anchors. The statement is first indented
+    /// from the lambda line's original place, its continuation lines are anchored to it
+    /// then, and the later move of the lambda line
+    /// (`ApplyBaseTokenIndentationChangesFromTo`) does not reach them.
+    fn late_lambda_shift(
+        &self,
+        stmt_line: usize,
+        path: &[usize],
+        computed: &[Option<usize>],
+    ) -> Option<isize> {
+        let cst = self.cst;
+        let line_map = self.line_map;
+        let stmt = path.iter().rev().copied().find(|&id| {
+            let k = cst.nodes[id].kind;
+            k.is_statement() && first_token_line(cst, line_map, id) == stmt_line
+        })?;
+        let block = cst.nodes[stmt].parent?;
+        if cst.nodes[block].kind != SyntaxKind::Block {
+            return None;
+        }
+        let lambda = cst.nodes[block].parent?;
+        if cst.nodes[lambda].kind != SyntaxKind::LambdaExpression {
+            return None;
+        }
+        let lambda_line = first_token_line(cst, line_map, lambda);
+        let first = self.first_tok_on_line[lambda_line]?;
+        // (Not a line placed before the anchors: a statement, an initializer item.)
+        let item = first.checked_sub(1).is_some_and(|prev| {
+            matches!(
+                cst.tokens[prev].token.kind,
+                SyntaxKind::OpenBrace | SyntaxKind::Comma
+            ) && matches!(
+                cst.nodes[cst.tokens[prev].parent].kind,
+                SyntaxKind::InitializerExpression | SyntaxKind::AnonymousObjectCreationExpression
+            )
+        });
+        if item || self.continued_construct_start_line(first).is_none() {
+            return None;
+        }
+        let late = self.line_delta(lambda_line, computed);
+        (late != 0).then_some(late)
+    }
+
     fn continued_construct_start_line(&self, tok_idx: usize) -> Option<usize> {
         if matches!(
             self.cst.tokens[tok_idx].token.kind,
@@ -1581,8 +1626,11 @@ impl<'a> IndentCtx<'a> {
                     // with it, `ApplyBaseTokenIndentationChangesFromTo`) does not reach
                     // it.
                     let from_tok = node.first_tok;
+                    // (When that first shift is zero, the line is not recorded as moved
+                    // and the later move reaches it.)
                     let delta = if self.first_tok_on_line[from_line] == Some(from_tok)
                         && cst.tokens[clause_first].token.text != "into"
+                        && self.orig_cols[from_line] != self.orig_cols[clause_line]
                     {
                         self.orig_cols[from_line] as isize - self.orig_cols[clause_line] as isize
                     } else {
@@ -1645,6 +1693,12 @@ impl<'a> IndentCtx<'a> {
                 && !is_non_continuation_token(cst, tok_idx)
             {
                 stmt_delta = self.line_delta(outer, computed);
+            } else if let Some(late) = self.late_lambda_shift(stmt_line, path, computed)
+                && stmt_delta != late
+            {
+                // (A line the anchor leaves where it is is not recorded as moved, so the
+                // later shift reaches it: it then moves like its statement.)
+                stmt_delta -= late;
             }
 
             if is_non_continuation_token(cst, tok_idx) {
