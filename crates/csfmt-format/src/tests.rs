@@ -5143,3 +5143,16 @@ fn empty_statement_after_a_block_goes_on_its_own_line() {
     let expected = "class C\n{\n    void M()\n    {\n        for (int i = 0; i < 3; i++)\n        {\n            F();\n        }\n        ;\n        F(); ;\n    }\n}\n";
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn standalone_blocks_keep_their_line_with_all_brace_options_off() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): no
+    // `csharp_new_line_before_open_brace` value governs a block nested in a block or at top
+    // level, so its `{` keeps its own line.
+    let input = "class C\n{\n    void M()\n    {\n        {\n        }\n        {\n        }\n    }\n}\n";
+    let expected = "class C {\n    void M() {\n        {\n        }\n        {\n        }\n    }\n}\n";
+    let mut options = test_options();
+    options.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    assert_ws(input, expected, &options);
+    assert_ws("{\n}\n{\n}\n", "{\n}\n{\n}\n", &options);
+}

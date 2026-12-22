@@ -688,9 +688,14 @@ fn brace_newline_setting(
                 | SyntaxKind::FixedStatement
                 | SyntaxKind::CheckedStatement
                 | SyntaxKind::UnsafeStatement
-                | SyntaxKind::Block
                 | SyntaxKind::SwitchSection,
             ) => Some(flags.control_blocks),
+            // A standalone block (in a block, at top level or after a label) is no control
+            // block for Roslyn (`IsControlBlock`): no option applies and
+            // `TokenBasedFormattingRule` always puts its `{` on a new line.
+            Some(
+                SyntaxKind::Block | SyntaxKind::CompilationUnit | SyntaxKind::LabeledStatement,
+            ) => Some(true),
             _ => Some(flags.control_blocks),
         },
 
