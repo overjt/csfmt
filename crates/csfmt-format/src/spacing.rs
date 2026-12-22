@@ -64,7 +64,14 @@ pub(crate) fn format_spacing_with_cst(
         if !cst.tokens_on_same_line(i, j) || cst.has_comment_or_directive_between(i, j) {
             continue;
         }
-        if !frozen.is_empty() && frozen.freezes_gap_before(j) {
+        // The `[` opening a multi-line collection expression is still spaced from the token
+        // before it (`(char[])[`, `= [`); only the inside of the expression is kept as is.
+        if !frozen.is_empty()
+            && frozen.freezes_gap_before(j)
+            && !(cst.tokens[j].token.kind == SyntaxKind::OpenBracket
+                && cst.nodes[cst.tokens[j].parent].kind == SyntaxKind::CollectionExpression
+                && frozen.is_outer_delimiter(j))
+        {
             continue;
         }
         if cst.is_in_error_node(i) || cst.is_in_error_node(j) {

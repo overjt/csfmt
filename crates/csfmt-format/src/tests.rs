@@ -4974,3 +4974,13 @@ fn contextual_keyword_operand_of_a_cast_is_formatted_as_a_cast() {
     let expected = "class C\n{\n    void M()\n    {\n        byte result = unchecked((byte)and);\n        var e = c ? (string)group! : Ungrouped;\n        var q = from a in b where (a) select a;\n    }\n}\n";
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn opening_bracket_of_a_multi_line_collection_expression_is_spaced() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): Roslyn keeps the inside of a
+    // multi-line collection expression, but spaces its `[` from the token before (after a
+    // cast, `=`, `(`, `??`), unlike the `{` of a multi-line initializer.
+    let input = "class C\n{\n    void M()\n    {\n        var a =   [\n            1,\n        ];\n        F(  [\n            1,\n        ]);\n        var z = (char[]) [\n            'a',\n        ];\n        var q = x ??   [\n            'a',\n        ];\n        var n = new int[]   {\n            1,\n        };\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var a = [\n            1,\n        ];\n        F([\n            1,\n        ]);\n        var z = (char[])[\n            'a',\n        ];\n        var q = x ?? [\n            'a',\n        ];\n        var n = new int[]   {\n            1,\n        };\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
