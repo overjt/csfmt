@@ -68,14 +68,12 @@ pub(crate) fn apply(
         }
         let at_eof = i + 1 == after_tokens.len();
         let old_gap = gap(&before_tokens);
-        // Spans Roslyn's trivia formatter reformats, and spans only rewritten (the SDK
-        // rewrites a documentation comment directly followed by a directive, but does not
-        // format the directives there).
-        let formatted = comparable(&old_gap, at_eof) != comparable(&new_gap, at_eof)
+        let rewritten = comparable(&old_gap, at_eof) != comparable(&new_gap, at_eof)
+            || has_doc_comment_followed_by_directive(&new_gap)
             || continues_trailing_comment(&new_gap, after, after_tokens[i], options.tab_width)
             || (comment_before_continuation(&cst, i, &new_gap, after, options.tab_width)
                 && !original.keeps_comments(i, cst.tokens.len(), &columns));
-        if !formatted && !has_doc_comment_followed_by_directive(&new_gap) {
+        if !rewritten {
             continue;
         }
         let start = new_gap[0].range.start;
@@ -90,11 +88,8 @@ pub(crate) fn apply(
                 SyntaxKind::MultiLineComment if newline.is_some() => {
                     push_with_line_breaks(&mut out, &trivia.text, newline.unwrap_or("\n"));
                 }
-                SyntaxKind::PreprocessorDirective if formatted => {
+                SyntaxKind::PreprocessorDirective => {
                     out.push_str(&normalize_directive(&trivia.text));
-                }
-                SyntaxKind::PreprocessorDirective if !has_message(&trivia.text) => {
-                    out.push_str(trivia.text.trim_end_matches([' ', '\t']));
                 }
                 _ => out.push_str(&trivia.text),
             }
@@ -362,9 +357,27 @@ fn continues_trailing_comment(
     false
 }
 
+/// An indented documentation comment directly followed by a directive. Roslyn's
+/// `CodeShapeAnalyzer` does not reset the line's indentation after a documentation comment
+/// (its line breaks are inside the trivia), so the directive looks indented and the span is
+/// always reformatted. Not when the comment is at column 0.
 fn has_doc_comment_followed_by_directive(gap: &[SyntaxTrivia]) -> bool {
     (0..gap.len()).any(|i| {
+        let first_of_comment = i == 0
+            || !matches!(
+                gap[..i]
+                    .iter()
+                    .rev()
+                    .find(|t| !matches!(t.kind, SyntaxKind::Whitespace | SyntaxKind::EndOfLine))
+                    .map(|t| t.kind),
+                Some(SyntaxKind::XmlDocComment)
+            );
+        let indented = i > 1
+            && gap[i - 1].kind == SyntaxKind::Whitespace
+            && gap[i - 2].kind == SyntaxKind::EndOfLine;
         gap[i].kind == SyntaxKind::XmlDocComment
+            && first_of_comment
+            && indented
             && gap[i + 1..]
                 .iter()
                 .find(|t| {
@@ -486,15 +499,15 @@ mod tests {
     }
 
     #[test]
-    fn directives_of_spans_only_rewritten_for_a_doc_comment_are_not_formatted() {
-        // Verified with `dotnet format whitespace` (Polly): the span is rewritten because a
-        // documentation comment is followed by a directive, but its directives keep their
-        // spacing.
-        let text = "namespace N;\n\n#pragma warning disable CA1033,S4039 // why\n\n/// <summary>x</summary>\n#pragma warning disable X\npublic class C\n{\n}\n";
+    fn spans_with_indented_doc_comments_followed_by_directives_are_formatted() {
+        // Verified with `dotnet format whitespace`: every directive of such a span is
+        // formatted, but not when the documentation comment is at column 0 (Polly).
+        let text = "namespace N;\n\n#pragma warning disable A,B // x\n\n/// <summary>x</summary>\n#pragma  warning disable X,Y\npublic class C\n{\n    int a;\n#pragma warning disable A,B\n    /// <summary>x</summary>\n#pragma  warning disable X,Y\n#pragma  warning disable Z,W\n    int b;\n#pragma  warning disable A,B\n    int c;\n}\n";
+        let expected = "namespace N;\n\n#pragma warning disable A,B // x\n\n/// <summary>x</summary>\n#pragma  warning disable X,Y\npublic class C\n{\n    int a;\n#pragma warning disable A, B\n    /// <summary>x</summary>\n#pragma warning disable X, Y\n#pragma warning disable Z, W\n    int b;\n#pragma  warning disable A,B\n    int c;\n}\n";
         let options = FormatOptions {
             preprocessor_symbols: Some(Vec::new()),
             ..FormatOptions::default()
         };
-        assert_eq!(apply(text, text, None, &options), text);
+        assert_eq!(apply(text, text, None, &options), expected);
     }
 }
