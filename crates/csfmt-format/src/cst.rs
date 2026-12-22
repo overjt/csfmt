@@ -274,6 +274,17 @@ impl<'a> CstIndex<'a> {
             || self.gap_nl_prefix[end_tok] > self.gap_nl_prefix[start_tok]
     }
 
+    /// Whether the node ends with a missing token of Roslyn's tree
+    /// ([`SyntaxNode::ends_with_missing_token`]) that is on a later line than its last real
+    /// token: the missing token follows that token's trailing trivia, so it starts the line
+    /// of the next token and the node spans a line break.
+    pub fn ends_with_missing_token_on_a_later_line(&self, node_id: usize) -> bool {
+        let node = &self.nodes[node_id];
+        node.node.ends_with_missing_token()
+            && node.last_tok > node.first_tok
+            && self.has_line_break_between(node.last_tok - 1, node.last_tok)
+    }
+
     /// Like [`Self::has_newline_within`], but ignores line breaks inside tokens (multi-line
     /// string literals): only the trivia between `start_tok` and `end_tok` counts.
     pub fn has_line_break_between(&self, start_tok: usize, end_tok: usize) -> bool {
@@ -627,11 +638,16 @@ pub(crate) fn overlaps_any_error(range: TextRange, errors: &[csfmt_syntax::Synta
 pub(crate) struct PatternBraces {
     /// `(open, close)` token indices, sorted by `open`.
     pub(crate) pairs: Vec<(usize, usize)>,
+    /// `(open, after)` for a property pattern whose `}` is missing (Roslyn's parser puts a
+    /// missing `}` at the end of the pattern): `after` is the token right after the missing
+    /// `}`. Sorted by `open`.
+    pub(crate) unclosed: Vec<(usize, usize)>,
 }
 
 impl PatternBraces {
-    pub(crate) fn build(cst: &CstIndex<'_>) -> Self {
+    pub(crate) fn build(cst: &CstIndex<'_>, missing: &MissingTokens) -> Self {
         let mut pairs = Vec::new();
+        let mut unclosed = Vec::new();
         for node_id in 0..cst.nodes.len() {
             if !is_flat_pattern_holder(cst.nodes[node_id].kind) {
                 continue;
@@ -648,30 +664,52 @@ impl PatternBraces {
                     _ => {}
                 }
             }
+            // The innermost unmatched `{` ends with its pattern, at a missing `}` (before the
+            // token after the holder, or before the `:` of a `case` label).
+            if let Some(&open) = stack.last()
+                && let Some(after) =
+                    (open + 1..=cst.nodes[node_id].last_tok).find(|&t| missing.before(t))
+            {
+                unclosed.push((open, after));
+            }
         }
         pairs.sort_unstable();
-        Self { pairs }
+        unclosed.sort_unstable();
+        Self { pairs, unclosed }
     }
 
-    /// The innermost pair whose braces enclose `tok_idx` (or whose `{`/`}` is `tok_idx`).
+    /// Whether the property pattern opened at `open_idx` ends in a missing `}`.
+    pub(crate) fn is_unclosed(&self, open_idx: usize) -> bool {
+        self.unclosed.binary_search_by_key(&open_idx, |&(open, _)| open).is_ok()
+    }
+
+    /// The innermost pair whose braces enclose `tok_idx` (or whose `{`/`}` is `tok_idx`). For
+    /// a pattern whose `}` is missing, the second index is the token after the missing `}`
+    /// (see [`PatternBraces::is_unclosed`]), which the pattern does not enclose.
     pub(crate) fn innermost(&self, tok_idx: usize) -> Option<(usize, usize)> {
-        let end = self.pairs.partition_point(|&(open, _)| open <= tok_idx);
-        self.pairs[..end]
-            .iter()
-            .rev()
-            .find(|&&(open, close)| open <= tok_idx && tok_idx <= close)
-            .copied()
+        let closed = innermost_in(&self.pairs, tok_idx + 1, |_, close| tok_idx <= close);
+        let unclosed = innermost_in(&self.unclosed, tok_idx + 1, |_, after| tok_idx < after);
+        closed.into_iter().chain(unclosed).max_by_key(|&(open, _)| open)
     }
 
     /// The innermost pair strictly enclosing the pair opened at `open_idx`.
     pub(crate) fn enclosing(&self, open_idx: usize) -> Option<(usize, usize)> {
-        let end = self.pairs.partition_point(|&(open, _)| open < open_idx);
-        self.pairs[..end]
-            .iter()
-            .rev()
-            .find(|&&(open, close)| open < open_idx && open_idx < close)
-            .copied()
+        let encloses = |_, close: usize| open_idx < close;
+        let closed = innermost_in(&self.pairs, open_idx, encloses);
+        let unclosed = innermost_in(&self.unclosed, open_idx, encloses);
+        closed.into_iter().chain(unclosed).max_by_key(|&(open, _)| open)
     }
+}
+
+/// The pair of `pairs` (sorted by open) opened before `open_end` with the largest open index
+/// that satisfies `encloses`.
+fn innermost_in(
+    pairs: &[(usize, usize)],
+    open_end: usize,
+    encloses: impl Fn(usize, usize) -> bool,
+) -> Option<(usize, usize)> {
+    let end = pairs.partition_point(|&(open, _)| open < open_end);
+    pairs[..end].iter().rev().find(|&&(open, close)| encloses(open, close)).copied()
 }
 
 fn is_flat_pattern_holder(kind: SyntaxKind) -> bool {
