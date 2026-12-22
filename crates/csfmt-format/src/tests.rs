@@ -1033,6 +1033,25 @@ fn interpolation_holes_follow_binary_operator_none() {
     assert_eq!(format_str(expected, &opts).formatted, expected);
 }
 
+/// The `#if`/`#elif` expressions of rewritten directives follow the binary operator and the
+/// expression parentheses options. Verified with `dotnet format whitespace`.
+#[test]
+fn rewritten_directive_expressions_follow_spacing_options() {
+    let input = "class C\n{\n   #if (NET4  ||  NET45)&&!A\n    int y;\n   #endif\n  #if (A==B)||C   // c\n    int x;\n   #elif A  !=  B\n   #endif\n}\n";
+    let mut opts = test_options();
+    opts.space_around_binary_operators = BinaryOperatorSpacing::None;
+    let expected = "class C\n{\n#if (NET4||NET45)&&!A\n    int y;\n#endif\n#if (A==B)||C   // c\n    int x;\n#elif A!=B\n#endif\n}\n";
+    assert_ws(input, expected, &opts);
+    let mut opts = test_options();
+    opts.space_around_binary_operators = BinaryOperatorSpacing::Ignore;
+    let expected = "class C\n{\n#if (NET4  ||  NET45)&&!A\n    int y;\n#endif\n#if (A==B)||C   // c\n    int x;\n#elif A  !=  B\n#endif\n}\n";
+    assert_ws(input, expected, &opts);
+    let mut opts = test_options();
+    opts.space_between_parentheses.expressions = true;
+    let expected = "class C\n{\n#if ( NET4 || NET45 ) && !A\n    int y;\n#endif\n#if ( A == B ) || C   // c\n    int x;\n#elif A != B\n#endif\n}\n";
+    assert_ws(input, expected, &opts);
+}
+
 #[test]
 fn binary_operator_option_scope_matches_roslyn() {
     let input = "[Obsolete(A  =  1, B=2)]\nclass C\n{\n    int x  =  1+2;\n    void M(int p  =  4)\n    {\n        var a  =  1   *   2;\n        a    +=  1;\n        var o = new { A  =  1, B=2 };\n        var w = r with { A  =  1 };\n        var s = o  as  string;\n        var t = o  is  List<int>;\n        var u = o  is  null;\n        var v = o  is  string  z;\n    }\n}\n";
