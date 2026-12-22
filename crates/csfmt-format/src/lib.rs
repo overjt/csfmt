@@ -268,11 +268,13 @@ pub fn format_str_with_mode(
             None => ("", formatted.as_str()),
         };
         // The pass parses twice: run it only when it can change something, i.e. when a
-        // directive has trailing whitespace or some line break differs from `newline`.
+        // directive is not normalized (trailing whitespace, spacing) or some line break
+        // differs from `newline`.
         let directive_with_trailing_whitespace = body.contains('#')
-            && body
-                .lines()
-                .any(|l| l.trim_start().starts_with('#') && l.ends_with([' ', '\t']));
+            && body.lines().any(|l| {
+                let l = l.trim_start();
+                l.starts_with('#') && rewritten_trivia::normalize_directive(l) != l
+            });
         let other_line_breaks = newline.is_some_and(|nl| {
             if nl == "\n" {
                 body.contains('\r')

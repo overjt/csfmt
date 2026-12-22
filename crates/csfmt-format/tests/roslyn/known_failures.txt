@@ -36,7 +36,6 @@ formatting/IndentUserSettingNonDefaultTest_OpenBracesOfLambdaWithNoNewLine
 formatting/Interface
 formatting/InterpolatedStrings13
 formatting/LambdaReturnType_04
-formatting/LineSpanDirective
 formatting/NewLineForOpenBracesDefault
 formatting/NoFormattingOnMissingTokens
 formatting/NoNewLineForElseChecksBraceOwner
@@ -118,4 +117,3 @@ trivia/FormatInvalidCode_1
 trivia/FormatInvalidCode_2
 trivia/MixCommentAndDocComment1
 trivia/MixCommentAndDocComment2
-trivia/PreprocessorNullable

@@ -4,8 +4,9 @@
 //! trailing trivia included) as soon as anything in it changes. Two side effects of that
 //! are visible in `dotnet format` output and reproduced here:
 //!
-//! - trailing whitespace after a preprocessor directive in a rewritten span is removed (not
-//!   the text of a `#region`, `#endregion`, `#error` or `#warning` message);
+//! - a preprocessor directive in a rewritten span is formatted: its trailing whitespace is
+//!   removed (not the text of a `#region`, `#endregion`, `#error` or `#warning` message)
+//!   and its tokens are spaced like code ([`normalize_directive`]);
 //! - when `end_of_line` is not configured, the span's line breaks are written with Roslyn's
 //!   `NewLine` option, the platform newline, so a CRLF file formatted on macOS/Linux gets LF
 //!   exactly where it was reformatted (see
@@ -87,8 +88,8 @@ pub(crate) fn apply(
                 SyntaxKind::MultiLineComment if newline.is_some() => {
                     push_with_line_breaks(&mut out, &trivia.text, newline.unwrap_or("\n"));
                 }
-                SyntaxKind::PreprocessorDirective if !has_message(&trivia.text) => {
-                    out.push_str(trivia.text.trim_end_matches([' ', '\t']));
+                SyntaxKind::PreprocessorDirective => {
+                    out.push_str(&normalize_directive(&trivia.text));
                 }
                 _ => out.push_str(&trivia.text),
             }
@@ -129,6 +130,115 @@ fn comparable(gap: &[SyntaxTrivia], at_eof: bool) -> String {
     } else {
         text
     }
+}
+
+/// A directive as Roslyn's `CSharpStructuredTriviaFormatEngine` formats it in a rewritten
+/// span, with the default spacing options (verified with `dotnet format whitespace`):
+/// no space between `#` and the keyword (`StructuredTriviaFormattingRule`) nor before the
+/// end of the directive, one space between words and around binary operators, none inside
+/// parentheses, after `!` or before a comma (`#if (A || B) && !C`,
+/// `#line (1, 1) - (1, 100) 5 "a.razor"`, `#pragma warning disable CS1, CS2`). The message
+/// of `#region`, `#endregion`, `#error` and `#warning` and a trailing `//` comment (with
+/// the whitespace before it) are trivia of the end of the directive: kept as they are.
+/// After `#`, an unknown word is a bad directive: one space, the rest kept.
+pub(crate) fn normalize_directive(text: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    let trimmed = || Cow::Borrowed(text.trim_end_matches([' ', '\t']));
+    let Some(body) = text.strip_prefix('#') else {
+        return trimmed();
+    };
+    let body_start = body.trim_start_matches([' ', '\t']);
+    let keyword_len = body_start
+        .find(|c: char| !c.is_ascii_alphabetic())
+        .unwrap_or(body_start.len());
+    let (keyword, rest) = body_start.split_at(keyword_len);
+    if keyword.is_empty() {
+        return trimmed();
+    }
+    let normalized = match keyword {
+        "region" | "endregion" | "error" | "warning" => {
+            if has_message(text) {
+                format!("#{keyword}{rest}")
+            } else {
+                format!("#{keyword}")
+            }
+        }
+        // Anything after `#else` or `#endif` but a comment is skipped text: left alone.
+        "else" | "endif"
+            if !rest.trim_start_matches([' ', '\t']).is_empty()
+                && !rest.trim_start_matches([' ', '\t']).starts_with("//") =>
+        {
+            return trimmed();
+        }
+        "define" | "undef" | "if" | "elif" | "else" | "endif" | "nullable" | "pragma"
+        | "line" => match normalize_directive_arguments(rest) {
+            Some(args) => format!("#{keyword}{args}"),
+            None => return trimmed(),
+        },
+        _ if rest.starts_with(|c: char| c.is_alphanumeric() || c == '_') => return trimmed(),
+        _ if rest.trim().is_empty() => format!("# {keyword}"),
+        _ => format!("# {keyword}{rest}"),
+    };
+    if normalized == text { Cow::Borrowed(text) } else { Cow::Owned(normalized) }
+}
+
+/// The tokens after a directive keyword, spaced like Roslyn (see [`normalize_directive`]),
+/// with a leading space when there is any; `None` for text it does not recognize.
+fn normalize_directive_arguments(rest: &str) -> Option<String> {
+    let mut tokens: Vec<&str> = Vec::new();
+    let mut comment: Option<&str> = None;
+    let mut i = 0;
+    let bytes = rest.as_bytes();
+    while i < rest.len() {
+        let c = bytes[i];
+        let start = i;
+        match c {
+            b' ' | b'\t' => {
+                i += 1;
+                continue;
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                // The comment keeps the whitespace before it.
+                let ws_start = rest[..i].trim_end_matches([' ', '\t']).len();
+                comment = Some(&rest[ws_start..]);
+                break;
+            }
+            b'"' => {
+                i += 1 + rest[i + 1..].find('"')? + 1;
+            }
+            b'&' | b'|' | b'=' if bytes.get(i + 1) == Some(&c) => i += 2,
+            b'!' if bytes.get(i + 1) == Some(&b'=') => i += 2,
+            b'!' | b'(' | b')' | b',' | b'-' => i += 1,
+            _ if c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80 => {
+                while i < rest.len()
+                    && (bytes[i].is_ascii_alphanumeric()
+                        || matches!(bytes[i], b'_' | b'.')
+                        || bytes[i] >= 0x80)
+                {
+                    i += 1;
+                }
+            }
+            _ => return None,
+        }
+        tokens.push(&rest[start..i]);
+    }
+    let mut out = String::with_capacity(rest.len());
+    let mut previous: Option<&str> = None;
+    for token in tokens {
+        // One space everywhere (between words, after a comma, around binary operators)
+        // but before a comma or `)` and after `(` or a unary `!`.
+        let space = previous
+            .is_none_or(|prev| !(token == "," || token == ")" || prev == "(" || prev == "!"));
+        if space {
+            out.push(' ');
+        }
+        out.push_str(token);
+        previous = Some(token);
+    }
+    if let Some(comment) = comment {
+        out.push_str(comment);
+    }
+    Some(out)
 }
 
 /// `#region`, `#endregion`, `#error` and `#warning` with text after the keyword: the text,
@@ -336,5 +446,37 @@ mod tests {
             "class C\n{\n    int a;\n#pragma warning disable X\n    int b;\n#pragma warning disable Y   \n    int c;\n    #region a   \n    int d;\n}\n"
         );
     }
-}
 
+    #[test]
+    fn directives_are_normalized_like_roslyns_structured_trivia_formatter() {
+        // Verified with `dotnet format whitespace` (directives indented, so their spans are
+        // rewritten).
+        for (input, expected) in [
+            ("#define   A", "#define A"),
+            ("#  undef  B", "#undef B"),
+            ("#nullable    restore   warnings", "#nullable restore warnings"),
+            (
+                "#pragma  warning   disable   CS1591 ,CS0168,  CS0219   // comment",
+                "#pragma warning disable CS1591, CS0168, CS0219   // comment",
+            ),
+            ("#pragma warning disable  CS1 , CS2,", "#pragma warning disable CS1, CS2,"),
+            (
+                "#pragma   checksum  \"file.cs\"  \"{406EA660}\"  \"ab\"",
+                "#pragma checksum \"file.cs\" \"{406EA660}\" \"ab\"",
+            ),
+            ("#if(A||B)&&!  C", "#if (A || B) && !C"),
+            ("#elif  A==B  ||  (A!=true)", "#elif A == B || (A != true)"),
+            ("#elif  !(A)//c", "#elif !(A)//c"),
+            ("#else   // c", "#else   // c"),
+            ("#if A  // c  ", "#if A  // c  "),
+            ("#line (1,1)-(1,100) 5 \"a.razor\"", "#line (1, 1) - (1, 100) 5 \"a.razor\""),
+            ("#line   200   \"x.cs\"", "#line 200 \"x.cs\""),
+            ("#error   bad   thing  ", "#error   bad   thing  "),
+            ("#  region   R  ", "#region   R  "),
+            ("#  endregion  ", "#endregion"),
+            ("#foo   bar  ", "# foo   bar  "),
+        ] {
+            assert_eq!(normalize_directive(input), expected, "{input}");
+        }
+    }
+}
