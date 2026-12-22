@@ -1125,6 +1125,20 @@ fn declaration_statements_ignore_keeps_complex_trivia() {
     assert_eq!(format_str(expected, &opts).formatted, expected);
 }
 
+/// The `(` of an extension block follows `extension` (a keyword, not the identifier
+/// `SpacingFormattingRule`'s method declaration name rule needs): no space, whatever
+/// `csharp_space_between_method_declaration_name_and_open_parenthesis` says; after a type
+/// parameter list it follows the option. Verified with `dotnet format whitespace`.
+#[test]
+fn extension_block_parameter_list_takes_no_space_after_the_keyword() {
+    let input = "static class E\n{\n    extension  (int i)\n    {\n        public int M  () => i;\n    }\n    extension<T>(T t) { }\n    extension(string s) { }\n}\n";
+    let expected = "static class E\n{\n    extension( int i )\n    {\n        public int M () => i;\n    }\n    extension<T> ( T t ) { }\n    extension( string s ) { }\n}\n";
+    let mut opts = test_options();
+    opts.space_between_method_declaration_name_and_open_parenthesis = true;
+    opts.space_between_method_declaration_parameter_list_parentheses = true;
+    assert_ws(input, expected, &opts);
+}
+
 /// Interpolation holes are formatted whatever the options do to the wrapper they are
 /// formatted in (`void __M ()`). Verified with `dotnet format whitespace`.
 #[test]

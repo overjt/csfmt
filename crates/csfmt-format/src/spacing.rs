@@ -390,6 +390,15 @@ fn desired_spacing(
     // -------------------------------------------------------------------------
     // 3. Method/constructor/etc. declaration parameter list `(` ... `)`
     // -------------------------------------------------------------------------
+    // The method declaration name rule needs an identifier (or the `>` of a type parameter
+    // list) before the `(`: an extension block's `extension(` keeps no space.
+    if next.kind == SyntaxKind::OpenParen
+        && next_pk == SyntaxKind::ParameterList
+        && cst.parent_kind(next_parent) == Some(SyntaxKind::ExtensionDeclaration)
+        && prev.is_keyword("extension")
+    {
+        return SpaceAction::None;
+    }
     if next.kind == SyntaxKind::OpenParen
         && next_pk == SyntaxKind::ParameterList
         && is_method_like_decl(cst.parent_kind(next_parent))
