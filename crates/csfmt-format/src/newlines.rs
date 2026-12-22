@@ -14,6 +14,10 @@ use crate::cst::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GapDirective {
     EnsureNewline,
+    /// A line break one of Roslyn's line operations asks for (`AdjustNewLinesOperation` with
+    /// one line), inserted unless one of Roslyn's suppress operations that was on one line
+    /// holds the gap (`WrappingSuppression`), whatever the preserve options say.
+    RoslynLineBreak,
     RemoveNewline,
 }
 
@@ -85,7 +89,14 @@ pub(crate) fn format_newlines_with_cst(
                             set_directive(&mut directives, first, GapDirective::EnsureNewline);
                         }
                     } else if cst.tokens[first - 1].token.kind == SyntaxKind::CloseBrace {
-                        set_directive(&mut directives, first, GapDirective::RemoveNewline);
+                        // `} else` joins only when the `}` is the if's own; the `}` of an
+                        // embedded `for` body keeps (or gets) its line break.
+                        let directive = if close_brace_belongs_to_if(cst, node_id) {
+                            GapDirective::RemoveNewline
+                        } else {
+                            GapDirective::RoslynLineBreak
+                        };
+                        set_directive(&mut directives, first, directive);
                     }
                 }
             }
@@ -126,32 +137,9 @@ pub(crate) fn format_newlines_with_cst(
             _ => {}
         }
 
-        // 2b. Roslyn breaks after a switch label's `:`, before a section's labels and after
-        // a switch expression arm's `,` (vetoed by suppress operations in exact mode).
-        if exact {
-            match kind {
-                SyntaxKind::SwitchSection => {
-                    for label in cst.direct_child_nodes_iter(node_id) {
-                        if cst.nodes[label].kind == SyntaxKind::SwitchLabel {
-                            let first = cst.nodes[label].first_tok;
-                            let after = cst.nodes[label].last_tok;
-                            set_directive(&mut directives, first, GapDirective::EnsureNewline);
-                            if after < cst.nodes[node_id].last_tok {
-                                set_directive(&mut directives, after, GapDirective::EnsureNewline);
-                            }
-                        }
-                    }
-                }
-                SyntaxKind::SwitchExpression => {
-                    for comma in cst.direct_child_tokens_of_kind(node_id, SyntaxKind::Comma) {
-                        if cst.tokens[comma + 1].token.kind != SyntaxKind::CloseBrace {
-                            set_directive(&mut directives, comma + 1, GapDirective::EnsureNewline);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
+        // 2b. Roslyn's line operations (`TokenBasedFormattingRule`) that every mode applies
+        // unless a suppress operation vetoes them.
+        roslyn_line_operations(cst, node_id, &mut directives);
 
         // 3. `csharp_preserve_single_line_statements = false`: split multiple statements on one line.
         if !options.preserve_single_line_statements {
@@ -204,10 +192,10 @@ pub(crate) fn format_newlines_with_cst(
 
     let frozen = FrozenInitializers::build(cst);
     // With either preserve option off, follow Roslyn's suppress operations exactly: a gap
-    // inside one that was on one line is never broken.
-    let suppression = (!options.preserve_single_line_blocks
-        || !options.preserve_single_line_statements)
-        .then(|| WrappingSuppression::build(cst, options));
+    // inside one that was on one line is never broken. `RoslynLineBreak` gaps always follow them.
+    let suppression = (exact
+        || directives.values().any(|&d| d == GapDirective::RoslynLineBreak))
+    .then(|| WrappingSuppression::build(cst, options));
     let mut edits = Vec::new();
     for (&next_idx, &directive) in &directives {
         if next_idx == 0 || next_idx >= cst.tokens.len() {
@@ -228,8 +216,10 @@ pub(crate) fn format_newlines_with_cst(
         }
 
         match directive {
-            GapDirective::EnsureNewline => {
-                if suppression.as_ref().is_some_and(|s| s.suppresses(next_idx)) {
+            GapDirective::EnsureNewline | GapDirective::RoslynLineBreak => {
+                if (exact || directive == GapDirective::RoslynLineBreak)
+                    && suppression.as_ref().is_some_and(|s| s.suppresses(next_idx))
+                {
                     continue;
                 }
                 if cst.tokens_on_same_line(prev_idx, next_idx)
@@ -379,13 +369,118 @@ fn set_directive(
     tok_idx: usize,
     dir: GapDirective,
 ) {
-    // EnsureNewline always wins over RemoveNewline if two rules touch the same boundary.
-    match directives.get(&tok_idx) {
-        Some(GapDirective::EnsureNewline) => {}
-        _ => {
-            directives.insert(tok_idx, dir);
-        }
+    // EnsureNewline wins over RoslynLineBreak, which wins over RemoveNewline, when two rules
+    // touch the same boundary.
+    let rank = |d: GapDirective| match d {
+        GapDirective::RemoveNewline => 0,
+        GapDirective::RoslynLineBreak => 1,
+        GapDirective::EnsureNewline => 2,
+    };
+    if directives.get(&tok_idx).is_none_or(|&old| rank(dir) >= rank(old)) {
+        directives.insert(tok_idx, dir);
     }
+}
+
+/// Line breaks `TokenBasedFormattingRule.GetAdjustNewLinesOperation` and
+/// `NewLineUserSettingFormattingRule` ask for around the tokens of `node_id`, as
+/// `RoslynLineBreak` (applied unless a suppress operation that was on one line holds the gap).
+fn roslyn_line_operations(
+    cst: &CstIndex<'_>,
+    node_id: usize,
+    directives: &mut BTreeMap<usize, GapDirective>,
+) {
+    let node = &cst.nodes[node_id];
+    let count = cst.tokens.len();
+    match node.kind {
+        // `: *` after a switch label, and `; case` / `{ case` / `} case` before one.
+        SyntaxKind::SwitchSection => {
+            for label in cst.direct_child_nodes_iter(node_id) {
+                if cst.nodes[label].kind == SyntaxKind::SwitchLabel {
+                    let first = cst.nodes[label].first_tok;
+                    let after = cst.nodes[label].last_tok;
+                    set_directive(directives, first, GapDirective::RoslynLineBreak);
+                    // A block's `{` after the label follows `control_blocks` instead
+                    // (`NewLineUserSettingFormattingRule` overrides this operation).
+                    if after < node.last_tok && cst.tokens[after].token.kind != SyntaxKind::OpenBrace {
+                        set_directive(directives, after, GapDirective::RoslynLineBreak);
+                    }
+                }
+            }
+        }
+        // `, *` in a switch expression: each arm on its own line.
+        SyntaxKind::SwitchExpression => {
+            for comma in cst.direct_child_tokens_of_kind(node_id, SyntaxKind::Comma) {
+                if comma + 1 < count && cst.tokens[comma + 1].token.kind != SyntaxKind::CloseBrace {
+                    set_directive(directives, comma + 1, GapDirective::RoslynLineBreak);
+                }
+            }
+        }
+        // `] *` after the attribute list of a member, an accessor or the compilation unit
+        // (`[A] [B] void M()` on several lines becomes one line per list).
+        SyntaxKind::AttributeList => {
+            let owner_is_member = node.parent.is_some_and(|p| {
+                let kind = cst.nodes[p].kind;
+                kind.is_member_declaration()
+                    || matches!(
+                        kind,
+                        SyntaxKind::AccessorDeclaration | SyntaxKind::CompilationUnit
+                    )
+            });
+            let after = node.last_tok;
+            if owner_is_member
+                && after > 0
+                && after < count
+                && cst.tokens[after - 1].token.kind == SyntaxKind::CloseBracket
+            {
+                set_directive(directives, after, GapDirective::RoslynLineBreak);
+            }
+        }
+        // `; else` (the `}` of the if's own block is `NewLineUserSettingFormattingRule`'s).
+        SyntaxKind::ElseClause => {
+            let first = node.first_tok;
+            if first > 0
+                && first < count
+                && cst.tokens[first - 1].token.kind == SyntaxKind::Semicolon
+            {
+                set_directive(directives, first, GapDirective::RoslynLineBreak);
+            }
+        }
+        // `} ;`: an empty statement after the last token of a statement goes on its own line
+        // (`ForceLinesIfOnSingleLine`). Not after `;`, which an earlier case of the rule
+        // handles (`F(); ;` stays).
+        SyntaxKind::EmptyStatement => {
+            let first = node.first_tok;
+            if first > 0
+                && first < count
+                && cst.tokens[first - 1].token.kind != SyntaxKind::Semicolon
+                && is_last_token_of_statement(cst, first - 1)
+            {
+                set_directive(directives, first, GapDirective::RoslynLineBreak);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `IsLastTokenOfNode<StatementSyntax>`: whether the token is the last token of its innermost
+/// enclosing statement.
+fn is_last_token_of_statement(cst: &CstIndex<'_>, tok_idx: usize) -> bool {
+    let mut node = Some(cst.tokens[tok_idx].parent);
+    while let Some(id) = node {
+        if cst.nodes[id].kind.is_statement() {
+            return cst.nodes[id].last_tok == tok_idx + 1;
+        }
+        node = cst.nodes[id].parent;
+    }
+    false
+}
+
+/// Whether the `}` before an `else` closes a node that hangs directly off the `if` (its own
+/// block, or a `switch`): Roslyn compares `}.Parent.Parent` with `else.Parent.Parent`.
+fn close_brace_belongs_to_if(cst: &CstIndex<'_>, else_clause: usize) -> bool {
+    let first = cst.nodes[else_clause].first_tok;
+    let brace_owner = cst.tokens[first - 1].parent;
+    cst.nodes[brace_owner].parent == cst.nodes[else_clause].parent
 }
 
 fn handle_brace_container(
@@ -466,6 +561,19 @@ fn handle_brace_container(
             && cst.has_newline_within(cst.nodes[parent].first_tok, open_idx)
         {
             set_directive(directives, open_idx, GapDirective::EnsureNewline);
+            return;
+        }
+        // Otherwise Roslyn asks for the `{` line break too, and its suppress operations keep
+        // the brace where it is when the construct was on one line (`expr\n    with { A = 1 }`
+        // breaks, `x with { A = 1 }` does not).
+        if want_newline
+            && open_idx > 0
+            && !matches!(
+                cst.tokens[open_idx - 1].token.kind,
+                SyntaxKind::OpenParen | SyntaxKind::OpenBracket
+            )
+        {
+            set_directive(directives, open_idx, GapDirective::RoslynLineBreak);
             return;
         }
         // Still allow K&R (`want_newline == false`) to pull a next-line single-line block up if appropriate,
@@ -593,9 +701,14 @@ fn brace_newline_setting(
                 | SyntaxKind::FixedStatement
                 | SyntaxKind::CheckedStatement
                 | SyntaxKind::UnsafeStatement
-                | SyntaxKind::Block
                 | SyntaxKind::SwitchSection,
             ) => Some(flags.control_blocks),
+            // A standalone block (in a block, at top level or after a label) is no control
+            // block for Roslyn (`IsControlBlock`): no option applies and
+            // `TokenBasedFormattingRule` always puts its `{` on a new line.
+            Some(
+                SyntaxKind::Block | SyntaxKind::CompilationUnit | SyntaxKind::LabeledStatement,
+            ) => Some(true),
             _ => Some(flags.control_blocks),
         },
 

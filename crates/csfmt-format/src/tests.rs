@@ -5116,3 +5116,231 @@ fn active_else_branch_of_an_evaluated_if_directive_is_formatted_like_other_code(
     options.preprocessor_symbols = Some(Vec::new());
     assert_eq!(format_str(input, &options).formatted, expected);
 }
+
+#[test]
+fn attribute_lists_of_members_get_a_line_each_unless_on_one_line() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): Roslyn puts a line break after
+    // the `]` of a member's, an accessor's or a global attribute list unless the member (with
+    // that list) was on one line; parameter and enum member attributes stay.
+    let input = r#"[assembly: A] [assembly: B]
+namespace N
+{
+    enum E { [D] X, [D] [D] Y }
+    class C
+    {
+        [A] [B]
+        int x;
+        [A] [B] int y;
+        [A] [B] void M([A] [B] int p)
+        {
+        }
+        int P
+        {
+            [A] [B] get
+            {
+                return 1;
+            }
+            [A] [B] set { }
+        }
+    }
+}
+"#;
+    let expected = r#"[assembly: A]
+[assembly: B]
+namespace N
+{
+    enum E { [D] X, [D][D] Y }
+    class C
+    {
+        [A]
+        [B]
+        int x;
+        [A][B] int y;
+        [A]
+        [B]
+        void M([A][B] int p)
+        {
+        }
+        int P
+        {
+            [A]
+            [B]
+            get
+            {
+                return 1;
+            }
+            [A]
+            [B]
+            set { }
+        }
+    }
+}
+"#;
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn switch_sections_and_arms_break_lines_like_roslyn_by_default() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401), default options: a section
+    // written on one line stays (`case 3: case 4: return;` too), the next section moves to
+    // its own line, a multi-line switch expression gets one arm per line, and an arm that
+    // starts with a property pattern is indented like the others.
+    let input = r#"class C
+{
+    void N(int x)
+    {
+        switch (x)
+        {
+            case 1: F(); break; case 2:
+                break;
+            case 3: case 4: return;
+            case 5:
+            case 6: F(); break;
+        }
+        switch (x) { case 1: break; case 2: break; }
+        var a = x switch
+        {
+            1 => 2, 2 => 3,
+            _ => 4
+        };
+        var b = x switch { 1 => 2, _ => 3 };
+        _ = this switch
+        {
+{ P1: 1} => true,
+(0, 1) => true, _ => false
+        };
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    void N(int x)
+    {
+        switch (x)
+        {
+            case 1: F(); break;
+            case 2:
+                break;
+            case 3: case 4: return;
+            case 5:
+            case 6: F(); break;
+        }
+        switch (x) { case 1: break; case 2: break; }
+        var a = x switch
+        {
+            1 => 2,
+            2 => 3,
+            _ => 4
+        };
+        var b = x switch { 1 => 2, _ => 3 };
+        _ = this switch
+        {
+            { P1: 1 } => true,
+            (0, 1) => true,
+            _ => false
+        };
+    }
+}
+"#;
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn else_line_breaks_follow_the_brace_owner_and_the_semicolon() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401). `; else` always breaks (unless
+    // the `if` was on one line); with `csharp_new_line_before_else = false`, `} else` joins
+    // only when the `}` closes the if's own block or a `switch` hanging off it. `else` and
+    // `if` on separate lines indent the `if` like any embedded statement.
+    let input = r#"class C
+{
+    void M(int x)
+    {
+        if (x > 1)
+            for (int i = 0; i < 3; i++) {
+                F();
+            } else
+            F();
+        if (x > 2) {
+            F();
+        }
+        else
+            F();
+        if (x > 3)
+            switch (x) {
+                case 1: break;
+            } else
+            F();
+        if (x > 4)
+            F();      else
+            F();
+        if (x > 5) F(); else F();
+        if (x > 6) { }
+        else
+if (x > 7) { }
+    }
+}
+"#;
+    let expected = r#"class C {
+    void M(int x) {
+        if (x > 1)
+            for (int i = 0; i < 3; i++) {
+                F();
+            }
+        else
+            F();
+        if (x > 2) {
+            F();
+        } else
+            F();
+        if (x > 3)
+            switch (x) {
+                case 1: break;
+            } else
+            F();
+        if (x > 4)
+            F();
+        else
+            F();
+        if (x > 5) F(); else F();
+        if (x > 6) { } else
+            if (x > 7) { }
+    }
+}
+"#;
+    let mut options = test_options();
+    options.new_line_before_else = false;
+    options.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    assert_ws(input, expected, &options);
+}
+
+#[test]
+fn empty_statement_after_a_block_goes_on_its_own_line() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): `};` after a statement's block
+    // puts the empty statement on the next line; `F(); ;` stays.
+    let input = "class C\n{\n    void M()\n    {\n        for (int i = 0; i < 3; i++)\n        {\n            F();\n        };\n        F(); ;\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        for (int i = 0; i < 3; i++)\n        {\n            F();\n        }\n        ;\n        F(); ;\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn standalone_blocks_keep_their_line_with_all_brace_options_off() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): no
+    // `csharp_new_line_before_open_brace` value governs a block nested in a block or at top
+    // level, so its `{` keeps its own line.
+    let input = "class C\n{\n    void M()\n    {\n        {\n        }\n        {\n        }\n    }\n}\n";
+    let expected = "class C {\n    void M() {\n        {\n        }\n        {\n        }\n    }\n}\n";
+    let mut options = test_options();
+    options.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    assert_ws(input, expected, &options);
+    assert_ws("{\n}\n{\n}\n", "{\n}\n{\n}\n", &options);
+}
+
+#[test]
+fn one_line_braces_move_when_their_construct_spans_lines() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401), default options: a one-line
+    // `with { }` whose expression spans lines gets its `{` on a new line; one inside a
+    // one-line expression (or a `new` initializer) does not move.
+    let input = "class C\n{\n    void M(C c)\n    {\n        var e = c\n            with { P = 1 };\n        var f = c with { P = 1 };\n        G(1,\n            c with { P = 1 });\n        G(1,\n            new C { P = 1 });\n    }\n}\n";
+    let expected = "class C\n{\n    void M(C c)\n    {\n        var e = c\n            with\n        { P = 1 };\n        var f = c with { P = 1 };\n        G(1,\n            c with { P = 1 });\n        G(1,\n            new C { P = 1 });\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
