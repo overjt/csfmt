@@ -6085,3 +6085,17 @@ fn function_pointer_parameter_list_follows_declaration_parentheses_option() {
     let expected = "unsafe class C\n{\n    delegate*< int, void > a;\n    delegate* unmanaged[Cdecl]< int, void > b;\n    delegate* managed< List<int>, void > c;\n    delegate*< void > d;\n    void M( delegate*< ref int, in int, int > f ) { }\n}\n";
     assert_ws(input, expected, &opts);
 }
+
+#[test]
+fn makeref_reftype_and_refvalue_ignore_method_call_options() {
+    // Verified with `dotnet format whitespace`: MakeRef/RefType/RefValueExpression are no
+    // invocations, so no method call or comma option applies to their parentheses.
+    let input = "class C\n{\n    void M()\n    {\n        F(__makeref (x), __reftype( r ), __refvalue(r, int));\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_between_method_call_name_and_open_parenthesis = true;
+    opts.space_between_method_call_parameter_list_parentheses = true;
+    opts.space_after_comma = false;
+    opts.space_before_comma = true;
+    let expected = "class C\n{\n    void M ()\n    {\n        F ( __makeref(x) ,__reftype(r) ,__refvalue(r, int) );\n    }\n}\n";
+    assert_ws(input, &expected.replace("void M ()", "void M()"), &opts);
+}

@@ -429,6 +429,21 @@ fn desired_spacing(
     // -------------------------------------------------------------------------
     // 4. Method call argument list `(` ... `)`
     // -------------------------------------------------------------------------
+    // `__makeref(x)`, `__reftype(r)`, `__refvalue(r, int)` are no invocations in Roslyn
+    // (MakeRef/RefType/RefValueExpression): no method call option applies and
+    // TokenBasedFormattingRule leaves no space before `(` or inside the parentheses.
+    if (next.kind == SyntaxKind::OpenParen
+        && next_pk == SyntaxKind::ArgumentList
+        && is_ref_keyword_argument_list(cst, next_parent))
+        || (prev.kind == SyntaxKind::OpenParen
+            && prev_pk == SyntaxKind::ArgumentList
+            && is_ref_keyword_argument_list(cst, prev_parent))
+        || (next.kind == SyntaxKind::CloseParen
+            && next_pk == SyntaxKind::ArgumentList
+            && is_ref_keyword_argument_list(cst, next_parent))
+    {
+        return SpaceAction::None;
+    }
     if next.kind == SyntaxKind::OpenParen
         && next_pk == SyntaxKind::ArgumentList
         && is_method_call_like(cst.parent_kind(next_parent))
@@ -1084,6 +1099,9 @@ fn is_compact_element_of_multi_line_initializer(cst: &CstIndex<'_>, node_id: usi
 /// TokenBasedFormattingRule's spacing: none before, one after.
 fn comma_has_custom_spacing(cst: &CstIndex<'_>, comma: usize) -> bool {
     let parent = cst.tokens[comma].parent;
+    if is_ref_keyword_argument_list(cst, parent) {
+        return false;
+    }
     match cst.nodes[parent].kind {
         SyntaxKind::AttributeList
         | SyntaxKind::EnumDeclaration
@@ -1408,6 +1426,18 @@ fn is_function_pointer_parameter_list(cst: &CstIndex<'_>, list: usize) -> bool {
         cst.nodes[name].kind == SyntaxKind::GenericName
             && cst.tokens[cst.nodes[name].first_tok].token.is_keyword("delegate")
     })
+}
+
+/// The parentheses of `__makeref(x)`, `__reftype(r)` or `__refvalue(r, T)`, which the parser
+/// builds as the argument list of an invocation.
+fn is_ref_keyword_argument_list(cst: &CstIndex<'_>, list: usize) -> bool {
+    cst.nodes[list].kind == SyntaxKind::ArgumentList
+        && cst.nodes[list].first_tok.checked_sub(1).is_some_and(|k| {
+            matches!(
+                cst.tokens[k].token.text.as_str(),
+                "__makeref" | "__reftype" | "__refvalue"
+            )
+        })
 }
 
 /// A `checked(...)` / `unchecked(...)` expression, which the parser builds as a
