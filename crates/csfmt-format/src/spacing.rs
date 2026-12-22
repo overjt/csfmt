@@ -496,9 +496,24 @@ fn desired_spacing(
         return SpaceAction::None;
     }
     if next.kind == SyntaxKind::Comma {
+        if !comma_has_custom_spacing(cst, j) {
+            return SpaceAction::None;
+        }
         return bool_space(options.space_before_comma);
     }
     if prev.kind == SyntaxKind::Comma {
+        // A list pattern or collection expression after any comma: `AfterComma`.
+        let next_starts_list = next.kind == SyntaxKind::OpenBracket
+            && matches!(
+                next_pk,
+                SyntaxKind::CollectionExpression
+                    | SyntaxKind::BinaryExpression
+                    | SyntaxKind::SwitchExpressionArm
+                    | SyntaxKind::SwitchLabel
+            );
+        if !next_starts_list && !comma_has_custom_spacing(cst, i) {
+            return SpaceAction::Single;
+        }
         return bool_space(options.space_after_comma);
     }
 
@@ -721,6 +736,54 @@ fn is_compact_element_of_multi_line_initializer(cst: &CstIndex<'_>, node_id: usi
             .brace_pair(outer)
             .is_some_and(|(open, close)| cst.has_newline_within(open, close))
         && is_compact_brace_initializer(cst, node_id)
+}
+
+/// Roslyn's `IsCommaWithCustomSpacing`: the comma options cover the commas of argument,
+/// parameter and type argument lists, initializers (anonymous objects included), collection
+/// expressions, tuples, deconstructions, brackets and list patterns. Other commas (attribute
+/// lists, enum members, type parameters, base and constraint lists, declarators, `for`
+/// sections, switch expression arms, property and positional patterns, `orderby`) get
+/// TokenBasedFormattingRule's spacing: none before, one after.
+fn comma_has_custom_spacing(cst: &CstIndex<'_>, comma: usize) -> bool {
+    let parent = cst.tokens[comma].parent;
+    match cst.nodes[parent].kind {
+        SyntaxKind::AttributeList
+        | SyntaxKind::EnumDeclaration
+        | SyntaxKind::TypeParameterList
+        | SyntaxKind::BaseList
+        | SyntaxKind::TypeParameterConstraintClause
+        | SyntaxKind::FieldDeclaration
+        | SyntaxKind::EventDeclaration
+        | SyntaxKind::LocalDeclarationStatement
+        | SyntaxKind::ForStatement
+        | SyntaxKind::UsingStatement
+        | SyntaxKind::FixedStatement
+        | SyntaxKind::SwitchExpression
+        | SyntaxKind::QueryClause => false,
+        // Patterns are flat here: only a list pattern's `[` makes its commas custom.
+        SyntaxKind::BinaryExpression
+        | SyntaxKind::SwitchExpressionArm
+        | SyntaxKind::SwitchLabel => {
+            let first = cst.nodes[parent].first_tok;
+            let mut depth = 0usize;
+            for k in (first..comma).rev() {
+                match cst.tokens[k].token.kind {
+                    SyntaxKind::CloseParen | SyntaxKind::CloseBracket | SyntaxKind::CloseBrace => {
+                        depth += 1;
+                    }
+                    SyntaxKind::OpenParen | SyntaxKind::OpenBracket | SyntaxKind::OpenBrace => {
+                        if depth == 0 {
+                            return cst.tokens[k].token.kind == SyntaxKind::OpenBracket;
+                        }
+                        depth -= 1;
+                    }
+                    _ => {}
+                }
+            }
+            true
+        }
+        _ => true,
+    }
 }
 
 /// `for (;;)`: a for statement with no declaration, initializers, condition or incrementors.

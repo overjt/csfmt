@@ -1009,6 +1009,23 @@ fn binary_operator_option_scope_matches_roslyn() {
     assert_ws(input, expected, &opts);
 }
 
+/// Roslyn's comma options only cover `IsCommaWithCustomSpacing` commas (argument, parameter and
+/// type argument lists, initializers, tuples, collections, brackets, list patterns); other
+/// commas get no space before and one after. A comma before a list pattern or collection
+/// expression always follows `AfterComma`.
+#[test]
+fn comma_options_cover_only_roslyn_custom_spacing_commas() {
+    let mut opts = test_options();
+    opts.space_before_comma = true;
+    opts.space_after_comma = false;
+    let input = "using System;\n[A, B]\n[assembly: X(1, 2)]\nenum E { A, B, C }\nclass C<T, U> : I1, I2 where T : class, new()\n{\n    int a, b;\n    Dictionary<int, string> d;\n    Func<int, int> f = (x) => x;\n    void M<V, W>(int p, int q)\n    {\n        int i = 0, j = 1;\n        for (i = 0, j = 1; i < 2; i++, j++) { }\n        var s = x switch { 1 => 1, 2 => 2, _ => 3 };\n        var t = (1, 2);\n        (int, int) u = t;\n        var (k, l) = t;\n        var o = new { A = 1, B = 2 };\n        var arr = new[] { 1, 2 };\n        int[] col = [1, 2];\n        var e = x[1, 2];\n        if (x is { A: 1, B: 2 }) { }\n        if (x is Point(1, 2)) { }\n        if (x is [1, 2]) { }\n        var q = from a in b orderby a.X, a.Y select a;\n        var g = typeof(Dictionary<,>);\n        delegate*<int, int> fp;\n        M(p: 1, q: 2);\n        var str = $\"{a,5}\";\n    }\n    int this[int a, int b] => 0;\n}\n";
+    let expected = "using System;\n[A, B]\n[assembly: X(1 ,2)]\nenum E { A, B, C }\nclass C<T, U> : I1, I2 where T : class, new()\n{\n    int a, b;\n    Dictionary<int ,string> d;\n    Func<int ,int> f = (x) => x;\n    void M<V, W>(int p ,int q)\n    {\n        int i = 0, j = 1;\n        for (i = 0, j = 1; i < 2; i++, j++) { }\n        var s = x switch { 1 => 1, 2 => 2, _ => 3 };\n        var t = (1 ,2);\n        (int ,int) u = t;\n        var (k ,l) = t;\n        var o = new { A = 1 ,B = 2 };\n        var arr = new[] { 1 ,2 };\n        int[] col = [1 ,2];\n        var e = x[1 ,2];\n        if (x is { A: 1, B: 2 }) { }\n        if (x is Point(1, 2)) { }\n        if (x is [1 ,2]) { }\n        var q = from a in b orderby a.X, a.Y select a;\n        var g = typeof(Dictionary<,>);\n        delegate*<int ,int> fp;\n        M(p: 1 ,q: 2);\n        var str = $\"{a,5}\";\n    }\n    int this[int a ,int b] => 0;\n}\n";
+    assert_ws(input, expected, &opts);
+    let input = "class C\n{\n    int[] a = [1], b = [2];\n    void M()\n    {\n        var s = x switch { (1, 2) => 1, [3, 4] => 2, _ => 4 };\n    }\n}\n";
+    let expected = "class C\n{\n    int[] a = [1], b = [2];\n    void M()\n    {\n        var s = x switch { (1, 2) => 1,[3 ,4] => 2, _ => 4 };\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+}
+
 #[test]
 fn collapses_horizontal_spaces_respecting_declaration_ignore_and_eol_comments() {
     let input = "class C\n{\n    int   x   =   1;   // aligned comment\n    float foo =   2;   // second comment\n}\n";
