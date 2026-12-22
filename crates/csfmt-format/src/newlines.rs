@@ -142,6 +142,14 @@ pub(crate) fn format_newlines_with_cst(
         // unless a suppress operation vetoes them.
         roslyn_line_operations(cst, node_id, &mut directives);
 
+        // 2c. `} *`: the token after the `}` of a block, a type, an accessor list or a switch
+        // statement goes on a new line.
+        if let Some((_, close_idx)) = cst.brace_pair(node_id)
+            && breaks_after_close_brace(cst, close_idx)
+        {
+            set_directive(&mut directives, close_idx + 1, GapDirective::RoslynLineBreak);
+        }
+
         // 3. `csharp_preserve_single_line_statements = false`: split multiple statements on one line.
         if !options.preserve_single_line_statements {
             handle_single_line_statements(cst, node_id, options, &mut directives);
@@ -472,6 +480,118 @@ fn roslyn_line_operations(
         }
         _ => {}
     }
+}
+
+/// `TokenBasedFormattingRule`'s `} *` case: a line break after a `}` that does not close an
+/// expression (`IsCloseBraceOfExpression`: an initializer, an anonymous type, a switch
+/// expression, a property pattern), unless the next token continues the construct (`;`, the
+/// `)` of an argument list or a statement header, an argument's `,`, `.`, a property's `=`).
+/// The rules that come first in Roslyn's chain answer for `} else` / `catch` / `finally` /
+/// `while` (`NewLineUserSettingFormattingRule`, the do-while case), for query clauses
+/// (`QueryExpressionFormattingRule`) and for `{`, `}` and the end of file.
+/// Whether `close_idx` is the `}` of a block, a type, a namespace, an accessor list or a
+/// switch statement (not of an expression or a pattern: `!IsCloseBraceOfExpression`).
+fn closes_block_like(cst: &CstIndex<'_>, close_idx: usize) -> bool {
+    if cst.tokens[close_idx].token.kind != SyntaxKind::CloseBrace {
+        return false;
+    }
+    let owner_kind = cst.nodes[cst.tokens[close_idx].parent].kind;
+    matches!(
+        owner_kind,
+        SyntaxKind::Block
+            | SyntaxKind::AccessorList
+            | SyntaxKind::SwitchStatement
+            | SyntaxKind::NamespaceDeclaration
+            | SyntaxKind::ExtensionDeclaration
+    ) || (owner_kind.is_type_declaration() && owner_kind != SyntaxKind::DelegateDeclaration)
+}
+
+pub(crate) fn breaks_after_close_brace(cst: &CstIndex<'_>, close_idx: usize) -> bool {
+    let next_idx = close_idx + 1;
+    if next_idx >= cst.tokens.len() || cst.tokens[close_idx].token.kind != SyntaxKind::CloseBrace {
+        return false;
+    }
+    if !closes_block_like(cst, close_idx) {
+        return false;
+    }
+    let next = cst.tokens[next_idx].token;
+    let next_parent_kind = cst.nodes[cst.tokens[next_idx].parent].kind;
+    match next.kind {
+        SyntaxKind::OpenBrace
+        | SyntaxKind::CloseBrace
+        | SyntaxKind::Eof
+        | SyntaxKind::Semicolon
+        | SyntaxKind::Dot => false,
+        // `IsParenInArgumentList`: both parentheses of an argument list (or `typeof(`,
+        // `default(`, ...).
+        SyntaxKind::OpenParen => !matches!(
+            next_parent_kind,
+            SyntaxKind::ArgumentList
+                | SyntaxKind::TypeOfExpression
+                | SyntaxKind::NameOfExpression
+                | SyntaxKind::DefaultExpression
+        ),
+        // And `IsCloseParenOfParenthesizedExpression`, `IsCloseParenInStatement`.
+        SyntaxKind::CloseParen => !matches!(
+            next_parent_kind,
+            SyntaxKind::ArgumentList
+                | SyntaxKind::TypeOfExpression
+                | SyntaxKind::NameOfExpression
+                | SyntaxKind::DefaultExpression
+                | SyntaxKind::ParenthesizedExpression
+                | SyntaxKind::IfStatement
+                | SyntaxKind::SwitchStatement
+                | SyntaxKind::WhileStatement
+                | SyntaxKind::DoStatement
+                | SyntaxKind::ForStatement
+                | SyntaxKind::ForEachStatement
+                | SyntaxKind::LockStatement
+                | SyntaxKind::UsingStatement
+                | SyntaxKind::FixedStatement
+        ),
+        // The commas of initializers, argument lists, declarators, tuples, collection and
+        // switch expressions.
+        SyntaxKind::Comma => matches!(
+            next_parent_kind,
+            SyntaxKind::ForStatement | SyntaxKind::ParameterList | SyntaxKind::EnumDeclaration
+        ),
+        // `IsColonInCasePatternSwitchLabel`, `IsColonInSwitchExpressionArm`.
+        SyntaxKind::Colon => !matches!(
+            next_parent_kind,
+            SyntaxKind::SwitchLabel | SyntaxKind::SwitchExpressionArm
+        ),
+        // `IsEqualsTokenInAutoPropertyInitializers`.
+        SyntaxKind::Operator if next.text == "=" => {
+            next_parent_kind != SyntaxKind::PropertyDeclaration
+        }
+        _ if next.is_keyword("else")
+            || next.is_keyword("catch")
+            || next.is_keyword("finally")
+            || next.is_keyword("while") =>
+        {
+            false
+        }
+        _ if matches!(
+            next.text.as_str(),
+            "from" | "where" | "let" | "join" | "orderby" | "group" | "select"
+        ) && next.kind.is_keyword()
+            && in_query_expression(cst, next_idx) =>
+        {
+            false
+        }
+        _ => true,
+    }
+}
+
+fn in_query_expression(cst: &CstIndex<'_>, tok_idx: usize) -> bool {
+    let mut node = Some(cst.tokens[tok_idx].parent);
+    while let Some(id) = node {
+        if cst.nodes[id].kind == SyntaxKind::QueryExpression {
+            return true;
+        }
+        node = cst.nodes[id].parent;
+    }
+    false
 }
 
 /// `IsLastTokenOfNode<StatementSyntax>`: whether the token is the last token of its innermost
@@ -893,6 +1013,11 @@ fn handle_single_line_statements(
                     && (second_k.is_statement() || second_k == SyntaxKind::SwitchLabel);
                 if is_stmt_pair {
                     let next_tok = cst.nodes[window[1]].first_tok;
+                    // After a block's `}`, the `} *` line operation decides alone
+                    // (`{ } while (x) F();` stays on one line).
+                    if next_tok > 0 && closes_block_like(cst, next_tok - 1) {
+                        continue;
+                    }
                     if next_tok > 0 && next_tok < cst.tokens.len() {
                         set_directive(directives, next_tok, GapDirective::EnsureNewline);
                     }

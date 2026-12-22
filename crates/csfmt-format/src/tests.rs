@@ -5947,3 +5947,71 @@ fn tabs_next_to_comments_become_spaces_where_roslyn_rewrites_the_trivia() {
     options.indent_style = IndentStyle::Tab;
     assert_ws(input, "class C\n{\n\tvoid M()\n\t{\n\t\tint     /**/ a = 1;\n\t\tint /**/\tb = 2;\n\t\tint /*x*/    /**/   c = 3;\n\t\tint d = 1;  // t1\n\t\tint e = 1;  // t2\n\t\tint f;\n\t\tint g = 1;  /* t3 */\n\t\tint h;\n\t}\n}\n", &options);
 }
+
+#[test]
+fn token_after_the_close_brace_of_a_block_type_or_accessor_goes_on_a_new_line() {
+    // Verified with `dotnet format whitespace`: `TokenBasedFormattingRule` asks for a line
+    // break after a `}` that does not close an expression, unless a suppress operation that
+    // was on one line holds the gap (`if (a) { F(); }` is a statement on one line, the gap
+    // after it is not).
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n    void M(bool a)\n    {\n        if (a) { F(); } F();\n        if (a)\n        {\n            F();\n        } F();\n    }\n    void F() { }\n}\n",
+        "class C\n{\n    void M(bool a)\n    {\n        if (a) { F(); }\n        F();\n        if (a)\n        {\n            F();\n        }\n        F();\n    }\n    void F() { }\n}\n",
+        &options,
+    );
+    assert_ws(
+        "class A { } class B { }\nclass D\n{\n    void M() { } void N() { }\n    int P { get; set; } int Q;\n    int R { get; set; } = 3;\n}\n",
+        "class A { }\nclass B { }\nclass D\n{\n    void M() { }\n    void N() { }\n    int P { get; set; }\n    int Q;\n    int R { get; set; } = 3;\n}\n",
+        &options,
+    );
+    assert_ws(
+        "class C\n{\n    int P\n    {\n        get { return 1; } set { }\n    }\n    event System.Action E\n    {\n        add { } remove { }\n    }\n    void M()\n    {\n        void L() { } L();\n        checked { F(); } unchecked { F(); }\n        { F(); } F();\n        lock (this) { } F();\n    }\n    void F() { }\n}\n",
+        "class C\n{\n    int P\n    {\n        get { return 1; }\n        set { }\n    }\n    event System.Action E\n    {\n        add { }\n        remove { }\n    }\n    void M()\n    {\n        void L() { }\n        L();\n        checked { F(); }\n        unchecked { F(); }\n        { F(); }\n        F();\n        lock (this) { }\n        F();\n    }\n    void F() { }\n}\n",
+        &options,
+    );
+}
+
+#[test]
+fn close_brace_of_an_expression_or_before_a_continuation_keeps_the_next_token() {
+    // Verified with `dotnet format whitespace`: no line break after the `}` of an
+    // initializer, nor before `;`, an argument's `,` or `)`, and a statement on one line
+    // suppresses the others (`? () => { } : null`).
+    let input = "class C\n{\n    void M()\n    {\n        System.Action a = () => { F(); }; G(() => { F(); }, 1);\n        var b = new[] { () => { }, () => { } };\n        G(delegate { F(); });\n        var c = a == null ? () => { } : null;\n        G(() => { F(); }\n        );\n    }\n    void F() { }\n    void G(object o, int i = 0) { }\n}\n";
+    assert_ws(input, input, &test_options());
+}
+
+#[test]
+fn token_moved_after_a_lambda_body_takes_the_indentation_of_its_indent_blocks() {
+    // Verified with `dotnet format whitespace`: the `)` of a tuple and the `:` of a
+    // conditional get the `} *` line operation (the `)` of an argument list does not).
+    let input = "class C\n{\n    void M(bool a)\n    {\n        var t = (1,\n            () => { });\n        var u = (1,\n            () => { }\n            );\n        G(() =>\n        {\n        }\n            );\n        var x = a\n            ? () => { }\n              : null;\n    }\n    void G(params object[] o) { }\n}\n";
+    let expected = "class C\n{\n    void M(bool a)\n    {\n        var t = (1,\n            () => { }\n        );\n        var u = (1,\n            () => { }\n        );\n        G(() =>\n        {\n        }\n            );\n        var x = a\n            ? () => { }\n        : null;\n    }\n    void G(params object[] o) { }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn close_brace_before_while_or_a_parenthesized_expression_follows_the_close_brace_rule() {
+    // Verified with `dotnet format whitespace`: with
+    // `csharp_preserve_single_line_statements = false` no other rule splits two statements
+    // after a `}`: `} while` gets no line break (the do-while case of
+    // `TokenBasedFormattingRule`), and the `(` of a parenthesized expression gets one (only
+    // its `)` is exempt).
+    let mut options = test_options();
+    options.preserve_single_line_statements = false;
+    assert_ws(
+        "class C\n{\n    void M(bool a)\n    {\n        while (a) { } while (a) { }\n    }\n}\n",
+        "class C\n{\n    void M(bool a)\n    {\n        while (a)\n        { } while (a)\n        { }\n    }\n}\n",
+        &options,
+    );
+    assert_ws(
+        "class C\n{\n    void M(bool a)\n    {\n        { } while (a) F();\n    }\n}\n",
+        "class C\n{\n    void M(bool a)\n    {\n        { } while (a)\n            F();\n    }\n}\n",
+        &options,
+    );
+    assert_ws(
+        "class C\n{\n    void M(bool a)\n    {\n        { } (a ? this : null).F();\n    }\n}\n",
+        "class C\n{\n    void M(bool a)\n    {\n        { }\n        (a ? this : null).F();\n    }\n}\n",
+        &options,
+    );
+}
