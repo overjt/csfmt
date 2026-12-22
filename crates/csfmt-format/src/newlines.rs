@@ -563,6 +563,19 @@ fn handle_brace_container(
             set_directive(directives, open_idx, GapDirective::EnsureNewline);
             return;
         }
+        // Otherwise Roslyn asks for the `{` line break too, and its suppress operations keep
+        // the brace where it is when the construct was on one line (`expr\n    with { A = 1 }`
+        // breaks, `x with { A = 1 }` does not).
+        if want_newline
+            && open_idx > 0
+            && !matches!(
+                cst.tokens[open_idx - 1].token.kind,
+                SyntaxKind::OpenParen | SyntaxKind::OpenBracket
+            )
+        {
+            set_directive(directives, open_idx, GapDirective::RoslynLineBreak);
+            return;
+        }
         // Still allow K&R (`want_newline == false`) to pull a next-line single-line block up if appropriate,
         // otherwise leave single-line blocks untouched.
         if !want_newline && open_idx > 0 && can_pull_open_brace_onto_prev_line(cst, open_idx) {

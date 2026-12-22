@@ -5156,3 +5156,13 @@ fn standalone_blocks_keep_their_line_with_all_brace_options_off() {
     assert_ws(input, expected, &options);
     assert_ws("{\n}\n{\n}\n", "{\n}\n{\n}\n", &options);
 }
+
+#[test]
+fn one_line_braces_move_when_their_construct_spans_lines() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401), default options: a one-line
+    // `with { }` whose expression spans lines gets its `{` on a new line; one inside a
+    // one-line expression (or a `new` initializer) does not move.
+    let input = "class C\n{\n    void M(C c)\n    {\n        var e = c\n            with { P = 1 };\n        var f = c with { P = 1 };\n        G(1,\n            c with { P = 1 });\n        G(1,\n            new C { P = 1 });\n    }\n}\n";
+    let expected = "class C\n{\n    void M(C c)\n    {\n        var e = c\n            with\n        { P = 1 };\n        var f = c with { P = 1 };\n        G(1,\n            c with { P = 1 });\n        G(1,\n            new C { P = 1 });\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
