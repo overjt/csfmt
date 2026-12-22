@@ -4991,3 +4991,14 @@ fn lines_of_control_z_characters_are_blank_lines() {
     );
     assert_ws("\u{1a}\u{1a}\u{1a}", "", &test_options());
 }
+
+#[test]
+fn tabs_in_a_kept_gap_on_one_line_become_spaces() {
+    // Verified with Roslyn's formatter (SDK 10.0.401 assemblies): the gap around a missing
+    // `;` keeps its width, but its tabs are expanded to spaces from the original column.
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        F() \tG();\n        a\t= \tb\tc;\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        F()     G();\n        a = b   c;\n    }\n}\n",
+        &test_options(),
+    );
+}

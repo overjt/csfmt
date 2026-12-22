@@ -68,7 +68,13 @@ pub(crate) fn format_spacing_with_cst(
         if !frozen.is_empty() && frozen.freezes_gap_before(j) {
             continue;
         }
-        if cst.is_in_error_node(i) || cst.is_in_error_node(j) || missing.before(j) {
+        if cst.is_in_error_node(i) || cst.is_in_error_node(j) {
+            continue;
+        }
+        if missing.before(j) {
+            if let Some(edit) = expand_tabs_in_kept_gap(source, cst, i, j, options.tab_width) {
+                edits.push(edit);
+            }
             continue;
         }
 
@@ -102,6 +108,33 @@ pub(crate) fn format_spacing_with_cst(
     }
 
     apply_edits(source, edits)
+}
+
+/// Whitespace between tokens `i` and `j` on one line that no space operation touches (here,
+/// a gap around a missing token) is still rewritten by Roslyn when it holds a tab:
+/// `TriviaDataFactory` makes it a `ModifiedWhitespace` of the spaces the tabs expand to from
+/// the original column of token `i`, and `FormattedWhitespace` emits that as spaces.
+fn expand_tabs_in_kept_gap(
+    source: &str,
+    cst: &CstIndex<'_>,
+    i: usize,
+    j: usize,
+    tab_width: usize,
+) -> Option<TextEdit> {
+    let gap = TextRange::new(cst.tokens[i].token.range.end, cst.tokens[j].token.range.start);
+    let text = &source[gap.start..gap.end];
+    if !text.contains('\t') || !text.chars().all(csfmt_syntax::is_horizontal_whitespace) {
+        return None;
+    }
+    let tab_width = tab_width.max(1);
+    let line_start = source[..gap.start].rfind(['\n', '\r']).map_or(0, |p| p + 1);
+    let advance = |col: usize, c: char| if c == '\t' { col + tab_width - col % tab_width } else { col + 1 };
+    let start_col = source[line_start..gap.start].chars().fold(0, advance);
+    let end_col = text.chars().fold(start_col, advance);
+    Some(TextEdit {
+        range: gap,
+        replacement: " ".repeat(end_col - start_col),
+    })
 }
 
 /// If `tok`'s trailing trivia contains horizontal whitespace directly preceding an `EndOfLine`
