@@ -8,7 +8,7 @@
 //! wrapper document and spliced back.
 
 use csfmt_config::FormatOptions;
-use csfmt_syntax::{SyntaxKind, SyntaxNode, interpolation_holes};
+use csfmt_syntax::{Recovery, SyntaxKind, SyntaxNode, interpolation_holes};
 
 use crate::cst::{CstIndex, FrozenInitializers, LineMap, apply_edits};
 use crate::{FormatMode, TextEdit, format_str_with_mode, non_trivia_tokens_match};
@@ -125,9 +125,19 @@ fn format_expression(
     let delta = statement_cols - base_cols as isize;
     let body = shift_lines(&trimmed.replace("\r\n", "\n"), delta, "\n", &inner)?;
     let wrapped = format!("{PREFIX}{body}{SUFFIX}");
-    if !csfmt_syntax::parse(&wrapped).ok() {
-        return None;
-    }
+    // Holes with syntax errors are formatted too, like Roslyn does; but when the expression
+    // ends with a missing or skipped token (`{x. }`, `{(a) ) }`), the whitespace before the
+    // hole's `}` is a gap Roslyn leaves as written.
+    let body_end = PREFIX.len() + body.len();
+    let keeps_trailing = csfmt_syntax::parse(&wrapped).errors().iter().any(|e| {
+        (e.recovery == Recovery::MissingToken && e.range.start == body_end)
+            || (e.recovery == Recovery::SkippedToken && e.range.end == body_end)
+    });
+    let trailing = if keeps_trailing {
+        &expression[expression.trim_end().len()..]
+    } else {
+        ""
+    };
     let formatted = format_str_with_mode(&wrapped, &inner, FormatMode::Whitespace).formatted;
     if !non_trivia_tokens_match(&wrapped, &formatted) {
         return None;
@@ -135,9 +145,9 @@ fn format_expression(
     let body = formatted.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?;
     if single_line {
         // A one-line expression stays on one line.
-        return (!body.contains('\n')).then(|| body.to_string());
+        return (!body.contains('\n')).then(|| format!("{body}{trailing}"));
     }
-    shift_lines(body, -delta, newline, &inner)
+    shift_lines(body, -delta, newline, &inner).map(|body| format!("{body}{trailing}"))
 }
 
 /// Shifts the lines after the first of a hole expression by `delta` columns, except lines

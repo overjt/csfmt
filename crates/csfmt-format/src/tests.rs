@@ -5070,3 +5070,15 @@ fn member_access_without_a_name_ends_with_a_missing_identifier() {
         &test_options(),
     );
 }
+
+#[test]
+fn interpolation_holes_with_syntax_errors_are_formatted_around_them() {
+    // Verified with Roslyn's formatter (SDK 10.0.401 assemblies): the expression of a hole
+    // with a syntax error is formatted like any code; the whitespace before the hole's `}`
+    // is kept when the expression ends with a missing (`x.`, `(a ...`) or skipped token.
+    let input = "class C\n{\n    void M()\n    {\n        var a = $\"{ x. }\";\n        var b = $\"{ a +  }\";\n        var c = $\"{ F( a ,b }\";\n        var d = $\"{ (a+b) ) }\";\n        var e = $\"{ (a > 2?\"a\":\"b\"}\";\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var a = $\"{x. }\";\n        var b = $\"{a +  }\";\n        var c = $\"{F(a, b }\";\n        var d = $\"{(a + b) ) }\";\n        var e = $\"{(a > 2 ? \"a\" : \"b\"}\";\n    }\n}\n";
+    let res = format_str(input, &test_options());
+    assert_eq!(res.formatted, expected);
+    assert_eq!(format_str(expected, &test_options()).formatted, expected);
+}
