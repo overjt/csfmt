@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use csfmt_config::FormatOptions;
-use csfmt_syntax::{SyntaxError, SyntaxKind, SyntaxToken, TextRange};
+use csfmt_syntax::{SyntaxError, SyntaxKind, SyntaxToken, SyntaxTrivia, TextRange};
 
 use crate::TextEdit;
 use crate::wrapping::WrappingSuppression;
@@ -982,26 +982,34 @@ fn using_group(cst: &CstIndex<'_>, node_id: usize) -> (u8, String) {
     (form, first)
 }
 
-/// When `token`'s leading trivia ends with block comments that start a line and are
-/// followed by `token` on that same line, the end of the last comment.
+/// When the trivia before `token` holds a line break and ends, on `token`'s line, with block
+/// comments followed by `token`, the end of the last comment. Like Roslyn's trivia
+/// formatter (`[multi-line comment] [whitespace] [token]` with a new-line operation between
+/// the two tokens), a comment spanning lines counts: `/*\n */ F();` gets `F();` on its own
+/// line too.
 fn block_comment_before_on_its_line(prev: &SyntaxToken, token: &SyntaxToken) -> Option<usize> {
-    let trivia = &token.leading_trivia;
-    let tail = match trivia.iter().rposition(|t| t.kind == SyntaxKind::EndOfLine) {
-        Some(last_eol) => &trivia[last_eol + 1..],
-        None if prev.trailing_trivia.iter().any(|t| t.kind == SyntaxKind::EndOfLine) => {
-            &trivia[..]
-        }
-        None => return None,
-    };
+    let gap: Vec<&SyntaxTrivia> = prev
+        .trailing_trivia
+        .iter()
+        .chain(token.leading_trivia.iter())
+        .collect();
+    let tail_start = gap
+        .iter()
+        .rposition(|t| t.kind == SyntaxKind::EndOfLine)
+        .map_or(0, |i| i + 1);
+    let mut line_break = tail_start > 0;
     let mut comment_end = None;
-    for t in tail {
+    for t in &gap[tail_start..] {
         match t.kind {
             SyntaxKind::Whitespace => {}
-            SyntaxKind::MultiLineComment if !t.text.contains('\n') => comment_end = Some(t.range.end),
+            SyntaxKind::MultiLineComment => {
+                line_break |= t.text.contains('\n') || t.text.contains('\r');
+                comment_end = Some(t.range.end);
+            }
             _ => return None,
         }
     }
-    comment_end
+    comment_end.filter(|_| line_break)
 }
 
 /// Whether the token at `idx` starts a statement, a member, an attribute list, an

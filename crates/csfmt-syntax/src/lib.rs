@@ -13,8 +13,8 @@ mod tree;
 
 pub use kind::SyntaxKind;
 pub use lexer::{
-    InterpolationHole, interpolation_holes, is_horizontal_whitespace, tokenize,
-    tokenize_with_symbols,
+    InterpolationHole, interpolation_holes, is_horizontal_whitespace, taken_branch_directives,
+    tokenize, tokenize_with_symbols,
 };
 pub use parser::{DEFAULT_STACK_BUDGET, set_thread_stack_budget};
 pub use line_index::{LineCol, LineIndex};

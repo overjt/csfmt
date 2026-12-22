@@ -106,12 +106,28 @@ pub(crate) fn format_indent_with_cst<'a>(
         MultilineCommentContinuation {
             open_line: usize,
             orig_open_cols: usize,
+            start: CommentStart,
         },
     }
 
     let mut anchors: Vec<LineAnchor<'_>> = (0..num_lines).map(|_| LineAnchor::None).collect();
     let mut first_tok_on_line: Vec<Option<usize>> = vec![None; num_lines];
 
+    // Where a `/* */` comment starts, for the column delta of its continuation lines:
+    // `prev_tok` is the token before it.
+    let comment_start = |trivia: &SyntaxTrivia, prev_tok: Option<usize>| -> CommentStart {
+        let line = line_map.line_of(trivia.range.start);
+        let before = &source[line_map.starts[line]..trivia.range.start];
+        if before.trim_start_matches(csfmt_syntax::is_horizontal_whitespace).is_empty() {
+            CommentStart::FirstOnLine
+        } else if prev_tok.is_some_and(|p| {
+            line_map.line_of(cst.tokens[p].token.range.end.saturating_sub(1)) == line
+        }) {
+            CommentStart::AfterToken
+        } else {
+            CommentStart::AfterTrivia
+        }
+    };
     // Record leading trivia anchors (for comments and preprocessor directives starting a line).
     let record_leading_trivia =
         |anchors: &mut [LineAnchor<'a>], tok: &'a SyntaxToken, owner_tok: Option<usize>| {
@@ -129,10 +145,12 @@ pub(crate) fn format_indent_with_cst<'a>(
                         }
                         if end_line > start_line {
                             let orig_open_cols = orig_cols[start_line];
+                            let start = comment_start(trivia, owner_tok.unwrap_or(cst.tokens.len()).checked_sub(1));
                             for slot in anchors.iter_mut().take(end_line + 1).skip(start_line + 1) {
                                 *slot = LineAnchor::MultilineCommentContinuation {
                                     open_line: start_line,
                                     orig_open_cols,
+                                    start,
                                 };
                             }
                         }
@@ -155,10 +173,12 @@ pub(crate) fn format_indent_with_cst<'a>(
                     let end_line = line_map.line_of(trivia.range.end.saturating_sub(1));
                     if end_line > start_line {
                         let orig_open_cols = orig_cols[start_line];
+                        let start = comment_start(trivia, owner_tok);
                         for slot in anchors.iter_mut().take(end_line + 1).skip(start_line + 1) {
                             *slot = LineAnchor::MultilineCommentContinuation {
                                 open_line: start_line,
                                 orig_open_cols,
+                                start,
                             };
                         }
                     }
@@ -191,20 +211,28 @@ pub(crate) fn format_indent_with_cst<'a>(
         }
     }
 
-    // Original column of a `//` comment that ends a line after code (`x = 0; // note`).
-    let mut trailing_comment_cols: Vec<Option<usize>> = vec![None; num_lines];
-    for entry in &cst.tokens {
-        for trivia in &entry.token.trailing_trivia {
-            if trivia.kind == SyntaxKind::SingleLineComment {
-                let line = line_map.line_of(trivia.range.start);
-                trailing_comment_cols[line] = Some(visual_col_at(
-                    line_map.line_content(line),
-                    trivia.range.start - line_map.starts[line],
-                    options.tab_width,
-                ));
+    // Original column and kind of a `//` or `///` comment that ends a line after code or
+    // after a block comment (`x = 0; // note`, `*/ // note`).
+    let mut trailing_comment_cols: Vec<Option<(usize, SyntaxKind)>> = vec![None; num_lines];
+    for entry in cst.tokens.iter().map(|e| e.token).chain(cst.eof) {
+        let leading = entry.leading_trivia.iter().map(|t| (t, false));
+        for (trivia, trailing) in leading.chain(entry.trailing_trivia.iter().map(|t| (t, true))) {
+            if !matches!(trivia.kind, SyntaxKind::SingleLineComment | SyntaxKind::XmlDocComment) {
+                continue;
             }
+            let line = line_map.line_of(trivia.range.start);
+            let offset = trivia.range.start - line_map.starts[line];
+            let content = line_map.line_content(line);
+            if !trailing && content[..offset].trim().is_empty() {
+                continue;
+            }
+            trailing_comment_cols[line] =
+                Some((visual_col_at(content, offset, options.tab_width), trivia.kind));
         }
     }
+    // Target columns of `///` lines that continue a documentation comment starting after
+    // code or after a block comment.
+    let mut doc_comment_cols: Vec<Option<usize>> = vec![None; num_lines];
     // Target columns of `//` comment lines aligned with a trailing comment above them.
     let mut aligned_comment_cols: Vec<Option<usize>> = vec![None; num_lines];
 
@@ -240,6 +268,10 @@ pub(crate) fn format_indent_with_cst<'a>(
     };
     let mut path_buf: Vec<usize> = Vec::with_capacity(32);
     let mut cont_lines_buf: Vec<usize> = Vec::with_capacity(16);
+    let mut regions: Option<RegionRules> = None;
+    let tabs = options.indent_style == IndentStyle::Tab;
+    // Column delta of each continuation line of a `/* */` comment.
+    let mut cont_delta: Vec<Option<isize>> = vec![None; num_lines];
 
     for line in 0..num_lines {
         if protected_lines[line] {
@@ -351,12 +383,55 @@ pub(crate) fn format_indent_with_cst<'a>(
                     if trimmed_after_hash.starts_with("region")
                         || trimmed_after_hash.starts_with("endregion")
                     {
-                        ctx.indent_cols_for_leading_trivia(
-                            *owner_tok,
-                            &line_target_cols,
-                            &mut path_buf,
-                            &mut cont_lines_buf,
-                        )
+                        let rule = regions.get_or_insert_with(|| RegionRules::build(cst, source, options)).rule(trivia.range.start);
+                        let columns = FormattedColumns {
+                            cst,
+                            line_map: &line_map,
+                            line_target_cols: &line_target_cols,
+                            first_tok_on_line: &first_tok_on_line,
+                            tab_width: options.tab_width,
+                        };
+                        // Before a token that continues its statement, Roslyn leaves the
+                        // trivia alone when each comment and region sits at its base
+                        // indentation (see the comments below).
+                        let kept = !matches!(rule, RegionRule::Preserve)
+                            && owner_tok.is_some_and(|owner| {
+                                ctx.continued_construct_start_line(owner).is_some()
+                                    && original.keeps_comments(owner, cst.tokens.len(), &columns)
+                            });
+                        // `GetBaseIndentation` at a directive before `owner`: before a token
+                        // that continues its statement, the statement's level.
+                        let mut base_at = |owner: Option<usize>| {
+                            owner
+                                .filter(|&o| ctx.continued_construct_start_line(o).is_some())
+                                .and_then(|o| original.base_indentation_before(o, cst.tokens.len(), &columns))
+                                .unwrap_or_else(|| {
+                                    ctx.indent_cols_for_leading_trivia(
+                                        owner,
+                                        &line_target_cols,
+                                        &mut path_buf,
+                                        &mut cont_lines_buf,
+                                    )
+                                })
+                        };
+                        match if kept { RegionRule::Preserve } else { rule } {
+                            RegionRule::Preserve => {
+                                keeps_comment_text = true;
+                                orig_cols[line]
+                            }
+                            // `#endregion` takes the indentation of its `#region`'s position
+                            // when Roslyn reformats its trivia, i.e. (`CodeShapeAnalyzer`)
+                            // when it is not at the base indentation of its own position.
+                            RegionRule::MatchRegion(region_owner) => {
+                                let default = base_at(*owner_tok);
+                                if orig_cols[line] == default {
+                                    default
+                                } else {
+                                    base_at(region_owner)
+                                }
+                            }
+                            RegionRule::Default => base_at(*owner_tok),
+                        }
                     } else {
                         // `#if`, `#else`, `#elif`, `#endif`, `#pragma`, `#nullable`, `#define`, etc.
                         0
@@ -373,17 +448,50 @@ pub(crate) fn format_indent_with_cst<'a>(
                     // comment there belongs:
                     //     int index = 0; // first part
                     //                    // second part
-                    let aligned = if trivia.kind == SyntaxKind::SingleLineComment
+                    // (Roslyn's `PreserveLinesWithFollowingPrecedingIndentation`.) The new
+                    // column of the comment above is its column shifted with its line.
+                    let shifted = |prev: usize, col: usize| {
+                        let delta = cont_delta[prev]
+                            .unwrap_or_else(|| ctx.line_delta(prev, &line_target_cols));
+                        (col as isize + delta).max(0) as usize
+                    };
+                    // The `///` lines of a documentation comment are one trivia: Roslyn puts
+                    // the following ones at the column of the first (`FormatDocumentComment`).
+                    let doc_col = (trivia.kind == SyntaxKind::XmlDocComment && line > 0)
+                        .then(|| match trailing_comment_cols[line - 1] {
+                            Some((col, SyntaxKind::XmlDocComment)) => Some(shifted(line - 1, col)),
+                            _ => doc_comment_cols[line - 1],
+                        })
+                        .flatten();
+                    doc_comment_cols[line] = doc_col;
+                    // Roslyn reformats the trivia when a comment is not at its base
+                    // indentation (its own, or `GetBaseIndentation`'s), and always with tabs (`indent_style = tab`, or a tab in
+                    // the indentation of one of its lines: no `CodeShapeAnalyzer` shortcut).
+                    let reformatted = trivia.kind == SyntaxKind::SingleLineComment
                         && line > 0
-                        && orig_cols[line] != normal
-                    {
+                        && (orig_cols[line] != normal
+                            || tabs
+                            || ctx.gap_indentation_has_tab(*owner_tok)
+                            || owner_tok.is_some_and(|owner| {
+                                original.comment_off_base_indentation(
+                                    owner,
+                                    cst.tokens.len(),
+                                    &FormattedColumns {
+                                        cst,
+                                        line_map: &line_map,
+                                        line_target_cols: &line_target_cols,
+                                        first_tok_on_line: &first_tok_on_line,
+                                        tab_width: options.tab_width,
+                                    },
+                                ) == Some(true)
+                            }));
+                    let aligned = if doc_col.is_some() {
+                        doc_col
+                    } else if reformatted {
                         let prev = line - 1;
-                        if let Some(col) = trailing_comment_cols[prev] {
-                            Some(
-                                (col as isize + ctx.line_delta(prev, &line_target_cols)).max(0)
-                                    as usize,
-                            )
-                        } else if orig_cols[prev] == orig_cols[line] {
+                        if let Some((col, SyntaxKind::SingleLineComment)) = trailing_comment_cols[prev] {
+                            Some(shifted(prev, col))
+                        } else if orig_cols[prev] == orig_cols[line] || reformatted {
                             aligned_comment_cols[prev]
                         } else {
                             None
@@ -411,7 +519,8 @@ pub(crate) fn format_indent_with_cst<'a>(
                             SyntaxKind::SingleLineComment | SyntaxKind::MultiLineComment
                         )
                         && owner_tok.is_some_and(|owner| {
-                            ctx.continued_construct_start_line(owner).is_some()
+                            (ctx.continued_construct_start_line(owner).is_some()
+                                || ctx.closing_delimiter_stays(owner, &line_target_cols, &mut path_buf, &mut cont_lines_buf))
                                 && original.keeps_comments(
                                     owner,
                                     cst.tokens.len(),
@@ -432,7 +541,28 @@ pub(crate) fn format_indent_with_cst<'a>(
                     }
                 }
             }
-            LineAnchor::MultilineCommentContinuation { .. } | LineAnchor::None => continue,
+            &LineAnchor::MultilineCommentContinuation {
+                open_line,
+                orig_open_cols,
+                start,
+            } => {
+                // Roslyn (`CSharpTriviaFormatter.TryFormatMultiLineCommentTrivia`) shifts the
+                // continuation lines by the comment's new column minus its existing one, both
+                // measured from the formatted end of the token before it: a comment on that
+                // token's line keeps its lines; one after the end of another block comment
+                // moves with that line.
+                cont_delta[line] = Some(match start {
+                    CommentStart::AfterToken => 0,
+                    CommentStart::FirstOnLine => {
+                        line_target_cols[open_line].unwrap_or(orig_open_cols) as isize
+                            - orig_open_cols as isize
+                    }
+                    CommentStart::AfterTrivia => cont_delta[open_line]
+                        .unwrap_or_else(|| ctx.line_delta(open_line, &line_target_cols)),
+                });
+                continue;
+            }
+            LineAnchor::None => continue,
         };
 
         line_target_cols[line] = Some(target_cols);
@@ -458,6 +588,28 @@ pub(crate) fn format_indent_with_cst<'a>(
         }
     }
 
+    // Lines of the trivia before a token of a frozen initializer when it holds a comment.
+    let frozen_comment_lines = (!frozen.is_empty()).then(|| {
+        let mut lines = vec![false; num_lines];
+        for idx in 1..cst.tokens.len() {
+            let token = cst.tokens[idx].token;
+            let has_comment = cst.tokens[idx - 1]
+                .token
+                .trailing_trivia
+                .iter()
+                .chain(&token.leading_trivia)
+                .any(|t| matches!(t.kind, SyntaxKind::SingleLineComment | SyntaxKind::MultiLineComment));
+            if has_comment && frozen.freezes_gap_before(idx) {
+                let first = line_map.line_of(cst.tokens[idx - 1].token.range.end);
+                let last = line_map.line_of(token.range.start);
+                for slot in &mut lines[first..=last] {
+                    *slot = true;
+                }
+            }
+        }
+        lines
+    });
+
     // 4. Rebuild output line by line.
     let mut out = String::with_capacity(source.len());
     for line in 0..num_lines {
@@ -471,8 +623,12 @@ pub(crate) fn format_indent_with_cst<'a>(
         }
 
         if is_blank(content) {
-            // Whitespace-only lines inside a `/* */` comment are comment text: kept.
-            if matches!(anchors[line], LineAnchor::MultilineCommentContinuation { .. }) {
+            // Whitespace-only lines inside a `/* */` comment are comment text: kept. So are
+            // those of a frozen initializer's trivia that holds a comment: Roslyn suppresses
+            // spacing there and leaves such trivia alone (`ComplexTrivia.ShouldFormat`).
+            if matches!(anchors[line], LineAnchor::MultilineCommentContinuation { .. })
+                || frozen_comment_lines.as_ref().is_some_and(|lines| lines[line])
+            {
                 out.push_str(content);
             }
             // Blank line: emit empty content (trailing whitespace on blank lines removed).
@@ -483,13 +639,16 @@ pub(crate) fn format_indent_with_cst<'a>(
         if let LineAnchor::MultilineCommentContinuation {
             open_line,
             orig_open_cols,
+            ..
         } = anchors[line]
         {
             // Like Roslyn, continuation lines of a `/* ... */` comment keep their exact
-            // text when the comment's first line does not move; otherwise every line is
-            // shifted by the same column delta (re-rendered with the configured indent style).
-            let target_open_cols = line_target_cols[open_line].unwrap_or(orig_open_cols);
-            let delta = target_open_cols as isize - orig_open_cols as isize;
+            // text when the comment does not move; otherwise every line is shifted by the
+            // same column delta (re-rendered with the configured indent style).
+            let delta = cont_delta[line].unwrap_or_else(|| {
+                line_target_cols[open_line].unwrap_or(orig_open_cols) as isize
+                    - orig_open_cols as isize
+            });
             if delta == 0 {
                 out.push_str(content);
                 out.push_str(eol);
@@ -517,6 +676,107 @@ pub(crate) fn format_indent_with_cst<'a>(
     out
 }
 
+/// How Roslyn's trivia formatter (`CSharpTriviaFormatter.GetLineColumnRuleBetween`)
+/// indents a `#region` or `#endregion` directive.
+#[derive(Clone, Copy)]
+enum RegionRule {
+    /// Inside a disabled conditional branch: the existing indentation is kept.
+    Preserve,
+    /// An `#endregion` whose `#region` is owned by this token (`None`: the end of file):
+    /// the base indentation at the `#region`.
+    MatchRegion(Option<usize>),
+    /// The base indentation at the directive.
+    Default,
+}
+
+/// The keyword of a preprocessor directive trivia (`region` for `#  region X`).
+fn directive_keyword(t: &SyntaxTrivia) -> Option<&str> {
+    if t.kind != SyntaxKind::PreprocessorDirective {
+        return None;
+    }
+    let body = t.text.trim_start().trim_start_matches('#').trim_start();
+    let end = body.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(body.len());
+    Some(&body[..end])
+}
+
+/// The [`RegionRule`] of every `#region` / `#endregion` directive, by start offset.
+struct RegionRules {
+    rules: std::collections::HashMap<usize, RegionRule>,
+}
+
+impl RegionRules {
+    fn build(cst: &CstIndex<'_>, source: &str, options: &FormatOptions) -> Self {
+        // Every trivia in document order, with the token owning it (`None`: end of file).
+        let mut all: Vec<(&SyntaxTrivia, Option<usize>)> = Vec::new();
+        for (idx, entry) in cst.tokens.iter().enumerate() {
+            all.extend(entry.token.leading_trivia.iter().map(|t| (t, Some(idx))));
+            all.extend(entry.token.trailing_trivia.iter().map(|t| (t, Some(idx))));
+        }
+        if let Some(eof) = cst.eof {
+            all.extend(eof.leading_trivia.iter().map(|t| (t, None)));
+        }
+        let keyword = directive_keyword;
+        let mut taken: Option<Vec<usize>> = None;
+        let mut rules = std::collections::HashMap::new();
+        let mut open: Vec<Option<usize>> = Vec::new();
+        for (i, &(trivia, owner)) in all.iter().enumerate() {
+            let kw = keyword(trivia);
+            if !matches!(kw, Some("region" | "endregion")) {
+                continue;
+            }
+            // Roslyn walks back over the previous trivia: disabled text, or a branch that
+            // is not taken, means the directive is in a disabled region; an `#endif` (or a
+            // taken branch) ends the search.
+            let mut preserve = false;
+            for &(prev, _) in all[..i].iter().rev() {
+                if prev.kind == SyntaxKind::DisabledText {
+                    preserve = true;
+                    break;
+                }
+                match keyword(prev) {
+                    Some("endif") => break,
+                    Some("if" | "elif" | "else") => {
+                        let taken = taken.get_or_insert_with(|| match &options.preprocessor_symbols {
+                            Some(symbols) => csfmt_syntax::taken_branch_directives(source, symbols),
+                            None => Vec::new(),
+                        });
+                        preserve = options.preprocessor_symbols.is_some()
+                            && taken.binary_search(&prev.range.start).is_err();
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            let rule = if kw == Some("region") {
+                open.push(owner);
+                RegionRule::Default
+            } else {
+                match open.pop() {
+                    Some(region_owner) => RegionRule::MatchRegion(region_owner),
+                    None => RegionRule::Default,
+                }
+            };
+            rules.insert(trivia.range.start, if preserve { RegionRule::Preserve } else { rule });
+        }
+        Self { rules }
+    }
+
+    fn rule(&self, start: usize) -> RegionRule {
+        self.rules.get(&start).copied().unwrap_or(RegionRule::Default)
+    }
+}
+
+/// Where a multi-line `/* */` comment starts, which decides how its continuation lines move.
+#[derive(Clone, Copy)]
+enum CommentStart {
+    /// First on its line.
+    FirstOnLine,
+    /// On the line of the token before it.
+    AfterToken,
+    /// After other trivia (the end of another block comment) on a later line.
+    AfterTrivia,
+}
+
 struct IndentCtx<'a> {
     cst: &'a CstIndex<'a>,
     line_map: &'a LineMap<'a>,
@@ -537,6 +797,40 @@ impl<'a> IndentCtx<'a> {
 
     fn line_target(&self, line: usize, computed: &[Option<usize>]) -> usize {
         computed[line].unwrap_or(self.orig_cols[line])
+    }
+
+    /// Whether `tok` is a `)` or `]` that starts its line and keeps its column: Roslyn then
+    /// has nothing to change in the trivia before it but what `CodeShapeAnalyzer` flags.
+    fn closing_delimiter_stays(
+        &self,
+        tok: usize,
+        computed: &[Option<usize>],
+        path_buf: &mut Vec<usize>,
+        cont_lines_buf: &mut Vec<usize>,
+    ) -> bool {
+        let token = self.cst.tokens[tok].token;
+        if !matches!(token.kind, SyntaxKind::CloseParen | SyntaxKind::CloseBracket) {
+            return false;
+        }
+        let line = self.line_map.line_of(token.range.start);
+        self.first_tok_on_line[line] == Some(tok)
+            && self.indent_cols_of_token(tok, computed, path_buf, cont_lines_buf) == self.orig_cols[line]
+    }
+
+    /// Whether a line of the trivia before `owner_tok` (from the line of the token before
+    /// it) is indented with a tab.
+    fn gap_indentation_has_tab(&self, owner_tok: Option<usize>) -> bool {
+        let end = owner_tok.map_or(self.line_map.line_count(), |t| {
+            self.line_map.line_of(self.cst.tokens[t].token.range.start) + 1
+        });
+        let start = owner_tok
+            .unwrap_or(self.cst.tokens.len())
+            .checked_sub(1)
+            .map_or(0, |p| self.line_map.line_of(self.cst.tokens[p].token.range.end) + 1);
+        (start..end).any(|l| {
+            let content = self.line_map.line_content(l);
+            content[..content.len() - content.trim_start().len()].contains('\t')
+        })
     }
 
     fn line_delta(&self, line: usize, computed: &[Option<usize>]) -> isize {
@@ -733,9 +1027,11 @@ impl<'a> IndentCtx<'a> {
             };
         }
 
-        // Comments immediately preceding `)` or `]` inside multiline lists sit at inner level.
+        // Comments immediately preceding `)` or `]` get its indentation when Roslyn reformats
+        // their trivia (`PreserveLinesWithGivenIndentation`: no new-line operation between
+        // the tokens); the caller keeps those Roslyn leaves alone (at their base indentation).
         if matches!(tok.kind, SyntaxKind::CloseParen | SyntaxKind::CloseBracket) {
-            return owner_cols + self.unit_cols;
+            return owner_cols;
         }
 
         // Comments immediately preceding a `label:` sit at the enclosing block's statement level,

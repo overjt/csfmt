@@ -5807,3 +5807,143 @@ fn property_pattern_in_a_combined_header_pattern_aligns_with_its_first_token() {
     // the header's line); a combined pattern starting with the brace has none.
     assert_ws("class C\n{\n    void M()\n    {\n            if (s is null or E<List<Guid>>\n                {\n                    I: G { R: 1 }\n                })\n            {\n            }\n            if (s is null or E<List<Guid>>\n            {\n                I: G { R: 1 }\n            })\n            {\n            }\n            if (a\n                && x is null or T\n            { A: 1 })\n            {\n            }\n            if (a\n                && info is { A: 1 } or\n            { B: 2 })\n            {\n            }\n            while (s is null or\n                T\n                    { A: 1 })\n            {\n            }\n            var b = s is null or E\n                {\n                    I: 1\n                };\n    }\n}\n", "class C\n{\n    void M()\n    {\n        if (s is null or E<List<Guid>>\n            {\n                I: G { R: 1 }\n            })\n        {\n        }\n        if (s is null or E<List<Guid>>\n            {\n                I: G { R: 1 }\n            })\n        {\n        }\n        if (a\n            && x is null or T\n            { A: 1 })\n        {\n        }\n        if (a\n            && info is { A: 1 } or\n            { B: 2 })\n        {\n        }\n        while (s is null or\n            T\n            { A: 1 })\n        {\n        }\n        var b = s is null or E\n        {\n            I: 1\n        };\n    }\n}\n", &test_options());
 }
+
+#[test]
+fn directives_of_inactive_branches_are_directives() {
+    // Verified with `dotnet format whitespace --folder` (no symbols defined): Roslyn's lexer
+    // ends disabled text at every `#` line, so `#pragma` (and a lone `#`) inside `#if false`
+    // goes to column 0, while `#region`/`#endregion` there keep their indentation.
+    let input = "class C\n{\n#if false\n        #region R\n    int x;\n        #endregion\n      #pragma warning disable CS1\n            #\n#else\n        #region S\n    int y;\n        #endregion\n#endif\n}\n";
+    let expected = "class C\n{\n#if false\n        #region R\n    int x;\n        #endregion\n#pragma warning disable CS1\n#\n#else\n    #region S\n    int y;\n    #endregion\n#endif\n}\n";
+    let mut options = test_options();
+    options.preprocessor_symbols = Some(Vec::new());
+    assert_ws(input, expected, &options);
+}
+
+#[test]
+fn endregion_takes_the_indentation_of_its_region_when_reformatted() {
+    // Roslyn (`CSharpTriviaFormatter`): an `#endregion` that is not at its base indentation
+    // gets the base indentation of its `#region`; one already there is left alone.
+    let input = "class C\n{\n                    #region Test\n        int i = 10;\n\nvoid Method() {     \n#endregion\nint i = 10;\n}\n}\n";
+    let expected = "class C\n{\n    #region Test\n    int i = 10;\n\n    void Method()\n    {\n    #endregion\n        int i = 10;\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+    let kept = "namespace N\n{\n    class C\n    {\n        #region R\n        void M() { }\n    }\n    #endregion\n}\n";
+    assert_ws(kept, kept, &test_options());
+}
+
+#[test]
+fn whitespace_after_block_comments_before_line_breaks_is_removed() {
+    // Verified with `dotnet format whitespace`.
+    let input = "class C\n{\n    int a; /* x */   \n    /* y */   \n    /* z\n     */   \n    int b;\n    int c; /* w\n */   \n    int d;\n}\n";
+    let expected = "class C\n{\n    int a; /* x */\n    /* y */\n    /* z\n     */\n    int b;\n    int c; /* w\n */\n    int d;\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn statements_after_multi_line_block_comments_go_to_the_next_line() {
+    // Verified with `dotnet format whitespace`: `[multi-line comment] [whitespace] [token]`
+    // gets a line break when the tokens have a new-line operation, even when the line break
+    // of the trivia is inside the comment.
+    let input = "class C\n{\n    void M()\n    {\n        int a; /* w\n */ int b;\n        /*\n         */   int c;\n        int d; /* w\n */ /* x */ int e;\n        /* a */ /* b\n         */ int f;\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        int a; /* w\n */\n        int b;\n        /*\n         */\n        int c;\n        int d; /* w\n */ /* x */\n        int e;\n        /* a */ /* b\n         */\n        int f;\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn comment_continuation_lines_move_with_the_comment_start() {
+    // Verified with `dotnet format whitespace`: a block comment's continuation lines shift by
+    // its new column minus its existing one, both measured from the formatted end of the
+    // token before it (a comment on that token's line keeps them, one after another block
+    // comment's end moves with that line), and the next `//` or `///` line follows the
+    // comment ending the line above.
+    let input = "class C\n{\n    void M() { /* a\n                 * b\n                 */\n        int x = 1;    /* c\n                 */\n                /* d\n                 */  /* e\n                        */ // f\n                           // g\n        int y = 2;\n    }\n    void N()\n    {   /// h\n        /// i\n           /** j\n             */ /// k\n                /// l\n                /// m\n        int z;\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    { /* a\n                 * b\n                 */\n        int x = 1;    /* c\n                 */\n        /* d\n         */  /* e\n                */ // f\n                   // g\n        int y = 2;\n    }\n    void N()\n    {   /// h\n        /// i\n        /** j\n          */ /// k\n             /// l\n             /// m\n        int z;\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn comment_lines_below_trailing_comments_follow_them_when_tabs_are_involved() {
+    // Verified with `dotnet format whitespace`: with tabs (`indent_style = tab`, or a tab in
+    // the indentation of the trivia) Roslyn always reformats the trivia, so the `//` lines
+    // below a trailing comment follow it even when they are at their base indentation.
+    let input = "class C\n{\n\tprivate bool a;    // first\n\t// second\n\t// third\n\tprivate bool b;\n\n\t// own line\n\t// next\n\tprivate bool c;\n}\n";
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    options.tab_width = 4;
+    assert_ws(input, "class C\n{\n\tprivate bool a;    // first\n\t\t\t\t\t   // second\n\t\t\t\t\t   // third\n\tprivate bool b;\n\n\t// own line\n\t// next\n\tprivate bool c;\n}\n", &options);
+    assert_ws(input, "class C\n{\n    private bool a;    // first\n                       // second\n                       // third\n    private bool b;\n\n    // own line\n    // next\n    private bool c;\n}\n", &test_options());
+}
+
+#[test]
+fn comments_before_a_closing_paren_take_its_indentation() {
+    // Verified with `dotnet format whitespace`: Roslyn's trivia formatter gives them the
+    // indentation of the `)` (no new-line operation between the tokens: given indentation).
+    let input = "class C\n{\n    void M()\n    {\n        F(a,\n            b\n        // at the paren\n        );\n        G(a,\n            b\n                // misplaced\n                // misplaced 2\n        );\n        H(a,\n            b\n            // at the argument level\n        );\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        F(a,\n            b\n        // at the paren\n        );\n        G(a,\n            b\n        // misplaced\n        // misplaced 2\n        );\n        H(a,\n            b\n        // at the argument level\n        );\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn regions_before_continuations_get_the_base_indentation_of_their_position() {
+    // Verified with `dotnet format whitespace`: `PreserveLinesWithDefaultIndentation` puts a
+    // `#region` before a continuation token at `GetBaseIndentation` (the statement's level),
+    // and leaves it alone when it already is there.
+    let input = "class C\n{\n    void M()\n    {\n        var t = B.Create()\n            #region a\n\n            .With(x => x\n                .Y())\n\n            #endregion\n            .Build();\n        var u = B.Create()\n        #region b\n            .With(1)\n        #endregion\n            .Build();\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var t = B.Create()\n        #region a\n\n            .With(x => x\n                .Y())\n\n        #endregion\n            .Build();\n        var u = B.Create()\n        #region b\n            .With(1)\n        #endregion\n            .Build();\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn comment_lines_below_trailing_comments_follow_them_away_from_base_indentation() {
+    // Verified with `dotnet format whitespace`: before a continuation, a comment at csfmt's
+    // indentation can still be away from `GetBaseIndentation` (the interval tree), so Roslyn
+    // reformats the trivia and the lines follow the trailing comment above.
+    let input = "class C\n{\n    public const int A = 1, // a\n        B = 2, // b\n        // continues b\n        // and more\n        C = 3;\n\n    void M()\n    {\n        var s = \"x\" + // first\n                // second\n                \"y\";\n    }\n}\n";
+    let expected = "class C\n{\n    public const int A = 1, // a\n        B = 2, // b\n               // continues b\n               // and more\n        C = 3;\n\n    void M()\n    {\n        var s = \"x\" + // first\n                      // second\n                \"y\";\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn trailing_empty_lines_follow_dotnet_formats_final_newline_formatter() {
+    // Verified with `dotnet format whitespace`: with `insert_final_newline = false` every
+    // trailing empty line is removed; unset, the line breaks left once the last line's
+    // whitespace is gone are kept.
+    let ends_with_spaces = "class C\n{\n}\n\n   ";
+    let ends_with_blank_lines = "class C\n{\n}\n\n\n";
+    let mut options = test_options();
+    options.insert_final_newline = Some(false);
+    assert_ws(ends_with_spaces, "class C\n{\n}", &options);
+    assert_ws(ends_with_blank_lines, "class C\n{\n}", &options);
+    options.insert_final_newline = Some(true);
+    assert_ws(ends_with_spaces, "class C\n{\n}\n\n", &options);
+    assert_ws(ends_with_blank_lines, ends_with_blank_lines, &options);
+    options.insert_final_newline = None;
+    assert_ws(ends_with_spaces, "class C\n{\n}\n\n", &options);
+    assert_ws(ends_with_blank_lines, ends_with_blank_lines, &options);
+}
+
+#[test]
+fn frozen_initializer_trivia_with_a_comment_keeps_its_blank_line_whitespace() {
+    // Verified with `dotnet format whitespace`: in a multi-line array initializer Roslyn
+    // suppresses spacing, so the trivia between two elements is left alone when it holds a
+    // comment (whitespace-only lines included), and cleaned when it does not.
+    let input = "class C\n{\n    void M()\n    {\n        F(new[]\n        {\n            A(1),\n            \n            // b\n            A(2),\n            \n            A(3),\n        });\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        F(new[]\n        {\n            A(1),\n            \n            // b\n            A(2),\n\n            A(3),\n        });\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn tabs_next_to_comments_become_spaces_where_roslyn_rewrites_the_trivia() {
+    // Verified with `dotnet format whitespace`: a single-line trivia is rewritten when a tab
+    // comes before its first comment, a multi-line one with tabs or when the next token
+    // moves; each whitespace keeps the width it has from where the trivia before it starts.
+    let input = "class C\n{\n    void M()\n    {\n      int\t\t/**/ a = 1;\n        int /**/\tb = 2;\n        int\t/*x*/\t/**/\tc = 3;\n        int d = 1;\t// t1\n        int e = 1;\t// t2\n          int f;\n        int g = 1;\t/* t3 */\n        int h;\n    }\n}\n";
+    let mut options = test_options();
+    options.tab_width = 4;
+    assert_ws(input, "class C\n{\n    void M()\n    {\n        int     /**/ a = 1;\n        int /**/\tb = 2;\n        int /*x*/    /**/   c = 3;\n        int d = 1;\t// t1\n        int e = 1;  // t2\n        int f;\n        int g = 1;\t/* t3 */\n        int h;\n    }\n}\n", &options);
+    options.tab_width = 8;
+    assert_ws(input, "class C\n{\n    void M()\n    {\n        int             /**/ a = 1;\n        int /**/\tb = 2;\n        int     /*x*/        /**/   c = 3;\n        int d = 1;\t// t1\n        int e = 1;      // t2\n        int f;\n        int g = 1;\t/* t3 */\n        int h;\n    }\n}\n", &options);
+    options.tab_width = 4;
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(input, "class C\n{\n\tvoid M()\n\t{\n\t\tint     /**/ a = 1;\n\t\tint /**/\tb = 2;\n\t\tint /*x*/    /**/   c = 3;\n\t\tint d = 1;  // t1\n\t\tint e = 1;  // t2\n\t\tint f;\n\t\tint g = 1;  /* t3 */\n\t\tint h;\n\t}\n}\n", &options);
+}

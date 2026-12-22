@@ -67,8 +67,20 @@ pub(crate) fn apply_file_hygiene(
     let should_end_with_eol = match options.insert_final_newline {
         Some(true) => true,
         Some(false) => false,
-        None => original_had_trailing_eol,
+        // Not configured: the text keeps the final line break it has (`}\n\n   ` loses its
+        // last line's indentation to the whitespace passes, not its line break).
+        None => original_had_trailing_eol || body.ends_with(['\n', '\r']),
     };
+    if options.insert_final_newline == Some(false) {
+        // Like dotnet format's final newline formatter, which removes the last line break
+        // while the last line is empty: every trailing empty line goes.
+        while let Some(rest) = out
+            .strip_suffix("\r\n")
+            .or_else(|| out.strip_suffix(['\n', '\r']))
+        {
+            out.truncate(rest.len());
+        }
+    }
     if should_end_with_eol {
         let last_orig_eol = line_map.line_eol(num_lines - 1);
         if preserve_eol && !last_orig_eol.is_empty() {

@@ -9,6 +9,7 @@
 //!   and never alters the interior of raw (`"""..."""`) or verbatim (`@"..."`) string literals.
 
 mod changes;
+mod comment_tabs;
 mod cst;
 mod diff;
 mod hygiene;
@@ -205,6 +206,19 @@ pub fn format_str_with_mode(
         }
     }
 
+    // Tabs next to comments between two tokens that Roslyn rewrites as spaces (only lines
+    // with a tab after code and a comment can have one).
+    if current.lines().any(|l| {
+        let l = l.trim_start_matches(csfmt_syntax::is_horizontal_whitespace);
+        l.contains('\t') && (l.contains("//") || l.contains("/*"))
+    }) {
+        let p = cached_parse.get_or_insert_with(|| parse_source(&current, options));
+        let cst = cst::CstIndex::build(p.syntax());
+        let next = comment_tabs::expand(&current, &cst, &before_whitespace, options);
+        drop(cst);
+        accept_ws_pass(&mut current, &mut cached_parse, next);
+    }
+
     // Pass 4c: Expressions inside interpolated string holes.
     {
         let p = cached_parse.get_or_insert_with(|| parse_source(&current, options));
@@ -269,11 +283,13 @@ pub fn format_str_with_mode(
             None => ("", formatted.as_str()),
         };
         // The pass parses twice: run it only when it can change something, i.e. when a
-        // directive has trailing whitespace or some line break differs from `newline`.
+        // directive is not normalized (trailing whitespace, spacing) or some line break
+        // differs from `newline`.
         let directive_with_trailing_whitespace = body.contains('#')
-            && body
-                .lines()
-                .any(|l| l.trim_start().starts_with('#') && l.ends_with([' ', '\t']));
+            && body.lines().any(|l| {
+                let l = l.trim_start();
+                l.starts_with('#') && rewritten_trivia::normalize_directive(l) != l
+            });
         let other_line_breaks = newline.is_some_and(|nl| {
             if nl == "\n" {
                 body.contains('\r')

@@ -1808,6 +1808,8 @@ pub(crate) struct OriginalLayout<'s> {
 struct Layout {
     tree: IndentationTree,
     token_count: usize,
+    /// UTF-16 start position of every token.
+    token_starts: Vec<usize>,
     /// Per token: the comments starting a line in the trivia before it, as
     /// `(UTF-16 position, column)`, when that trivia is otherwise left alone by Roslyn
     /// (`CodeShapeAnalyzer`); `None` when Roslyn reformats it anyway or it has no comment.
@@ -1849,6 +1851,7 @@ impl<'s> OriginalLayout<'s> {
                 Some(Layout {
                     tree,
                     token_count: cst.tokens.len(),
+                    token_starts: cst.tokens.iter().map(|e| utf16.get(e.token.range.start)).collect(),
                     gaps,
                     positions,
                 })
@@ -1871,6 +1874,44 @@ impl<'s> OriginalLayout<'s> {
         }
         let position = *layout.positions.get(tok)?;
         usize::try_from(layout.tree.base_indentation(position, columns)?).ok()
+    }
+
+    /// `Some(true)` when the trivia before token `tok` is one `keeps_comments` analyzes and
+    /// a comment of it is away from its base indentation, so Roslyn reformats the trivia;
+    /// `None` when that is not known.
+    pub(crate) fn comment_off_base_indentation(
+        &self,
+        tok: usize,
+        token_count: usize,
+        columns: &dyn TokenColumns,
+    ) -> Option<bool> {
+        if self.options.indent_style == csfmt_config::IndentStyle::Tab {
+            return None;
+        }
+        let layout = self.layout()?;
+        if layout.token_count != token_count {
+            return None;
+        }
+        let comments = layout.gaps.get(tok)?.as_ref()?;
+        Some(comments.iter().any(|&(position, column)| {
+            layout.tree.base_indentation(position, columns) != Some(column as i64)
+        }))
+    }
+
+    /// `GetBaseIndentation` for a position in the trivia before token `tok` (with the
+    /// caller's formatted token columns), when known.
+    pub(crate) fn base_indentation_before(
+        &self,
+        tok: usize,
+        token_count: usize,
+        columns: &dyn TokenColumns,
+    ) -> Option<usize> {
+        let layout = self.layout()?;
+        if layout.token_count != token_count {
+            return None;
+        }
+        let position = layout.token_starts.get(tok)?.checked_sub(1)?;
+        layout.tree.base_indentation(position, columns).map(|c| c.max(0) as usize)
     }
 
     /// `true` when Roslyn leaves the comment lines before token `tok` exactly where they
@@ -1906,7 +1947,8 @@ impl<'s> OriginalLayout<'s> {
 /// and `tok`'s leading trivia) as `(UTF-16 position, column)`, if Roslyn's
 /// `CodeShapeAnalyzer` would only look at their columns to decide whether to reformat it:
 /// no tab or trailing whitespace, no whitespace-only line, no documentation comment, no
-/// directive but at column 0 (and no `#region`), and every comment first on its line.
+/// directive but at column 0 (`#region`/`#endregion` count as comments), and every comment
+/// first on its line.
 fn untouched_comment_lines(
     cst: &CstIndex<'_>,
     tok: usize,
@@ -1953,8 +1995,20 @@ fn untouched_comment_lines(
                 noisy = true;
                 trailing_space = false;
             }
-            // A directive at column 0 on its own line is left alone too (not `#region`,
-            // whose column is checked like a comment's).
+            // `#region` and `#endregion` are checked like comments (`OnRegion`).
+            SyntaxKind::PreprocessorDirective
+                if after_line_break
+                    && !noisy
+                    && matches!(
+                        t.text.trim_start_matches('#').split_whitespace().next(),
+                        Some("region" | "endregion")
+                    ) =>
+            {
+                comments.push((utf16.get(t.range.start), indentation));
+                noisy = true;
+                trailing_space = false;
+            }
+            // A directive at column 0 on its own line is left alone too.
             SyntaxKind::PreprocessorDirective
                 if after_line_break
                     && indentation == 0
