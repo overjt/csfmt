@@ -51,6 +51,12 @@ pub(crate) fn apply(
         text: after,
         tab_width: options.tab_width,
     };
+    // `#pragma warning disable format` regions (`IsSpacingSuppressed`): never rewritten.
+    let suppressed = if after.contains("pragma") {
+        crate::suppression::suppressed_ranges(after_parse.syntax())
+    } else {
+        Vec::new()
+    };
     let mut out = String::with_capacity(after.len());
     let mut cursor = 0;
     // Start offsets in `before` of its bad directives, once needed.
@@ -69,6 +75,10 @@ pub(crate) fn apply(
             continue;
         }
         let at_eof = i + 1 == after_tokens.len();
+        let (gap_start, gap_end) = (new_gap[0].range.start, new_gap[new_gap.len() - 1].range.end);
+        if suppressed.iter().any(|&(start, end)| start <= gap_end && gap_start <= end) {
+            continue;
+        }
         let old_gap = gap(&before_tokens);
         let rewritten = comparable(&old_gap, at_eof) != comparable(&new_gap, at_eof)
             || has_doc_comment_followed_by_directive(&new_gap)

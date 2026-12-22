@@ -6091,3 +6091,16 @@ fn text_after_a_bad_elif_is_rewritten_like_disabled_text() {
         &options,
     );
 }
+
+#[test]
+fn with_tabs_spans_touching_suppressed_regions_are_not_rewritten() {
+    // Verified with `dotnet format whitespace` (`indent_style = tab`): the spans holding
+    // `#pragma warning disable/restore format` are suppressed and keep their directives'
+    // trailing whitespace; another directive's span is rewritten.
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    options.preprocessor_symbols = Some(Vec::new());
+    let input = "class C\n{\n\tint x;\n#pragma warning disable format \n\tint  y;\n#pragma warning restore format \n\tint z;\n#pragma warning disable X  \n\tint w;\n}\n";
+    let expected = "class C\n{\n\tint x;\n#pragma warning disable format \n\tint  y;\n#pragma warning restore format \n\tint z;\n#pragma warning disable X\n\tint w;\n}\n";
+    assert_ws(input, expected, &options);
+}
