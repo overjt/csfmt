@@ -394,7 +394,7 @@ pub(crate) fn format_indent_with_cst<'a>(
                         // Before a token that continues its statement, Roslyn leaves the
                         // trivia alone when each comment and region sits at its base
                         // indentation (see the comments below).
-                        let kept = !matches!(rule, RegionRule::Preserve)
+                        let kept = !matches!(rule, RegionRule::Preserve | RegionRule::NotRegion)
                             && owner_tok.is_some_and(|owner| {
                                 ctx.continued_construct_start_line(owner).is_some()
                                     && original.keeps_comments(owner, cst.tokens.len(), &columns)
@@ -431,6 +431,7 @@ pub(crate) fn format_indent_with_cst<'a>(
                                 }
                             }
                             RegionRule::Default => base_at(*owner_tok),
+                            RegionRule::NotRegion => 0,
                         }
                     } else {
                         // `#if`, `#else`, `#elif`, `#endif`, `#pragma`, `#nullable`, `#define`, etc.
@@ -687,6 +688,8 @@ enum RegionRule {
     MatchRegion(Option<usize>),
     /// The base indentation at the directive.
     Default,
+    /// A bad `#endregion` (it closes no `#region`): column 0 like other directives.
+    NotRegion,
 }
 
 /// The keyword of a preprocessor directive trivia (`region` for `#  region X`).
@@ -716,7 +719,11 @@ impl RegionRules {
             all.extend(eof.leading_trivia.iter().map(|t| (t, None)));
         }
         let keyword = directive_keyword;
-        let mut taken: Option<Vec<usize>> = None;
+        // Only built for sources with a region directive.
+        let branches = match &options.preprocessor_symbols {
+            Some(symbols) => csfmt_syntax::branch_directives(source, symbols),
+            None => csfmt_syntax::BranchDirectives::default(),
+        };
         let mut rules = std::collections::HashMap::new();
         let mut open: Vec<Option<usize>> = Vec::new();
         for (i, &(trivia, owner)) in all.iter().enumerate() {
@@ -724,9 +731,14 @@ impl RegionRules {
             if !matches!(kw, Some("region" | "endregion")) {
                 continue;
             }
+            let bad = |t: &SyntaxTrivia| branches.bad.binary_search(&t.range.start).is_ok();
+            if kw == Some("endregion") && bad(trivia) {
+                rules.insert(trivia.range.start, RegionRule::NotRegion);
+                continue;
+            }
             // Roslyn walks back over the previous trivia: disabled text, or a branch that
             // is not taken, means the directive is in a disabled region; an `#endif` (or a
-            // taken branch) ends the search.
+            // taken branch) ends the search. Bad directives are neither.
             let mut preserve = false;
             for &(prev, _) in all[..i].iter().rev() {
                 if prev.kind == SyntaxKind::DisabledText {
@@ -734,14 +746,11 @@ impl RegionRules {
                     break;
                 }
                 match keyword(prev) {
+                    Some("endif" | "elif" | "else") if bad(prev) => {}
                     Some("endif") => break,
                     Some("if" | "elif" | "else") => {
-                        let taken = taken.get_or_insert_with(|| match &options.preprocessor_symbols {
-                            Some(symbols) => csfmt_syntax::taken_branch_directives(source, symbols),
-                            None => Vec::new(),
-                        });
                         preserve = options.preprocessor_symbols.is_some()
-                            && taken.binary_search(&prev.range.start).is_err();
+                            && branches.taken.binary_search(&prev.range.start).is_err();
                         break;
                     }
                     _ => {}

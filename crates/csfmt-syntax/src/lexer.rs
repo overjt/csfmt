@@ -148,13 +148,30 @@ pub fn tokenize_with_symbols(source: &str, symbols: Option<&[String]>) -> Vec<Sy
     lex_all(&mut lexer)
 }
 
-/// Start offsets of the `#if`, `#elif` and `#else` directives of `source` whose branch is
-/// taken (Roslyn's `BranchingDirectiveTriviaSyntax.BranchTaken`) for `symbols`.
-pub fn taken_branch_directives(source: &str, symbols: &[String]) -> Vec<usize> {
+/// What Roslyn's directive parser makes of the branching and region directives of a source.
+#[derive(Debug, Clone, Default)]
+pub struct BranchDirectives {
+    /// Start offsets of the `#if`, `#elif` and `#else` directives whose branch is taken
+    /// (Roslyn's `BranchingDirectiveTriviaSyntax.BranchTaken`), in order.
+    pub taken: Vec<usize>,
+    /// Start offsets of the `#elif`, `#else`, `#endif` and `#endregion` directives that are
+    /// bad directives (`BadDirectiveTrivia`) because they do not close the innermost open
+    /// `#if` group or `#region` (see `Preprocessor::process`), in order.
+    pub bad: Vec<usize>,
+}
+
+/// The [`BranchDirectives`] of `source` for `symbols`.
+pub fn branch_directives(source: &str, symbols: &[String]) -> BranchDirectives {
     let mut lexer = Lexer::new(source);
     lexer.pp = Some(Preprocessor::new(symbols.iter().cloned().collect()));
     lex_all(&mut lexer);
-    lexer.pp.map(|pp| pp.taken_branches).unwrap_or_default()
+    lexer
+        .pp
+        .map(|pp| BranchDirectives {
+            taken: pp.taken_branches,
+            bad: pp.bad_directives,
+        })
+        .unwrap_or_default()
 }
 
 fn lex_all(lexer: &mut Lexer<'_>) -> Vec<SyntaxToken> {
@@ -202,24 +219,32 @@ struct Lexer<'a> {
     pp: Option<Preprocessor>,
 }
 
-/// One open `#if` group.
+/// One open `#if` group or `#region`.
 #[derive(Debug, Clone, Copy)]
 struct ConditionalFrame {
+    /// A `#region` (it does not change which code is active).
+    region: bool,
     /// Whether the enclosing region is active.
     parent_active: bool,
     /// Whether some branch of this group has already been taken.
     taken: bool,
     /// Whether the current branch is active.
     active: bool,
+    /// Whether the group's `#else` was seen.
+    in_else: bool,
 }
 
 /// Evaluates preprocessor conditionals the way the C# compiler does.
 #[derive(Debug, Clone)]
 struct Preprocessor {
     symbols: std::collections::HashSet<String>,
+    /// Open `#if` groups and `#region`s (active or not), innermost last: Roslyn's
+    /// `DirectiveStack`.
     stack: Vec<ConditionalFrame>,
     /// Start offsets of the branching directives whose branch was taken.
     taken_branches: Vec<usize>,
+    /// Start offsets of the bad `#elif`, `#else`, `#endif` and `#endregion` directives.
+    bad_directives: Vec<usize>,
 }
 
 impl Preprocessor {
@@ -228,6 +253,7 @@ impl Preprocessor {
             symbols,
             stack: Vec::new(),
             taken_branches: Vec::new(),
+            bad_directives: Vec::new(),
         }
     }
 
@@ -236,7 +262,11 @@ impl Preprocessor {
     }
 
     /// Updates the conditional state for one directive line (text starting at `#`, at
-    /// offset `start`).
+    /// offset `start`). Like Roslyn's `DirectiveParser`, `#if` groups and regions must
+    /// nest: `#elif`, `#else` and `#endif` only apply when the innermost open directive is
+    /// an `#if` group (`#elif`/`#else` not after its `#else`), `#endregion` when it is a
+    /// `#region`; otherwise they are bad directives and change nothing, so an `#endif`
+    /// after a `#region` opened in an inactive branch leaves the rest of the file inactive.
     fn process(&mut self, start: usize, directive: &str) {
         let body = directive.trim_start_matches('#').trim_start();
         let keyword_end = body
@@ -244,39 +274,62 @@ impl Preprocessor {
             .unwrap_or(body.len());
         let keyword = &body[..keyword_end];
         let rest = strip_directive_comment(&body[keyword_end..]);
+        let top = self.stack.last().copied();
+        let open_branch = top.is_some_and(|f| !f.region && !f.in_else);
+        let mut valid = true;
         match keyword {
             "if" => {
                 let parent_active = self.active();
                 let value = parent_active && self.eval(rest);
                 self.stack.push(ConditionalFrame {
+                    region: false,
                     parent_active,
                     taken: value,
                     active: value,
+                    in_else: false,
                 });
             }
-            "elif" => {
-                let value_needed = self
-                    .stack
-                    .last()
-                    .is_some_and(|f| f.parent_active && !f.taken);
+            "elif" if open_branch => {
+                let value_needed = top.is_some_and(|f| f.parent_active && !f.taken);
                 let value = value_needed && self.eval(rest);
                 if let Some(frame) = self.stack.last_mut() {
                     frame.active = value;
                     frame.taken |= value;
                 }
             }
-            "else" => {
+            "else" if open_branch => {
                 if let Some(frame) = self.stack.last_mut() {
                     frame.active = frame.parent_active && !frame.taken;
                     frame.taken = true;
+                    frame.in_else = true;
                 }
             }
-            "endif" => {
+            "endif" if top.is_some_and(|f| !f.region) => {
                 self.stack.pop();
+            }
+            "region" => {
+                let active = self.active();
+                self.stack.push(ConditionalFrame {
+                    region: true,
+                    parent_active: active,
+                    taken: active,
+                    active,
+                    in_else: false,
+                });
+            }
+            "endregion" if top.is_some_and(|f| f.region) => {
+                self.stack.pop();
+            }
+            "elif" | "else" | "endif" | "endregion" => {
+                valid = false;
+                self.bad_directives.push(start);
             }
             _ => {}
         }
-        if matches!(keyword, "if" | "elif" | "else") && self.stack.last().is_some_and(|f| f.active) {
+        if valid
+            && matches!(keyword, "if" | "elif" | "else")
+            && self.stack.last().is_some_and(|f| f.active)
+        {
             self.taken_branches.push(start);
         }
         match keyword {

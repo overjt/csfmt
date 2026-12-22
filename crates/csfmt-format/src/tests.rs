@@ -6055,3 +6055,24 @@ fn binary_operators_none_joins_operators_into_other_tokens_like_dotnet_format() 
     let kept = "class C\n{\n    void M()\n    {\n        var x1 = 2 - -b;\n        var y2 = $\"{a - -b}\";\n    }\n}\n";
     assert_ws(kept, kept, &test_options());
 }
+
+#[test]
+fn if_groups_and_regions_must_nest_like_roslyns_directive_parser() {
+    // Verified with `dotnet format whitespace --folder` (no symbols defined): a `#region`
+    // opened in `#if false` makes the next `#endif` a bad directive, so the rest of the
+    // file stays inactive and its regions keep their indentation; an `#endregion` that
+    // closes no region is a bad directive at column 0, and Roslyn's walk back over the
+    // trivia of a `#region` skips bad directives.
+    let mut options = test_options();
+    options.preprocessor_symbols = Some(Vec::new());
+    assert_ws(
+        "class C\n{\n#if false\n#region T\n#endif\n            #region U\n    int x;\n            #endregion\n#if false\n    #endregion\n#endif\n            #region W\n    int y;\n            #endregion\n}\n",
+        "class C\n{\n#if false\n#region T\n#endif\n            #region U\n    int x;\n            #endregion\n#if false\n#endregion\n#endif\n#region W\n    int y;\n            #endregion\n}\n",
+        &options,
+    );
+    assert_ws(
+        "class C\n{\n#if true\n    void M()\n    {\n          #region A\n        int  a;\n#elif X\n          #endregion\n#endif\n          #endregion\n        int  b;\n    }\n#endif\n}\n",
+        "class C\n{\n#if true\n    void M()\n    {\n        #region A\n        int a;\n#elif X  \n        #endregion\n#endif\n#endregion\n        int b;\n    }\n#endif\n}\n",
+        &options,
+    );
+}

@@ -1340,3 +1340,22 @@ fn contextual_keyword_after_a_parenthesized_type_is_a_cast_operand() {
         assert!(!has_descendant(parsed.syntax(), SyntaxKind::CastExpression), "{src}");
     }
 }
+
+#[test]
+fn branch_directives_follow_roslyns_directive_nesting() {
+    let source = "#if false\n#region T\n#endif\n#else\n#endif\n#if true\n#endif\n#region A\n#if X\n#endregion\n#endif\n#endregion\n#endif\n#if X\n#else\n#else\n#elif Y\n#endif\n";
+    let offset = |line: usize| {
+        source.split_inclusive('\n').take(line - 1).map(str::len).sum::<usize>()
+    };
+    let branches = csfmt_syntax::branch_directives(source, &[]);
+    // The `#region T` opened in `#if false` stays open: the `#endif`, `#else` and `#endif`
+    // of lines 3-5 and 13 are bad and the rest of the file is inactive (no branch taken).
+    // Line 10's `#endregion` is inside `#if X`; lines 16-17 follow an `#else`.
+    assert_eq!(
+        branches.bad,
+        vec![offset(3), offset(4), offset(5), offset(10), offset(13), offset(16), offset(17)]
+    );
+    assert!(branches.taken.is_empty());
+    let branches = csfmt_syntax::branch_directives(&source[offset(6)..], &[]);
+    assert_eq!(branches.taken, vec![0, offset(15) - offset(6)]);
+}
