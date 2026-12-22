@@ -4,7 +4,9 @@ use csfmt_config::{BinaryOperatorSpacing, DeclarationStatementSpacing, FormatOpt
 use csfmt_syntax::{SyntaxElement, SyntaxError, SyntaxKind, SyntaxToken, TextRange};
 
 use crate::TextEdit;
-use crate::cst::{CstIndex, FrozenInitializers, apply_edits, overlaps_any_error};
+use crate::cst::{
+    CstIndex, FrozenInitializers, apply_edits, is_collection_initializer, overlaps_any_error,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SpaceAction {
@@ -27,6 +29,7 @@ pub(crate) fn format_spacing_with_cst(
 
     let mut edits = Vec::new();
     let frozen = FrozenInitializers::build(cst);
+    let wrapped = wrapped_initializer_ranges(cst);
 
     for i in 0..cst.tokens.len() {
         // Roslyn always strips trailing horizontal whitespace immediately after a code token
@@ -67,6 +70,9 @@ pub(crate) fn format_spacing_with_cst(
         if !frozen.is_empty() && frozen.freezes_gap_before(j) {
             continue;
         }
+        if wrapped.iter().any(|&(open, close)| open < j && j <= close) {
+            continue;
+        }
         if cst.is_in_error_node(i) || cst.is_in_error_node(j) {
             continue;
         }
@@ -101,6 +107,33 @@ pub(crate) fn format_spacing_with_cst(
     }
 
     apply_edits(source, edits)
+}
+
+/// Single-line array and collection initializers whose `{` starts a new line after the
+/// previous token (`int[] a =\n    {1, 2};`). SuppressFormattingRule suppresses spacing from the
+/// token before `{` through `}` when that span is on multiple lines, so Roslyn keeps the
+/// spacing inside such an initializer as written (multi-line ones are `FrozenInitializers`).
+fn wrapped_initializer_ranges(cst: &CstIndex<'_>) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    for node_id in 0..cst.nodes.len() {
+        if cst.nodes[node_id].kind != SyntaxKind::InitializerExpression
+            || cst.parent_kind(node_id) == Some(SyntaxKind::InitializerExpression)
+            || !(is_collection_initializer(cst, node_id)
+                || cst.parent_kind(node_id) == Some(SyntaxKind::AssignmentExpression))
+        {
+            continue;
+        }
+        let Some((open, close)) = cst.brace_pair(node_id) else {
+            continue;
+        };
+        if open > 0
+            && !cst.tokens_on_same_line(open - 1, open)
+            && !cst.has_newline_within(open, close)
+        {
+            ranges.push((open, close));
+        }
+    }
+    ranges
 }
 
 /// If `tok`'s trailing trivia contains horizontal whitespace directly preceding an `EndOfLine`

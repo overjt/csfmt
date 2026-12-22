@@ -1026,6 +1026,16 @@ fn comma_options_cover_only_roslyn_custom_spacing_commas() {
     assert_ws(input, expected, &opts);
 }
 
+/// SuppressFormattingRule suppresses spacing from the token before an array or collection
+/// initializer's `{` through its `}` when that span is on multiple lines, so a single-line
+/// initializer that starts its own line keeps its spacing; object initializers do not.
+#[test]
+fn single_line_initializer_on_its_own_line_keeps_its_spacing() {
+    let input = "class C\n{\n    private static readonly double[] A =\n        {-39.696830d, 220.946098d};\n    private static readonly double[] B = {-39.696830d, 220.946098d};\n\n    void M()\n    {\n        var a = new List<int>\n            {1,  2};\n        var d = new int[]\n            {  1,2  };\n        M(new[]\n            {1, 2});\n    }\n}\n";
+    let expected = "class C\n{\n    private static readonly double[] A =\n        {-39.696830d, 220.946098d};\n    private static readonly double[] B = { -39.696830d, 220.946098d };\n\n    void M()\n    {\n        var a = new List<int>\n            {1,  2};\n        var d = new int[]\n            {  1,2  };\n        M(new[]\n            {1, 2});\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
 #[test]
 fn collapses_horizontal_spaces_respecting_declaration_ignore_and_eol_comments() {
     let input = "class C\n{\n    int   x   =   1;   // aligned comment\n    float foo =   2;   // second comment\n}\n";
