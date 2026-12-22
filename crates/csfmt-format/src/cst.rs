@@ -711,7 +711,15 @@ impl FrozenInitializers {
             let Some((open, close)) = pair else {
                 continue;
             };
-            if cst.has_newline_within(open, close) {
+            // Roslyn's `SuppressFormattingRule` suppresses an initializer from the token
+            // before its `{` (`AddSuppressAllOperationIfOnMultipleLine`): a line break before
+            // `{` freezes it too. (A collection expression's starts at `[`.)
+            let first = if cst.nodes[node_id].kind == SyntaxKind::CollectionExpression {
+                open
+            } else {
+                open.saturating_sub(1)
+            };
+            if cst.has_newline_within(first, close) {
                 ranges.push((open, close));
             }
         }

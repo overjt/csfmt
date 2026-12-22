@@ -2417,20 +2417,43 @@ fn compute_mid_construct_else_anchors(
 /// contents: the `{`
 /// of `new X() {`, `new[] {`, `new int[] {` and `int[] a = {`, and the `}` of `new int[] {`.
 fn reindented_collection_brace(cst: &CstIndex<'_>, tok_idx: usize, options: &FormatOptions) -> bool {
+    let node = cst.tokens[tok_idx].parent;
+    let Some(parent) = cst.nodes[node].parent else {
+        return false;
+    };
+    if cst.nodes[node].kind != SyntaxKind::InitializerExpression {
+        return false;
+    }
+    let parent_kind = cst.nodes[parent].kind;
+    let is_open = cst.tokens[tok_idx].token.kind == SyntaxKind::OpenBrace;
+    // The `{` of an array initializer (`int[] a =\n{`) never gets a line operation
+    // (`NewLineUserSettingFormattingRule` returns none for `ArrayInitializerExpression`):
+    // it is an anchor candidate, moved with its statement or member.
+    if is_open
+        && tok_idx > 0
+        && cst.tokens[tok_idx - 1].token.text == "="
+        && matches!(
+            parent_kind,
+            SyntaxKind::LocalDeclarationStatement | SyntaxKind::FieldDeclaration
+        )
+        && is_collection_initializer(cst, node)
+    {
+        return true;
+    }
     if options
         .new_line_before_open_brace
         .object_collection_array_initializers
     {
         return false;
     }
-    let node = cst.tokens[tok_idx].parent;
+    // Without `object_collection_array_initializers`, the `{` of an initializer assigned in
+    // an object initializer (`Items =\n{`, `Obj =\n{ A = 1 }`) has no line operation either.
+    if is_open && parent_kind == SyntaxKind::AssignmentExpression {
+        return true;
+    }
     if !is_collection_initializer(cst, node) {
         return false;
     }
-    let Some(parent) = cst.nodes[node].parent else {
-        return false;
-    };
-    let parent_kind = cst.nodes[parent].kind;
     match cst.tokens[tok_idx].token.kind {
         SyntaxKind::OpenBrace => {
             matches!(
