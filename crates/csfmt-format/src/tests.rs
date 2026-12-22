@@ -5052,3 +5052,13 @@ fn trailing_empty_lines_follow_dotnet_formats_final_newline_formatter() {
     assert_ws(ends_with_spaces, "class C\n{\n}\n\n", &options);
     assert_ws(ends_with_blank_lines, ends_with_blank_lines, &options);
 }
+
+#[test]
+fn frozen_initializer_trivia_with_a_comment_keeps_its_blank_line_whitespace() {
+    // Verified with `dotnet format whitespace`: in a multi-line array initializer Roslyn
+    // suppresses spacing, so the trivia between two elements is left alone when it holds a
+    // comment (whitespace-only lines included), and cleaned when it does not.
+    let input = "class C\n{\n    void M()\n    {\n        F(new[]\n        {\n            A(1),\n            \n            // b\n            A(2),\n            \n            A(3),\n        });\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        F(new[]\n        {\n            A(1),\n            \n            // b\n            A(2),\n\n            A(3),\n        });\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}

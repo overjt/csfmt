@@ -536,6 +536,28 @@ pub(crate) fn format_indent_with_cst<'a>(
         }
     }
 
+    // Lines of the trivia before a token of a frozen initializer when it holds a comment.
+    let frozen_comment_lines = (!frozen.is_empty()).then(|| {
+        let mut lines = vec![false; num_lines];
+        for idx in 1..cst.tokens.len() {
+            let token = cst.tokens[idx].token;
+            let has_comment = cst.tokens[idx - 1]
+                .token
+                .trailing_trivia
+                .iter()
+                .chain(&token.leading_trivia)
+                .any(|t| matches!(t.kind, SyntaxKind::SingleLineComment | SyntaxKind::MultiLineComment));
+            if has_comment && frozen.freezes_gap_before(idx) {
+                let first = line_map.line_of(cst.tokens[idx - 1].token.range.end);
+                let last = line_map.line_of(token.range.start);
+                for slot in &mut lines[first..=last] {
+                    *slot = true;
+                }
+            }
+        }
+        lines
+    });
+
     // 4. Rebuild output line by line.
     let mut out = String::with_capacity(source.len());
     for line in 0..num_lines {
@@ -549,8 +571,12 @@ pub(crate) fn format_indent_with_cst<'a>(
         }
 
         if content.trim().is_empty() {
-            // Whitespace-only lines inside a `/* */` comment are comment text: kept.
-            if matches!(anchors[line], LineAnchor::MultilineCommentContinuation { .. }) {
+            // Whitespace-only lines inside a `/* */` comment are comment text: kept. So are
+            // those of a frozen initializer's trivia that holds a comment: Roslyn suppresses
+            // spacing there and leaves such trivia alone (`ComplexTrivia.ShouldFormat`).
+            if matches!(anchors[line], LineAnchor::MultilineCommentContinuation { .. })
+                || frozen_comment_lines.as_ref().is_some_and(|lines| lines[line])
+            {
                 out.push_str(content);
             }
             // Blank line: emit empty content (trailing whitespace on blank lines removed).
