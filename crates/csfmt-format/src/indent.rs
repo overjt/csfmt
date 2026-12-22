@@ -298,11 +298,18 @@ pub(crate) fn format_indent_with_cst<'a>(
             LineAnchor::Token(tok_idx) if frozen.freezes_line_starting_at(*tok_idx) => {
                 // With `object_collection_array_initializers = false`, Roslyn shifts some braces
                 // of a collection or array initializer with their statement (not the contents).
-                let start = ((frozen.is_outer_delimiter(*tok_idx)
+                let start = (frozen.is_outer_delimiter(*tok_idx)
                     && reindented_collection_brace(cst, *tok_idx, options))
-                    || shifted_collection_expression_line(cst, &frozen, *tok_idx))
                 .then(|| ctx.enclosing_construct_start_line(*tok_idx))
-                .flatten();
+                .flatten()
+                .or_else(|| {
+                    // (A collection expression line that does not move keeps its whitespace
+                    // as written: Roslyn changes nothing when the indentation is the same.)
+                    shifted_collection_expression_line(cst, &frozen, *tok_idx)
+                        .then(|| ctx.enclosing_construct_start_line(*tok_idx))
+                        .flatten()
+                        .filter(|&start| ctx.line_delta(start, &line_target_cols) != 0)
+                });
                 if let Some(start) = start {
                     (orig_cols[line] as isize + ctx.line_delta(start, &line_target_cols)).max(0)
                         as usize

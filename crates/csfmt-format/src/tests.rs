@@ -6112,6 +6112,14 @@ fn multi_line_collection_expression_edges_move_with_their_statement() {
     options.indent_size = 2;
     let expected = "class C\n{\n  void N()\n  {\n    var b = F(1,\n        [\n            C(1),\n                  C(2)\n        // last\n        ]);\n    int[] d = [\n        1,\n              2,\n              ];\n  }\n}\n";
     assert_ws(input, expected, &options);
+    // A `]` that does not move keeps the trivia before it as written when it holds a
+    // comment (spaces under `indent_style = tab`).
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    options.tab_width = 4;
+    let input = "class C\n{\n\tint[] M() =>\n    [\n        1,\n        2 // two\n    ];\n}\n";
+    let expected = "class C\n{\n\tint[] M() =>\n\t[\n\t\t1,\n\t\t2 // two\n    ];\n}\n";
+    assert_ws(input, expected, &options);
 }
 
 #[test]
