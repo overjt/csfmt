@@ -34,7 +34,6 @@ formatting/Interface
 formatting/InterpolatedStrings13
 formatting/LambdaReturnType_04
 formatting/LineSpanDirective
-formatting/NewLineForOpenBracesDefault
 formatting/NoFormattingOnMissingTokens
 formatting/NoNewLineForElseChecksBraceOwner
 formatting/QueryContinuation2

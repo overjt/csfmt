@@ -999,13 +999,17 @@ impl<'a> IndentCtx<'a> {
                             // its statement, even at column 0.
                             cols = (orig_tok_cols as isize + stmt_delta).max(0) as usize;
                         } else if open_line > stmt_line
-                            && (kind == SyntaxKind::InitializerExpression
+                            && ((kind == SyntaxKind::InitializerExpression
+                                && orig_tok_cols > orig_stmt)
                                 || (kind == SyntaxKind::Block
                                     && cst.parent_kind(node_id)
                                         == Some(SyntaxKind::LambdaExpression)))
-                            && orig_tok_cols > orig_stmt
                         {
-                            // Manually aligned initializer/lambda brace (e.g. `new Expr[]\n    {`).
+                            // Manually aligned initializer brace (e.g. `new Expr[]\n    {`).
+                            // The `{` of a lambda or anonymous method body on its own line
+                            // has no indentation rule in Roslyn: it is only anchored to
+                            // its statement, so it keeps its column relative to it even
+                            // when it is left of the statement.
                             cols = (orig_tok_cols as isize + stmt_delta).max(0) as usize;
                         }
                     }

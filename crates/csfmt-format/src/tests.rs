@@ -4968,3 +4968,12 @@ fn query_clause_continuation_keeps_the_shift_to_the_original_from_column() {
     let expected = "class C\n{\n    void M()\n    {\n        var s = F(G,\n                    from t in xs\n                    select new X(a,\n                        b,\n                              c)\n        );\n        var u = F(G,\n                        from t in xs\n                        select new X(a,\n                        b,\n                              c)\n            );\n    }\n}\n";
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn lambda_body_brace_on_its_own_line_keeps_its_column_left_of_the_statement() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401), like Roslyn's
+    // `NewLineForOpenBracesDefault`: the `{` is only anchored to its statement.
+    let input = "class C\n{\n    void M()\n    {\n        timer.Tick += delegate (object sender, EventArgs e)\n{\n            A();\n        };\n        timer.Tick += delegate (object sender, EventArgs e)\n\n{\n            A();\n        };\n        timer.Tick += delegate (object sender, EventArgs e)\n          {\n            A();\n        };\n        timer.Tick += (sender, e) =>\n{\n            A();\n        };\n        timer.Tick += (sender, e) =>\n\n{\n            A();\n        };\n        Func<int, int> ret = x =>\n\n         {\n                 return x + 1;\n             };\n        F(delegate (object sender, EventArgs e)\n{\n            A();\n        });\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        timer.Tick += delegate (object sender, EventArgs e)\n{\n    A();\n};\n        timer.Tick += delegate (object sender, EventArgs e)\n\n{\n    A();\n};\n        timer.Tick += delegate (object sender, EventArgs e)\n          {\n              A();\n          };\n        timer.Tick += (sender, e) =>\n{\n    A();\n};\n        timer.Tick += (sender, e) =>\n\n{\n    A();\n};\n        Func<int, int> ret = x =>\n\n         {\n             return x + 1;\n         };\n        F(delegate (object sender, EventArgs e)\n{\n    A();\n});\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
