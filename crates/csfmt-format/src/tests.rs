@@ -6135,3 +6135,19 @@ fn indent_braces_indents_alignment_block_contents_past_the_brace() {
     options.indent_braces = true;
     assert_ws(input, expected, &options);
 }
+
+#[test]
+fn moved_else_and_catch_keep_their_continuation_lines_anchored_like_roslyn() {
+    // Verified with `dotnet format whitespace`: Roslyn anchors a statement's continuation
+    // lines to the first token of the line where the statement started in the original text.
+    // `} else if` split by `csharp_new_line_before_else` stays anchored to `}` (no shift);
+    // `else` joined to `}` moves its clause's continuation lines by its column change.
+    let input = "class C\n{\n    void N()\n    {\n        if (x)\n        {\n        } else if (a &&\n            b)\n        {\n        }\n        if (x)\n        {\n        }\n        else if (c &&\n            d)\n        {\n        }\n        try\n        {\n        }\n        catch (E e) when (e is A ||\n                          e is B)\n        {\n        }\n    }\n}\n";
+    let split = "class C\n{\n    void N()\n    {\n        if (x)\n        {\n        }\n        else if (a &&\n            b)\n        {\n        }\n        if (x)\n        {\n        }\n        else if (c &&\n            d)\n        {\n        }\n        try\n        {\n        }\n        catch (E e) when (e is A ||\n                          e is B)\n        {\n        }\n    }\n}\n";
+    assert_ws(input, split, &test_options());
+    let joined = "class C\n{\n    void N()\n    {\n        if (x)\n        {\n        } else if (a &&\n            b)\n        {\n        }\n        if (x)\n        {\n        } else if (c &&\n              d)\n        {\n        }\n        try\n        {\n        } catch (E e) when (e is A ||\n                            e is B)\n        {\n        }\n    }\n}\n";
+    let mut options = test_options();
+    options.new_line_before_else = false;
+    options.new_line_before_catch = false;
+    assert_ws(input, joined, &options);
+}
