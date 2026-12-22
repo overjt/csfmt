@@ -280,17 +280,24 @@ fn desired_spacing(
         }
         return bool_space(options.space_between_parentheses.expressions);
     }
-    // `for (;;)`: Roslyn keeps a space after the second header semicolon before `)` only
-    // when all three sections are empty (`for (; ; )`); `for (int i = 0; ;)` and
-    // `for (var i = 0; i < n;)` get none.
-    if prev.kind == SyntaxKind::Semicolon
-        && prev_pk == SyntaxKind::ForStatement
-        && next.kind == SyntaxKind::CloseParen
-        && next_pk == SyntaxKind::ForStatement
-        && i > 1
-        && cst.tokens[i - 1].token.kind == SyntaxKind::Semicolon
-        && cst.tokens[i - 2].token.kind == SyntaxKind::OpenParen
+    // `for (;;)`: SpacingFormattingRule gives every token after the `for` keyword of an empty
+    // for statement (`IsEmptyForStatement`) its own spacing: `BeforeSemicolonsInForStatement`
+    // before the first `;` (and before the second one when that option is set), otherwise
+    // `AfterSemicolonsInForStatement`, which also covers `;)` and `)` before the body
+    // (`for (;;)x++;` when it is off). `for (int i = 0; ;)` is not empty: its `;)` gets none.
+    if prev_pk == SyntaxKind::ForStatement
+        && matches!(
+            prev.kind,
+            SyntaxKind::OpenParen | SyntaxKind::Semicolon | SyntaxKind::CloseParen
+        )
+        && is_empty_for_statement(cst, prev_parent)
     {
+        if next.kind == SyntaxKind::Semicolon
+            && (prev.kind != SyntaxKind::Semicolon
+                || options.space_before_semicolon_in_for_statement)
+        {
+            return bool_space(options.space_before_semicolon_in_for_statement);
+        }
         return bool_space(options.space_after_semicolon_in_for_statement);
     }
     if (prev.kind == SyntaxKind::OpenParen && is_control_flow_header_node(prev_pk))
@@ -687,6 +694,22 @@ fn is_compact_element_of_multi_line_initializer(cst: &CstIndex<'_>, node_id: usi
             .brace_pair(outer)
             .is_some_and(|(open, close)| cst.has_newline_within(open, close))
         && is_compact_brace_initializer(cst, node_id)
+}
+
+/// `for (;;)`: a for statement with no declaration, initializers, condition or incrementors.
+fn is_empty_for_statement(cst: &CstIndex<'_>, for_node: usize) -> bool {
+    let first = cst.nodes[for_node].first_tok;
+    let kinds = [
+        SyntaxKind::OpenParen,
+        SyntaxKind::Semicolon,
+        SyntaxKind::Semicolon,
+        SyntaxKind::CloseParen,
+    ];
+    kinds.iter().enumerate().all(|(k, &kind)| {
+        cst.tokens
+            .get(first + 1 + k)
+            .is_some_and(|t| t.token.kind == kind && t.parent == for_node)
+    })
 }
 
 /// `true` when the parentheses opened at token `open` hold a comma at their own level.

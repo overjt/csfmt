@@ -933,6 +933,31 @@ fn omitted_array_sizes_follow_empty_square_brackets_option() {
     assert_ws(input, expected, &opts);
 }
 
+/// Roslyn's `IsEmptyForStatement` branch spaces every token after `for` in `for (;;)` by the
+/// for-semicolon options, including `)` before the body; a non-empty header is unaffected.
+#[test]
+fn empty_for_statement_spacing_follows_semicolon_options() {
+    let input = "class C\n{\n    void M()\n    {\n        for(;;) x++;\n        for ( ; ; ) { }\n        for (;;)  { x++; }\n        for (int i = 0;;) { }\n    }\n}\n";
+
+    let mut opts = test_options();
+    opts.space_after_semicolon_in_for_statement = false;
+    let expected = "class C\n{\n    void M()\n    {\n        for (;;)x++;\n        for (;;){ }\n        for (;;){ x++; }\n        for (int i = 0;;) { }\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+
+    let mut opts = test_options();
+    opts.space_before_semicolon_in_for_statement = true;
+    let expected = "class C\n{\n    void M()\n    {\n        for ( ; ; ) x++;\n        for ( ; ; ) { }\n        for ( ; ; ) { x++; }\n        for (int i = 0 ; ;) { }\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+
+    let mut opts = test_options();
+    opts.space_before_semicolon_in_for_statement = true;
+    opts.space_after_semicolon_in_for_statement = false;
+    opts.space_after_keywords_in_control_flow_statements = false;
+    opts.space_between_parentheses.control_flow_statements = true;
+    let expected = "class C\n{\n    void M()\n    {\n        for( ; ;)x++;\n        for( ; ;){ }\n        for( ; ;){ x++; }\n        for( int i = 0 ;; ) { }\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+}
+
 #[test]
 fn collapses_horizontal_spaces_respecting_declaration_ignore_and_eol_comments() {
     let input = "class C\n{\n    int   x   =   1;   // aligned comment\n    float foo =   2;   // second comment\n}\n";
