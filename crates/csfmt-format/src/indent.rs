@@ -285,6 +285,28 @@ pub(crate) fn format_indent_with_cst<'a>(
                 if let Some(pre_if_line) = mid_construct_else_anchor[line] {
                     (orig_cols[line] as isize + ctx.line_delta(pre_if_line, &line_target_cols))
                         .max(0) as usize
+                } else if let Some(cols) = follows_lambda_body(cst, *tok_idx)
+                    .then(|| {
+                        original.base_indentation_at(
+                            *tok_idx,
+                            cst.tokens.len(),
+                            &FormattedColumns {
+                                cst,
+                                line_map: &line_map,
+                                line_target_cols: &line_target_cols,
+                                first_tok_on_line: &first_tok_on_line,
+                                tab_width: options.tab_width,
+                            },
+                        )
+                    })
+                    .flatten()
+                {
+                    // After the `}` of a lambda body, `TokenBasedFormattingRule` gives the
+                    // next token a line operation: Roslyn indents it from the indent blocks
+                    // around it (`GetBaseIndentation`) instead of leaving it to the anchor of
+                    // its statement (`? () =>\n{\n}\n: () =>` puts `:` at the statement's
+                    // level).
+                    cols
                 } else if let Some(start) = follows_lambda_attributes(cst, *tok_idx)
                     .then(|| ctx.enclosing_construct_start_line(*tok_idx))
                     .flatten()
@@ -1012,8 +1034,21 @@ impl<'a> IndentCtx<'a> {
                         let stmt_delta = target_stmt as isize - orig_stmt as isize;
                         if owner_start_line > stmt_line {
                             // Roslyn keeps a continuation brace where it was relative to
-                            // its statement, even at column 0.
-                            cols = (orig_tok_cols as isize + stmt_delta).max(0) as usize;
+                            // its statement, even at column 0. (A lambda body's brace is
+                            // anchored to the line where the lambda starts, which may move
+                            // otherwise than its statement; its anchor token is its first
+                            // token, attributes included.)
+                            let lambda_line = cst.nodes[node_id]
+                                .parent
+                                .filter(|_| kind == SyntaxKind::Block)
+                                .filter(|&p| cst.nodes[p].kind == SyntaxKind::LambdaExpression)
+                                .map(|p| first_token_line(cst, line_map, p))
+                                .filter(|&l| l > stmt_line && l < open_line);
+                            let delta = match lambda_line {
+                                Some(l) => self.line_delta(l, computed),
+                                None => stmt_delta,
+                            };
+                            cols = (orig_tok_cols as isize + delta).max(0) as usize;
                         } else if open_line > stmt_line
                             && ((kind == SyntaxKind::InitializerExpression
                                 && orig_tok_cols > orig_stmt)
@@ -1935,4 +1970,35 @@ fn is_lambda_body_block(cst: &CstIndex<'_>, node_id: usize) -> bool {
                     .direct_child_tokens_iter(p)
                     .any(|t| cst.tokens[t].token.is_keyword("delegate"))
         })
+}
+
+/// Whether token `tok` (first on its line) follows the `}` of a lambda or anonymous method
+/// body and `TokenBasedFormattingRule.GetAdjustNewLinesOperation` gives the pair a line
+/// operation (not before `;`, `,`, `.`, `=`, a parenthesis, bracket or brace).
+fn follows_lambda_body(cst: &CstIndex<'_>, tok: usize) -> bool {
+    let Some(prev) = tok.checked_sub(1) else {
+        return false;
+    };
+    if cst.tokens[prev].token.kind != SyntaxKind::CloseBrace {
+        return false;
+    }
+    let block = cst.tokens[prev].parent;
+    if cst.nodes[block].kind != SyntaxKind::Block
+        || cst.parent_kind(block) != Some(SyntaxKind::LambdaExpression)
+    {
+        return false;
+    }
+    let next = cst.tokens[tok].token;
+    !matches!(
+        next.kind,
+        SyntaxKind::Semicolon
+            | SyntaxKind::Comma
+            | SyntaxKind::Dot
+            | SyntaxKind::OpenParen
+            | SyntaxKind::CloseParen
+            | SyntaxKind::OpenBracket
+            | SyntaxKind::CloseBracket
+            | SyntaxKind::OpenBrace
+            | SyntaxKind::CloseBrace
+    ) && next.text != "="
 }

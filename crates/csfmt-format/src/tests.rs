@@ -5019,3 +5019,11 @@ fn unusable_whitespace_in_frozen_initializers_is_rewritten_like_roslyn() {
     options.tab_width = 4;
     assert_ws("class C\n{\n    List<int> list = new List<int>\n        {\n\t\t1,\t2,\n  \t  3,   4,\n            5 ,\t\t6\n        };\n}\n", "class C\n{\n\tList<int> list = new List<int>\n\t\t{\n\t\t1,  2,\n\t\t3,   4,\n\t\t\t5 ,     6\n\t\t};\n}\n", &options);
 }
+
+#[test]
+fn token_after_a_lambda_body_takes_the_indentation_of_its_indent_blocks() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): after the `}` of a lambda
+    // body, `: () =>` gets a line operation and the indentation of the statement's block;
+    // the next lambda's braces move with it.
+    assert_ws("class C\n{\n    void M()\n    {\n        var r = F(x, noLease\n            ? async () =>\n            {\n                A();\n            }\n            : async () =>\n            {\n                B();\n            });\n        var s = noLease\n            ? () =>\n            {\n                A();\n            }\n            : () =>\n            {\n                B();\n            };\n        var t = noLease\n            ? 1\n            : 2;\n    }\n}\n", "class C\n{\n    void M()\n    {\n        var r = F(x, noLease\n            ? async () =>\n            {\n                A();\n            }\n        : async () =>\n        {\n            B();\n        });\n        var s = noLease\n            ? () =>\n            {\n                A();\n            }\n        : () =>\n        {\n            B();\n        };\n        var t = noLease\n            ? 1\n            : 2;\n    }\n}\n", &test_options());
+}

@@ -1812,6 +1812,8 @@ struct Layout {
     /// `(UTF-16 position, column)`, when that trivia is otherwise left alone by Roslyn
     /// (`CodeShapeAnalyzer`); `None` when Roslyn reformats it anyway or it has no comment.
     gaps: Vec<Option<Vec<(usize, usize)>>>,
+    /// Per token: its UTF-16 start position.
+    positions: Vec<usize>,
 }
 
 impl<'s> OriginalLayout<'s> {
@@ -1842,13 +1844,33 @@ impl<'s> OriginalLayout<'s> {
                 let gaps = (0..cst.tokens.len())
                     .map(|i| untouched_comment_lines(&cst, i, &utf16))
                     .collect();
+                let positions =
+                    cst.tokens.iter().map(|e| utf16.get(e.token.range.start)).collect();
                 Some(Layout {
                     tree,
                     token_count: cst.tokens.len(),
                     gaps,
+                    positions,
                 })
             })
             .as_ref()
+    }
+
+    /// `FormattingContext.GetBaseIndentation` at the start of token `tok`: the indentation
+    /// Roslyn gives a token that starts a line under a line operation. `None` when the tree
+    /// cannot be built (syntax errors) or `token_count` does not match.
+    pub(crate) fn base_indentation_at(
+        &self,
+        tok: usize,
+        token_count: usize,
+        columns: &dyn TokenColumns,
+    ) -> Option<usize> {
+        let layout = self.layout()?;
+        if layout.token_count != token_count {
+            return None;
+        }
+        let position = *layout.positions.get(tok)?;
+        usize::try_from(layout.tree.base_indentation(position, columns)?).ok()
     }
 
     /// `true` when Roslyn leaves the comment lines before token `tok` exactly where they
