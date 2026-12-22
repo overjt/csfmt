@@ -5965,3 +5965,27 @@ fn lambda_and_anonymous_method_parameter_lists_follow_declaration_options() {
     let expected = "class C\n{\n    void M( )\n    {\n        F((a, b) => a);\n        F(( ) => 1);\n        F(delegate ( ) { });\n        F(delegate (int x) { });\n        F(async (x) => x);\n        F(static ( ) => 1);\n        F(int (x) => x);\n        F((ref int x) => x);\n    }\n}\n";
     assert_ws(input, expected, &opts);
 }
+
+#[test]
+fn explicit_interface_specifier_dot_ignores_dot_options() {
+    // Verified with `dotnet format whitespace`: the `.` ending an explicit interface specifier
+    // is no member access or qualified name dot; the dots inside the specifier name are.
+    let input = "class C : System.IDisposable\n{\n    void System.IDisposable.Dispose() { }\n    int IFoo.P { get; }\n    int IFoo<int>.Q => 1;\n    event System.EventHandler IFoo.E { add { } remove { } }\n    int IFoo.this[int i] => i;\n    public static C IFoo.operator +(C a, C b) => a;\n    System.String P2 => null;\n    void M() { _ = this.P.ToString(); }\n}\n";
+    let mut opts = test_options();
+    opts.space_after_dot = true;
+    opts.space_before_dot = true;
+    let expected = "class C : System . IDisposable\n{\n    void System . IDisposable.Dispose() { }\n    int IFoo.P { get; }\n    int IFoo<int>.Q => 1;\n    event System . EventHandler IFoo.E { add { } remove { } }\n    int IFoo.this[int i] => i;\n    public static C IFoo.operator +(C a, C b) => a;\n    System . String P2 => null;\n    void M() { _ = this . P . ToString(); }\n}\n";
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn member_binding_dot_apart_from_its_question_mark_ignores_dot_options() {
+    // Verified with `dotnet format whitespace`: `x?\n.M` and `x? .M` bind a member
+    // (MemberBindingExpression), whose dot takes no space whatever the dot options say.
+    let input = "class C\n{\n    void M()\n    {\n        _ = a?\n            .Where(x => x.Ignored)\n            .Select(x => x);\n        _ = a? .b;\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_after_dot = true;
+    opts.space_before_dot = true;
+    let expected = "class C\n{\n    void M()\n    {\n        _ = a?\n            .Where(x => x . Ignored)\n            . Select(x => x);\n        _ = a?.b;\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+}

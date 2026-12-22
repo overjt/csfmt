@@ -606,10 +606,19 @@ fn desired_spacing(
     // -------------------------------------------------------------------------
     // 7. Dot `.` and member-access / scope operators `?.`, `->`, `::`, `?[`
     // -------------------------------------------------------------------------
+    // The `.` of an explicit interface specifier (`void IFoo.Bar()`) is neither a member
+    // access nor a qualified name dot (`IsDotInMemberAccessOrQualifiedName`), so the dot
+    // options skip it and TokenBasedFormattingRule leaves no space on either side.
     if prev.kind == SyntaxKind::Dot {
+        if is_explicit_interface_dot(cst, i) || is_member_binding_dot(cst, i) {
+            return SpaceAction::None;
+        }
         return bool_space(options.space_after_dot);
     }
     if next.kind == SyntaxKind::Dot {
+        if is_explicit_interface_dot(cst, j) || is_member_binding_dot(cst, j) {
+            return SpaceAction::None;
+        }
         return bool_space(options.space_before_dot);
     }
     if matches!(prev.text.as_str(), "?." | "->" | "::")
@@ -1244,6 +1253,68 @@ fn is_type_test(cst: &CstIndex<'_>, is_idx: usize) -> bool {
                 | SyntaxKind::NullableType
                 | SyntaxKind::ArrayType
         ),
+    }
+}
+
+/// Whether the `.` at `tok_idx` ends an explicit interface specifier: the dot of the member
+/// name `QualifiedName` of a method, property, event, indexer or operator declaration
+/// (`System.IDisposable.Dispose`, `IFoo<T>.P`, `IFoo.this`, `I<C>.operator +`), which the
+/// parser builds as `QualifiedName(specifier . name)` right after the member's type. Dots
+/// inside the specifier name itself (`System.IDisposable`) are qualified name dots.
+fn is_explicit_interface_dot(cst: &CstIndex<'_>, tok_idx: usize) -> bool {
+    let qn = cst.tokens[tok_idx].parent;
+    if cst.nodes[qn].kind != SyntaxKind::QualifiedName {
+        return false;
+    }
+    let Some(decl) = cst.nodes[qn].parent else {
+        return false;
+    };
+    if !matches!(
+        cst.nodes[decl].kind,
+        SyntaxKind::MethodDeclaration
+            | SyntaxKind::PropertyDeclaration
+            | SyntaxKind::EventDeclaration
+            | SyntaxKind::IndexerDeclaration
+            | SyntaxKind::OperatorDeclaration
+    ) {
+        return false;
+    }
+    let (first, last) = (cst.nodes[qn].first_tok, cst.nodes[qn].last_tok);
+    // `I<C>.operator +`, `implicit I<C>.operator C`: the specifier ends with its dot.
+    if last == tok_idx + 1 {
+        return true;
+    }
+    // Otherwise the name follows the member's type: the token before it belongs to a type
+    // node, or is a type written as one token. A qualified name after modifiers, attributes
+    // or `event` is the member's type.
+    let Some(before) = first.checked_sub(1) else {
+        return false;
+    };
+    let mut owner = cst.tokens[before].parent;
+    if owner == decl {
+        let tok = cst.tokens[before].token;
+        return tok.kind == SyntaxKind::Identifier
+            || (tok.kind.is_keyword()
+                && (is_predefined_type_keyword(&tok.text)
+                    || matches!(tok.text.as_str(), "void" | "dynamic" | "nint" | "nuint")));
+    }
+    while let Some(p) = cst.nodes[owner].parent {
+        if p == decl {
+            return cst.nodes[owner].kind != SyntaxKind::AttributeList;
+        }
+        owner = p;
+    }
+    false
+}
+
+/// The `.` of a conditional access written apart from its `?` (`x?\n    .Member`, `x? .M`):
+/// a MemberBindingExpression dot in Roslyn, not a member access one
+/// (`IsDotInMemberAccessOrQualifiedName`), so TokenBasedFormattingRule leaves no space on
+/// either side whatever the dot options say. (A joined `?.` is a single token here.)
+fn is_member_binding_dot(cst: &CstIndex<'_>, tok_idx: usize) -> bool {
+    tok_idx > 0 && {
+        let q = cst.tokens[tok_idx - 1].token;
+        q.kind == SyntaxKind::Operator && q.text == "?"
     }
 }
 
