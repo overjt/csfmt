@@ -39,6 +39,9 @@ pub(crate) fn format_holes(source: &str, root: &SyntaxNode, options: &FormatOpti
     let frozen = FrozenInitializers::build(&cst);
     let line_map = LineMap::new(source);
     let suppressed = crate::suppression::suppressed_ranges(root);
+    // Spacing is suppressed inside a declaration under
+    // `csharp_space_around_declaration_statements = ignore`: its holes too.
+    let declarations = crate::spacing::suppressed_declaration_gaps(&cst, options, false);
 
     let mut edits = Vec::new();
     for (idx, entry) in cst.tokens.iter().enumerate() {
@@ -47,6 +50,7 @@ pub(crate) fn format_holes(source: &str, root: &SyntaxNode, options: &FormatOpti
             || !is_interpolated_string(&tok.text)
             || cst.nodes[entry.parent].in_error
             || frozen.freezes_inside(idx)
+            || declarations[idx]
             || suppressed
                 .iter()
                 .any(|&(start, end)| start <= tok.range.start && tok.range.start < end)
@@ -163,8 +167,14 @@ fn format_expression(
     if !non_trivia_tokens_match(&wrapped, &formatted) {
         return None;
     }
-    let body = formatted
-        .strip_prefix(prefix.as_str())?
+    // The wrapper's own tokens follow the spacing options like the hole's (`void __M ()`,
+    // `__h=` under `space_around_binary_operators = none`): the body starts after `__h =`.
+    let after_target = formatted.find("__h")? + "__h".len();
+    let after_equals = formatted[after_target..]
+        .trim_start_matches([' ', '\t'])
+        .strip_prefix('=')?;
+    let body = after_equals
+        .trim_start_matches([' ', '\t'])
         .strip_suffix(suffix.as_str())?;
     if single_line {
         // A one-line expression stays on one line.

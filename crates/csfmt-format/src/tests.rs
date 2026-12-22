@@ -1005,6 +1005,164 @@ fn conversion_operator_to_tuple_type_spaces_parameter_list() {
 /// a declarator's `=` (EqualsValueClause) and `NameEquals` (`new { A = 1 }`, `[Attr(A = 1)]`)
 /// keep one space, and `as`/`is T` keep at least one under `none` and are preserved under
 /// `ignore`, unlike `is` patterns.
+/// `csharp_space_around_binary_operators = none` joins every operand to its operator, keyword
+/// operands included (`x==null`, `x=new C()`, `a+int.MaxValue`): `SpacingFormattingRule` only
+/// keeps one space next to `is` and `as`. The `[` of a collection expression keeps its space
+/// (the "List patterns" branch comes first), and `x++ +1` is joined (`+++` reads back as
+/// `++ +`). Verified with `dotnet format whitespace`, except `a - -a`: dotnet format writes
+/// `a--a` (another token); csfmt keeps the space so the tokens never change.
+#[test]
+fn binary_operator_none_joins_keyword_operands() {
+    let input = "class C\n{\n    int f = a == null ? 1 : 2;\n    int[] g = [1];\n    void M(object o, int a, string s)\n    {\n        if (o != null && o == default) { }\n        var t = o == typeof(int);\n        x = new C();\n        x = true || false;\n        x = a + checked(a + 1);\n        x = s ?? throw new X();\n        x = o as string ?? \"\";\n        x = a + int.MaxValue;\n        x = delegate { };\n        x = new[] { 1 } + a;\n        x = o is string;\n        x = [1, 2];\n        x ??= [];\n        M(a, [1]);\n        x = f.Index++ + 50;\n        x = a - -a;\n    }\n}\n";
+    let expected = "class C\n{\n    int f = a==null ? 1 : 2;\n    int[] g = [1];\n    void M(object o, int a, string s)\n    {\n        if (o!=null&&o==default) { }\n        var t = o==typeof(int);\n        x=new C();\n        x=true||false;\n        x=a+checked(a+1);\n        x=s??throw new X();\n        x=o as string??\"\";\n        x=a+int.MaxValue;\n        x=delegate { };\n        x=new[] { 1 }+a;\n        x=o is string;\n        x= [1, 2];\n        x??= [];\n        M(a, [1]);\n        x=f.Index+++50;\n        x=a- -a;\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_around_binary_operators = BinaryOperatorSpacing::None;
+    assert_ws(input, expected, &opts);
+}
+
+/// `(p * s)` is a multiplication (a pointer type cannot be a tuple element type), so its `*`
+/// follows the binary operator option. Verified with `dotnet format whitespace`.
+#[test]
+fn parenthesized_multiplication_is_a_binary_expression() {
+    let input = "class C\n{\n    void M()\n    {\n        x = (p * s) + m;\n        x = -(p * s);\n        x = (p * s, q * r);\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        x=(p*s)+m;\n        x=-(p*s);\n        x=(p*s, q*r);\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_around_binary_operators = BinaryOperatorSpacing::None;
+    assert_ws(input, expected, &opts);
+}
+
+/// Interpolation holes follow `csharp_space_around_binary_operators` like other code.
+/// Verified with `dotnet format whitespace`.
+#[test]
+fn interpolation_holes_follow_binary_operator_none() {
+    let input = "class C\n{\n    void M()\n    {\n        var a = $\"{p ?? Q()}://{d ?? D()}\";\n        var b = $\"{t / all * 100,6:F2}% {n / 2:F3}\";\n        var c = $@\"<svg w=\"\"{w / 2}\"\">\";\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var a = $\"{p??Q()}://{d??D()}\";\n        var b = $\"{t/all*100,6:F2}% {n/2:F3}\";\n        var c = $@\"<svg w=\"\"{w/2}\"\">\";\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_around_binary_operators = BinaryOperatorSpacing::None;
+    let res = format_str(input, &opts);
+    assert_eq!(res.formatted, expected);
+    assert_eq!(format_str(expected, &opts).formatted, expected);
+}
+
+/// The `#if`/`#elif` expressions of rewritten directives follow the binary operator and the
+/// expression parentheses options. Verified with `dotnet format whitespace`.
+#[test]
+fn rewritten_directive_expressions_follow_spacing_options() {
+    let input = "class C\n{\n   #if (NET4  ||  NET45)&&!A\n    int y;\n   #endif\n  #if (A==B)||C   // c\n    int x;\n   #elif A  !=  B\n   #endif\n}\n";
+    let mut opts = test_options();
+    opts.space_around_binary_operators = BinaryOperatorSpacing::None;
+    let expected = "class C\n{\n#if (NET4||NET45)&&!A\n    int y;\n#endif\n#if (A==B)||C   // c\n    int x;\n#elif A!=B\n#endif\n}\n";
+    assert_ws(input, expected, &opts);
+    let mut opts = test_options();
+    opts.space_around_binary_operators = BinaryOperatorSpacing::Ignore;
+    let expected = "class C\n{\n#if (NET4  ||  NET45)&&!A\n    int y;\n#endif\n#if (A==B)||C   // c\n    int x;\n#elif A  !=  B\n#endif\n}\n";
+    assert_ws(input, expected, &opts);
+    let mut opts = test_options();
+    opts.space_between_parentheses.expressions = true;
+    let expected = "class C\n{\n#if ( NET4 || NET45 ) && !A\n    int y;\n#endif\n#if ( A == B ) || C   // c\n    int x;\n#elif A != B\n#endif\n}\n";
+    assert_ws(input, expected, &opts);
+}
+
+/// `csharp_space_around_declaration_statements = ignore`: Spacing is suppressed from the first to the last token of fields, events, local
+/// declarations (using declarations too) and enum members; properties, assignments and `for`
+/// headers are spaced as usual.
+/// Verified with `dotnet format whitespace`.
+#[test]
+fn declaration_statements_ignore_suppresses_spacing_in_declarations() {
+    let input = "class C\n{\n    int  f  =  a+b ,g=1;\n    event  Action  E ;\n    event Action  F { add {x=1;} remove { } }\n    int P  { get; set; }   =  3;\n    Foo[] q = new []{ new Foo {A=1}, new Foo{ A = 2} } ;\n    enum E { A  =  1, B=2 }\n    void M()\n    {\n        var x = new Source3 {Value = 3};\n        int y=(int)z, w  =  M( a,b );\n        using var u = new  U();\n        const int k=1;\n        x  =  new Source3 {Value = 3};\n        for (int i=0; i<3; i++) { }\n        var t\t= 1;\n        Func<int,int> f = q=>{ return q+1; };\n        var l = Items\n            .Where(q=>q > 1) .ToList();\n    }\n}\n";
+    let expected = "class C\n{\n    int  f  =  a+b ,g=1;\n    event  Action  E ;\n    event Action  F { add {x=1;} remove { } }\n    int P { get; set; } = 3;\n    Foo[] q = new []{ new Foo {A=1}, new Foo{ A = 2} } ;\n    enum E { A  =  1, B=2 }\n    void M()\n    {\n        var x = new Source3 {Value = 3};\n        int y=(int)z, w  =  M( a,b );\n        using var u = new  U();\n        const int k=1;\n        x = new Source3 { Value = 3 };\n        for (int i = 0; i < 3; i++) { }\n        var t   = 1;\n        Func<int,int> f = q=>{ return q+1; };\n        var l = Items\n            .Where(q=>q > 1) .ToList();\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_around_declaration_statements = DeclarationStatementSpacing::Ignore;
+    let res = format_str(input, &opts);
+    assert_eq!(res.formatted, expected);
+    assert_eq!(format_str(expected, &opts).formatted, expected);
+}
+
+/// `csharp_space_around_declaration_statements = ignore`: No anchor or base token delta moves the lines inside such a declaration: method chain
+/// continuations and lambda bodies keep their columns, while lines with their own line
+/// operation (statements of a lambda body, object initializer braces) are indented as usual.
+/// Verified with `dotnet format whitespace`.
+#[test]
+fn declaration_statements_ignore_skips_anchor_deltas_inside_declarations() {
+    let input = "class C\n{\n  Func<int> f = () =>\n  {\n     return 1;\n  };\n  Func<int> g = () =>\n        {\n           return 1;\n        };\n  int[] a = new[]\n  {\n    1, 2\n  };\n  int h = Foo(\n          1,\n     2);\n  void M()\n  {\n      var orderFaker = new Faker<Order>()\n         .UseSeed(88)\n         .RuleFor(o => o.Item, f =>\n         {\n             return 1;\n         });\n      var x = new Foo\n      {\n         A = 1,\n          B = 2\n      };\n      Action q = () =>\n      {\n         Do();\n      };\n      Bar(new Faker<Order>()\n         .UseSeed(88));\n      var y = Items.Where(t =>\n      {\n          return true;\n      });\n  }\n}\n";
+    let expected = "class C\n{\n    Func<int> f = () =>\n  {\n      return 1;\n  };\n    Func<int> g = () =>\n        {\n            return 1;\n        };\n    int[] a = new[]\n  {\n    1, 2\n  };\n    int h = Foo(\n          1,\n     2);\n    void M()\n    {\n        var orderFaker = new Faker<Order>()\n         .UseSeed(88)\n         .RuleFor(o => o.Item, f =>\n         {\n             return 1;\n         });\n        var x = new Foo\n        {\n            A = 1,\n            B = 2\n        };\n        Action q = () =>\n      {\n          Do();\n      };\n        Bar(new Faker<Order>()\n           .UseSeed(88));\n        var y = Items.Where(t =>\n      {\n          return true;\n      });\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_around_declaration_statements = DeclarationStatementSpacing::Ignore;
+    let res = format_str(input, &opts);
+    assert_eq!(res.formatted, expected);
+    assert_eq!(format_str(expected, &opts).formatted, expected);
+}
+
+/// `csharp_space_around_declaration_statements = ignore`: Whitespace-only trivia is still normalized (trailing whitespace, tabs) and a `;` on its own
+/// line, outside the interior token pairs, still moves with its statement.
+/// Verified with `dotnet format whitespace`.
+#[test]
+fn declaration_statements_ignore_still_normalizes_whitespace_trivia() {
+    let input = "class C\n{\n  void M()\n  {\n      var a = \n          1;\n      var b = Foo()   \n\t\t  .Bar();\n      var c = Foo()\n\t\t\t.Bar();\n      Action d = () =>\n      {\n\t\t\tDo();   \n\t\tDo();\n      };\n        var e = Foo()  \n           .Bar() // c  \n          ;\n      int f = 1;  \n      x = 1;  \n  }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var a =\n          1;\n        var b = Foo()\n          .Bar();\n        var c = Foo()\n            .Bar();\n        Action d = () =>\n      {\n          Do();\n          Do();\n      };\n        var e = Foo()\n           .Bar() // c  \n          ;\n        int f = 1;\n        x = 1;\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_around_declaration_statements = DeclarationStatementSpacing::Ignore;
+    let res = format_str(input, &opts);
+    assert_eq!(res.formatted, expected);
+    assert_eq!(format_str(expected, &opts).formatted, expected);
+}
+
+/// `csharp_space_around_declaration_statements = ignore`: The holes of interpolated strings inside such a declaration keep their spacing.
+/// Verified with `dotnet format whitespace`.
+#[test]
+fn declaration_statements_ignore_keeps_interpolation_hole_spacing() {
+    let input = "class C\n{\n    string s = $\"{a+b}\";\n    void M()\n    {\n        var t = $\"{a+b} {c,-3}\";\n        x = $\"{a+b}\";\n        var u = $@\"{a+b}\n{c+d}\";\n        var v = $\"\"\"\n            {a+b}\n            \"\"\";\n        Foo($\"{a+b}\");\n    }\n}\n";
+    let expected = "class C\n{\n    string s = $\"{a+b}\";\n    void M()\n    {\n        var t = $\"{a+b} {c,-3}\";\n        x = $\"{a + b}\";\n        var u = $@\"{a+b}\n{c+d}\";\n        var v = $\"\"\"\n            {a+b}\n            \"\"\";\n        Foo($\"{a + b}\");\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_around_declaration_statements = DeclarationStatementSpacing::Ignore;
+    let res = format_str(input, &opts);
+    assert_eq!(res.formatted, expected);
+    assert_eq!(format_str(expected, &opts).formatted, expected);
+}
+
+/// `csharp_space_around_declaration_statements = ignore`: Trivia holding a comment or a directive is left as written while its token's line does
+/// not move (`ComplexTrivia.ShouldFormat`), trailing whitespace and tabs included.
+/// Verified with `dotnet format whitespace`.
+#[test]
+fn declaration_statements_ignore_keeps_complex_trivia() {
+    let input = "class C\n{\n   void M()\n   {\n      var d = \n#if A\n            (Action) setter\n#else\n            (Action)  other\n#endif\n      ;\n\t\tvar csv = Write(w =>\n\t\t{\n\t\t\tw.A();\n#if NET\n\t\t\tw.B();\n#endif\n\t\t\tw.C();\n\t\t\t\t\t// note\n\t\t\tw.D();\n\t\t});\n   }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var d = \n#if A\n            (Action) setter\n#else\n            (Action)  other\n#endif\n        ;\n        var csv = Write(w =>\n        {\n            w.A();\n#if NET\n\t\t\tw.B();\n#endif\n\t\t\tw.C();\n\t\t\t\t\t// note\n\t\t\tw.D();\n        });\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_around_declaration_statements = DeclarationStatementSpacing::Ignore;
+    // As the CLI does with no project: `#if A` is evaluated (A undefined).
+    opts.preprocessor_symbols = Some(Vec::new());
+    let res = format_str(input, &opts);
+    assert_eq!(res.formatted, expected);
+    assert_eq!(format_str(expected, &opts).formatted, expected);
+}
+
+/// The `(` of an extension block follows `extension` (a keyword, not the identifier
+/// `SpacingFormattingRule`'s method declaration name rule needs): no space, whatever
+/// `csharp_space_between_method_declaration_name_and_open_parenthesis` says; after a type
+/// parameter list it follows the option. Verified with `dotnet format whitespace`.
+#[test]
+fn extension_block_parameter_list_takes_no_space_after_the_keyword() {
+    let input = "static class E\n{\n    extension  (int i)\n    {\n        public int M  () => i;\n    }\n    extension<T>(T t) { }\n    extension(string s) { }\n}\n";
+    let expected = "static class E\n{\n    extension( int i )\n    {\n        public int M () => i;\n    }\n    extension<T> ( T t ) { }\n    extension( string s ) { }\n}\n";
+    let mut opts = test_options();
+    opts.space_between_method_declaration_name_and_open_parenthesis = true;
+    opts.space_between_method_declaration_parameter_list_parentheses = true;
+    assert_ws(input, expected, &opts);
+}
+
+/// Interpolation holes are formatted whatever the options do to the wrapper they are
+/// formatted in (`void __M ()`). Verified with `dotnet format whitespace`.
+#[test]
+fn interpolation_holes_are_formatted_when_the_wrapper_is_respaced() {
+    let input = "class C\n{\n   void M()\n   {\n      var a = c2 is null ? string.Empty : $\"{'`'+c2.code+'`',-14}\";\n      x = $\"{a+b} {(c?d:e)}\";\n   }\n}\n";
+    let expected = "class C\n{\n    void M ()\n    {\n        var a = c2 is null ? string.Empty : $\"{'`' + c2.code + '`',-14}\";\n        x = $\"{a + b} {(c ? d : e)}\";\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_between_method_declaration_name_and_open_parenthesis = true;
+    let res = format_str(input, &opts);
+    assert_eq!(res.formatted, expected);
+    assert_eq!(format_str(expected, &opts).formatted, expected);
+}
+
 #[test]
 fn binary_operator_option_scope_matches_roslyn() {
     let input = "[Obsolete(A  =  1, B=2)]\nclass C\n{\n    int x  =  1+2;\n    void M(int p  =  4)\n    {\n        var a  =  1   *   2;\n        a    +=  1;\n        var o = new { A  =  1, B=2 };\n        var w = r with { A  =  1 };\n        var s = o  as  string;\n        var t = o  is  List<int>;\n        var u = o  is  null;\n        var v = o  is  string  z;\n    }\n}\n";

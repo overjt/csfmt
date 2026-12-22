@@ -275,7 +275,10 @@ pub(crate) fn format_indent_with_cst<'a>(
         pattern_braces: &pattern_braces,
         original,
         for_trivia: std::cell::Cell::new(false),
+        suppress_deltas: std::cell::Cell::new(false),
     };
+    let declarations = crate::spacing::suppressed_declaration_gaps(cst, options, false);
+    let declaration_pairs = crate::spacing::suppressed_declaration_gaps(cst, options, true);
     let mut path_buf: Vec<usize> = Vec::with_capacity(32);
     let mut cont_lines_buf: Vec<usize> = Vec::with_capacity(16);
     let mut regions: Option<RegionRules> = None;
@@ -302,6 +305,9 @@ pub(crate) fn format_indent_with_cst<'a>(
 
         // A comment line Roslyn leaves exactly as it is.
         let mut keeps_comment_text = false;
+        ctx.suppress_deltas.set(
+            matches!(anchors[line], LineAnchor::Token(t) if declaration_pairs[t]),
+        );
         let target_cols = match &anchors[line] {
             LineAnchor::Token(tok_idx) if frozen.freezes_line_starting_at(*tok_idx) => {
                 // With `object_collection_array_initializers = false`, Roslyn shifts some braces
@@ -589,12 +595,46 @@ pub(crate) fn format_indent_with_cst<'a>(
                 } else {
                     IndentGap::Whitespace
                 };
-                keeps_indentation_text(line_map.line_content(line), gap, target_cols, options)
+                // In a declaration whose spacing is suppressed, trivia holding a comment or a
+                // directive is not formatted at all (`ComplexTrivia.ShouldFormat`) unless the
+                // line moves.
+                let complex_suppressed = declarations[tok_idx]
+                    && complex_gap(cst, tok_idx)
+                    && leading_ws_cols(line_map.line_content(line), options.tab_width)
+                        == target_cols;
+                complex_suppressed
+                    || keeps_indentation_text(line_map.line_content(line), gap, target_cols, options)
             }
             _ => keeps_comment_text,
         };
         if !keeps_text {
             line_indents[line] = Some(render_indent(target_cols, options));
+        }
+    }
+
+    // In a declaration whose spacing is suppressed, the comment and directive lines before a
+    // token are kept as written when that token's line does not move (`ComplexTrivia`
+    // trivia is only rewritten by an operation that changes its token's indentation).
+    if declarations.iter().any(|&d| d) {
+        for line in 0..num_lines {
+            let LineAnchor::LeadingTrivia {
+                owner_tok: Some(owner),
+                ..
+            } = anchors[line]
+            else {
+                continue;
+            };
+            if !declarations[owner] || line_indents[line].is_none() {
+                continue;
+            }
+            let owner_line = line_map.line_of(cst.tokens[owner].token.range.start);
+            if first_tok_on_line[owner_line] == Some(owner)
+                && line_target_cols[owner_line].is_some_and(|target| {
+                    target == leading_ws_cols(line_map.line_content(owner_line), options.tab_width)
+                })
+            {
+                line_indents[line] = None;
+            }
         }
     }
 
@@ -800,6 +840,12 @@ struct IndentCtx<'a> {
     /// from the indent blocks over the tokens' final columns, so the shift of an outer lambda
     /// body (`lambda_brace_line_cols`) does not apply to them.
     for_trivia: std::cell::Cell<bool>,
+    /// Set while placing a line that starts inside a declaration whose spacing
+    /// `csharp_space_around_declaration_statements = ignore` suppresses: Roslyn applies no
+    /// anchor or base token delta there (`ApplyAnchorIndentation` and
+    /// `ApplyIndentationDeltaFromTo` skip suppressed pairs), so lines move only by their own
+    /// line operations.
+    suppress_deltas: std::cell::Cell<bool>,
 }
 
 impl<'a> IndentCtx<'a> {
@@ -849,6 +895,9 @@ impl<'a> IndentCtx<'a> {
     }
 
     fn line_delta(&self, line: usize, computed: &[Option<usize>]) -> isize {
+        if self.suppress_deltas.get() {
+            return 0;
+        }
         self.line_target(line, computed) as isize - self.orig_cols[line] as isize
     }
 
@@ -1656,8 +1705,7 @@ impl<'a> IndentCtx<'a> {
                     if let Some(stmt_line) = active_stmt_anchor_line {
                         let owner_start_line = brace_owner_start_line(cst, line_map, path, pos);
                         let orig_stmt = self.orig_cols[stmt_line];
-                        let target_stmt = self.line_target(stmt_line, computed);
-                        let mut stmt_delta = target_stmt as isize - orig_stmt as isize;
+                        let mut stmt_delta = self.line_delta(stmt_line, computed);
                         // A lambda's `{` already on its own line is anchored to the lambda's
                         // first token: it moves as its statement did before an outer lambda
                         // body shifted it.
@@ -1762,9 +1810,7 @@ impl<'a> IndentCtx<'a> {
                     if let Some(stmt_line) = active_stmt_anchor_line {
                         let owner_start_line = brace_owner_start_line(cst, line_map, path, pos);
                         if owner_start_line > stmt_line {
-                            let orig_stmt = self.orig_cols[stmt_line];
-                            let target_stmt = self.line_target(stmt_line, computed);
-                            let stmt_delta = target_stmt as isize - orig_stmt as isize;
+                            let stmt_delta = self.line_delta(stmt_line, computed);
                             // Roslyn keeps a continuation brace where it was relative to
                             // its statement, even at column 0.
                             cols = (orig_tok_cols as isize + stmt_delta).max(0) as usize;
@@ -1989,7 +2035,7 @@ impl<'a> IndentCtx<'a> {
                     {
                         let orig_stmt = self.orig_cols[stmt_line];
                         let target_stmt = self.line_target(stmt_line, computed);
-                        let stmt_delta = target_stmt as isize - orig_stmt as isize;
+                        let stmt_delta = self.line_delta(stmt_line, computed);
                         if orig_tok_cols > orig_stmt
                             || (orig_tok_cols >= orig_stmt && orig_stmt == target_stmt)
                         {
@@ -2237,9 +2283,7 @@ impl<'a> IndentCtx<'a> {
         if let Some(stmt_line) = active_stmt_anchor_line
             && tok_line > stmt_line
         {
-            let orig_stmt = self.orig_cols[stmt_line];
-            let target_stmt = self.line_target(stmt_line, computed);
-            let mut stmt_delta = target_stmt as isize - orig_stmt as isize;
+            let mut stmt_delta = self.line_delta(stmt_line, computed);
             if let Some((item_line, outer)) = item_outer_anchor_line
                 && item_line == stmt_line
                 && !is_non_continuation_token(cst, tok_idx)
@@ -2417,6 +2461,18 @@ enum IndentGap {
     BelowDocComment,
     /// Comments or directives.
     AfterTrivia,
+}
+
+/// Whether the trivia between token `tok_idx` and the one before holds anything but
+/// whitespace and line breaks (Roslyn's `ComplexTrivia`).
+pub(crate) fn complex_gap(cst: &CstIndex<'_>, tok_idx: usize) -> bool {
+    tok_idx > 0
+        && cst.tokens[tok_idx - 1]
+            .token
+            .trailing_trivia
+            .iter()
+            .chain(&cst.tokens[tok_idx].token.leading_trivia)
+            .any(|t| !matches!(t.kind, SyntaxKind::Whitespace | SyntaxKind::EndOfLine))
 }
 
 /// Whether Roslyn leaves a token line's indentation text alone for `target_cols`:
