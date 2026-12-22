@@ -1667,6 +1667,17 @@ impl Parser {
                 if self.at(SyntaxKind::OpenBracket) {
                     children.push(SyntaxElement::Node(self.parse_bracketed_argument_list()));
                 }
+            } else if self.at_bad_function_pointer_calling_convention(0) {
+                // Roslyn takes an identifier followed by `[` or `<` as a misspelled
+                // `unmanaged`/`managed` (`delegate*invalid[Cdecl]<int>`), which it leaves as
+                // written: keep it in an error node.
+                self.error("expected 'managed' or 'unmanaged'");
+                let mut bad = Vec::new();
+                self.bump_into(&mut bad);
+                children.push(SyntaxElement::Node(SyntaxNode::new(SyntaxKind::Error, bad)));
+                if self.at(SyntaxKind::OpenBracket) {
+                    children.push(SyntaxElement::Node(self.parse_bracketed_argument_list()));
+                }
             }
             if self.at_text("<") {
                 children.push(SyntaxElement::Node(self.parse_type_argument_list()));
@@ -2690,11 +2701,21 @@ impl Parser {
         self.scan_type_lookahead_ex(start, false)
     }
 
+    /// After `delegate*`, an identifier other than `managed`/`unmanaged` that is followed by
+    /// `[` or `<`: Roslyn's parser reads it as a misspelled calling convention.
+    fn at_bad_function_pointer_calling_convention(&self, idx: usize) -> bool {
+        self.peek(idx).is_some_and(|t| t.kind == SyntaxKind::Identifier)
+            && (self.at_n(idx + 1, SyntaxKind::OpenBracket) || self.at_n_text(idx + 1, "<"))
+    }
+
     fn scan_type_lookahead_ex(&self, start: usize, stop_at_ternary: bool) -> Option<usize> {
         let mut i = start;
         if self.at_n_kw(i, "delegate") && self.at_n_text(i + 1, "*") {
             i += 2;
-            if self.at_n_kw(i, "managed") || self.at_n_kw(i, "unmanaged") {
+            if self.at_n_kw(i, "managed")
+                || self.at_n_kw(i, "unmanaged")
+                || self.at_bad_function_pointer_calling_convention(i)
+            {
                 i += 1;
                 if self.at_n(i, SyntaxKind::OpenBracket) {
                     i = self.scan_balanced_delim(

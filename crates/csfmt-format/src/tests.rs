@@ -1066,6 +1066,17 @@ fn lambda_with_tuple_return_type_and_tuple_typed_names() {
     assert_ws(input, expected, &test_options());
 }
 
+/// Roslyn reads an identifier after `delegate*` that is followed by `[` or `<` as a misspelled
+/// calling convention and leaves the space around it as written; the rest is formatted.
+#[test]
+fn function_pointer_with_unrecognized_calling_convention() {
+    let input = "unsafe class C\n{\n    delegate *invalid [ Cdecl ,  Thiscall ] < int ,  int > a;\n    delegate *   foo   <int> c;\n    void M(delegate*bad<int> p) { }\n}\n";
+    let expected = "unsafe class C\n{\n    delegate*invalid [Cdecl, Thiscall]<int, int> a;\n    delegate*   foo   <int> c;\n    void M(delegate*bad<int> p) { }\n}\n";
+    let res = format_str(input, &test_options());
+    assert_eq!(res.formatted, expected);
+    assert_eq!(format_str(expected, &test_options()).formatted, expected);
+}
+
 #[test]
 fn collapses_horizontal_spaces_respecting_declaration_ignore_and_eol_comments() {
     let input = "class C\n{\n    int   x   =   1;   // aligned comment\n    float foo =   2;   // second comment\n}\n";
