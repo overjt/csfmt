@@ -976,6 +976,19 @@ fn method_call_options_cover_attributes_and_function_like_keywords() {
     assert_ws(input, expected, &test_options());
 }
 
+/// The parameter list of a conversion operator to a tuple type follows
+/// `csharp_space_between_method_declaration_name_and_open_parenthesis` (it is not a cast).
+#[test]
+fn conversion_operator_to_tuple_type_spaces_parameter_list() {
+    let input = "class C\n{\n    public static implicit operator (int, int)() => throw null;\n    public static explicit operator (int, int) (C c) => throw null;\n}\n";
+    let mut opts = test_options();
+    opts.space_between_method_declaration_name_and_open_parenthesis = true;
+    let expected = "class C\n{\n    public static implicit operator (int, int) () => throw null;\n    public static explicit operator (int, int) (C c) => throw null;\n}\n";
+    assert_ws(input, expected, &opts);
+    let expected = "class C\n{\n    public static implicit operator (int, int)() => throw null;\n    public static explicit operator (int, int)(C c) => throw null;\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
 #[test]
 fn collapses_horizontal_spaces_respecting_declaration_ignore_and_eol_comments() {
     let input = "class C\n{\n    int   x   =   1;   // aligned comment\n    float foo =   2;   // second comment\n}\n";
