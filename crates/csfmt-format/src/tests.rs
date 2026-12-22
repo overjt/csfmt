@@ -6123,3 +6123,42 @@ fn array_initializer_open_braces_move_with_their_statement() {
     );
     }
 }
+
+#[test]
+fn comments_before_a_moving_token_move_with_it() {
+    // Checked with dotnet format whitespace (SDK 10.0.401). Comments at their base indentation before a continuation token stay only while that token does not move: a token that moves gets its trivia formatted (ComplexTrivia.WithIndentation), comments at its column.
+    {
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n   void M()\n   {\n      var t = new Faker()\n         //a\n         //b\n         .A()\n         // c\n         .B();\n      var u = F(1,\n         // d\n         2);\n   }\n}\n",
+        "class C\n{\n    void M()\n    {\n        var t = new Faker()\n           //a\n           //b\n           .A()\n           // c\n           .B();\n        var u = F(1,\n           // d\n           2);\n    }\n}\n",
+        &options,
+    );
+    }
+    {
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "class C\n{\n   void M()\n   {\n      var t = new Faker()\n         //a\n         //b\n         .A()\n         // c\n         .B();\n      var u = F(1,\n         // d\n         2);\n   }\n}\n",
+        "class C\n{\n\tvoid M()\n\t{\n\t\tvar t = new Faker()\n\t\t   //a\n\t\t   //b\n\t\t   .A()\n\t\t   // c\n\t\t   .B();\n\t\tvar u = F(1,\n\t\t   // d\n\t\t   2);\n\t}\n}\n",
+        &options,
+    );
+    }
+    {
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        var t = new Faker()\n            //a\n            .A()\n                // c\n            .B();\n        var u = F(1,\n            // d\n            2);\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        var t = new Faker()\n            //a\n            .A()\n            // c\n            .B();\n        var u = F(1,\n            // d\n            2);\n    }\n}\n",
+        &options,
+    );
+    }
+    {
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        var t = new Faker()\n            //a\n            .A()\n                // c\n            .B();\n        var u = F(1,\n            // d\n            2);\n    }\n}\n",
+        "class C\n{\n\tvoid M()\n\t{\n\t\tvar t = new Faker()\n\t\t\t//a\n\t\t\t.A()\n\t\t\t// c\n\t\t\t.B();\n\t\tvar u = F(1,\n\t\t\t// d\n\t\t\t2);\n\t}\n}\n",
+        &options,
+    );
+    }
+}

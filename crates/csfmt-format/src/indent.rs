@@ -562,7 +562,11 @@ pub(crate) fn format_indent_with_cst<'a>(
                             SyntaxKind::SingleLineComment | SyntaxKind::MultiLineComment
                         )
                         && owner_tok.is_some_and(|owner| {
-                            (ctx.continued_construct_start_line(owner).is_some()
+                            // (A token that moves gets its trivia formatted anyway:
+                            // `ComplexTrivia.WithIndentation`.)
+                            normal
+                                == orig_cols[line_map.line_of(cst.tokens[owner].token.range.start)]
+                                && (ctx.continued_construct_start_line(owner).is_some()
                                 || ctx.closing_delimiter_stays(owner, &line_target_cols, &mut path_buf, &mut cont_lines_buf))
                                 && original.keeps_comments(
                                     owner,
