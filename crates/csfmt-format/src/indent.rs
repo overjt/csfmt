@@ -933,12 +933,12 @@ impl<'a> IndentCtx<'a> {
         if new_line >= open_line {
             return None;
         }
-        match cst.nodes[parent].kind {
-            SyntaxKind::ArrayCreationExpression => Some(new_line),
-            SyntaxKind::ObjectCreationExpression => self.first_tok_on_line[new_line]
+        // A line starting with a token that continues its statement, not an initializer
+        // item (which gets a line operation after `{` or `,` and is placed before anchors
+        // apply).
+        let continuation_line = || {
+            self.first_tok_on_line[new_line]
                 .filter(|&first| {
-                    // (An initializer item gets a line operation after `{` or `,`: it is
-                    // placed before anchors apply.)
                     !first.checked_sub(1).is_some_and(|prev| {
                         matches!(
                             cst.tokens[prev].token.kind,
@@ -951,7 +951,32 @@ impl<'a> IndentCtx<'a> {
                     })
                 })
                 .and_then(|first| self.continued_construct_start_line(first))
-                .map(|_| new_line),
+                .is_some()
+        };
+        let implicit_array = cst.nodes[parent].kind == SyntaxKind::ArrayCreationExpression
+            && cst
+                .tokens
+                .get(new_tok + 1)
+                .is_some_and(|t| t.token.kind == SyntaxKind::OpenBracket);
+        let array_initializer = !matches!(
+            cst.nodes[parent].kind,
+            SyntaxKind::ArrayCreationExpression
+                | SyntaxKind::ObjectCreationExpression
+                | SyntaxKind::AssignmentExpression
+        ) && open
+            .checked_sub(1)
+            .is_some_and(|p| cst.tokens[p].token.text == "=");
+        match cst.nodes[parent].kind {
+            // Both braces move with the line of `new` when it continues its statement (as
+            // for an object creation); otherwise, like the `{` of an array initializer
+            // (`x =\n{`), the `{` alone moves with the anchor of its statement or member
+            // while its contents and `}` stay.
+            _ if implicit_array && continuation_line() => Some(new_line),
+            _ if implicit_array || array_initializer => (tok_idx == open)
+                .then(|| self.continued_construct_start_line(open))
+                .flatten(),
+            SyntaxKind::ArrayCreationExpression => Some(new_line),
+            SyntaxKind::ObjectCreationExpression => continuation_line().then_some(new_line),
             _ => None,
         }
     }

@@ -6067,3 +6067,59 @@ fn roslyn_formats_the_trivia_before_frozen_initializers_like_other_trivia() {
     );
     }
 }
+
+#[test]
+fn array_initializer_open_braces_move_with_their_statement() {
+    // Checked with dotnet format whitespace (SDK 10.0.401). The { of an array initializer (x =\n{) or of new[] moves with the anchor of its statement or member, alone (contents and } stay); new[] on a continuation line moves both braces with its line, like new int[].
+    {
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n      static readonly string[] A =\n         {\n            \"a\", \"b\",\n         };\n      int[] P { get; } =\n         {\n            1,\n         };\n      void M()\n      {\n            int[] x =\n               {\n                  1,\n               }, y =\n                  {\n                     2\n                  };\n            var z = new[]\n               {\n                  1,\n               };\n            int[] w = new int[]\n               {\n                  1,\n               };\n      }\n}\n",
+        "class C\n{\n    static readonly string[] A =\n       {\n            \"a\", \"b\",\n         };\n    int[] P { get; } =\n       {\n            1,\n         };\n    void M()\n    {\n        int[] x =\n           {\n                  1,\n               }, y =\n              {\n                     2\n                  };\n        var z = new[]\n           {\n                  1,\n               };\n        int[] w = new int[]\n           {\n                  1,\n           };\n    }\n}\n",
+        &options,
+    );
+    }
+    {
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "class C\n{\n      static readonly string[] A =\n         {\n            \"a\", \"b\",\n         };\n      int[] P { get; } =\n         {\n            1,\n         };\n      void M()\n      {\n            int[] x =\n               {\n                  1,\n               }, y =\n                  {\n                     2\n                  };\n            var z = new[]\n               {\n                  1,\n               };\n            int[] w = new int[]\n               {\n                  1,\n               };\n      }\n}\n",
+        "class C\n{\n\tstatic readonly string[] A =\n\t   {\n\t\t\t\"a\", \"b\",\n\t\t };\n\tint[] P { get; } =\n\t   {\n\t\t\t1,\n\t\t };\n\tvoid M()\n\t{\n\t\tint[] x =\n\t\t   {\n\t\t\t\t  1,\n\t\t\t   }, y =\n\t\t\t  {\n\t\t\t\t\t 2\n\t\t\t\t  };\n\t\tvar z = new[]\n\t\t   {\n\t\t\t\t  1,\n\t\t\t   };\n\t\tint[] w = new int[]\n\t\t   {\n\t\t\t\t  1,\n\t\t   };\n\t}\n}\n",
+        &options,
+    );
+    }
+    {
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n      void M()\n      {\n            F(1,\n               new[]\n                  {\n                     1,\n                  });\n            var o = new D\n               {\n                  Items =\n                     {\n                        1, 2\n                     },\n               };\n            int[] r = // c\n               {\n                  1\n               };\n            F(new[] {\n                  1 });\n      }\n      [A(new[]\n         {\n            1\n         })]\n      int Z;\n}\n",
+        "class C\n{\n    void M()\n    {\n        F(1,\n           new[]\n              {\n                     1,\n              });\n        var o = new D\n        {\n            Items =\n                     {\n                        1, 2\n                     },\n        };\n        int[] r = // c\n           {\n                  1\n               };\n        F(new[] {\n                  1 });\n    }\n    [A(new[]\n       {\n            1\n         })]\n    int Z;\n}\n",
+        &options,
+    );
+    }
+    {
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "class C\n{\n      void M()\n      {\n            F(1,\n               new[]\n                  {\n                     1,\n                  });\n            var o = new D\n               {\n                  Items =\n                     {\n                        1, 2\n                     },\n               };\n            int[] r = // c\n               {\n                  1\n               };\n            F(new[] {\n                  1 });\n      }\n      [A(new[]\n         {\n            1\n         })]\n      int Z;\n}\n",
+        "class C\n{\n\tvoid M()\n\t{\n\t\tF(1,\n\t\t   new[]\n\t\t\t  {\n\t\t\t\t\t 1,\n\t\t\t  });\n\t\tvar o = new D\n\t\t{\n\t\t\tItems =\n\t\t\t\t\t {\n\t\t\t\t\t\t1, 2\n\t\t\t\t\t },\n\t\t};\n\t\tint[] r = // c\n\t\t   {\n\t\t\t\t  1\n\t\t\t   };\n\t\tF(new[] {\n\t\t\t\t  1 });\n\t}\n\t[A(new[]\n\t   {\n\t\t\t1\n\t\t })]\n\tint Z;\n}\n",
+        &options,
+    );
+    }
+    {
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n      static List<int> L = new List<int>\n         {\n            1,\n         };\n      void M()\n      {\n            var o = new List<int>\n               {\n                  1,\n               };\n            F(1,\n               new List<int>\n                  {\n                     1,\n                  });\n            var z = new[]\n               {\n                  1,\n               };\n      }\n}\n",
+        "class C\n{\n    static List<int> L = new List<int>\n         {\n            1,\n         };\n    void M()\n    {\n        var o = new List<int>\n               {\n                  1,\n               };\n        F(1,\n           new List<int>\n              {\n                     1,\n              });\n        var z = new[]\n           {\n                  1,\n               };\n    }\n}\n",
+        &options,
+    );
+    }
+    {
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "class C\n{\n      static List<int> L = new List<int>\n         {\n            1,\n         };\n      void M()\n      {\n            var o = new List<int>\n               {\n                  1,\n               };\n            F(1,\n               new List<int>\n                  {\n                     1,\n                  });\n            var z = new[]\n               {\n                  1,\n               };\n      }\n}\n",
+        "class C\n{\n\tstatic List<int> L = new List<int>\n\t\t {\n\t\t\t1,\n\t\t };\n\tvoid M()\n\t{\n\t\tvar o = new List<int>\n\t\t\t   {\n\t\t\t\t  1,\n\t\t\t   };\n\t\tF(1,\n\t\t   new List<int>\n\t\t\t  {\n\t\t\t\t\t 1,\n\t\t\t  });\n\t\tvar z = new[]\n\t\t   {\n\t\t\t\t  1,\n\t\t\t   };\n\t}\n}\n",
+        &options,
+    );
+    }
+}
