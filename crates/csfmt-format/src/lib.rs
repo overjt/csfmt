@@ -416,7 +416,10 @@ fn syntax_tokens_match(a: &SyntaxNode, b: &SyntaxNode) -> bool {
     loop {
         match (ia.next(), ib.next()) {
             (Some((ka, ta)), Some((kb, tb))) => {
-                if ka != kb || !same_text_modulo_line_endings(ta, tb) {
+                if ka != kb
+                    || !(same_text_modulo_line_endings(ta, tb)
+                        || (ka == SyntaxKind::StringLiteral && same_interpolated_string(ta, tb)))
+                {
                     return false;
                 }
             }
@@ -424,6 +427,27 @@ fn syntax_tokens_match(a: &SyntaxNode, b: &SyntaxNode) -> bool {
             _ => return false,
         }
     }
+}
+
+/// Whether two interpolated string tokens differ only by whitespace inside the expressions
+/// of their holes (which Roslyn formats like any other code), and line endings.
+fn same_interpolated_string(a: &str, b: &str) -> bool {
+    let holes_a = csfmt_syntax::interpolation_holes(a);
+    let holes_b = csfmt_syntax::interpolation_holes(b);
+    if holes_a.is_empty() || holes_a.len() != holes_b.len() {
+        return false;
+    }
+    let squeeze = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let (mut last_a, mut last_b) = (0, 0);
+    for (ha, hb) in holes_a.iter().zip(&holes_b) {
+        if !same_text_modulo_line_endings(&a[last_a..ha.start], &b[last_b..hb.start])
+            || squeeze(&a[ha.start..ha.close]) != squeeze(&b[hb.start..hb.close])
+        {
+            return false;
+        }
+        (last_a, last_b) = (ha.close, hb.close);
+    }
+    same_text_modulo_line_endings(&a[last_a..], &b[last_b..])
 }
 
 /// Compares token texts treating `\r\n`, `\r` and `\n` as equal: like `dotnet format`,

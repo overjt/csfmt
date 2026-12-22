@@ -65,7 +65,10 @@ pub(crate) fn format_indent_with_cst<'a>(
             }
         }
     }
-    for entry in &cst.tokens {
+    // Lines of an interpolated string that start inside the expression of a hole (by the
+    // string token's index): Roslyn sees tokens there, which move with their anchor.
+    let mut hole_lines: Vec<Option<usize>> = vec![None; num_lines];
+    for (idx, entry) in cst.tokens.iter().enumerate() {
         if entry.token.kind == SyntaxKind::StringLiteral && !entry.token.range.is_empty() {
             let start_line = line_map.line_of(entry.token.range.start);
             let end_line = line_map.line_of(entry.token.range.end.saturating_sub(1));
@@ -75,6 +78,9 @@ pub(crate) fn format_indent_with_cst<'a>(
                 .skip(start_line + 1)
             {
                 *slot = true;
+            }
+            if end_line > start_line {
+                mark_hole_lines(entry.token, idx, &line_map, start_line, end_line, &mut hole_lines);
             }
         }
     }
@@ -275,6 +281,22 @@ pub(crate) fn format_indent_with_cst<'a>(
 
     for line in 0..num_lines {
         if protected_lines[line] {
+            // A line starting inside a hole expression moves with the anchor of the
+            // statement or member holding the string (`AnchorOperationCandidate`: no line
+            // operation applies to its first token). Not in a frozen initializer, nor a
+            // string `format_holes` leaves alone.
+            if let Some(tok) = hole_lines[line]
+                && !frozen.freezes_inside(tok)
+                && !cst.nodes[cst.tokens[tok].parent].in_error
+                && let Some(anchor_line) = ctx.anchor_line(tok)
+            {
+                let delta = ctx.line_delta(anchor_line, &line_target_cols);
+                if delta != 0 {
+                    let cols = (orig_cols[line] as isize + delta).max(0) as usize;
+                    line_target_cols[line] = Some(cols);
+                    line_indents[line] = Some(render_indent(cols, options));
+                }
+            }
             continue;
         }
         let content = line_map.line_content(line);
@@ -617,7 +639,13 @@ pub(crate) fn format_indent_with_cst<'a>(
         let eol = line_map.line_eol(line);
 
         if protected_lines[line] {
-            out.push_str(content);
+            match &line_indents[line] {
+                Some(indent) if hole_lines[line].is_some() => {
+                    out.push_str(indent);
+                    out.push_str(content.trim_start_matches(csfmt_syntax::is_horizontal_whitespace));
+                }
+                _ => out.push_str(content),
+            }
             out.push_str(eol);
             continue;
         }
@@ -954,6 +982,33 @@ impl<'a> IndentCtx<'a> {
             return None;
         }
         self.enclosing_construct_start_line(tok_idx)
+    }
+
+    /// The line of the anchor token of the smallest anchor operation
+    /// (`AnchorIndentationFormattingRule`) around `tok_idx`, which is not its first token:
+    /// the first token of the enclosing lambda, switch expression arm, statement, accessor
+    /// or member.
+    fn anchor_line(&self, tok_idx: usize) -> Option<usize> {
+        let mut node = Some(self.cst.tokens[tok_idx].parent);
+        while let Some(id) = node {
+            let n = &self.cst.nodes[id];
+            if matches!(
+                n.kind,
+                SyntaxKind::LambdaExpression
+                    | SyntaxKind::SwitchExpressionArm
+                    | SyntaxKind::AccessorDeclaration
+            ) || n.kind.is_statement()
+                || n.kind.is_member_declaration()
+            {
+                if n.first_tok == tok_idx {
+                    return None;
+                }
+                let start = self.cst.tokens[n.first_tok].token.range.start;
+                return Some(self.line_map.line_of(start));
+            }
+            node = n.parent;
+        }
+        None
     }
 
     /// The line where the statement or member containing `tok_idx` starts, unless `tok_idx`
@@ -2079,6 +2134,56 @@ impl<'a> IndentCtx<'a> {
 
 /// Whether a line holds only whitespace, as C# defines it (Roslyn's `SyntaxFacts.IsWhitespace`
 /// also counts `U+001A` and `U+FEFF`, which Rust's `char::is_whitespace` does not).
+/// Marks in `hole_lines` the lines `start_line + 1..=end_line` of the interpolated string
+/// `token` (index `idx`) whose first character is in the expression of a top-level hole
+/// (or is its closing brace). Lines that may start inside a nested string or a comment of
+/// the expression are left out.
+fn mark_hole_lines(
+    token: &SyntaxToken,
+    idx: usize,
+    line_map: &LineMap<'_>,
+    start_line: usize,
+    end_line: usize,
+    hole_lines: &mut [Option<usize>],
+) {
+    let text = &token.text;
+    if !(text.starts_with('$') || text.starts_with("@$")) {
+        return;
+    }
+    let holes = csfmt_syntax::interpolation_holes(text);
+    if holes.is_empty() {
+        return;
+    }
+    let base = token.range.start;
+    for (line, slot) in hole_lines
+        .iter_mut()
+        .enumerate()
+        .take(end_line + 1)
+        .skip(start_line + 1)
+    {
+        let content = line_map.line_content(line);
+        let indent = content.len() - content.trim_start_matches(csfmt_syntax::is_horizontal_whitespace).len();
+        if indent == content.len() {
+            continue;
+        }
+        let Some(pos) = (line_map.starts[line] + indent).checked_sub(base) else {
+            continue;
+        };
+        // (Only at the start of a token of the expression: not inside a nested string or
+        // a comment.)
+        if holes.iter().any(|h| {
+            h.start <= pos
+                && pos <= h.close
+                && (pos == h.close
+                    || csfmt_syntax::tokenize(&text[h.start..h.close])
+                        .iter()
+                        .any(|t| t.range.start == pos - h.start))
+        }) {
+            *slot = Some(idx);
+        }
+    }
+}
+
 fn is_blank(content: &str) -> bool {
     content
         .chars()
