@@ -21,7 +21,7 @@ const SUFFIX: &str = ";\n    }\n}\n";
 /// indentation levels, written the way the formatter writes it under `options` (so the
 /// formatted wrapper still begins and ends with the same text).
 fn wrapper(options: &FormatOptions) -> (String, String) {
-    let level = options.indent_size.max(1) as usize;
+    let level = options.indent_size.max(1);
     let one = crate::indent::render_indent(level, options);
     let two = crate::indent::render_indent(2 * level, options);
     (
