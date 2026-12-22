@@ -766,6 +766,31 @@ impl FrozenInitializers {
     pub(crate) fn is_empty(&self) -> bool {
         self.ranges.is_empty()
     }
+
+    /// For a token starting a line inside an outermost multi-line collection expression:
+    /// whether it is the first token after `[` or the `]`. Roslyn's suppress operation
+    /// spans `[`..`]` and its spacing suppression is looked up edge-exclusively
+    /// (`FormattingContext.IsSpacingSuppressed`), so those two token pairs are not
+    /// suppressed: with no line operation, they move with their anchor.
+    /// (A `]` after a trailing `,` has a line operation, `TokenBasedFormattingRule`'s
+    /// `IsCommaInCollectionExpression`: it stays.)
+    pub(crate) fn is_collection_expression_edge(&self, cst: &CstIndex<'_>, tok_idx: usize) -> bool {
+        self.range_of(tok_idx).is_some_and(|(open, close)| {
+            cst.tokens[open].token.kind == SyntaxKind::OpenBracket
+                && (tok_idx == open + 1
+                    || (tok_idx == close
+                        && close > open + 1
+                        && cst.tokens[close - 1].token.kind != SyntaxKind::Comma))
+        })
+    }
+
+    /// Whether token `tok_idx` is the `[` of an outermost frozen collection expression:
+    /// Roslyn's suppress operation starts at it, so the line it starts is formatted as usual.
+    pub(crate) fn is_collection_expression_open(&self, cst: &CstIndex<'_>, tok_idx: usize) -> bool {
+        self.range_of(tok_idx).is_some_and(|(open, _)| {
+            open == tok_idx && cst.tokens[open].token.kind == SyntaxKind::OpenBracket
+        })
+    }
 }
 
 /// `true` for an `InitializerExpression` that Roslyn classifies as a collection, array or

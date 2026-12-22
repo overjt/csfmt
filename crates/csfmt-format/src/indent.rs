@@ -315,14 +315,22 @@ pub(crate) fn format_indent_with_cst<'a>(
         // A comment line Roslyn leaves exactly as it is.
         let mut keeps_comment_text = false;
         let target_cols = match &anchors[line] {
-            LineAnchor::Token(tok_idx) if frozen.freezes_line_starting_at(*tok_idx) => {
+            LineAnchor::Token(tok_idx)
+                if frozen.freezes_line_starting_at(*tok_idx)
+                    && !frozen.is_collection_expression_open(cst, *tok_idx) =>
+            {
                 // With `object_collection_array_initializers = false`, Roslyn shifts some braces
                 // of a collection or array initializer with their statement (not the contents).
                 let start = (frozen.is_outer_delimiter(*tok_idx)
                     && reindented_collection_brace(cst, *tok_idx, options))
                 .then(|| ctx.enclosing_construct_start_line(*tok_idx))
                 .flatten();
-                if let Some(start) = start {
+                let edge_anchor = start
+                    .is_none()
+                    .then(|| frozen.is_collection_expression_edge(cst, *tok_idx))
+                    .filter(|&edge| edge)
+                    .and_then(|_| ctx.anchor_line(*tok_idx));
+                if let Some(start) = start.or(edge_anchor) {
                     (orig_cols[line] as isize + ctx.line_delta(start, &line_target_cols)).max(0)
                         as usize
                 } else if let Some(new_line) = frozen
@@ -906,9 +914,17 @@ impl<'a> IndentCtx<'a> {
         if new_line >= open_line {
             return None;
         }
+        // The `}` of an implicit array creation (`new[]`) is not in the alignment block
+        // `IndentBlockFormattingRule` gives the contents of an `ArrayCreationExpression`
+        // relative to its `{`: like an object creation's, it only moves with the alignment
+        // block relative to `new`.
+        let implicit_array_close = cst.tokens[tok_idx].token.kind == SyntaxKind::CloseBrace
+            && !cst
+                .direct_child_nodes_iter(parent)
+                .any(|id| cst.nodes[id].kind == SyntaxKind::ArrayType);
         match cst.nodes[parent].kind {
-            SyntaxKind::ArrayCreationExpression => Some(new_line),
-            SyntaxKind::ObjectCreationExpression => self.first_tok_on_line[new_line]
+            SyntaxKind::ArrayCreationExpression if !implicit_array_close => Some(new_line),
+            SyntaxKind::ArrayCreationExpression | SyntaxKind::ObjectCreationExpression => self.first_tok_on_line[new_line]
                 .filter(|&first| {
                     // (An initializer item gets a line operation after `{` or `,`: it is
                     // placed before anchors apply.)
