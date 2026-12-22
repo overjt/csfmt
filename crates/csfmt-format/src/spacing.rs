@@ -10,6 +10,42 @@ use crate::cst::{
 };
 use crate::patterns::{PatternRole, PatternRoles};
 
+/// Roslyn rewrites whitespace between two tokens on one line that it cannot use as it is
+/// even where no spacing rule applies (inside a multi-line collection initializer):
+/// `TriviaDataFactory.GetWhitespaceOnlyTriviaInfo`. With a tab, the gap becomes the spaces
+/// that reach the same column (tab stops, every other character one column); otherwise,
+/// with other whitespace than spaces (U+00A0...), it becomes its spaces, at least one.
+fn unusable_whitespace_rewrite(
+    source: &str,
+    prev: &SyntaxToken,
+    next: &SyntaxToken,
+    tab_width: usize,
+) -> Option<TextEdit> {
+    let gap = source.get(prev.range.end..next.range.start)?;
+    if gap.bytes().all(|b| b == b' ') || !gap.chars().all(csfmt_syntax::is_horizontal_whitespace)
+    {
+        return None;
+    }
+    let spaces = if gap.contains('\t') {
+        let line_start = source[..prev.range.end].rfind('\n').map_or(0, |p| p + 1);
+        let advance = |col: usize, ch: char| {
+            if ch == '\t' {
+                col + tab_width - col % tab_width
+            } else {
+                col + 1
+            }
+        };
+        let start = source[line_start..prev.range.end].chars().fold(0, advance);
+        gap.chars().fold(start, advance) - start
+    } else {
+        gap.bytes().filter(|&b| b == b' ').count().max(1)
+    };
+    Some(TextEdit {
+        range: TextRange::new(prev.range.end, next.range.start),
+        replacement: " ".repeat(spaces),
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SpaceAction {
     None,
@@ -80,6 +116,13 @@ pub(crate) fn format_spacing_with_cst(
                 && cst.nodes[cst.tokens[j].parent].kind == SyntaxKind::CollectionExpression
                 && frozen.is_outer_delimiter(j))
         {
+            if !cst.is_in_error_node(i)
+                && !cst.is_in_error_node(j)
+                && let Some(edit) =
+                    unusable_whitespace_rewrite(source, cst.tokens[i].token, cst.tokens[j].token, options.tab_width)
+            {
+                edits.push(edit);
+            }
             continue;
         }
         if wrapped.iter().any(|&(open, close)| open < j && j <= close) {

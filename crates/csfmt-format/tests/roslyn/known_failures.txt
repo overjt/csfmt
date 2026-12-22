@@ -2,17 +2,8 @@
 # Regenerate with CSFMT_ROSLYN_BLESS=1 cargo test -p csfmt-format --test roslyn
 formatting/FormatPositionalPattern_FollowedByScope
 formatting/FormattingCodeWithBrokenLocalDeclarationShouldRespectFormatTabsOption
-formatting/FormattingNbsp
-formatting/IndentUserSettingNonDefaultTest
-formatting/IndentUserSettingNonDefaultTest_OpenBracesOfLambdaWithNoNewLine
 formatting/LineSpanDirective
-formatting/NewLineForOpenBracesDefault
 formatting/QueryContinuation2
-formatting/QueryExpression2
-formatting/QueryExpression4
-formatting/QueryExpressionInExpression
-formatting/ShouldFormatDocCommentWithIndentSameAsTabSizeWithUseTabTrue
-multiple_spans/FormatSpanNullReference01
 trivia/Comment16
 trivia/Comment18
 trivia/Comment19

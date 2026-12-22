@@ -1120,11 +1120,13 @@ fn indents_tabs_and_two_spaces_and_file_scoped_namespace() {
 fn indents_block_contents_false_and_whitesmiths_indent_braces() {
     let input = "class Foo\n{\n    void Bar()\n    {\n        int x = 1;\n    }\n}\n";
 
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): without block contents
+    // indentation the members of the class stay indented.
     let mut opts_no_contents = test_options();
     opts_no_contents.indent_block_contents = false;
     assert_ws(
         input,
-        "class Foo\n{\nvoid Bar()\n{\nint x = 1;\n}\n}\n",
+        "class Foo\n{\n    void Bar()\n    {\n    int x = 1;\n    }\n}\n",
         &opts_no_contents,
     );
 
@@ -5666,4 +5668,142 @@ fn interpolation_holes_with_syntax_errors_are_formatted_around_them() {
     let res = format_str(input, &test_options());
     assert_eq!(res.formatted, expected);
     assert_eq!(format_str(expected, &test_options()).formatted, expected);
+}
+
+#[test]
+fn switch_expression_arm_starting_with_property_pattern_is_indented_like_an_arm() {
+    // Roslyn's `FormatSwitchExpression_ExpressionAnchoredToArm`, checked with `dotnet format
+    // whitespace` (SDK 10.0.401): the `{` of an arm's property pattern is the arm's first
+    // token and takes the arm indentation; `=>` keeps its place relative to it.
+    let input = "class C\n{\n    void M() {\n_ = this switch\n{\n{ P1: 1} \n=> true,\n(0, 1)\n    => true,\n_\n        => false\n};\n\n}\n}";
+    let expected = "class C\n{\n    void M()\n    {\n        _ = this switch\n        {\n            { P1: 1 }\n            => true,\n            (0, 1)\n                => true,\n            _\n                    => false\n        };\n\n    }\n}";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn nested_query_in_from_clause_is_indented_past_from() {
+    // Roslyn's `QueryExpression2`/`QueryExpression4`, checked with `dotnet format whitespace`
+    // (SDK 10.0.401): `QueryExpressionFormattingRule` indents the expression of
+    // `from x in <expr>` one level past `from`.
+    let input = "class C\n{\n    int Method()\n    {\n        var q = from c in \n                        from b in cs\n                        select b\nselect c;\n        var r = \n            from c in \n                        from b in cs\n                        select b\n    select c;\n    }\n}\n";
+    let expected = "class C\n{\n    int Method()\n    {\n        var q = from c in\n                    from b in cs\n                    select b\n                select c;\n        var r =\n            from c in\n                from b in cs\n                select b\n            select c;\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn query_clause_continuation_keeps_the_shift_to_the_original_from_column() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): the arguments of `select` are
+    // anchored to it while it sits at the original column of `from`; moving `from` with
+    // its statement afterwards does not move them again.
+    let input = "class C\n{\n    void M()\n    {\n            var s = F(G,\n                        from t in xs\n            select new X(a,\n            b,\n                  c)\n            );\n        var u = F(G,\n                        from t in xs\n            select new X(a,\n            b,\n                  c)\n            );\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var s = F(G,\n                    from t in xs\n                    select new X(a,\n                        b,\n                              c)\n        );\n        var u = F(G,\n                        from t in xs\n                        select new X(a,\n                        b,\n                              c)\n            );\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn lambda_body_brace_on_its_own_line_keeps_its_column_left_of_the_statement() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401), like Roslyn's
+    // `NewLineForOpenBracesDefault`: the `{` is only anchored to its statement.
+    let input = "class C\n{\n    void M()\n    {\n        timer.Tick += delegate (object sender, EventArgs e)\n{\n            A();\n        };\n        timer.Tick += delegate (object sender, EventArgs e)\n\n{\n            A();\n        };\n        timer.Tick += delegate (object sender, EventArgs e)\n          {\n            A();\n        };\n        timer.Tick += (sender, e) =>\n{\n            A();\n        };\n        timer.Tick += (sender, e) =>\n\n{\n            A();\n        };\n        Func<int, int> ret = x =>\n\n         {\n                 return x + 1;\n             };\n        F(delegate (object sender, EventArgs e)\n{\n            A();\n        });\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        timer.Tick += delegate (object sender, EventArgs e)\n{\n    A();\n};\n        timer.Tick += delegate (object sender, EventArgs e)\n\n{\n    A();\n};\n        timer.Tick += delegate (object sender, EventArgs e)\n          {\n              A();\n          };\n        timer.Tick += (sender, e) =>\n{\n    A();\n};\n        timer.Tick += (sender, e) =>\n\n{\n    A();\n};\n        Func<int, int> ret = x =>\n\n         {\n             return x + 1;\n         };\n        F(delegate (object sender, EventArgs e)\n{\n    A();\n});\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn indent_block_contents_and_braces_follow_roslyns_brace_rules() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): `csharp_indent_block_contents
+    // = false` only drops the indentation of blocks (types, namespaces and initializers keep
+    // theirs) and `csharp_indent_braces` does not move the braces of a lambda body.
+    let input = "namespace N\n{\nclass C\n{\n    int P { get; set; }\n    void M()\n    {\n        F(() =>\n            {\n                G();\n            });\n        F(() => {\n                G();\n            });\n        var x = new { A = 1,\n            B = 2 };\n    }\n}\n}\n";
+    let mut options = test_options();
+    options.indent_block_contents = false;
+    assert_ws(input, "namespace N\n{\n    class C\n    {\n        int P { get; set; }\n        void M()\n        {\n        F(() =>\n            {\n            G();\n            });\n        F(() =>\n        {\n        G();\n        });\n        var x = new\n        {\n            A = 1,\n            B = 2\n        };\n        }\n    }\n}\n", &options);
+    options.indent_braces = true;
+    assert_ws(input, "namespace N\n    {\n    class C\n        {\n        int P { get; set; }\n        void M()\n            {\n        F(() =>\n            {\n            G();\n            });\n        F(() =>\n        {\n        G();\n        });\n        var x = new\n            {\n            A = 1,\n            B = 2\n            };\n            }\n        }\n    }\n", &options);
+}
+
+#[test]
+fn tab_indentation_below_doc_comments_is_formatted_like_after_other_comments() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401) and `indent_style = tab`, like
+    // Roslyn's `ShouldFormatDocCommentWithIndentSameAsTabSizeWithUseTabTrue`.
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    options.indent_size = 4;
+    options.tab_width = 4;
+    assert_ws("namespace N\n{\n\t/// <summary>\n\t/// x\n\t/// </summary>\n    class P\n\t{\n\t\t/// a\n\t    void A() { }\n\t\t/// b\n\t  \tvoid B() { }\n\t\t/// c\n\t\tvoid C() { }\n\t\t/// d\n  \t  \tvoid D() { }\n\t\t/// e\n\t   void E() { }\n\t}\n}\n", "namespace N\n{\n\t/// <summary>\n\t/// x\n\t/// </summary>\n\tclass P\n\t{\n\t\t/// a\n\t\tvoid A() { }\n\t\t/// b\n\t\tvoid B() { }\n\t\t/// c\n\t\tvoid C() { }\n\t\t/// d\n\t\tvoid D() { }\n\t\t/// e\n\t\tvoid E() { }\n\t}\n}\n", &options);
+}
+
+#[test]
+fn unusable_whitespace_in_frozen_initializers_is_rewritten_like_roslyn() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401), like Roslyn's `FormattingNbsp`:
+    // inside a multi-line collection initializer, indentation and gaps with tabs or U+00A0
+    // are rewritten at the column Roslyn measures (a tab is `tab_width` columns, U+00A0
+    // none; a tab between tokens reaches the next tab stop), plain spaces are kept.
+    let mut options = test_options();
+    assert_ws("class C\n{\n    List<C> list = new List<C>\n        {\n\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}new C(),\n    \u{a0}\u{a0}\u{a0}\u{a0}new C(),\n\u{a0}\u{a0}  new C(),\n            new\u{a0}C()\n        };\n    void M()\n    {\n\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}F();\n        G(1,\n\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}2);\n        var l = new List<C>\n        {\n\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}new C(),\n            new C()\n        };\n    }\n}\n", "class C\n{\n    List<C> list = new List<C>\n        {\nnew C(),\n    new C(),\n  new C(),\n            new C()\n        };\n    void M()\n    {\n        F();\n        G(1,\n2);\n        var l = new List<C>\n        {\nnew C(),\n            new C()\n        };\n    }\n}\n", &options);
+    assert_ws("class C\n{\n    List<C> list = new List<C>\n        {\n            new\u{a0}\u{a0}C(),\n            F(\u{a0}1\u{a0}),\n            a\u{a0},\u{a0}b,\n            a \u{a0} + \t\u{a0}b,\n            new  C(),\n        };\n    void M()\n    {\n        var x\u{a0}=\u{a0}\u{a0}F(\u{a0}1);\n    }\n}\n", "class C\n{\n    List<C> list = new List<C>\n        {\n            new C(),\n            F( 1 ),\n            a , b,\n            a  +    b,\n            new  C(),\n        };\n    void M()\n    {\n        var x = F(1);\n    }\n}\n", &options);
+    assert_ws("class C\n{\n    List<int> list = new List<int>\n        {\n\t\t1,\t2,\n  \t  3,   4,\n            5 ,\t\t6\n        };\n}\n", "class C\n{\n    List<int> list = new List<int>\n        {\n        1,  2,\n        3,   4,\n            5 ,     6\n        };\n}\n", &options);
+    options.indent_style = IndentStyle::Tab;
+    options.indent_size = 4;
+    options.tab_width = 4;
+    assert_ws("class C\n{\n    List<int> list = new List<int>\n        {\n\t\t1,\t2,\n  \t  3,   4,\n            5 ,\t\t6\n        };\n}\n", "class C\n{\n\tList<int> list = new List<int>\n\t\t{\n\t\t1,  2,\n\t\t3,   4,\n\t\t\t5 ,     6\n\t\t};\n}\n", &options);
+}
+
+#[test]
+fn token_after_a_lambda_body_takes_the_indentation_of_its_indent_blocks() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): after the `}` of a lambda
+    // body, `: () =>` gets a line operation and the indentation of the statement's block;
+    // the next lambda's braces move with it.
+    assert_ws("class C\n{\n    void M()\n    {\n        var r = F(x, noLease\n            ? async () =>\n            {\n                A();\n            }\n            : async () =>\n            {\n                B();\n            });\n        var s = noLease\n            ? () =>\n            {\n                A();\n            }\n            : () =>\n            {\n                B();\n            };\n        var t = noLease\n            ? 1\n            : 2;\n    }\n}\n", "class C\n{\n    void M()\n    {\n        var r = F(x, noLease\n            ? async () =>\n            {\n                A();\n            }\n        : async () =>\n        {\n            B();\n        });\n        var s = noLease\n            ? () =>\n            {\n                A();\n            }\n        : () =>\n        {\n            B();\n        };\n        var t = noLease\n            ? 1\n            : 2;\n    }\n}\n", &test_options());
+}
+
+#[test]
+fn initializer_item_continuations_follow_the_enclosing_anchor() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): an initializer item is no
+    // anchor for Roslyn, so the lines continuing it keep their place relative to the
+    // enclosing lambda or statement, even when the item's own line moves.
+    assert_ws("class C\n{\n    void M()\n    {\n        var result = json\n            .Select(t => new {\n                    t,\n                    lineBreak = t.ch\n                        ? 1\n                        : null\n                }\n            )\n            .Select(t => new {\n                    t,\n                    lineBreak = t.ch\n                        ? 1\n                        : null\n                });\n        services\n            .Configure(() => {\n                    var handler = 1;\n                    return handler;\n                }\n            );\n        var x = new {\n                t,\n                lineBreak = t.ch\n                    ? 1\n                    : null\n            };\n    }\n}\n", "class C\n{\n    void M()\n    {\n        var result = json\n            .Select(t => new\n            {\n                t,\n                lineBreak = t.ch\n                        ? 1\n                        : null\n            }\n            )\n            .Select(t => new\n            {\n                t,\n                lineBreak = t.ch\n                        ? 1\n                        : null\n            });\n        services\n            .Configure(() =>\n            {\n                var handler = 1;\n                return handler;\n            }\n            );\n        var x = new\n        {\n            t,\n            lineBreak = t.ch\n                    ? 1\n                    : null\n        };\n    }\n}\n", &test_options());
+    assert_ws("class C\n{\n    void M()\n    {\n        var x = new X {\n                A = t.ch\n                    ? 1\n                    : null,\n                B = 2\n            };\n        var y = new X\n        {\n                A = t.ch\n                    ? 1\n                    : null,\n        B = 2\n                    + 3\n            };\n        var z = new\n        {\n                A = t.ch\n                    ? 1\n                    : null,\n        B = 2\n                    + 3\n            };\n        F(new X {\n                A = t.ch\n                    ? 1\n                    : null,\n                B = 2\n            });\n    }\n}\n", "class C\n{\n    void M()\n    {\n        var x = new X\n        {\n            A = t.ch\n                    ? 1\n                    : null,\n            B = 2\n        };\n        var y = new X\n        {\n            A = t.ch\n                    ? 1\n                    : null,\n            B = 2\n                    + 3\n        };\n        var z = new\n        {\n            A = t.ch\n                    ? 1\n                    : null,\n            B = 2\n                    + 3\n        };\n        F(new X\n        {\n            A = t.ch\n                    ? 1\n                    : null,\n            B = 2\n        });\n    }\n}\n", &test_options());
+}
+
+#[test]
+fn close_brace_of_k_and_r_lambda_and_initializer_aligns_with_its_base_line() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401) and
+    // `csharp_new_line_before_open_brace = none`: `}` aligns with the first token on the
+    // line of the lambda body's `{`, or of the `new` (first token) of the object creation,
+    // anonymous object or `with` expression.
+    let mut options = test_options();
+    options.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    assert_ws("class C\n{\n    void M()\n    {\n        var result = json\n            .Select(t => new {\n                    t,\n                    lineBreak = 1\n                }\n            )\n            .Select(t => new X {\n                    t = 1\n                }\n            )\n            .Select(t => new {\n                    t,\n                    lineBreak = 1\n                });\n        services\n            .Configure(() => {\n                    var handler = 1;\n                    return handler;\n                }\n            );\n        var x = new {\n                t,\n                lineBreak = 1\n            };\n        F(x,\n            new {\n                    t,\n                    lineBreak = 1\n                });\n        var d = new D(a,\n            b) {\n            A = 1,\n            };\n        var e = d with {\n                A = 2\n                };\n    }\n}\n", "class C {\n    void M() {\n        var result = json\n            .Select(t => new {\n                t,\n                lineBreak = 1\n            }\n            )\n            .Select(t => new X {\n                t = 1\n            }\n            )\n            .Select(t => new {\n                t,\n                lineBreak = 1\n            });\n        services\n            .Configure(() => {\n                var handler = 1;\n                return handler;\n            }\n            );\n        var x = new {\n            t,\n            lineBreak = 1\n        };\n        F(x,\n            new {\n                t,\n                lineBreak = 1\n            });\n        var d = new D(a,\n            b) {\n            A = 1,\n        };\n        var e = d with {\n            A = 2\n        };\n    }\n}\n", &options);
+}
+
+#[test]
+fn braces_of_frozen_array_and_collection_initializers_shift_like_roslyn() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): the braces of a multi-line
+    // array initializer on their own lines move with the line of `new`; those of a
+    // collection initializer only when that line is an anchored continuation (an
+    // argument), not a statement or an initializer item. The contents stay.
+    assert_ws("class C\n{\n    void M()\n    {\n            F(\n                values: new object[,]\n                {\n                    { 1, 2 }\n                });\n            F(\n                values: new[]\n                {\n                    1\n                },\n                b: new List<int>\n                {\n                    1\n                },\n                c: new X\n                {\n                    A = 1,\n                },\n                d: new int[]\n                    {\n                        1\n                    });\n            var x = new int[]\n                {\n                    1\n                };\n            var y =\n                new int[]\n                {\n                    1\n                };\n            var x2 = new int[]\n            {\n                    1\n            };\n            var z2 = new List<int>\n                {\n                    1\n                };\n            F(new int[]\n            {\n                    1\n            });\n            F(1,\n                new int[]\n                {\n                    1\n                });\n            var source = new Source\n                {\n                    Values = new Dictionary<string, int>\n                        {\n                            {\"Key1\", 5},\n                        }\n                };\n    }\n}\n", "class C\n{\n    void M()\n    {\n        F(\n            values: new object[,]\n            {\n                    { 1, 2 }\n            });\n        F(\n            values: new[]\n            {\n                    1\n            },\n            b: new List<int>\n            {\n                    1\n            },\n            c: new X\n            {\n                A = 1,\n            },\n            d: new int[]\n                {\n                        1\n                });\n        var x = new int[]\n            {\n                    1\n            };\n        var y =\n            new int[]\n            {\n                    1\n            };\n        var x2 = new int[]\n        {\n                    1\n        };\n        var z2 = new List<int>\n                {\n                    1\n                };\n        F(new int[]\n        {\n                    1\n        });\n        F(1,\n            new int[]\n            {\n                    1\n            });\n        var source = new Source\n        {\n            Values = new Dictionary<string, int>\n                        {\n                            {\"Key1\", 5},\n                        }\n        };\n    }\n}\n", &test_options());
+}
+
+#[test]
+fn continuations_in_a_lambda_body_on_an_argument_line_keep_roslyns_first_shift() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): a statement in the body of a
+    // lambda that starts on an argument line is first indented from that line's original
+    // place; its continuation lines are anchored to it then and keep that shift (unless it
+    // is zero) when the argument line moves afterwards.
+    assert_ws("class C\n{\n    void M()\n    {\n            builder.CreateTable(\n                name: \"CartItems\",\n                constraints: table =>\n                {\n                    table.ForeignKey(\n                        name: \"FK\",\n                        column: x => x.CartId);\n                });\n            services\n                .Configure(() => {\n                        G(1,\n                          2);\n                    });\n        Run(\n                x =>\n                {\n                    G(1,\n                      2);\n                });\n    }\n}\n", "class C\n{\n    void M()\n    {\n        builder.CreateTable(\n            name: \"CartItems\",\n            constraints: table =>\n            {\n                table.ForeignKey(\n                    name: \"FK\",\n                    column: x => x.CartId);\n            });\n        services\n            .Configure(() =>\n            {\n                G(1,\n                      2);\n            });\n        Run(\n                x =>\n                {\n                    G(1,\n                      2);\n                });\n    }\n}\n", &test_options());
+    assert_ws("class C\n{\n    void M()\n    {\n            var s = F(G,\n                        from t in xs\n                        select new X(a,\n                        b,\n                              c)\n            );\n            var v = F(G,\n                    from t in xs\n                    where t\n                        && u\n                    select t);\n    }\n}\n", "class C\n{\n    void M()\n    {\n        var s = F(G,\n                    from t in xs\n                    select new X(a,\n                    b,\n                          c)\n        );\n        var v = F(G,\n                from t in xs\n                where t\n                    && u\n                select t);\n    }\n}\n", &test_options());
+    let mut options = test_options();
+    options.indent_size = 2;
+    assert_ws("class C\n{\n    void M()\n    {\n            builder.CreateTable(\n                name: \"CartItems\",\n                constraints: table =>\n                {\n                    table.ForeignKey(\n                        name: \"FK\",\n                        column: x => x.CartId);\n                });\n            services\n                .Configure(() => {\n                        G(1,\n                          2);\n                    });\n        Run(\n                x =>\n                {\n                    G(1,\n                      2);\n                });\n    }\n}\n", "class C\n{\n  void M()\n  {\n    builder.CreateTable(\n        name: \"CartItems\",\n        constraints: table =>\n        {\n          table.ForeignKey(\n                      name: \"FK\",\n                      column: x => x.CartId);\n        });\n    services\n        .Configure(() =>\n        {\n          G(1,\n                    2);\n        });\n    Run(\n            x =>\n            {\n              G(1,\n                    2);\n            });\n  }\n}\n", &options);
+    assert_ws("class C\n{\n    void M()\n    {\n            builder.CreateTable(\n                name: \"CartItems\",\n                constraints: table =>\n                {\n                    table.ForeignKey(\n                        name: \"FK\");\n                });\n            builder.CreateTable(\n                name: \"CartItems\",\n                columns: table => new\n                {\n                    Id = 1\n                },\n                constraints: table =>\n                {\n                    table.ForeignKey(\n                        name: \"FK\");\n                });\n            builder.CreateTable(\n                columns: new\n                {\n                    Id = 1\n                },\n                constraints: table =>\n                {\n                    table.ForeignKey(\n                        name: \"FK\");\n                });\n            builder.CreateTable(\n                columns: F(() =>\n                {\n                    Id = 1;\n                }),\n                constraints: table =>\n                {\n                    table.ForeignKey(\n                        name: \"FK\");\n                });\n    }\n}\n", "class C\n{\n  void M()\n  {\n    builder.CreateTable(\n        name: \"CartItems\",\n        constraints: table =>\n        {\n          table.ForeignKey(\n                      name: \"FK\");\n        });\n    builder.CreateTable(\n        name: \"CartItems\",\n        columns: table => new\n        {\n          Id = 1\n        },\n        constraints: table =>\n        {\n          table.ForeignKey(\n                      name: \"FK\");\n        });\n    builder.CreateTable(\n        columns: new\n        {\n          Id = 1\n        },\n        constraints: table =>\n        {\n          table.ForeignKey(\n                      name: \"FK\");\n        });\n    builder.CreateTable(\n        columns: F(() =>\n        {\n          Id = 1;\n        }),\n        constraints: table =>\n        {\n          table.ForeignKey(\n                      name: \"FK\");\n        });\n  }\n}\n", &options);
+}
+
+#[test]
+fn property_pattern_in_a_combined_header_pattern_aligns_with_its_first_token() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): in `x is null or T\n{`, the
+    // property pattern's alignment block is relative to `null`'s line (one level deeper on
+    // the header's line); a combined pattern starting with the brace has none.
+    assert_ws("class C\n{\n    void M()\n    {\n            if (s is null or E<List<Guid>>\n                {\n                    I: G { R: 1 }\n                })\n            {\n            }\n            if (s is null or E<List<Guid>>\n            {\n                I: G { R: 1 }\n            })\n            {\n            }\n            if (a\n                && x is null or T\n            { A: 1 })\n            {\n            }\n            if (a\n                && info is { A: 1 } or\n            { B: 2 })\n            {\n            }\n            while (s is null or\n                T\n                    { A: 1 })\n            {\n            }\n            var b = s is null or E\n                {\n                    I: 1\n                };\n    }\n}\n", "class C\n{\n    void M()\n    {\n        if (s is null or E<List<Guid>>\n            {\n                I: G { R: 1 }\n            })\n        {\n        }\n        if (s is null or E<List<Guid>>\n            {\n                I: G { R: 1 }\n            })\n        {\n        }\n        if (a\n            && x is null or T\n            { A: 1 })\n        {\n        }\n        if (a\n            && info is { A: 1 } or\n            { B: 2 })\n        {\n        }\n        while (s is null or\n            T\n            { A: 1 })\n        {\n        }\n        var b = s is null or E\n        {\n            I: 1\n        };\n    }\n}\n", &test_options());
 }
