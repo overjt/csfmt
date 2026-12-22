@@ -890,11 +890,12 @@ fn binary_operators_unary_operators_generics_and_token_merge_safety() {
     assert_ws(input, expected_ba, &test_options());
 
     // None: binary ops collapse (not a declarator's `=`), unary intact, generics intact, and
-    // `- -b` stays `- -b` (never `--b`!)
+    // `- -b` becomes `--b` like dotnet format does (see
+    // `binary_operators_none_joins_operators_into_other_tokens_like_dotnet_format`).
     let mut opts_none = test_options();
     opts_none.space_around_binary_operators = BinaryOperatorSpacing::None;
-    let expected_none = "class C\n{\n    void M(int a, int b, bool flag)\n    {\n        var x = a+b*2- -b;\n        var y = !flag&&~a==-1;\n        var list = new List<Dictionary<string, int>>();\n        var slice = arr[0..5];\n    }\n}\n";
-    assert_ws(input, expected_none, &opts_none);
+    let expected_none = "class C\n{\n    void M(int a, int b, bool flag)\n    {\n        var x = a+b*2--b;\n        var y = !flag&&~a==-1;\n        var list = new List<Dictionary<string, int>>();\n        var slice = arr[0..5];\n    }\n}\n";
+    assert_eq!(format_str(input, &opts_none).formatted, expected_none);
 
     // Ignore: preserves existing operator spacing
     let mut opts_ignore = test_options();
@@ -1013,11 +1014,16 @@ fn conversion_operator_to_tuple_type_spaces_parameter_list() {
 /// `a--a` (another token); csfmt keeps the space so the tokens never change.
 #[test]
 fn binary_operator_none_joins_keyword_operands() {
-    let input = "class C\n{\n    int f = a == null ? 1 : 2;\n    int[] g = [1];\n    void M(object o, int a, string s)\n    {\n        if (o != null && o == default) { }\n        var t = o == typeof(int);\n        x = new C();\n        x = true || false;\n        x = a + checked(a + 1);\n        x = s ?? throw new X();\n        x = o as string ?? \"\";\n        x = a + int.MaxValue;\n        x = delegate { };\n        x = new[] { 1 } + a;\n        x = o is string;\n        x = [1, 2];\n        x ??= [];\n        M(a, [1]);\n        x = f.Index++ + 50;\n        x = a - -a;\n    }\n}\n";
-    let expected = "class C\n{\n    int f = a==null ? 1 : 2;\n    int[] g = [1];\n    void M(object o, int a, string s)\n    {\n        if (o!=null&&o==default) { }\n        var t = o==typeof(int);\n        x=new C();\n        x=true||false;\n        x=a+checked(a+1);\n        x=s??throw new X();\n        x=o as string??\"\";\n        x=a+int.MaxValue;\n        x=delegate { };\n        x=new[] { 1 }+a;\n        x=o is string;\n        x= [1, 2];\n        x??= [];\n        M(a, [1]);\n        x=f.Index+++50;\n        x=a- -a;\n    }\n}\n";
+    let input = "class C\n{\n    int f = a == null ? 1 : 2;\n    int[] g = [1];\n    void M(object o, int a, string s)\n    {\n        if (o != null && o == default) { }\n        var t = o == typeof(int);\n        x = new C();\n        x = true || false;\n        x = a + checked(a + 1);\n        x = s ?? throw new X();\n        x = o as string ?? \"\";\n        x = a + int.MaxValue;\n        x = delegate { };\n        x = new[] { 1 } + a;\n        x = o is string;\n        x = [1, 2];\n        x ??= [];\n        M(a, [1]);\n        x = f.Index++ + 50;\n    }\n}\n";
+    let expected = "class C\n{\n    int f = a==null ? 1 : 2;\n    int[] g = [1];\n    void M(object o, int a, string s)\n    {\n        if (o!=null&&o==default) { }\n        var t = o==typeof(int);\n        x=new C();\n        x=true||false;\n        x=a+checked(a+1);\n        x=s??throw new X();\n        x=o as string??\"\";\n        x=a+int.MaxValue;\n        x=delegate { };\n        x=new[] { 1 }+a;\n        x=o is string;\n        x= [1, 2];\n        x??= [];\n        M(a, [1]);\n        x=f.Index+++50;\n    }\n}\n";
     let mut opts = test_options();
     opts.space_around_binary_operators = BinaryOperatorSpacing::None;
     assert_ws(input, expected, &opts);
+    // `a - -a` becomes `a--a` (a decrement): dotnet format changes the tokens there.
+    assert_eq!(
+        format_str("class C\n{\n    void M()\n    {\n        x = a - -a;\n    }\n}\n", &opts).formatted,
+        "class C\n{\n    void M()\n    {\n        x=a--a;\n    }\n}\n"
+    );
 }
 
 /// `(p * s)` is a multiplication (a pointer type cannot be a tuple element type), so its `*`
@@ -2865,29 +2871,29 @@ fn perf_large_5000_line_file_is_linear_and_fast() {
         src.push_str("    ];\n}\n");
         src
     }
-    // Best of three runs: the minimum is the least disturbed by other load on the machine.
-    fn best_time(src: &str, opts: &FormatOptions) -> std::time::Duration {
-        (0..3)
-            .map(|_| {
-                let start = std::time::Instant::now();
-                let res = format_str(src, opts);
-                let elapsed = start.elapsed();
-                assert_eq!(res.formatted, src);
-                assert!(!res.changed);
-                elapsed
-            })
-            .min()
-            .unwrap()
+    fn time(src: &str, opts: &FormatOptions) -> std::time::Duration {
+        let start = std::time::Instant::now();
+        let res = format_str(src, opts);
+        let elapsed = start.elapsed();
+        assert_eq!(res.formatted, src);
+        assert!(!res.changed);
+        elapsed
     }
 
     let opts = test_options();
-    let half = best_time(&source(2600), &opts);
-    let full = best_time(&source(5200), &opts);
+    let (small, large) = (source(2600), source(5200));
+    // Alternate the two sizes and keep the best run of each: a burst of load on the machine
+    // then slows both, and the minimum is the run least disturbed by it.
+    let (mut half, mut full) = (std::time::Duration::MAX, std::time::Duration::MAX);
+    for _ in 0..7 {
+        half = half.min(time(&small, &opts));
+        full = full.min(time(&large, &opts));
+    }
     // Doubling the input must roughly double the time: a quadratic pass gives a ratio near 4.
     // The ratio does not depend on how loaded the machine is, unlike a wall-clock limit.
     let ratio = full.as_secs_f64() / half.as_secs_f64().max(1e-6);
     assert!(
-        ratio < 3.0,
+        ratio < 3.5,
         "formatting 5200 rows took {full:?}, 2600 rows {half:?} (ratio {ratio:.2}) — possible O(N^2) regression!"
     );
     // A catastrophic slowdown still fails, with a margin for unoptimized builds on a busy machine.
@@ -6386,6 +6392,171 @@ fn indentation_below_doc_comments_is_kept_only_when_roslyn_leaves_the_trivia_alo
 }
 
 #[test]
+fn indent_braces_moves_only_the_anonymous_method_braces_roslyn_places() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): `csharp_indent_braces` gives
+    // the braces of an anonymous method (not of a lambda) an indent block, but a `{` already
+    // on its own line gets no line operation (`ForceLinesIfOnSingleLine`) and keeps its
+    // place; one moved there is one level past the line where the method starts. The
+    // contents and `}` are relative to `{`.
+    let mut options = test_options();
+    options.indent_braces = true;
+    assert_ws("class C\n{\n    void M()\n    {\n        Run(delegate (int x)\n    {\n            return x;\n        });\n        Run(delegate (int x)\n                {\n            return x;\n        });\n        Func<int, int> f = delegate (int x)\n              {\n            return x;\n        };\n        Run(1,\n            delegate (int x)\n            {\n                return x;\n            });\n        Run(1,\n            delegate (int x) {\n                return x;\n            });\n        if (true)\n            Run(delegate\n            {\n                return x;\n            });\n    }\n}\n", "class C\n    {\n    void M()\n        {\n        Run(delegate (int x)\n    {\n        return x;\n        });\n        Run(delegate (int x)\n                {\n                    return x;\n                    });\n        Func<int, int> f = delegate (int x)\n              {\n                  return x;\n                  };\n        Run(1,\n            delegate (int x)\n            {\n                return x;\n                });\n        Run(1,\n            delegate (int x)\n                {\n                    return x;\n                    });\n        if (true)\n            Run(delegate\n            {\n                return x;\n                });\n        }\n    }\n", &options);
+    options.indent_block_contents = false;
+    assert_ws("class C\n{\n    void M()\n    {\n        Run(delegate (int x)\n        {\n            return x;\n        });\n        Func<int, int> f = delegate (int x)\n        {\n            return x;\n        };\n        f = delegate\n        {\n            Foo();\n        };\n        Run(1, delegate (int x) {\n            return x;\n        });\n        var g = (int x) =>\n        {\n            return x;\n        };\n        Run(x =>\n        {\n            return x;\n        });\n    }\n}\n", "class C\n    {\n    void M()\n        {\n    Run(delegate (int x)\n    {\n    return x;\n        });\n    Func<int, int> f = delegate (int x)\n    {\n    return x;\n        };\n    f = delegate\n    {\n    Foo();\n        };\n    Run(1, delegate (int x)\n        {\n        return x;\n            });\n    var g = (int x) =>\n    {\n    return x;\n    };\n    Run(x =>\n    {\n    return x;\n    });\n        }\n    }\n", &options);
+}
+
+#[test]
+fn initializer_after_a_line_break_is_frozen_like_roslyns_suppress_operation() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): `SuppressFormattingRule`
+    // suppresses an array or collection initializer (or one assigned in an object
+    // initializer) from the token before its `{` when that span is on several lines, so
+    // `=\n{1,2}` is left as it is. Its `{` moves with its statement when it gets no line
+    // operation: always for an array initializer, for the others without
+    // `object_collection_array_initializers`.
+    let mut options = test_options();
+    let input = "class C\n{\n    int[] f =\n    {1,2};\n    int[] g =\n            {1,  2};\n    void M()\n    {\n        var l = new List<int>\n        {1,2};\n        var l2 = new List<int>\n            {1,  2};\n        var a = new int[]\n        {1,2};\n        var a2 = new int[]\n                {1 , 2};\n        int[] b =\n        {1,2};\n        var o = new C\n        {A = 1};\n        var c = new C\n        {\n            Items =\n            {1,2},\n            Items2 =\n                {1 ,2},\n            Obj =\n            {A = 1},\n            Obj2 =\n              {A = 1,  B = 2},\n        };\n        var n = new[]\n        {1,2};\n        var m = new\n        {A = 1};\n        Span<int> s = stackalloc int[]\n        {1,2};\n        F(new List<int>\n        {1,2});\n    }\n}\n";
+    assert_ws(input, "class C\n{\n    int[] f =\n    {1,2};\n    int[] g =\n            {1,  2};\n    void M()\n    {\n        var l = new List<int>\n        {1,2};\n        var l2 = new List<int>\n            {1,  2};\n        var a = new int[]\n        {1,2};\n        var a2 = new int[]\n                {1 , 2};\n        int[] b =\n        {1,2};\n        var o = new C\n        { A = 1 };\n        var c = new C\n        {\n            Items =\n            {1,2},\n            Items2 =\n                {1 ,2},\n            Obj =\n            {A = 1},\n            Obj2 =\n              {A = 1,  B = 2},\n        };\n        var n = new[]\n        {1,2};\n        var m = new\n        { A = 1 };\n        Span<int> s = stackalloc int[]\n        {1,2};\n        F(new List<int>\n        {1,2});\n    }\n}\n", &options);
+    let moved = "class C\n{\n      int[] f =\n    {1,2};\n  int[] P =>\n      new int[]\n      {1, 2};\n    void M()\n    {\n            var l = new List<int>\n        {1,2};\n    var a = new int[]\n        {1,2};\n            int[] b =\n        {1,2};\n      var c = new C\n        {\n            Items =\n            {1,2},\n                Obj =\n            {A = 1},\n        };\n            return new List<int>\n            {1, 2};\n        F(x,\n          new List<int>\n          {1,2});\n          F(x, new int[]\n          {1,2});\n        var e = x with\n        {A = 1};\n    }\n}\n";
+    assert_ws(moved, "class C\n{\n    int[] f =\n  {1,2};\n    int[] P =>\n        new int[]\n        {1, 2};\n    void M()\n    {\n        var l = new List<int>\n        {1,2};\n        var a = new int[]\n            {1,2};\n        int[] b =\n    {1,2};\n        var c = new C\n        {\n            Items =\n            {1,2},\n            Obj =\n            {A = 1},\n        };\n        return new List<int>\n            {1, 2};\n        F(x,\n          new List<int>\n          {1,2});\n        F(x, new int[]\n        {1,2});\n        var e = x with\n        { A = 1 };\n    }\n}\n", &options);
+    options.indent_braces = true;
+    assert_ws(input, "class C\n    {\n    int[] f =\n    {1,2};\n    int[] g =\n            {1,  2};\n    void M()\n        {\n        var l = new List<int>\n        {1,2};\n        var l2 = new List<int>\n            {1,  2};\n        var a = new int[]\n        {1,2};\n        var a2 = new int[]\n                {1 , 2};\n        int[] b =\n        {1,2};\n        var o = new C\n            { A = 1 };\n        var c = new C\n            {\n            Items =\n            {1,2},\n            Items2 =\n                {1 ,2},\n            Obj =\n            {A = 1},\n            Obj2 =\n              {A = 1,  B = 2},\n            };\n        var n = new[]\n        {1,2};\n        var m = new\n            { A = 1 };\n        Span<int> s = stackalloc int[]\n        {1,2};\n        F(new List<int>\n        {1,2});\n        }\n    }\n", &options);
+    assert_ws(moved, "class C\n    {\n    int[] f =\n  {1,2};\n    int[] P =>\n        new int[]\n        {1, 2};\n    void M()\n        {\n        var l = new List<int>\n        {1,2};\n        var a = new int[]\n            {1,2};\n        int[] b =\n    {1,2};\n        var c = new C\n            {\n            Items =\n            {1,2},\n            Obj =\n            {A = 1},\n            };\n        return new List<int>\n            {1, 2};\n        F(x,\n          new List<int>\n          {1,2});\n        F(x, new int[]\n        {1,2});\n        var e = x with\n            { A = 1 };\n        }\n    }\n", &options);
+    options.indent_braces = false;
+    options.new_line_before_open_brace = NewLineBeforeOpenBrace::all();
+    options.new_line_before_open_brace.object_collection_array_initializers = false;
+    assert_ws(moved, "class C\n{\n    int[] f =\n  {1,2};\n    int[] P =>\n        new int[]\n        {1, 2};\n    void M()\n    {\n        var l = new List<int>\n    {1,2};\n        var a = new int[]\n            {1,2};\n        int[] b =\n    {1,2};\n        var c = new C {\n            Items =\n              {1,2},\n            Obj =\n              {A = 1},\n        };\n        return new List<int>\n        {1, 2};\n        F(x,\n          new List<int>\n          {1,2});\n        F(x, new int[]\n        {1,2});\n        var e = x with { A = 1 };\n    }\n}\n", &options);
+    options.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    assert_ws(input, "class C {\n    int[] f =\n    {1,2};\n    int[] g =\n            {1,  2};\n    void M() {\n        var l = new List<int>\n        {1,2};\n        var l2 = new List<int>\n            {1,  2};\n        var a = new int[]\n        {1,2};\n        var a2 = new int[]\n                {1 , 2};\n        int[] b =\n        {1,2};\n        var o = new C { A = 1 };\n        var c = new C {\n            Items =\n            {1,2},\n            Items2 =\n                {1 ,2},\n            Obj =\n            {A = 1},\n            Obj2 =\n              {A = 1,  B = 2},\n        };\n        var n = new[]\n        {1,2};\n        var m = new { A = 1 };\n        Span<int> s = stackalloc int[]\n        {1,2};\n        F(new List<int>\n        {1,2});\n    }\n}\n", &options);
+    assert_ws(moved, "class C {\n    int[] f =\n  {1,2};\n    int[] P =>\n        new int[]\n        {1, 2};\n    void M() {\n        var l = new List<int>\n    {1,2};\n        var a = new int[]\n            {1,2};\n        int[] b =\n    {1,2};\n        var c = new C {\n            Items =\n              {1,2},\n            Obj =\n              {A = 1},\n        };\n        return new List<int>\n        {1, 2};\n        F(x,\n          new List<int>\n          {1,2});\n        F(x, new int[]\n        {1,2});\n        var e = x with { A = 1 };\n    }\n}\n", &options);
+}
+
+#[test]
+fn lines_of_a_multi_line_interpolation_hole_move_with_their_anchor() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): the expression of a hole is
+    // made of tokens for Roslyn, so a line starting inside it gets no line operation and
+    // moves with the anchor of its statement, member, lambda or switch expression arm
+    // (`AnchorIndentationFormattingRule`), raw and verbatim strings too; the literal text of
+    // the string never moves.
+    let mut options = test_options();
+    assert_ws("class C\n{\n    void M()\n    {\n            var s = $\"a {\n                x +\n                y} b\";\n    var t = $\"a {x +\n        y} b\";\n            F($\"a {\n                Foo(1,\n                    2)} b\");\n        var r = $$\"\"\"\n            a {{\n                x +\n                y}} b\n            \"\"\";\n          var u = $@\"a {\n              x} b\";\n        if (c)\n                Log($\"{\n                    a}\");\n    }\n}\n", "class C\n{\n    void M()\n    {\n        var s = $\"a {x +\n            y} b\";\n        var t = $\"a {x +\n            y} b\";\n        F($\"a {Foo(1,\n                2)} b\");\n        var r = $$\"\"\"\n            a {{x +\n                y}} b\n            \"\"\";\n        var u = $@\"a {x} b\";\n        if (c)\n            Log($\"{a}\");\n    }\n}\n", &options);
+    assert_ws("class C\n{\n    string P = $\"a {\n        x +\n            y} b\";\n    void M()\n    {\n            var r = $$\"\"\"\n                a {{x +\n                    y}} b\n                  literal\n                \"\"\";\n        var o = new C\n        {\n                A = $\"x {y +\n                    z} w\",\n        };\n        Run(() =>\n        {\n                var q = $\"x {y +\n                    z} w\";\n        });\n            var v = $@\"line1\n   literal {a +\n        b}\n  tail\";\n            var w = $\"a {F(\n                1)\n            } b\";\n            var n = $\"a {(c ? $\"in {d}\" :\n                \"e\")} b\";\n            var m = $\"a {x // c\n                + 1} b\";\n            var k = $\"a {x,5\n                } b\";\n        var sw = x switch\n        {\n                1 => $\"a {y +\n                    z}\",\n            _ => \"\"\n        };\n    }\n}\n", "class C\n{\n    string P = $\"a {x +\n            y} b\";\n    void M()\n    {\n        var r = $$\"\"\"\n                a {{x +\n                y}} b\n                  literal\n                \"\"\";\n        var o = new C\n        {\n            A = $\"x {y +\n                    z} w\",\n        };\n        Run(() =>\n        {\n            var q = $\"x {y +\n                z} w\";\n        });\n        var v = $@\"line1\n   literal {a +\n    b}\n  tail\";\n        var w = $\"a {F(\n            1)} b\";\n        var n = $\"a {(c ? $\"in {d}\" :\n            \"e\")} b\";\n        var m = $\"a {x // c\n            + 1} b\";\n        var k = $\"a {x,5} b\";\n        var sw = x switch\n        {\n            1 => $\"a {y +\n                z}\",\n            _ => \"\"\n        };\n    }\n}\n", &options);
+    options.indent_style = IndentStyle::Tab;
+    options.tab_width = 4;
+    assert_ws("class C\n{\n    string P = $\"a {\n        x +\n            y} b\";\n    void M()\n    {\n            var r = $$\"\"\"\n                a {{x +\n                    y}} b\n                  literal\n                \"\"\";\n        var o = new C\n        {\n                A = $\"x {y +\n                    z} w\",\n        };\n        Run(() =>\n        {\n                var q = $\"x {y +\n                    z} w\";\n        });\n            var v = $@\"line1\n   literal {a +\n        b}\n  tail\";\n            var w = $\"a {F(\n                1)\n            } b\";\n            var n = $\"a {(c ? $\"in {d}\" :\n                \"e\")} b\";\n            var m = $\"a {x // c\n                + 1} b\";\n            var k = $\"a {x,5\n                } b\";\n        var sw = x switch\n        {\n                1 => $\"a {y +\n                    z}\",\n            _ => \"\"\n        };\n    }\n}\n", "class C\n{\n\tstring P = $\"a {x +\n\t\t\ty} b\";\n\tvoid M()\n\t{\n\t\tvar r = $$\"\"\"\n                a {{x +\n\t\t\t\ty}} b\n                  literal\n                \"\"\";\n\t\tvar o = new C\n\t\t{\n\t\t\tA = $\"x {y +\n\t\t\t\t\tz} w\",\n\t\t};\n\t\tRun(() =>\n\t\t{\n\t\t\tvar q = $\"x {y +\n\t\t\t\tz} w\";\n\t\t});\n\t\tvar v = $@\"line1\n   literal {a +\n\tb}\n  tail\";\n\t\tvar w = $\"a {F(\n\t\t\t1)} b\";\n\t\tvar n = $\"a {(c ? $\"in {d}\" :\n\t\t\t\"e\")} b\";\n\t\tvar m = $\"a {x // c\n\t\t\t+ 1} b\";\n\t\tvar k = $\"a {x,5} b\";\n\t\tvar sw = x switch\n\t\t{\n\t\t\t1 => $\"a {y +\n\t\t\t\tz}\",\n\t\t\t_ => \"\"\n\t\t};\n\t}\n}\n", &options);
+}
+
+#[test]
+fn edges_of_a_frozen_collection_expression_move_with_their_anchor() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): Roslyn suppresses a multi-line
+    // collection expression from `[` to `]`, but looks spacing suppression up
+    // edge-exclusively (`FormattingContext.IsSpacingSuppressed`): the `[` line, the first
+    // element after `[` and a `]` after an element have no line operation and move with
+    // their anchor; elements after `,` and a `]` after a trailing `,` keep their place.
+    // The `}` of `new[]` only moves with the alignment block relative to `new`'s line.
+    let mut options = test_options();
+    assert_ws("class C\n{\n    void M()\n    {\n            int[] z = [\n                1,\n                2\n            ];\n    int[] y = [\n        1, 2,\n        3\n    ];\n            F([\n                1, 2\n              ]);\n            var q = new List<int>\n            {\n                1,\n                2\n            };\n            var a = new int[]\n            {\n                1,\n                2\n            };\n            int[] b =\n            {\n                1,\n                2\n            };\n            var c = new C\n            {\n                Items =\n                {\n                    1,\n                    2\n                },\n            };\n            F(new[]\n            {\n                1,\n                2\n            });\n    }\n}\n", "class C\n{\n    void M()\n    {\n        int[] z = [\n            1,\n                2\n        ];\n        int[] y = [\n            1, 2,\n        3\n        ];\n        F([\n            1, 2\n          ]);\n        var q = new List<int>\n            {\n                1,\n                2\n            };\n        var a = new int[]\n        {\n                1,\n                2\n        };\n        int[] b =\n        {\n                1,\n                2\n            };\n        var c = new C\n        {\n            Items =\n                {\n                    1,\n                    2\n                },\n        };\n        F(new[]\n        {\n                1,\n                2\n            });\n    }\n}\n", &options);
+    assert_ws("class C\n{\n      int[] P =>\n    [\n        1,\n        2\n    ];\n      int[] Q = [ // c\n        1,\n        2 ];\n    int[] M()\n    {\n            return [\n                1,\n                ..x,\n                [3,\n                 4],\n            ];\n    }\n    void N()\n    {\n            int[] a =\n            [\n                1,\n            ];\n            F(x => [\n                1,\n                2\n            ]);\n            var b = new C\n            {\n                X = [\n                    1,\n                    2\n                ],\n            };\n            G([[1,\n                2],\n              [3]]);\n    }\n}\n", "class C\n{\n    int[] P =>\n  [\n      1,\n        2\n  ];\n    int[] Q = [ // c\n      1,\n        2 ];\n    int[] M()\n    {\n        return [\n            1,\n                ..x,\n                [3,\n                 4],\n            ];\n    }\n    void N()\n    {\n        int[] a =\n        [\n            1,\n            ];\n        F(x => [\n            1,\n                2\n        ]);\n        var b = new C\n        {\n            X = [\n                1,\n                    2\n            ],\n        };\n        G([[1,\n                2],\n              [3]]);\n    }\n}\n", &options);
+    options.indent_block_contents = false;
+    assert_ws("class C\n{\n    List<int> L = new List<int> {\n        1, 2 };\n    int[] A = new int[] { 1,\n        2 };\n    object O => new {\n        A = 1, B = 2 };\n    C M1() => new C {\n            X = 1,\n        Y = 2\n    };\n    object M2()\n    {\n        return new C\n            {\n            X = 1,\n            };\n    }\n    object M3()\n    {\n        return new[] {\n            1,\n            2\n        };\n    }\n    void M4()\n    {\n        F(new C {\n            X = 1\n        }, new List<int>\n        {\n            1\n        });\n        F(a,\n            new\n            {\n                A = 1\n            });\n        var x = new Dictionary<string, int> {\n            [\"a\"] = 1,\n            [\"b\"] = 2,\n        };\n        var y = x with {\n            A = 1 };\n        int[] z = [\n            1,\n            2\n        ];\n        F([\n            1, 2\n          ]);\n        var w = new C\n        {\n            Items = { 1, 2 },\n            Sub = new C\n            {\n                X = 1,\n            },\n            List = new()\n            {\n                1\n            }\n        };\n    }\n}\n", "class C\n{\n    List<int> L = new List<int> {\n        1, 2 };\n    int[] A = new int[] { 1,\n        2 };\n    object O => new\n    {\n        A = 1,\n        B = 2\n    };\n    C M1() => new C\n    {\n        X = 1,\n        Y = 2\n    };\n    object M2()\n    {\n    return new C\n    {\n        X = 1,\n    };\n    }\n    object M3()\n    {\n    return new[] {\n            1,\n            2\n        };\n    }\n    void M4()\n    {\n    F(new C\n    {\n        X = 1\n    }, new List<int>\n        {\n            1\n        });\n    F(a,\n        new\n        {\n            A = 1\n        });\n    var x = new Dictionary<string, int>\n    {\n        [\"a\"] = 1,\n        [\"b\"] = 2,\n    };\n    var y = x with\n    {\n        A = 1\n    };\n    int[] z = [\n        1,\n            2\n    ];\n    F([\n        1, 2\n      ]);\n    var w = new C\n    {\n        Items = { 1, 2 },\n        Sub = new C\n        {\n            X = 1,\n        },\n        List = new()\n            {\n                1\n            }\n    };\n    }\n}\n", &options);
+}
+
+#[test]
+fn body_of_a_lambda_whose_brace_starts_its_line_moves_after_the_anchors() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): the `{` of a lambda or
+    // anonymous method body already on its own line gets no line operation and only moves
+    // with its anchor. The statements of the body (at any depth) are first indented from
+    // its original place, their continuation lines are anchored to them then, and the later
+    // move of the body does not reach those lines (nor the `{` of a nested lambda).
+    let mut options = test_options();
+    assert_ws("class C\n{\n    void M()\n    {\n        Run(delegate\n        {\n            Run(delegate (int y)\n            {\n                return y;\n            });\n        });\n        Run(() =>\n        {\n            Run((int y) =>\n            {\n                return y;\n            });\n        });\n            Run(delegate\n            {\n                    Foo(1,\n                        2);\n            });\n      Run(() =>\n            {\n                  Foo(1,\n                      2);\n            });\n    }\n}\n", "class C\n{\n    void M()\n    {\n        Run(delegate\n        {\n            Run(delegate (int y)\n            {\n                return y;\n            });\n        });\n        Run(() =>\n        {\n            Run((int y) =>\n            {\n                return y;\n            });\n        });\n        Run(delegate\n        {\n            Foo(1,\n                    2);\n        });\n        Run(() =>\n              {\n                  Foo(1,\n                    2);\n              });\n    }\n}\n", &options);
+    assert_ws("class C\n{\n    void M()\n    {\n            Run(() => {\n                    Foo(1,\n                        2);\n            });\n            Run(delegate {\n                    Foo(1,\n                        2);\n            });\n            Run(() =>\n            {\n                    if (x)\n                    {\n                            Foo(1,\n                                2);\n                    }\n                    var y = 1 +\n                        2;\n            });\n            F(a,\n              () =>\n              {\n                      Foo(1,\n                          2);\n              });\n    }\n}\n", "class C\n{\n    void M()\n    {\n        Run(() =>\n        {\n            Foo(1,\n                2);\n        });\n        Run(delegate\n        {\n            Foo(1,\n                2);\n        });\n        Run(() =>\n        {\n            if (x)\n            {\n                Foo(1,\n                        2);\n            }\n            var y = 1 +\n                    2;\n        });\n        F(a,\n          () =>\n          {\n              Foo(1,\n                      2);\n          });\n    }\n}\n", &options);
+    options.indent_block_contents = false;
+    assert_ws("class C\n{\n    void M()\n    {\n        Run(delegate\n        {\n            Run(delegate (int y)\n            {\n                return y;\n            });\n        });\n        Run(() =>\n        {\n            Run((int y) =>\n            {\n                return y;\n            });\n        });\n            Run(delegate\n            {\n                    Foo(1,\n                        2);\n            });\n      Run(() =>\n            {\n                  Foo(1,\n                      2);\n            });\n    }\n}\n", "class C\n{\n    void M()\n    {\n    Run(delegate\n    {\n    Run(delegate (int y)\n        {\n        return y;\n        });\n    });\n    Run(() =>\n    {\n    Run((int y) =>\n        {\n        return y;\n        });\n    });\n    Run(delegate\n    {\n    Foo(1,\n                2);\n    });\n    Run(() =>\n          {\n          Foo(1,\n                2);\n          });\n    }\n}\n", &options);
+    options.indent_braces = true;
+    assert_ws("class C\n{\n    void M()\n    {\n        Run(delegate\n        {\n            Run(delegate (int y)\n            {\n                return y;\n            });\n        });\n        Run(() =>\n        {\n            Run((int y) =>\n            {\n                return y;\n            });\n        });\n            Run(delegate\n            {\n                    Foo(1,\n                        2);\n            });\n      Run(() =>\n            {\n                  Foo(1,\n                      2);\n            });\n    }\n}\n", "class C\n    {\n    void M()\n        {\n    Run(delegate\n    {\n    Run(delegate (int y)\n        {\n        return y;\n            });\n        });\n    Run(() =>\n    {\n    Run((int y) =>\n        {\n        return y;\n        });\n    });\n    Run(delegate\n    {\n    Foo(1,\n                2);\n        });\n    Run(() =>\n          {\n          Foo(1,\n                2);\n          });\n        }\n    }\n", &options);
+}
+
+#[test]
+fn collection_expression_edges_brace_after_a_lambda_and_moved_lambda_braces() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): an edge of a frozen collection
+    // expression whose anchor does not move keeps its whitespace (tabs included), the
+    // comments before an edge that moves get its indentation; the `}` of `new[]` on a line
+    // starting with a lambda's `}` moves; a K&R lambda `{` moved to its own line is placed
+    // before the anchors, so the move of the enclosing body reaches it.
+    let mut options = test_options();
+    assert_ws("class C\n{\n    void M()\n    {\n            int[] a = [\n                // one\n                /* two */\n                1,\n                2\n                // before close\n            ];\n            F([ // trailing\n                1\n            ]);\n    }\n}\n", "class C\n{\n    void M()\n    {\n        int[] a = [\n            // one\n            /* two */\n            1,\n                2\n        // before close\n        ];\n        F([ // trailing\n            1\n        ]);\n    }\n}\n", &options);
+    options.indent_style = IndentStyle::Tab;
+    options.tab_width = 4;
+    assert_ws("class C\n{\n\tint[] A =\n\t[\n        // c\n        1,\n\t\t2\n        ];\n\tvoid M()\n\t{\n\t\tF(\n\t\t\t() =>\n\t\t\t{\n\t\t\t\tG();\n\t\t\t}, new[]\n\t\t\t{\n\t\t\t\t\t\"a\"\n\t\t\t});\n\t\tx\n\t\t\t.Configure(cfg => {\n\t\t\t\tcfg.Apply(context => {\n\t\t\t\t\treturn 1;\n\t\t\t\t});\n\t\t\t});\n\t}\n}\n", "class C\n{\n\tint[] A =\n\t[\n        // c\n        1,\n\t\t2\n\t\t];\n\tvoid M()\n\t{\n\t\tF(\n\t\t\t() =>\n\t\t\t{\n\t\t\t\tG();\n\t\t\t}, new[]\n\t\t\t{\n\t\t\t\t\t\"a\"\n\t\t\t});\n\t\tx\n\t\t\t.Configure(cfg =>\n\t\t\t{\n\t\t\t\tcfg.Apply(context =>\n\t\t\t\t{\n\t\t\t\t\treturn 1;\n\t\t\t\t});\n\t\t\t});\n\t}\n}\n", &options);
+    options.indent_style = IndentStyle::Space;
+    options.indent_size = 2;
+    options.indent_braces = true;
+    assert_ws("class C\n{\n\tint[] A =\n\t[\n        // c\n        1,\n\t\t2\n        ];\n\tvoid M()\n\t{\n\t\tF(\n\t\t\t() =>\n\t\t\t{\n\t\t\t\tG();\n\t\t\t}, new[]\n\t\t\t{\n\t\t\t\t\t\"a\"\n\t\t\t});\n\t\tx\n\t\t\t.Configure(cfg => {\n\t\t\t\tcfg.Apply(context => {\n\t\t\t\t\treturn 1;\n\t\t\t\t});\n\t\t\t});\n\t}\n}\n", "class C\n  {\n  int[] A =\n  [\n      // c\n      1,\n        2\n      ];\n  void M()\n    {\n    F(\n        () =>\n        {\n          G();\n        }, new[]\n        {\n                    \"a\"\n        });\n    x\n        .Configure(cfg =>\n        {\n          cfg.Apply(context =>\n          {\n            return 1;\n          });\n        });\n    }\n  }\n", &options);
+}
+
+#[test]
+fn directive_expressions_follow_the_spacing_options_in_rewritten_spans() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): the misindented `x++;`
+    // makes Roslyn rewrite the span, and `CSharpStructuredTriviaFormatEngine` spaces the
+    // `#if`/`#elif` expressions with the user's options; `#line` and `#pragma` keep the
+    // default spacing (their commas are not in argument lists).
+    let input = "class C\n{\n    void M()\n    {\n        x++;\n#if(A)\n#elif(B)\n#elif ( (B) )\n#elif !(A)\n#elif A&&(B)\n#elif A\t||\tB\n#elif true==false\n#elif A  !=B\n#endif\n#line (1,1)-(1,100) 5 \"a.razor\"\n#pragma warning disable CS1,CS2\n          x++;\n    }\n}\n";
+    let expected = |directives: &str| {
+        format!("class C\n{{\n    void M()\n    {{\n        x++;\n{directives}#line (1, 1) - (1, 100) 5 \"a.razor\"\n#pragma warning disable CS1, CS2\n        x++;\n    }}\n}}\n")
+    };
+    assert_ws(
+        input,
+        &expected("#if (A)\n#elif (B)\n#elif ((B))\n#elif !(A)\n#elif A && (B)\n#elif A || B\n#elif true == false\n#elif A != B\n#endif\n"),
+        &test_options(),
+    );
+    let mut options = test_options();
+    options.space_between_parentheses = ParenthesesSpacing {
+        expressions: true,
+        ..ParenthesesSpacing::default()
+    };
+    assert_ws(
+        input,
+        &expected("#if ( A )\n#elif ( B )\n#elif ( ( B ) )\n#elif !( A )\n#elif A && ( B )\n#elif A || B\n#elif true == false\n#elif A != B\n#endif\n"),
+        &options,
+    );
+    let mut options = test_options();
+    options.space_between_parentheses = ParenthesesSpacing {
+        control_flow_statements: true,
+        type_casts: true,
+        ..ParenthesesSpacing::default()
+    };
+    options.space_after_comma = false;
+    options.space_before_comma = true;
+    assert_ws(
+        input,
+        &expected("#if (A)\n#elif (B)\n#elif ((B))\n#elif !(A)\n#elif A && (B)\n#elif A || B\n#elif true == false\n#elif A != B\n#endif\n"),
+        &options,
+    );
+    let mut options = test_options();
+    options.space_around_binary_operators = BinaryOperatorSpacing::None;
+    assert_ws(
+        input,
+        &expected("#if (A)\n#elif (B)\n#elif ((B))\n#elif !(A)\n#elif A&&(B)\n#elif A||B\n#elif true==false\n#elif A!=B\n#endif\n"),
+        &options,
+    );
+    // `ignore` keeps the original widths, tabs written as spaces.
+    let mut options = test_options();
+    options.space_around_binary_operators = BinaryOperatorSpacing::Ignore;
+    assert_ws(
+        input,
+        &expected("#if (A)\n#elif (B)\n#elif ((B))\n#elif !(A)\n#elif A&&(B)\n#elif A ||  B\n#elif true==false\n#elif A  !=B\n#endif\n"),
+        &options,
+    );
+    let mut options = test_options();
+    options.space_after_keywords_in_control_flow_statements = false;
+    assert_ws(
+        input,
+        &expected("#if(A)\n#elif (B)\n#elif ((B))\n#elif !(A)\n#elif A && (B)\n#elif A || B\n#elif true == false\n#elif A != B\n#endif\n"),
+        &options,
+    );
+}
+
+#[test]
 fn token_after_the_close_brace_of_a_block_type_or_accessor_goes_on_a_new_line() {
     // Verified with `dotnet format whitespace`: `TokenBasedFormattingRule` asks for a line
     // break after a `}` that does not close an expression, unless a suppress operation that
@@ -6699,6 +6870,120 @@ fn format_pragma_regions_keep_their_directives_with_tabs() {
         &options,
     );
     }
+}
+
+#[test]
+fn tabs_before_directive_comments_in_rewritten_spans_become_spaces() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): a tab in the whitespace
+    // before a directive's `//` comment makes Roslyn format it (`ShouldFormatSingleLine`).
+    // The whitespace is measured from the original column after the token before the span
+    // plus the formatted directive's width, and the comment gets as many trailing spaces as
+    // the original whitespace and comment were wide.
+    let input = "#define X\t// c\n#nullable enable\t// c\n  class C\n{\n    void M()\n    {\n\tint  x = 1;\n#if A\t// c\n#endif\n          x++;\n        x++;\n#region\t// c\n#endregion\t// d\n#region R\t// c\n#endregion R\t// d\n#error\t// c\n#warning x\t// c\n#warning\t// c\n#foo\t// c\n#if A\t// c  \n#endif\n#pragma warning disable\t// c\n#undef X\t// c\n  #if (A||B)\t//\tc\n#endif\n#if A /* c */\t// d\n#endif\n#if A // c\t\n#endif\n          x++;\n    }\n}\n";
+    let expected = "#define X   // c       \n#nullable enable    // c        \nclass C\n{\n    void M()\n    {\n        int x = 1;\n#if A    // c       \n#endif\n        x++;\n        x++;\n        #region // c     \n        #endregion  // d      \n        #region R\t// c\n        #endregion R\t// d\n#error  // c      \n#warning x\t// c\n#warning    // c        \n# foo   // c        \n#if A   // c           \n#endif\n#pragma warning disable // c     \n#undef X    // c        \n#if (A || B)    //\tc         \n#endif\n#if A /* c */\t// d\n#endif\n#if A // c\t\n#endif\n        x++;\n    }\n}\n";
+    let mut options = test_options();
+    options.preprocessor_symbols = Some(Vec::new());
+    assert_ws(input, expected, &options);
+}
+
+#[test]
+fn binary_operators_join_operators_when_the_tokens_stay_the_same() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): with
+    // `csharp_space_around_binary_operators = none`, `a-- - b` becomes `a---b`, which still
+    // lexes as `a` `--` `-` `b` (the lexer reads the longest operator).
+    let mut options = test_options();
+    options.space_around_binary_operators = BinaryOperatorSpacing::None;
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        var y3 = a-- - b;\n        var y4 = a++ + b;\n        var y6 = c && &d;\n        var y8 = a * *p;\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        var y3 = a---b;\n        var y4 = a+++b;\n        var y6 = c&&&d;\n        var y8 = a**p;\n    }\n}\n",
+        &options,
+    );
+}
+
+#[test]
+fn binary_operators_none_joins_operators_into_other_tokens_like_dotnet_format() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): with
+    // `csharp_space_around_binary_operators = none` Roslyn removes the space next to a
+    // binary operator even when the tokens then lex differently (`2 - -b` -> `2--b`), also
+    // inside interpolation holes; not in `#pragma warning disable format` regions, across
+    // lines or around a comment. Two unary operators keep their space (`- -b`).
+    let mut options = test_options();
+    options.space_around_binary_operators = BinaryOperatorSpacing::None;
+    let input = "class C\n{\n    void M()\n    {\n        var x1 = 2 - -b;\n        var x3 = 2 - --b;\n        var x5 = c & &d;\n        var x7 = a - - -b;\n        var x8 = a- -b;\n        var y5 = a-- - -b;\n        var x2 = a - /*c*/ -b;\n        var x3 = a -\n            -b;\n        M(a - -b, a + +b);\n#pragma warning disable format\n        var y1 = a - -b;\n#pragma warning restore format\n        var y2 = $\"{a - -b} {a + b}\";\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var x1 = 2--b;\n        var x3 = 2---b;\n        var x5 = c&&d;\n        var x7 = a-- -b;\n        var x8 = a--b;\n        var y5 = a----b;\n        var x2 = a- /*c*/ -b;\n        var x3 = a-\n            -b;\n        M(a--b, a++b);\n#pragma warning disable format\n        var y1 = a - -b;\n#pragma warning restore format\n        var y2 = $\"{a--b} {a+b}\";\n    }\n}\n";
+    assert_eq!(format_str(input, &options).formatted, expected);
+    // The default spacing keeps the tokens.
+    let kept = "class C\n{\n    void M()\n    {\n        var x1 = 2 - -b;\n        var y2 = $\"{a - -b}\";\n    }\n}\n";
+    assert_ws(kept, kept, &test_options());
+}
+
+#[test]
+fn if_groups_and_regions_must_nest_like_roslyns_directive_parser() {
+    // Verified with `dotnet format whitespace --folder` (no symbols defined): a `#region`
+    // opened in `#if false` makes the next `#endif` a bad directive, so the rest of the
+    // file stays inactive and its regions keep their indentation; an `#endregion` that
+    // closes no region is a bad directive at column 0, and Roslyn's walk back over the
+    // trivia of a `#region` skips bad directives.
+    let mut options = test_options();
+    options.preprocessor_symbols = Some(Vec::new());
+    assert_ws(
+        "class C\n{\n#if false\n#region T\n#endif\n            #region U\n    int x;\n            #endregion\n#if false\n    #endregion\n#endif\n            #region W\n    int y;\n            #endregion\n}\n",
+        "class C\n{\n#if false\n#region T\n#endif\n            #region U\n    int x;\n            #endregion\n#if false\n#endregion\n#endif\n#region W\n    int y;\n            #endregion\n}\n",
+        &options,
+    );
+    assert_ws(
+        "class C\n{\n#if true\n    void M()\n    {\n          #region A\n        int  a;\n#elif X\n          #endregion\n#endif\n          #endregion\n        int  b;\n    }\n#endif\n}\n",
+        "class C\n{\n#if true\n    void M()\n    {\n        #region A\n        int a;\n#elif X  \n        #endregion\n#endif\n#endregion\n        int b;\n    }\n#endif\n}\n",
+        &options,
+    );
+}
+
+#[test]
+fn text_after_a_bad_elif_is_rewritten_like_disabled_text() {
+    // Verified with `dotnet format whitespace --folder`: the text after a bad `#elif` is
+    // disabled text, which a rewritten span always formats (the whitespace before it keeps
+    // its width unless it holds a tab, and spaces as wide as the original text follow it);
+    // other bad directives keep their text.
+    let mut options = test_options();
+    options.preprocessor_symbols = Some(Vec::new());
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n#if true\n        #region A\n        int  a;\n#elif X\n#elif  X  \n#elif (A||B)\n#elif X // c\n#elif X\t// c\n#elif\tX\n#else\n#else  // c\n#else X\n#endif X\n#endif // c\n#endif\n#foo bar\n#foo  bar  \n          int  b;\n        #endregion\n#endif\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n#if true\n        #region A\n        int a;\n#elif X  \n#elif  X       \n#elif (A||B)       \n#elif X // c       \n#elif X\t// c       \n#elif    X    \n#else\n#else  // c\n#else X\n#endif X\n#endif // c\n#endif\n# foo bar\n# foo  bar  \n        int b;\n        #endregion\n#endif\n    }\n}\n",
+        &options,
+    );
+}
+
+#[test]
+fn with_tabs_spans_touching_suppressed_regions_are_not_rewritten() {
+    // Verified with `dotnet format whitespace` (`indent_style = tab`): the spans holding
+    // `#pragma warning disable/restore format` are suppressed and keep their directives'
+    // trailing whitespace; another directive's span is rewritten.
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    options.preprocessor_symbols = Some(Vec::new());
+    let input = "class C\n{\n\tint x;\n#pragma warning disable format \n\tint  y;\n#pragma warning restore format \n\tint z;\n#pragma warning disable X  \n\tint w;\n}\n";
+    let expected = "class C\n{\n\tint x;\n#pragma warning disable format \n\tint  y;\n#pragma warning restore format \n\tint z;\n#pragma warning disable X\n\tint w;\n}\n";
+    assert_ws(input, expected, &options);
+}
+
+#[test]
+fn only_block_comments_that_move_get_the_platform_newline_inside() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401) on macOS: in rewritten spans
+    // the line breaks inside a block comment change only when the comment moves
+    // (`TryFormatMultiLineCommentTrivia` reindents its lines); with `indent_style = tab`
+    // every span with a comment before a line start is rewritten.
+    let mut options = test_options();
+    options.end_of_line = csfmt_config::EndOfLine::Preserve;
+    options.rewritten_whitespace_newline = Some("\n");
+    assert_eq!(
+        format_str("class C\r\n{\r\n      /* a\r\n         b */\r\n    int y;\r\n    /* c\r\n       d */\r\n      int z;\r\n    int w; /* e\r\n  f */\r\n      int v;\r\n}\r\n", &options).formatted,
+        "class C\r\n{\n    /* a\n       b */\n    int y;\n    /* c\r\n       d */\n    int z;\r\n    int w; /* e\r\n  f */\n    int v;\r\n}\r\n"
+    );
+    options.indent_style = IndentStyle::Tab;
+    assert_eq!(
+        format_str("class C\r\n{\r\n\tint x; // t\r\n\t/* a\r\n\t   b */\r\n\tint y;\r\n#if A\r\n\tint z;\r\n#endif\r\n}\r\n// end\r\n", &options).formatted,
+        "class C\r\n{\r\n\tint x; // t\n\t/* a\r\n\t   b */\n\tint y;\n#if A\r\n\tint z;\n#endif\r\n}\n// end\n"
+    );
 }
 
 #[test]

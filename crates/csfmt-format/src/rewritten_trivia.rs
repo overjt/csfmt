@@ -16,7 +16,7 @@
 //! (every `///` line) and disabled text; those inside a `/* */` comment are rewritten. Observed with SDK 10.0.401, which also always
 //! rewrites a span that holds a documentation comment directly followed by a directive.
 
-use csfmt_config::{BinaryOperatorSpacing, FormatOptions};
+use csfmt_config::{BinaryOperatorSpacing, FormatOptions, IndentStyle};
 use csfmt_syntax::{SyntaxKind, SyntaxToken, SyntaxTrivia};
 
 use crate::indentation_tree::{OriginalLayout, TokenColumns};
@@ -51,15 +51,16 @@ pub(crate) fn apply(
         text: after,
         tab_width: options.tab_width,
     };
-    let frozen = crate::cst::FrozenInitializers::build(&cst);
-    // (`#pragma warning disable format` regions are left alone.)
-    let suppressed = if options.indent_style == csfmt_config::IndentStyle::Tab {
+    // `#pragma warning disable format` regions (`IsSpacingSuppressed`): never rewritten.
+    let suppressed = if after.contains("pragma") {
         crate::suppression::suppressed_ranges(after_parse.syntax())
     } else {
         Vec::new()
     };
     let mut out = String::with_capacity(after.len());
     let mut cursor = 0;
+    // Start offsets in `before` of its bad directives, once needed.
+    let mut bad: Option<Vec<usize>> = None;
     for i in 0..after_tokens.len() {
         let gap = |tokens: &[&'_ SyntaxToken]| -> Vec<SyntaxTrivia> {
             let mut trivia = Vec::new();
@@ -74,13 +75,14 @@ pub(crate) fn apply(
             continue;
         }
         let at_eof = i + 1 == after_tokens.len();
+        let (gap_start, gap_end) = (new_gap[0].range.start, new_gap[new_gap.len() - 1].range.end);
+        if suppressed.iter().any(|&(start, end)| start <= gap_end && gap_start <= end) {
+            continue;
+        }
         let old_gap = gap(&before_tokens);
         let rewritten = comparable(&old_gap, at_eof) != comparable(&new_gap, at_eof)
             || has_doc_comment_followed_by_directive(&new_gap)
-            || (formatted_with_tabs(&cst, &frozen, i, &new_gap, after, options)
-                && !suppressed.iter().any(|&(start, end)| {
-                    start <= new_gap[new_gap.len() - 1].range.end && new_gap[0].range.start < end
-                }))
+            || (options.indent_style == IndentStyle::Tab && is_complex_before_line_start(&old_gap))
             || continues_trailing_comment(&new_gap, after, after_tokens[i], options.tab_width)
             || (comment_before_continuation(&cst, i, &new_gap, after, options.tab_width)
                 && !original.keeps_comments(i, cst.tokens.len(), &columns));
@@ -89,18 +91,51 @@ pub(crate) fn apply(
         }
         let start = new_gap[0].range.start;
         out.push_str(&after[cursor..start]);
+        // Roslyn measures from the original text (`TreeData.GetOriginalColumn`).
+        let span_start = if i == 0 {
+            0
+        } else {
+            let token = before_tokens[i - 1];
+            column(before, token.range.start, options.tab_width) + token.text.chars().count()
+        };
+        let mut old_directives = old_gap
+            .iter()
+            .filter(|t| t.kind == SyntaxKind::PreprocessorDirective)
+            .map(|t| (t.range.start, column(before, t.range.start, options.tab_width)));
+        let mut old_comments = old_gap
+            .iter()
+            .filter(|t| t.kind == SyntaxKind::MultiLineComment)
+            .map(|t| column(before, t.range.start, options.tab_width));
         let mut owned_line_break = false;
         for trivia in &new_gap {
+            // `TryFormatMultiLineCommentTrivia` rewrites the text of a block comment that
+            // moves (to reindent its lines), not of one that stays at its column.
+            let moved_comment = trivia.kind == SyntaxKind::MultiLineComment
+                && old_comments.next()
+                    != Some(column(after, trivia.range.start, options.tab_width));
             match trivia.kind {
                 SyntaxKind::EndOfLine if !owned_line_break => {
                     out.push_str(newline.unwrap_or(&trivia.text));
                 }
-                // Block comment text is rewritten too.
-                SyntaxKind::MultiLineComment if newline.is_some() => {
+                // The text of a block comment that moves is rewritten too.
+                SyntaxKind::MultiLineComment if newline.is_some() && moved_comment => {
                     push_with_line_breaks(&mut out, &trivia.text, newline.unwrap_or("\n"));
                 }
                 SyntaxKind::PreprocessorDirective => {
-                    out.push_str(&normalize_directive(&trivia.text, options));
+                    let (old_start, directive) = old_directives.next().unwrap_or((0, 0));
+                    let columns = DirectiveColumns {
+                        span_start,
+                        directive,
+                        bad_elif: directive_keyword(&trivia.text) == Some("elif")
+                            && options.preprocessor_symbols.as_ref().is_some_and(|symbols| {
+                                bad.get_or_insert_with(|| {
+                                    csfmt_syntax::branch_directives(before, symbols).bad
+                                })
+                                .binary_search(&old_start)
+                                .is_ok()
+                            }),
+                    };
+                    out.push_str(&normalize_directive(&trivia.text, options, columns));
                 }
                 _ => out.push_str(&trivia.text),
             }
@@ -113,37 +148,6 @@ pub(crate) fn apply(
     }
     out.push_str(&after[cursor..]);
     out
-}
-
-/// With `indent_style = tab`, Roslyn formats every trivia span holding comments or
-/// directives before a token that starts a line (`ComplexTrivia.ShouldFormat`), changed or
-/// not, unless spacing is suppressed there (inside a multi-line initializer and before its
-/// `{`).
-fn formatted_with_tabs(
-    cst: &crate::cst::CstIndex<'_>,
-    frozen: &crate::cst::FrozenInitializers,
-    i: usize,
-    gap: &[SyntaxTrivia],
-    text: &str,
-    options: &FormatOptions,
-) -> bool {
-    if options.indent_style != csfmt_config::IndentStyle::Tab
-        || i == 0
-        || i >= cst.tokens.len()
-        || !gap.iter().any(|t| !matches!(t.kind, SyntaxKind::Whitespace | SyntaxKind::EndOfLine))
-    {
-        return false;
-    }
-    let token = cst.tokens[i].token;
-    if frozen.freezes_gap_before(i)
-        && !(token.kind == SyntaxKind::OpenBracket && frozen.is_outer_delimiter(i))
-    {
-        return false;
-    }
-    let start = token.range.start;
-    let line_start = text[..start].rfind(['\n', '\r']).map_or(0, |p| p + 1);
-    line_start > cst.tokens[i - 1].token.range.end
-        && text[line_start..start].chars().all(csfmt_syntax::is_horizontal_whitespace)
 }
 
 fn push_with_line_breaks(out: &mut String, text: &str, newline: &str) {
@@ -174,24 +178,72 @@ fn comparable(gap: &[SyntaxTrivia], at_eof: bool) -> String {
     }
 }
 
+/// Where a directive of a rewritten span stands, for the widths Roslyn gives the whitespace
+/// it rewrites (see [`normalize_directive`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct DirectiveColumns {
+    /// The original column after the token before the span (`AbstractTriviaFormatter`'s
+    /// initial column, which `CSharpStructuredTriviaFormatEngine` gets), 0 at the start of
+    /// the file.
+    pub(crate) span_start: usize,
+    /// The original column of the directive's `#`.
+    pub(crate) directive: usize,
+    /// An `#elif` that does not belong to the innermost open directive (a bad directive):
+    /// Roslyn's parser keeps the text after its keyword as disabled text.
+    pub(crate) bad_elif: bool,
+}
+
+/// Whether the directive `line` can change in a rewritten span: it is not normalized, or it
+/// is an `#elif` with text, which changes when it is a bad directive.
+pub(crate) fn may_rewrite_directive(line: &str, options: &FormatOptions) -> bool {
+    normalize_directive(line, options, DirectiveColumns::default()) != line
+        || (options.preprocessor_symbols.is_some() && directive_keyword(line) == Some("elif"))
+}
+
+/// The keyword of a directive (`elif` for `#  elif X`).
+fn directive_keyword(text: &str) -> Option<&str> {
+    let body = text.strip_prefix('#')?.trim_start_matches([' ', '\t']);
+    let end = body.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(body.len());
+    (end > 0).then(|| &body[..end])
+}
+
 /// A directive as Roslyn's `CSharpStructuredTriviaFormatEngine` formats it in a rewritten
-/// span, with the default spacing options (verified with `dotnet format whitespace`):
-/// no space between `#` and the keyword (`StructuredTriviaFormattingRule`) nor before the
-/// end of the directive, one space between words and around binary operators, none inside
-/// parentheses, after `!` or before a comma (`#if (A || B) && !C`,
-/// `#line (1, 1) - (1, 100) 5 "a.razor"`, `#pragma warning disable CS1, CS2`). The message
-/// of `#region`, `#endregion`, `#error` and `#warning` and a trailing `//` comment (with
-/// the whitespace before it) are trivia of the end of the directive: kept as they are.
-/// After `#`, an unknown word is a bad directive: one space, the rest kept.
+/// span (verified with `dotnet format whitespace`): no space between `#` and the keyword
+/// (`StructuredTriviaFormattingRule`) nor before the end of the directive, one space between
+/// words, after a comma and around the `-` of `#line`, none after `(`, before `)` or a comma
+/// (`#line (1, 1) - (1, 100) 5 "a.razor"`, `#pragma warning disable CS1, CS2`). The
+/// expression of `#if` and `#elif` follows the user's options like code
+/// (`SpacingFormattingRule`): `csharp_space_after_keywords_in_control_flow_statements`
+/// between `#if` and `(`, `csharp_space_between_parentheses = expressions` inside
+/// parentheses and `csharp_space_around_binary_operators` around `&&`, `||`, `==`, `!=`
+/// (`ignore` keeps the original width, as spaces); nothing after `!`. The comma options do
+/// not apply (the commas are not in an argument list).
+///
+/// The message of `#region`, `#endregion`, `#error` and `#warning` is kept as it is. A `//`
+/// comment at the end (also right after one of those keywords) keeps its text and the
+/// whitespace before it, unless that whitespace holds a tab (`ShouldFormatSingleLine`):
+/// then Roslyn writes it as spaces up to the next tab stop counted from
+/// `columns.span_start` plus the formatted directive's width, and appends to the comment as
+/// many spaces as the original whitespace and comment were wide (observed:
+/// `#if A\t// c` after `int x = 1;` at column 8 becomes `#if A    // c       `).
+/// After `#`, an unknown word is a bad directive: one space, the rest kept. The text after
+/// a bad `#elif` is disabled text, which the trivia formatter always rewrites like such a
+/// comment, tab or not (observed: `#elif X` becomes `#elif X  `).
 pub(crate) fn normalize_directive<'a>(
     text: &'a str,
     options: &FormatOptions,
+    columns: DirectiveColumns,
 ) -> std::borrow::Cow<'a, str> {
     use std::borrow::Cow;
     let trimmed = || Cow::Borrowed(text.trim_end_matches([' ', '\t']));
     let Some(body) = text.strip_prefix('#') else {
         return trimmed();
     };
+    // A shebang: `CSharpStructuredTriviaFormatEngine` puts a space after the `#`
+    // (observed with SDK 10.0.401), the rest is its message.
+    if let Some(message) = body.strip_prefix('!') {
+        return Cow::Owned(format!("# !{message}"));
+    }
     let body_start = body.trim_start_matches([' ', '\t']);
     let keyword_len = body_start
         .find(|c: char| !c.is_ascii_alphabetic())
@@ -200,49 +252,88 @@ pub(crate) fn normalize_directive<'a>(
     if keyword.is_empty() {
         return trimmed();
     }
-    let normalized = match keyword {
+    let rest_offset = text.len() - rest.len();
+    let after_keyword = rest.trim_start_matches([' ', '\t']);
+    let comment_after_keyword = after_keyword.starts_with("//");
+    let (head, tail) = match keyword {
+        "elif" if columns.bad_elif => {
+            (format!("#{keyword}"), (!after_keyword.trim_end().is_empty()).then_some(rest_offset))
+        }
+        "region" | "endregion" | "error" | "warning" if comment_after_keyword => {
+            (format!("#{keyword}"), Some(rest_offset))
+        }
         "region" | "endregion" | "error" | "warning" => {
-            if has_message(text) {
-                format!("#{keyword}{rest}")
+            if after_keyword.trim_end().is_empty() {
+                (format!("#{keyword}"), None)
             } else {
-                format!("#{keyword}")
+                // A message: kept, trailing whitespace included.
+                let normalized = format!("#{keyword}{rest}");
+                return if normalized == text { Cow::Borrowed(text) } else { Cow::Owned(normalized) };
             }
         }
         // Anything after `#else` or `#endif` but a comment is skipped text: left alone.
-        "else" | "endif"
-            if !rest.trim_start_matches([' ', '\t']).is_empty()
-                && !rest.trim_start_matches([' ', '\t']).starts_with("//") =>
-        {
+        "else" | "endif" if !after_keyword.is_empty() && !comment_after_keyword => {
             return trimmed();
         }
         "define" | "undef" | "if" | "elif" | "else" | "endif" | "nullable" | "pragma"
-        | "line" => match normalize_directive_arguments(rest, matches!(keyword, "if" | "elif"), options) {
-            Some(args) => format!("#{keyword}{args}"),
-            None => return trimmed(),
-        },
+        | "line" => {
+            let Some((args, comment)) =
+                normalize_directive_arguments(keyword, rest, text, rest_offset, options, columns)
+            else {
+                return trimmed();
+            };
+            (format!("#{keyword}{args}"), comment)
+        }
         _ if rest.starts_with(|c: char| c.is_alphanumeric() || c == '_') => return trimmed(),
-        _ if rest.trim().is_empty() => format!("# {keyword}"),
-        _ => format!("# {keyword}{rest}"),
+        _ if comment_after_keyword => (format!("# {keyword}"), Some(rest_offset)),
+        _ if rest.trim().is_empty() => (format!("# {keyword}"), None),
+        _ => (format!("# {keyword}{rest}"), None),
     };
+    let mut normalized = head;
+    if let Some(start) = tail {
+        // `text[start..]`: the whitespace before the comment, then the comment.
+        let tail = &text[start..];
+        let ws_len = tail.len() - tail.trim_start_matches([' ', '\t']).len();
+        let (ws, comment) = tail.split_at(ws_len);
+        if ws.contains('\t') || columns.bad_elif {
+            let tab_width = options.tab_width.max(1);
+            let at = columns.span_start + normalized.chars().count();
+            let spaces = if ws.contains('\t') { advance(at, ws, tab_width) - at } else { ws.len() };
+            let original_end = advance(columns.directive, &text[..start], tab_width);
+            let trail = advance(original_end, tail, tab_width) - original_end;
+            normalized.push_str(&" ".repeat(spaces));
+            normalized.push_str(comment);
+            normalized.push_str(&" ".repeat(trail));
+        } else {
+            normalized.push_str(tail);
+        }
+    }
     if normalized == text { Cow::Borrowed(text) } else { Cow::Owned(normalized) }
 }
 
+/// The column after `text` written from column `col` (tabs to the next tab stop).
+fn advance(col: usize, text: &str, tab_width: usize) -> usize {
+    text.chars()
+        .fold(col, |col, c| if c == '\t' { col + tab_width - col % tab_width } else { col + 1 })
+}
+
 /// The tokens after a directive keyword, spaced like Roslyn (see [`normalize_directive`]),
-/// with a leading space when there is any; `None` for text it does not recognize. The
-/// binary operators of `#if`/`#elif` expressions follow `csharp_space_around_binary_operators`
-/// like code (`SpacingFormattingRule`): none around them under `none`, the whitespace as
-/// written under `ignore`; their parentheses follow `csharp_space_between_parentheses =
-/// expressions` (`ParenthesizedExpression`).
+/// with a leading space when there is any, and the offset in `text` (the whole directive,
+/// where `rest` starts at `rest_offset`) of the whitespace before a trailing comment; `None`
+/// for text it does not recognize.
 fn normalize_directive_arguments(
+    keyword: &str,
     rest: &str,
-    expression: bool,
+    text: &str,
+    rest_offset: usize,
     options: &FormatOptions,
-) -> Option<String> {
-    // Each token with the whitespace written before it.
-    let mut tokens: Vec<(&str, &str)> = Vec::new();
-    let mut gap_start = 0;
-    let mut comment: Option<&str> = None;
+    columns: DirectiveColumns,
+) -> Option<(String, Option<usize>)> {
+    // (token, offset of the whitespace before it, in `rest`)
+    let mut tokens: Vec<(&str, usize)> = Vec::new();
+    let mut comment: Option<usize> = None;
     let mut i = 0;
+    let mut ws_start = 0;
     let bytes = rest.as_bytes();
     while i < rest.len() {
         let c = bytes[i];
@@ -253,9 +344,7 @@ fn normalize_directive_arguments(
                 continue;
             }
             b'/' if bytes.get(i + 1) == Some(&b'/') => {
-                // The comment keeps the whitespace before it.
-                let ws_start = rest[..i].trim_end_matches([' ', '\t']).len();
-                comment = Some(&rest[ws_start..]);
+                comment = Some(rest_offset + ws_start);
                 break;
             }
             b'"' => {
@@ -275,50 +364,51 @@ fn normalize_directive_arguments(
             }
             _ => return None,
         }
-        tokens.push((&rest[gap_start..start], &rest[start..i]));
-        gap_start = i;
+        tokens.push((&rest[start..i], ws_start));
+        ws_start = i;
     }
+    let expression = matches!(keyword, "if" | "elif");
+    let tab_width = options.tab_width.max(1);
+    let binary = |t: &str| matches!(t, "&&" | "||" | "==" | "!=");
     let mut out = String::with_capacity(rest.len());
     let mut previous: Option<&str> = None;
-    let binary = |t: &str| matches!(t, "||" | "&&" | "==" | "!=");
-    for (gap, token) in tokens {
-        // One space everywhere (between words, after a comma, around binary operators)
-        // but before a comma or `)` and after `(` or a unary `!`.
-        let space = previous
-            .is_none_or(|prev| !(token == "," || token == ")" || prev == "(" || prev == "!"));
-        let around_binary = space && (binary(token) || previous.is_some_and(binary));
-        let within_parens = expression && (token == ")" || previous == Some("("));
-        if within_parens {
-            if options.space_between_parentheses.expressions {
-                out.push(' ');
+    for (token, ws_start) in tokens {
+        let spaces = match previous {
+            // `#if (`: like `if (`; `#elif (` gets the default space.
+            None if expression && token == "(" && keyword == "if" => {
+                usize::from(options.space_after_keywords_in_control_flow_statements)
             }
-        } else if around_binary {
-            match options.space_around_binary_operators {
-                BinaryOperatorSpacing::BeforeAndAfter => out.push(' '),
-                BinaryOperatorSpacing::None => {}
-                BinaryOperatorSpacing::Ignore => out.push_str(gap),
+            None => 1,
+            Some(prev) if expression && (prev == "(" || token == ")") => {
+                usize::from(options.space_between_parentheses.expressions)
             }
-        } else if space {
-            out.push(' ');
-        }
+            Some("!") => 0,
+            Some(prev) if expression && (binary(prev) || binary(token)) => {
+                match options.space_around_binary_operators {
+                    BinaryOperatorSpacing::BeforeAndAfter => 1,
+                    BinaryOperatorSpacing::None => 0,
+                    // `PreserveSpaces`: the original width, measured in the original line.
+                    BinaryOperatorSpacing::Ignore => {
+                        let ws_end = ws_start + rest[ws_start..].len()
+                            - rest[ws_start..].trim_start_matches([' ', '\t']).len();
+                        let from = advance(
+                            columns.directive,
+                            &text[..rest_offset + ws_start],
+                            tab_width,
+                        );
+                        advance(from, &rest[ws_start..ws_end], tab_width) - from
+                    }
+                }
+            }
+            // One space everywhere else (between words, after a comma) but before a comma
+            // or `)` and after `(`.
+            Some(prev) => usize::from(!(token == "," || token == ")" || prev == "(")),
+        };
+        out.extend(std::iter::repeat_n(' ', spaces));
         out.push_str(token);
         previous = Some(token);
     }
-    if let Some(comment) = comment {
-        out.push_str(comment);
-    }
-    Some(out)
-}
-
-/// `#region`, `#endregion`, `#error` and `#warning` with text after the keyword: the text,
-/// trailing whitespace included, is the directive's message.
-fn has_message(directive: &str) -> bool {
-    let text = directive.trim_start().trim_start_matches('#').trim_start();
-    let keyword_len = text
-        .find(|c: char| !c.is_ascii_alphabetic())
-        .unwrap_or(text.len());
-    matches!(&text[..keyword_len], "region" | "endregion" | "error" | "warning")
-        && !text[keyword_len..].trim().is_empty()
+    Some((out, comment))
 }
 
 fn column(text: &str, offset: usize, tab_width: usize) -> usize {
@@ -424,6 +514,23 @@ fn continues_trailing_comment(
         }
     }
     false
+}
+
+/// A trivia span that ends a line before its token and holds a comment, a directive or
+/// disabled text: with `indent_style = tab`, Roslyn's `ComplexTrivia.ShouldFormat` always
+/// formats it (it skips `CodeShapeAnalyzer`).
+fn is_complex_before_line_start(gap: &[SyntaxTrivia]) -> bool {
+    gap.iter().any(|t| t.kind == SyntaxKind::EndOfLine)
+        && gap.iter().any(|t| {
+            matches!(
+                t.kind,
+                SyntaxKind::SingleLineComment
+                    | SyntaxKind::MultiLineComment
+                    | SyntaxKind::XmlDocComment
+                    | SyntaxKind::PreprocessorDirective
+                    | SyntaxKind::DisabledText
+            )
+        })
 }
 
 /// An indented documentation comment directly followed by a directive. Roslyn's
@@ -563,8 +670,35 @@ mod tests {
             ("#  endregion  ", "#endregion"),
             ("#foo   bar  ", "# foo   bar  "),
         ] {
-            assert_eq!(normalize_directive(input, &FormatOptions::default()), expected, "{input}");
+            assert_eq!(
+                normalize_directive(input, &FormatOptions::default(), DirectiveColumns::default()),
+                expected,
+                "{input}"
+            );
         }
+    }
+
+    #[test]
+    fn with_tabs_every_span_with_comments_or_directives_before_a_line_start_is_rewritten() {
+        // Verified with `dotnet format whitespace` on macOS (`indent_style = tab`):
+        // `ComplexTrivia.ShouldFormat` formats such spans without asking `CodeShapeAnalyzer`,
+        // so their line breaks become LF and their directives are formatted; spans of
+        // whitespace only are left alone.
+        let text = "#!/usr/bin/env dotnet  \r\nclass C\r\n{\r\n\tint x;\r\n#pragma warning disable X  \r\n\r\n\tint y;\r\n\t// c\r\n\tint z;\r\n}\r\n";
+        let options = FormatOptions {
+            indent_style: IndentStyle::Tab,
+            preprocessor_symbols: Some(Vec::new()),
+            ..FormatOptions::default()
+        };
+        assert_eq!(
+            apply(text, text, Some("\n"), &options),
+            "# !/usr/bin/env dotnet  \r\nclass C\r\n{\r\n\tint x;\n#pragma warning disable X\r\n\n\tint y;\n\t// c\n\tint z;\r\n}\r\n"
+        );
+        let spaces = FormatOptions {
+            preprocessor_symbols: Some(Vec::new()),
+            ..FormatOptions::default()
+        };
+        assert_eq!(apply(text, text, Some("\n"), &spaces), text);
     }
 
     #[test]
