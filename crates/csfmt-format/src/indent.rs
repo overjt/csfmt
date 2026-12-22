@@ -261,6 +261,13 @@ pub(crate) fn format_indent_with_cst<'a>(
                 if let Some(start) = start {
                     (orig_cols[line] as isize + ctx.line_delta(start, &line_target_cols)).max(0)
                         as usize
+                } else if let Some(new_line) = frozen
+                    .is_outer_delimiter(*tok_idx)
+                    .then(|| ctx.shifted_initializer_brace_line(*tok_idx))
+                    .flatten()
+                {
+                    (orig_cols[line] as isize + ctx.line_delta(new_line, &line_target_cols)).max(0)
+                        as usize
                 } else if *tok_idx > 0 && !cst.has_comment_or_directive_between(*tok_idx - 1, *tok_idx)
                 {
                     // No rule moves the line, but Roslyn still rewrites whitespace it cannot
@@ -523,6 +530,59 @@ impl<'a> IndentCtx<'a> {
 
     /// The line where the statement or member containing `tok_idx` starts, when `tok_idx`
     /// continues it (is not its first token).
+    /// For the `{` or `}` (on their own lines) of a multi-line collection or array
+    /// initializer that Roslyn leaves alone otherwise, the line of `new` they shift with:
+    /// an array creation's braces always move with that line (they are aligned with it, and
+    /// anchored); an object creation's only when that line is itself a continuation, moved
+    /// by its statement's anchor (`ApplyBaseTokenIndentationChangesFromTo` of the
+    /// initializer's alignment block relative to `new`).
+    fn shifted_initializer_brace_line(&self, tok_idx: usize) -> Option<usize> {
+        let cst = self.cst;
+        if !self
+            .options
+            .new_line_before_open_brace
+            .object_collection_array_initializers
+        {
+            return None;
+        }
+        let node = cst.tokens[tok_idx].parent;
+        if !is_collection_initializer(cst, node) {
+            return None;
+        }
+        let (open, _) = cst.brace_pair(node)?;
+        let open_line = self.line_map.line_of(cst.tokens[open].token.range.start);
+        if self.first_tok_on_line[open_line] != Some(open) {
+            return None;
+        }
+        let parent = cst.nodes[node].parent?;
+        let new_tok = cst.nodes[parent].first_tok;
+        let new_line = self.line_map.line_of(cst.tokens[new_tok].token.range.start);
+        if new_line >= open_line {
+            return None;
+        }
+        match cst.nodes[parent].kind {
+            SyntaxKind::ArrayCreationExpression => Some(new_line),
+            SyntaxKind::ObjectCreationExpression => self.first_tok_on_line[new_line]
+                .filter(|&first| {
+                    // (An initializer item gets a line operation after `{` or `,`: it is
+                    // placed before anchors apply.)
+                    !first.checked_sub(1).is_some_and(|prev| {
+                        matches!(
+                            cst.tokens[prev].token.kind,
+                            SyntaxKind::OpenBrace | SyntaxKind::Comma
+                        ) && matches!(
+                            cst.nodes[cst.tokens[prev].parent].kind,
+                            SyntaxKind::InitializerExpression
+                                | SyntaxKind::AnonymousObjectCreationExpression
+                        )
+                    })
+                })
+                .and_then(|first| self.continued_construct_start_line(first))
+                .map(|_| new_line),
+            _ => None,
+        }
+    }
+
     fn continued_construct_start_line(&self, tok_idx: usize) -> Option<usize> {
         if matches!(
             self.cst.tokens[tok_idx].token.kind,
