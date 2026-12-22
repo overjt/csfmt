@@ -967,6 +967,29 @@ impl<'a> IndentCtx<'a> {
                     && open_idx < close_p
                 {
                     let header = declaration_header_line(cst, line_map, node_id);
+                    // In a pattern combined with `or`/`and`, the property pattern's alignment
+                    // block is relative to the first token of the combined pattern
+                    // (`IndentBlockFormattingRule.AddAlignmentBlockOperation`): the brace
+                    // aligns with that token's line, one level deeper when that is the
+                    // header's line (`IndentIfConditionOfAnchorToken`). There is none when
+                    // that token is the brace itself.
+                    if let Some(&is_expr) = path
+                        .iter()
+                        .rev()
+                        .take_while(|&&id| id != node_id)
+                        .find(|&&id| is_is_pattern_expression(cst, id))
+                        && has_top_level_pattern_combinator(cst, is_expr)
+                        && let Some(pattern_start) = cst
+                            .direct_child_tokens_iter(is_expr)
+                            .find(|&t| cst.tokens[t].token.is_keyword("is"))
+                            .map(|t| t + 1)
+                        && pattern_start < open_idx
+                    {
+                        let base_line =
+                            line_map.line_of(cst.tokens[pattern_start].token.range.start);
+                        let extra = if base_line == header { unit } else { 0 };
+                        return rel(base_line, self.line_target(base_line, computed) + extra);
+                    }
                     // A pattern combined with `or`/`and` that starts its own line aligns
                     // with the statement itself.
                     let combined = path
