@@ -4992,3 +4992,14 @@ fn indent_block_contents_and_braces_follow_roslyns_brace_rules() {
     options.indent_braces = true;
     assert_ws(input, "namespace N\n    {\n    class C\n        {\n        int P { get; set; }\n        void M()\n            {\n        F(() =>\n            {\n            G();\n            });\n        F(() =>\n        {\n        G();\n        });\n        var x = new\n            {\n            A = 1,\n            B = 2\n            };\n            }\n        }\n    }\n", &options);
 }
+
+#[test]
+fn tab_indentation_below_doc_comments_is_formatted_like_after_other_comments() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401) and `indent_style = tab`, like
+    // Roslyn's `ShouldFormatDocCommentWithIndentSameAsTabSizeWithUseTabTrue`.
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    options.indent_size = 4;
+    options.tab_width = 4;
+    assert_ws("namespace N\n{\n\t/// <summary>\n\t/// x\n\t/// </summary>\n    class P\n\t{\n\t\t/// a\n\t    void A() { }\n\t\t/// b\n\t  \tvoid B() { }\n\t\t/// c\n\t\tvoid C() { }\n\t\t/// d\n  \t  \tvoid D() { }\n\t\t/// e\n\t   void E() { }\n\t}\n}\n", "namespace N\n{\n\t/// <summary>\n\t/// x\n\t/// </summary>\n\tclass P\n\t{\n\t\t/// a\n\t\tvoid A() { }\n\t\t/// b\n\t\tvoid B() { }\n\t\t/// c\n\t\tvoid C() { }\n\t\t/// d\n\t\tvoid D() { }\n\t\t/// e\n\t\tvoid E() { }\n\t}\n}\n", &options);
+}

@@ -1636,7 +1636,8 @@ enum IndentGap {
 }
 
 /// Whether Roslyn leaves a token line's indentation text alone for `target_cols`:
-/// - right below a `///` comment, when it reaches that column (tab stops), whatever it holds;
+/// - right below a `///` comment with space indentation, when it reaches that column (tab
+///   stops), whatever it holds;
 /// - after other comments or directives, when it reaches that column and suits the indent
 ///   style (no tab with spaces; with tabs, no space before a tab and fewer spaces than a
 ///   tab);
@@ -1653,8 +1654,12 @@ fn keeps_indentation_text(
     let indent = &line[..indent_len];
     let reaches_target = || visual_col_at(line, indent_len, options.tab_width) == target_cols;
     match gap {
-        IndentGap::BelowDocComment => reaches_target(),
-        IndentGap::AfterTrivia => {
+        // With tabs Roslyn always formats the trivia before a token that starts a line
+        // (`ComplexTrivia.ShouldFormat`), so a doc comment is like any other comment.
+        IndentGap::BelowDocComment if options.indent_style == IndentStyle::Space => {
+            reaches_target()
+        }
+        IndentGap::BelowDocComment | IndentGap::AfterTrivia => {
             let suits_style = match options.indent_style {
                 IndentStyle::Space => !indent.contains('\t'),
                 IndentStyle::Tab => {
