@@ -237,7 +237,7 @@ pub(crate) fn format_indent_with_cst<'a>(
             continue;
         }
         let content = line_map.line_content(line);
-        if content.trim().is_empty() {
+        if is_blank(content) {
             continue;
         }
         if has_unclosed_block_error
@@ -423,7 +423,7 @@ pub(crate) fn format_indent_with_cst<'a>(
             continue;
         }
 
-        if content.trim().is_empty() {
+        if is_blank(content) {
             // Whitespace-only lines inside a `/* */` comment are comment text: kept.
             if matches!(anchors[line], LineAnchor::MultilineCommentContinuation { .. }) {
                 out.push_str(content);
@@ -1432,6 +1432,14 @@ impl<'a> IndentCtx<'a> {
 
         cols
     }
+}
+
+/// Whether a line holds only whitespace, as C# defines it (Roslyn's `SyntaxFacts.IsWhitespace`
+/// also counts `U+001A` and `U+FEFF`, which Rust's `char::is_whitespace` does not).
+fn is_blank(content: &str) -> bool {
+    content
+        .chars()
+        .all(|c| c.is_whitespace() || csfmt_syntax::is_horizontal_whitespace(c))
 }
 
 pub(crate) fn render_indent(cols: usize, options: &FormatOptions) -> String {

@@ -4979,3 +4979,15 @@ fn predefined_type_starts_a_local_declaration_whatever_follows_the_name() {
         &test_options(),
     );
 }
+
+#[test]
+fn lines_of_control_z_characters_are_blank_lines() {
+    // Verified with Roslyn's formatter (SDK 10.0.401 assemblies): `U+001A` is C# whitespace
+    // (`SyntaxFacts.IsWhitespace`), so lines holding only that are emptied like blank lines.
+    assert_ws(
+        "class C\n{\n  \u{1a}\n    int x;\n}\n\u{1a}\u{1a}\n",
+        "class C\n{\n\n    int x;\n}\n\n",
+        &test_options(),
+    );
+    assert_ws("\u{1a}\u{1a}\u{1a}", "", &test_options());
+}
