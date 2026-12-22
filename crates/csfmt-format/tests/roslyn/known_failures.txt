@@ -105,9 +105,7 @@ trivia/Comment16
 trivia/Comment18
 trivia/Comment19
 trivia/Comment20
-trivia/Comment24
 trivia/Comment29
-trivia/DocComment1
 trivia/DocComment10
 trivia/DocComment11
 trivia/DocComment2

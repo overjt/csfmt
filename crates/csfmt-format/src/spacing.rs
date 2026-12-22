@@ -55,6 +55,33 @@ pub(crate) fn format_spacing_with_cst(
             }
         }
 
+        // Whitespace between a block comment and a line break is a trailing whitespace
+        // trivia: Roslyn's trivia formatter always removes it (`/* x */   ` -> `/* x */`).
+        if !cst.is_in_error_node(i) {
+            let tok = cst.tokens[i].token;
+            let lists = [
+                (&tok.leading_trivia, i),
+                (&tok.trailing_trivia, i + 1),
+            ];
+            for (list, gap_token) in lists {
+                if gap_token < cst.tokens.len() && frozen.freezes_gap_before(gap_token) {
+                    continue;
+                }
+                for w in list.windows(3) {
+                    if w[0].kind == SyntaxKind::MultiLineComment
+                        && w[1].kind == SyntaxKind::Whitespace
+                        && w[2].kind == SyntaxKind::EndOfLine
+                        && !overlaps_any_error(w[1].range, errors)
+                    {
+                        edits.push(TextEdit {
+                            range: w[1].range,
+                            replacement: String::new(),
+                        });
+                    }
+                }
+            }
+        }
+
         if i + 1 >= cst.tokens.len() {
             continue;
         }

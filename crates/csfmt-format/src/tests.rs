@@ -4961,3 +4961,21 @@ fn endregion_takes_the_indentation_of_its_region_when_reformatted() {
     let kept = "namespace N\n{\n    class C\n    {\n        #region R\n        void M() { }\n    }\n    #endregion\n}\n";
     assert_ws(kept, kept, &test_options());
 }
+
+#[test]
+fn whitespace_after_block_comments_before_line_breaks_is_removed() {
+    // Verified with `dotnet format whitespace`.
+    let input = "class C\n{\n    int a; /* x */   \n    /* y */   \n    /* z\n     */   \n    int b;\n    int c; /* w\n */   \n    int d;\n}\n";
+    let expected = "class C\n{\n    int a; /* x */\n    /* y */\n    /* z\n     */\n    int b;\n    int c; /* w\n */\n    int d;\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn statements_after_multi_line_block_comments_go_to_the_next_line() {
+    // Verified with `dotnet format whitespace`: `[multi-line comment] [whitespace] [token]`
+    // gets a line break when the tokens have a new-line operation, even when the line break
+    // of the trivia is inside the comment.
+    let input = "class C\n{\n    void M()\n    {\n        int a; /* w\n */ int b;\n        /*\n         */   int c;\n        int d; /* w\n */ /* x */ int e;\n        /* a */ /* b\n         */ int f;\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        int a; /* w\n */\n        int b;\n        /*\n         */\n        int c;\n        int d; /* w\n */ /* x */\n        int e;\n        /* a */ /* b\n         */\n        int f;\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
