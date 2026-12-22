@@ -432,12 +432,6 @@ impl<'a> Lexer<'a> {
             return Some(self.make_trivia(SyntaxKind::DisabledText, start));
         }
 
-        // UTF-8 BOM (\u{FEFF}) at start of file (or anywhere as invisible whitespace)
-        if b == 0xEF && self.peek_n(1) == Some(0xBB) && self.peek_n(2) == Some(0xBF) {
-            self.pos += 3;
-            return Some(self.make_trivia(SyntaxKind::Whitespace, start));
-        }
-
         // Horizontal whitespace (spaces, tabs, form feed, vertical tab, Unicode Zs)
         if is_horizontal_whitespace_start(self.rest()) {
             while let Some(ch) = self.peek_char() {
@@ -1231,9 +1225,10 @@ impl<'a> Lexer<'a> {
 }
 
 /// Whether `ch` is C# horizontal whitespace (space, tab, vertical tab, form feed or a
-/// Unicode `Zs` character such as U+00A0).
+/// Unicode `Zs` character such as U+00A0). Like Roslyn's `SyntaxFacts.IsWhitespace`, a byte
+/// order mark (U+FEFF) and ^Z (U+001A) count too.
 pub fn is_horizontal_whitespace(ch: char) -> bool {
-    matches!(ch, ' ' | '\t' | '\x0B' | '\x0C' | '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}')
+    matches!(ch, ' ' | '\t' | '\x0B' | '\x0C' | '\u{1A}' | '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}')
 }
 
 fn is_horizontal_whitespace_start(rest: &str) -> bool {

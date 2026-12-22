@@ -467,12 +467,9 @@ fn brace_newline_setting(
         | SyntaxKind::NamespaceDeclaration => Some(flags.types),
 
         // 2. properties / events / indexers
-        SyntaxKind::AccessorList => match parent_kind {
-            Some(SyntaxKind::PropertyDeclaration) => Some(flags.properties),
-            Some(SyntaxKind::EventDeclaration) => Some(flags.events),
-            Some(SyntaxKind::IndexerDeclaration) => Some(flags.indexers),
-            _ => Some(flags.properties),
-        },
+        // Roslyn reads `properties` for properties, indexers and events alike: the `indexers` and
+        // `events` values have no effect.
+        SyntaxKind::AccessorList => Some(flags.properties),
 
         // 3. anonymous_types vs object_collection_array_initializers
         SyntaxKind::InitializerExpression => match parent_kind {
@@ -504,10 +501,11 @@ fn brace_newline_setting(
                 SyntaxKind::MethodDeclaration
                 | SyntaxKind::ConstructorDeclaration
                 | SyntaxKind::DestructorDeclaration
-                | SyntaxKind::OperatorDeclaration,
+                | SyntaxKind::OperatorDeclaration
+                // Roslyn reads `methods` for local functions: `local_functions` has no effect.
+                | SyntaxKind::LocalFunctionStatement,
             ) => Some(flags.methods),
             Some(SyntaxKind::AccessorDeclaration) => Some(flags.accessors),
-            Some(SyntaxKind::LocalFunctionStatement) => Some(flags.local_functions),
             Some(SyntaxKind::LambdaExpression) => {
                 let parent_id = cst.nodes[node_id].parent?;
                 let first_tok = cst.nodes[parent_id].first_tok;

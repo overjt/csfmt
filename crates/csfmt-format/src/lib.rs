@@ -213,14 +213,13 @@ pub fn format_str_with_mode(
         }
     }
 
-    // Pass 4b: Final file hygiene (trailing whitespace, EOL, final newline, BOM/charset).
+    // Pass 4b: Final file hygiene (EOL, final newline, BOM/charset).
     let formatted = {
         let p = cached_parse.get_or_insert_with(|| parse_source(&current, options));
         let next = hygiene::apply_file_hygiene(
             &current,
             original_had_bom,
             original_had_trailing_eol,
-            p.syntax(),
             options,
         );
         let body_next = next.strip_prefix('\u{feff}').unwrap_or(&next);

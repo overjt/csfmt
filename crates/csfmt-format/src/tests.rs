@@ -4875,3 +4875,37 @@ fn comments_before_continuations_follow_roslyns_indentation_tree() {
     let expected = "public class T\n{\n    public virtual Task G1(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                  // g1\n                  where o.OrderID == 10643\n                  select o);\n\n    public virtual Task G2(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                      // g2\n                  where o.OrderID == 10643\n                  select o);\n\n    public virtual Task G3(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                  // g3\n                  where o.OrderID == 10643\n                  select o);\n\n    public virtual Task G4(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                      // g4\n                  where o.OrderID == 10643\n                  select o);\n\n    public virtual Task G5(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                  // g5\n                  where o.OrderID == 10643\n                  select o);\n\n    public virtual Task G6(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                  // g6\n                  where o.OrderID == 10643\n                  select o);\n}\n";
     assert_eq!(format_str(source, &test_options()).formatted, expected);
 }
+
+#[test]
+fn local_functions_indexers_and_events_follow_the_methods_and_properties_brace_flags() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): Roslyn reads `methods` for local
+    // functions and `properties` for indexers and events; `local_functions`, `indexers` and
+    // `events` have no effect.
+    let input = "class C {\n    void M() {\n        void L() {\n            F();\n        }\n    }\n    int this[int i] {\n        get => 1;\n    }\n    event A E {\n        add { }\n        remove { }\n    }\n}\n";
+    let mut options = test_options();
+    options.new_line_before_open_brace = csfmt_config::NewLineBeforeOpenBrace::parse("methods").unwrap();
+    assert_eq!(format_str(input, &options).formatted, "class C {\n    void M()\n    {\n        void L()\n        {\n            F();\n        }\n    }\n    int this[int i] {\n        get => 1;\n    }\n    event A E {\n        add { }\n        remove { }\n    }\n}\n");
+    options.new_line_before_open_brace = csfmt_config::NewLineBeforeOpenBrace::parse("local_functions, indexers, events").unwrap();
+    assert_eq!(format_str(input, &options).formatted, input);
+    options.new_line_before_open_brace = csfmt_config::NewLineBeforeOpenBrace::parse("properties").unwrap();
+    assert_eq!(format_str(input, &options).formatted, "class C {\n    void M() {\n        void L() {\n            F();\n        }\n    }\n    int this[int i]\n    {\n        get => 1;\n    }\n    event A E\n    {\n        add { }\n        remove { }\n    }\n}\n");
+}
+
+#[test]
+fn byte_order_marks_inside_the_text_are_whitespace() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): like `SyntaxFacts.IsWhitespace`,
+    // a second byte order mark at the start of the file or one starting a later line is
+    // indentation, removed like any other.
+    let result = format_str("\u{feff}\u{feff}using A;\n\u{feff}using B;\n", &test_options());
+    assert_eq!(result.formatted, "\u{feff}using A;\nusing B;\n");
+}
+
+#[test]
+fn trim_trailing_whitespace_is_ignored_like_dotnet_format() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401) and
+    // `trim_trailing_whitespace = true`: the text of comments keeps its trailing whitespace.
+    let input = "/* \n * License \n */\nclass C\n{\n    /// <summary>\n    /// Text. \n    /// </summary>\n    void M() { }   \n}\n";
+    let mut options = test_options();
+    options.trim_trailing_whitespace = true;
+    assert_eq!(format_str(input, &options).formatted, "/* \n * License \n */\nclass C\n{\n    /// <summary>\n    /// Text. \n    /// </summary>\n    void M() { }\n}\n");
+}
