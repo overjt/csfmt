@@ -967,6 +967,9 @@ impl<'a> IndentCtx<'a> {
         cont_lines.clear();
         // Track the active statement/member anchor line for expression continuation checks.
         let mut active_stmt_anchor_line: Option<usize> = None;
+        // With an initializer item as `active_stmt_anchor_line`, the anchor Roslyn uses for
+        // the item's continuation lines.
+        let mut item_outer_anchor_line: Option<(usize, usize)> = None;
 
         for (pos, &node_id) in path.iter().enumerate() {
             let node = &cst.nodes[node_id];
@@ -1495,10 +1498,30 @@ impl<'a> IndentCtx<'a> {
             // 8. Record active statement / member declaration / initializer-item / attribute anchor line
             // -----------------------------------------------------------------
             if active_stmt_anchor_line.is_none() {
-                if kind == SyntaxKind::AttributeList
-                    || cst.parent_kind(node_id) == Some(SyntaxKind::InitializerExpression)
-                {
+                if kind == SyntaxKind::AttributeList {
                     active_stmt_anchor_line = Some(first_token_line(cst, line_map, node_id));
+                } else if cst.parent_kind(node_id) == Some(SyntaxKind::InitializerExpression) {
+                    let item_line = first_token_line(cst, line_map, node_id);
+                    active_stmt_anchor_line = Some(item_line);
+                    // An initializer item is no anchor for Roslyn
+                    // (`AnchorIndentationFormattingRule`): its continuation lines keep their
+                    // place relative to the innermost enclosing anchor, a lambda or the
+                    // statement or member.
+                    item_outer_anchor_line = if item_line < tok_line {
+                        path[..pos].iter().rev().find_map(|&id| {
+                            let k = cst.nodes[id].kind;
+                            if k == SyntaxKind::LambdaExpression {
+                                Some(first_token_line(cst, line_map, id))
+                            } else if is_continuation_anchor(k) {
+                                Some(declaration_header_line(cst, line_map, id))
+                            } else {
+                                None
+                            }
+                        })
+                        .map(|outer| (item_line, outer))
+                    } else {
+                        None
+                    };
                 } else if is_continuation_anchor(kind)
                     && next_child_on_path
                         .is_none_or(|cid| cst.nodes[cid].kind != SyntaxKind::AttributeList)
@@ -1518,7 +1541,13 @@ impl<'a> IndentCtx<'a> {
         {
             let orig_stmt = self.orig_cols[stmt_line];
             let target_stmt = self.line_target(stmt_line, computed);
-            let stmt_delta = target_stmt as isize - orig_stmt as isize;
+            let mut stmt_delta = target_stmt as isize - orig_stmt as isize;
+            if let Some((item_line, outer)) = item_outer_anchor_line
+                && item_line == stmt_line
+                && !is_non_continuation_token(cst, tok_idx)
+            {
+                stmt_delta = self.line_delta(outer, computed);
+            }
 
             if is_non_continuation_token(cst, tok_idx) {
                 // Closing `)` / `]` on its own line keeps its column relative to the anchor
