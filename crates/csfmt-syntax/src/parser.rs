@@ -2893,6 +2893,9 @@ impl Parser {
                     } else if self.at(SyntaxKind::OpenBracket) {
                         // Null-conditional element access when `? .` or unusual spacing
                         children.push(SyntaxElement::Node(self.parse_bracketed_argument_list()));
+                    } else {
+                        // `x.` with no name: Roslyn's member access gets a missing identifier.
+                        self.expected("expected identifier after '.'");
                     }
                     lhs = SyntaxElement::Node(SyntaxNode::new(
                         SyntaxKind::MemberAccessExpression,

@@ -5059,3 +5059,14 @@ fn member_type_before_a_brace_is_a_property_without_a_name() {
         &test_options(),
     );
 }
+
+#[test]
+fn member_access_without_a_name_ends_with_a_missing_identifier() {
+    // Verified with Roslyn's formatter (SDK 10.0.401 assemblies): `a.` gets a missing
+    // identifier, so the gap after the dot is left as written.
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        x  =  a.   ;\n        F(b.  ,  c);\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        x = a.   ;\n        F(b.  , c);\n    }\n}\n",
+        &test_options(),
+    );
+}
