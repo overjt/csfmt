@@ -994,6 +994,21 @@ fn conversion_operator_to_tuple_type_spaces_parameter_list() {
 /// a declarator's `=` (EqualsValueClause) and `NameEquals` (`new { A = 1 }`, `[Attr(A = 1)]`)
 /// keep one space, and `as`/`is T` keep at least one under `none` and are preserved under
 /// `ignore`, unlike `is` patterns.
+/// `csharp_space_around_binary_operators = none` joins every operand to its operator, keyword
+/// operands included (`x==null`, `x=new C()`, `a+int.MaxValue`): `SpacingFormattingRule` only
+/// keeps one space next to `is` and `as`. The `[` of a collection expression keeps its space
+/// (the "List patterns" branch comes first), and `x++ +1` is joined (`+++` reads back as
+/// `++ +`). Verified with `dotnet format whitespace`, except `a - -a`: dotnet format writes
+/// `a--a` (another token); csfmt keeps the space so the tokens never change.
+#[test]
+fn binary_operator_none_joins_keyword_operands() {
+    let input = "class C\n{\n    int f = a == null ? 1 : 2;\n    int[] g = [1];\n    void M(object o, int a, string s)\n    {\n        if (o != null && o == default) { }\n        var t = o == typeof(int);\n        x = new C();\n        x = true || false;\n        x = a + checked(a + 1);\n        x = s ?? throw new X();\n        x = o as string ?? \"\";\n        x = a + int.MaxValue;\n        x = delegate { };\n        x = new[] { 1 } + a;\n        x = o is string;\n        x = [1, 2];\n        x ??= [];\n        M(a, [1]);\n        x = f.Index++ + 50;\n        x = a - -a;\n    }\n}\n";
+    let expected = "class C\n{\n    int f = a==null ? 1 : 2;\n    int[] g = [1];\n    void M(object o, int a, string s)\n    {\n        if (o!=null&&o==default) { }\n        var t = o==typeof(int);\n        x=new C();\n        x=true||false;\n        x=a+checked(a+1);\n        x=s??throw new X();\n        x=o as string??\"\";\n        x=a+int.MaxValue;\n        x=delegate { };\n        x=new[] { 1 }+a;\n        x=o is string;\n        x= [1, 2];\n        x??= [];\n        M(a, [1]);\n        x=f.Index+++50;\n        x=a- -a;\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_around_binary_operators = BinaryOperatorSpacing::None;
+    assert_ws(input, expected, &opts);
+}
+
 #[test]
 fn binary_operator_option_scope_matches_roslyn() {
     let input = "[Obsolete(A  =  1, B=2)]\nclass C\n{\n    int x  =  1+2;\n    void M(int p  =  4)\n    {\n        var a  =  1   *   2;\n        a    +=  1;\n        var o = new { A  =  1, B=2 };\n        var w = r with { A  =  1 };\n        var s = o  as  string;\n        var t = o  is  List<int>;\n        var u = o  is  null;\n        var v = o  is  string  z;\n    }\n}\n";

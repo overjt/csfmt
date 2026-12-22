@@ -543,6 +543,17 @@ fn desired_spacing(
                 | SyntaxKind::ArrayCreationExpression
         );
 
+    // SpacingFormattingRule's "List patterns" branch, ahead of the binary operator one: the
+    // `[` of a collection expression takes the after-comma option after a comma and one space
+    // after anything but `(` and `[` (`x = [1]` even under `space_around_binary_operators`).
+    if next.kind == SyntaxKind::OpenBracket && next_pk == SyntaxKind::CollectionExpression {
+        if prev.kind == SyntaxKind::Comma {
+            return bool_space(options.space_after_comma);
+        }
+        if !matches!(prev.kind, SyntaxKind::OpenParen | SyntaxKind::OpenBracket) {
+            return SpaceAction::Single;
+        }
+    }
     if next_is_index_or_array_bracket {
         // Before `[` in `arr[i]`, `int[]`, `new[]`, `this[int i]`, `new int[10]`
         // (but not when `[` starts a dictionary initializer `["k"] = v` after `{` or `,`)
@@ -824,9 +835,13 @@ fn desired_spacing(
     {
         return match options.space_around_binary_operators {
             BinaryOperatorSpacing::BeforeAndAfter => SpaceAction::Single,
-            // "At least one space is required for the `as` & `is` keyword".
-            BinaryOperatorSpacing::None
-                if prev.kind == SyntaxKind::Keyword || next.kind == SyntaxKind::Keyword =>
+            // "At least one space is required for the `as` & `is` keyword": only those (the
+            // `and`/`or` of patterns are spaced in `pattern_spacing`); any other keyword operand
+            // (`null`, `typeof`, `new`, `int.MaxValue`) is joined to the operator (`x==null`).
+            BinaryOperatorSpacing::None if prev.is_keyword("is")
+                || prev.is_keyword("as")
+                || next.is_keyword("is")
+                || next.is_keyword("as") =>
             {
                 SpaceAction::Single
             }
@@ -1380,27 +1395,23 @@ fn would_merge(cst: &CstIndex<'_>, i: usize, j: usize) -> bool {
         return true;
     }
 
-    // Operators that combine with the next byte into a longer operator.
+    // Operators that combine with the next byte into a longer operator. The lexer is greedy:
+    // the joined text only merges when the previous token plus that byte starts a longer
+    // token (`- -a` would become `--a`, but `x++ +1` is read back as `x+++1`, as Roslyn
+    // writes it).
     if prev.kind == SyntaxKind::Operator
         || next.kind == SyntaxKind::Operator
         || prev.kind == SyntaxKind::Colon
         || prev.kind == SyntaxKind::Dot
     {
-        return matches!(
-            (last_a, first_b),
-            (b'=', b'=' | b'>')
-                | (b'!', b'=')
-                | (b'<', b'=' | b'<')
-                | (b'>', b'=' | b'>')
-                | (b'&', b'&' | b'=')
-                | (b'|', b'|' | b'=')
-                | (b'+', b'+' | b'=')
-                | (b'-', b'-' | b'=' | b'>')
-                | (b'*' | b'/' | b'%' | b'^', b'=')
-                | (b'?', b'?' | b'.' | b'[')
-                | (b':', b':')
-                | (b'.', b'.')
-        );
+        const LONGER: &[&str] = &[
+            "++", "--", "&&", "||", "==", "!=", "<=", ">=", "<<", ">>", ">>>", "+=", "-=",
+            "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", ">>>=", "=>", "->", "??",
+            "??=", "?.", "?[", "::", "..",
+        ];
+        let mut joined = prev.text.to_string();
+        joined.push(first_b as char);
+        return LONGER.iter().any(|t| t.starts_with(joined.as_str()));
     }
 
     false
