@@ -170,6 +170,8 @@ pub struct SyntaxNode {
     kind: SyntaxKind,
     range: TextRange,
     children: Vec<SyntaxElement>,
+    /// Roslyn's node ends with a missing token (see [`SyntaxNode::ends_with_missing_token`]).
+    missing_end: bool,
 }
 
 impl SyntaxNode {
@@ -183,7 +185,22 @@ impl SyntaxNode {
             kind,
             range: TextRange::new(start, end),
             children,
+            missing_end: false,
         }
+    }
+
+    /// Marks this node as ending with a missing token in Roslyn's tree.
+    pub(crate) fn with_missing_end(mut self) -> Self {
+        self.missing_end = true;
+        self
+    }
+
+    /// Whether Roslyn's node ends with a zero-width *missing* token that csfmt's tree does
+    /// not hold (`GetLastToken(includeZeroWidth: true)` is missing). Such a token sits after
+    /// the trailing trivia of the node's last real token, so a node followed by a line break
+    /// spans that line break. Only set where the formatter needs it (query expressions).
+    pub fn ends_with_missing_token(&self) -> bool {
+        self.missing_end
     }
 
     pub fn kind(&self) -> SyntaxKind {
