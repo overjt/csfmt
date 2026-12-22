@@ -5000,3 +5000,69 @@ namespace N
 "#;
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn switch_sections_and_arms_break_lines_like_roslyn_by_default() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401), default options: a section
+    // written on one line stays (`case 3: case 4: return;` too), the next section moves to
+    // its own line, a multi-line switch expression gets one arm per line, and an arm that
+    // starts with a property pattern is indented like the others.
+    let input = r#"class C
+{
+    void N(int x)
+    {
+        switch (x)
+        {
+            case 1: F(); break; case 2:
+                break;
+            case 3: case 4: return;
+            case 5:
+            case 6: F(); break;
+        }
+        switch (x) { case 1: break; case 2: break; }
+        var a = x switch
+        {
+            1 => 2, 2 => 3,
+            _ => 4
+        };
+        var b = x switch { 1 => 2, _ => 3 };
+        _ = this switch
+        {
+{ P1: 1} => true,
+(0, 1) => true, _ => false
+        };
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    void N(int x)
+    {
+        switch (x)
+        {
+            case 1: F(); break;
+            case 2:
+                break;
+            case 3: case 4: return;
+            case 5:
+            case 6: F(); break;
+        }
+        switch (x) { case 1: break; case 2: break; }
+        var a = x switch
+        {
+            1 => 2,
+            2 => 3,
+            _ => 4
+        };
+        var b = x switch { 1 => 2, _ => 3 };
+        _ = this switch
+        {
+            { P1: 1 } => true,
+            (0, 1) => true,
+            _ => false
+        };
+    }
+}
+"#;
+    assert_ws(input, expected, &test_options());
+}

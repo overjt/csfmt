@@ -130,33 +130,6 @@ pub(crate) fn format_newlines_with_cst(
             _ => {}
         }
 
-        // 2b. Roslyn breaks after a switch label's `:`, before a section's labels and after
-        // a switch expression arm's `,` (vetoed by suppress operations in exact mode).
-        if exact {
-            match kind {
-                SyntaxKind::SwitchSection => {
-                    for label in cst.direct_child_nodes_iter(node_id) {
-                        if cst.nodes[label].kind == SyntaxKind::SwitchLabel {
-                            let first = cst.nodes[label].first_tok;
-                            let after = cst.nodes[label].last_tok;
-                            set_directive(&mut directives, first, GapDirective::EnsureNewline);
-                            if after < cst.nodes[node_id].last_tok {
-                                set_directive(&mut directives, after, GapDirective::EnsureNewline);
-                            }
-                        }
-                    }
-                }
-                SyntaxKind::SwitchExpression => {
-                    for comma in cst.direct_child_tokens_of_kind(node_id, SyntaxKind::Comma) {
-                        if cst.tokens[comma + 1].token.kind != SyntaxKind::CloseBrace {
-                            set_directive(&mut directives, comma + 1, GapDirective::EnsureNewline);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-
         // 2b. Roslyn's line operations (`TokenBasedFormattingRule`) that every mode applies
         // unless a suppress operation vetoes them.
         roslyn_line_operations(cst, node_id, &mut directives);
@@ -412,6 +385,29 @@ fn roslyn_line_operations(
     let node = &cst.nodes[node_id];
     let count = cst.tokens.len();
     match node.kind {
+        // `: *` after a switch label, and `; case` / `{ case` / `} case` before one.
+        SyntaxKind::SwitchSection => {
+            for label in cst.direct_child_nodes_iter(node_id) {
+                if cst.nodes[label].kind == SyntaxKind::SwitchLabel {
+                    let first = cst.nodes[label].first_tok;
+                    let after = cst.nodes[label].last_tok;
+                    set_directive(directives, first, GapDirective::RoslynLineBreak);
+                    // A block's `{` after the label follows `control_blocks` instead
+                    // (`NewLineUserSettingFormattingRule` overrides this operation).
+                    if after < node.last_tok && cst.tokens[after].token.kind != SyntaxKind::OpenBrace {
+                        set_directive(directives, after, GapDirective::RoslynLineBreak);
+                    }
+                }
+            }
+        }
+        // `, *` in a switch expression: each arm on its own line.
+        SyntaxKind::SwitchExpression => {
+            for comma in cst.direct_child_tokens_of_kind(node_id, SyntaxKind::Comma) {
+                if comma + 1 < count && cst.tokens[comma + 1].token.kind != SyntaxKind::CloseBrace {
+                    set_directive(directives, comma + 1, GapDirective::RoslynLineBreak);
+                }
+            }
+        }
         // `] *` after the attribute list of a member, an accessor or the compilation unit
         // (`[A] [B] void M()` on several lines becomes one line per list).
         SyntaxKind::AttributeList => {
