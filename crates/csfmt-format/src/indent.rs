@@ -105,12 +105,28 @@ pub(crate) fn format_indent_with_cst<'a>(
         MultilineCommentContinuation {
             open_line: usize,
             orig_open_cols: usize,
+            start: CommentStart,
         },
     }
 
     let mut anchors: Vec<LineAnchor<'_>> = (0..num_lines).map(|_| LineAnchor::None).collect();
     let mut first_tok_on_line: Vec<Option<usize>> = vec![None; num_lines];
 
+    // Where a `/* */` comment starts, for the column delta of its continuation lines:
+    // `prev_tok` is the token before it.
+    let comment_start = |trivia: &SyntaxTrivia, prev_tok: Option<usize>| -> CommentStart {
+        let line = line_map.line_of(trivia.range.start);
+        let before = &source[line_map.starts[line]..trivia.range.start];
+        if before.trim_start_matches(csfmt_syntax::is_horizontal_whitespace).is_empty() {
+            CommentStart::FirstOnLine
+        } else if prev_tok.is_some_and(|p| {
+            line_map.line_of(cst.tokens[p].token.range.end.saturating_sub(1)) == line
+        }) {
+            CommentStart::AfterToken
+        } else {
+            CommentStart::AfterTrivia
+        }
+    };
     // Record leading trivia anchors (for comments and preprocessor directives starting a line).
     let record_leading_trivia =
         |anchors: &mut [LineAnchor<'a>], tok: &'a SyntaxToken, owner_tok: Option<usize>| {
@@ -128,10 +144,12 @@ pub(crate) fn format_indent_with_cst<'a>(
                         }
                         if end_line > start_line {
                             let orig_open_cols = orig_cols[start_line];
+                            let start = comment_start(trivia, owner_tok.map_or(cst.tokens.len(), |o| o).checked_sub(1));
                             for slot in anchors.iter_mut().take(end_line + 1).skip(start_line + 1) {
                                 *slot = LineAnchor::MultilineCommentContinuation {
                                     open_line: start_line,
                                     orig_open_cols,
+                                    start,
                                 };
                             }
                         }
@@ -154,10 +172,12 @@ pub(crate) fn format_indent_with_cst<'a>(
                     let end_line = line_map.line_of(trivia.range.end.saturating_sub(1));
                     if end_line > start_line {
                         let orig_open_cols = orig_cols[start_line];
+                        let start = comment_start(trivia, owner_tok);
                         for slot in anchors.iter_mut().take(end_line + 1).skip(start_line + 1) {
                             *slot = LineAnchor::MultilineCommentContinuation {
                                 open_line: start_line,
                                 orig_open_cols,
+                                start,
                             };
                         }
                     }
@@ -190,20 +210,28 @@ pub(crate) fn format_indent_with_cst<'a>(
         }
     }
 
-    // Original column of a `//` comment that ends a line after code (`x = 0; // note`).
-    let mut trailing_comment_cols: Vec<Option<usize>> = vec![None; num_lines];
-    for entry in &cst.tokens {
-        for trivia in &entry.token.trailing_trivia {
-            if trivia.kind == SyntaxKind::SingleLineComment {
-                let line = line_map.line_of(trivia.range.start);
-                trailing_comment_cols[line] = Some(visual_col_at(
-                    line_map.line_content(line),
-                    trivia.range.start - line_map.starts[line],
-                    options.tab_width,
-                ));
+    // Original column and kind of a `//` or `///` comment that ends a line after code or
+    // after a block comment (`x = 0; // note`, `*/ // note`).
+    let mut trailing_comment_cols: Vec<Option<(usize, SyntaxKind)>> = vec![None; num_lines];
+    for entry in cst.tokens.iter().map(|e| e.token).chain(cst.eof) {
+        let leading = entry.leading_trivia.iter().map(|t| (t, false));
+        for (trivia, trailing) in leading.chain(entry.trailing_trivia.iter().map(|t| (t, true))) {
+            if !matches!(trivia.kind, SyntaxKind::SingleLineComment | SyntaxKind::XmlDocComment) {
+                continue;
             }
+            let line = line_map.line_of(trivia.range.start);
+            let offset = trivia.range.start - line_map.starts[line];
+            let content = line_map.line_content(line);
+            if !trailing && content[..offset].trim().is_empty() {
+                continue;
+            }
+            trailing_comment_cols[line] =
+                Some((visual_col_at(content, offset, options.tab_width), trivia.kind));
         }
     }
+    // Target columns of `///` lines that continue a documentation comment starting after
+    // code or after a block comment.
+    let mut doc_comment_cols: Vec<Option<usize>> = vec![None; num_lines];
     // Target columns of `//` comment lines aligned with a trailing comment above them.
     let mut aligned_comment_cols: Vec<Option<usize>> = vec![None; num_lines];
 
@@ -231,6 +259,8 @@ pub(crate) fn format_indent_with_cst<'a>(
     let mut path_buf: Vec<usize> = Vec::with_capacity(32);
     let mut cont_lines_buf: Vec<usize> = Vec::with_capacity(16);
     let mut regions: Option<RegionRules> = None;
+    // Column delta of each continuation line of a `/* */` comment.
+    let mut cont_delta: Vec<Option<isize>> = vec![None; num_lines];
 
     for line in 0..num_lines {
         if protected_lines[line] {
@@ -349,16 +379,31 @@ pub(crate) fn format_indent_with_cst<'a>(
                     // comment there belongs:
                     //     int index = 0; // first part
                     //                    // second part
-                    let aligned = if trivia.kind == SyntaxKind::SingleLineComment
+                    // (Roslyn's `PreserveLinesWithFollowingPrecedingIndentation`.) The new
+                    // column of the comment above is its column shifted with its line.
+                    let shifted = |prev: usize, col: usize| {
+                        let delta = cont_delta[prev]
+                            .unwrap_or_else(|| ctx.line_delta(prev, &line_target_cols));
+                        (col as isize + delta).max(0) as usize
+                    };
+                    // The `///` lines of a documentation comment are one trivia: Roslyn puts
+                    // the following ones at the column of the first (`FormatDocumentComment`).
+                    let doc_col = (trivia.kind == SyntaxKind::XmlDocComment && line > 0)
+                        .then(|| match trailing_comment_cols[line - 1] {
+                            Some((col, SyntaxKind::XmlDocComment)) => Some(shifted(line - 1, col)),
+                            _ => doc_comment_cols[line - 1],
+                        })
+                        .flatten();
+                    doc_comment_cols[line] = doc_col;
+                    let aligned = if doc_col.is_some() {
+                        doc_col
+                    } else if trivia.kind == SyntaxKind::SingleLineComment
                         && line > 0
                         && orig_cols[line] != normal
                     {
                         let prev = line - 1;
-                        if let Some(col) = trailing_comment_cols[prev] {
-                            Some(
-                                (col as isize + ctx.line_delta(prev, &line_target_cols)).max(0)
-                                    as usize,
-                            )
+                        if let Some((col, SyntaxKind::SingleLineComment)) = trailing_comment_cols[prev] {
+                            Some(shifted(prev, col))
                         } else if orig_cols[prev] == orig_cols[line] {
                             aligned_comment_cols[prev]
                         } else {
@@ -408,7 +453,28 @@ pub(crate) fn format_indent_with_cst<'a>(
                     }
                 }
             }
-            LineAnchor::MultilineCommentContinuation { .. } | LineAnchor::None => continue,
+            &LineAnchor::MultilineCommentContinuation {
+                open_line,
+                orig_open_cols,
+                start,
+            } => {
+                // Roslyn (`CSharpTriviaFormatter.TryFormatMultiLineCommentTrivia`) shifts the
+                // continuation lines by the comment's new column minus its existing one, both
+                // measured from the formatted end of the token before it: a comment on that
+                // token's line keeps its lines; one after the end of another block comment
+                // moves with that line.
+                cont_delta[line] = Some(match start {
+                    CommentStart::AfterToken => 0,
+                    CommentStart::FirstOnLine => {
+                        line_target_cols[open_line].unwrap_or(orig_open_cols) as isize
+                            - orig_open_cols as isize
+                    }
+                    CommentStart::AfterTrivia => cont_delta[open_line]
+                        .unwrap_or_else(|| ctx.line_delta(open_line, &line_target_cols)),
+                });
+                continue;
+            }
+            LineAnchor::None => continue,
         };
 
         line_target_cols[line] = Some(target_cols);
@@ -459,13 +525,16 @@ pub(crate) fn format_indent_with_cst<'a>(
         if let LineAnchor::MultilineCommentContinuation {
             open_line,
             orig_open_cols,
+            ..
         } = anchors[line]
         {
             // Like Roslyn, continuation lines of a `/* ... */` comment keep their exact
-            // text when the comment's first line does not move; otherwise every line is
-            // shifted by the same column delta (re-rendered with the configured indent style).
-            let target_open_cols = line_target_cols[open_line].unwrap_or(orig_open_cols);
-            let delta = target_open_cols as isize - orig_open_cols as isize;
+            // text when the comment does not move; otherwise every line is shifted by the
+            // same column delta (re-rendered with the configured indent style).
+            let delta = cont_delta[line].unwrap_or_else(|| {
+                line_target_cols[open_line].unwrap_or(orig_open_cols) as isize
+                    - orig_open_cols as isize
+            });
             if delta == 0 {
                 out.push_str(content);
                 out.push_str(eol);
@@ -581,6 +650,17 @@ impl RegionRules {
     fn rule(&self, start: usize) -> RegionRule {
         self.rules.get(&start).copied().unwrap_or(RegionRule::Default)
     }
+}
+
+/// Where a multi-line `/* */` comment starts, which decides how its continuation lines move.
+#[derive(Clone, Copy)]
+enum CommentStart {
+    /// First on its line.
+    FirstOnLine,
+    /// On the line of the token before it.
+    AfterToken,
+    /// After other trivia (the end of another block comment) on a later line.
+    AfterTrivia,
 }
 
 struct IndentCtx<'a> {

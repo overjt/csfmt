@@ -4979,3 +4979,15 @@ fn statements_after_multi_line_block_comments_go_to_the_next_line() {
     let expected = "class C\n{\n    void M()\n    {\n        int a; /* w\n */\n        int b;\n        /*\n         */\n        int c;\n        int d; /* w\n */ /* x */\n        int e;\n        /* a */ /* b\n         */\n        int f;\n    }\n}\n";
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn comment_continuation_lines_move_with_the_comment_start() {
+    // Verified with `dotnet format whitespace`: a block comment's continuation lines shift by
+    // its new column minus its existing one, both measured from the formatted end of the
+    // token before it (a comment on that token's line keeps them, one after another block
+    // comment's end moves with that line), and the next `//` or `///` line follows the
+    // comment ending the line above.
+    let input = "class C\n{\n    void M() { /* a\n                 * b\n                 */\n        int x = 1;    /* c\n                 */\n                /* d\n                 */  /* e\n                        */ // f\n                           // g\n        int y = 2;\n    }\n    void N()\n    {   /// h\n        /// i\n           /** j\n             */ /// k\n                /// l\n                /// m\n        int z;\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    { /* a\n                 * b\n                 */\n        int x = 1;    /* c\n                 */\n        /* d\n         */  /* e\n                */ // f\n                   // g\n        int y = 2;\n    }\n    void N()\n    {   /// h\n        /// i\n        /** j\n          */ /// k\n             /// l\n             /// m\n        int z;\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
