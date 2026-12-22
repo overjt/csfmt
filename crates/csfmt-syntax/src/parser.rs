@@ -4290,12 +4290,29 @@ impl Parser {
             | SyntaxKind::CharLiteral
             | SyntaxKind::OpenParen
             | SyntaxKind::OpenBracket => true,
-            // A contextual keyword followed by `.` is an identifier (`(IMethod)or.Foo()`).
+            // A contextual keyword is an identifier to Roslyn's ScanCast (`(byte)and`,
+            // `(string) group`), except a query keyword inside a query
+            // (IsCurrentTokenQueryKeywordInQuery): `where (x) select x` is no cast. Pattern
+            // combinators are handled by `pattern_starts_with_cast`.
             SyntaxKind::ContextualKeyword => {
-                !matches!(
-                    tok.text.as_str(),
-                    "and" | "or" | "where" | "select" | "group" | "orderby" | "join" | "into" | "let"
-                ) || self.token_after_is_dot(tok)
+                self.in_query == 0
+                    || !matches!(
+                        tok.text.as_str(),
+                        "from"
+                            | "where"
+                            | "join"
+                            | "on"
+                            | "equals"
+                            | "into"
+                            | "let"
+                            | "orderby"
+                            | "ascending"
+                            | "descending"
+                            | "select"
+                            | "group"
+                            | "by"
+                    )
+                    || self.token_after_is_dot(tok)
             }
             SyntaxKind::Keyword => matches!(
                 tok.text.as_str(),

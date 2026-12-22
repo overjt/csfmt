@@ -4966,3 +4966,11 @@ fn interpolation_hole_keeps_the_commas_of_type_arguments_in_its_expression() {
     let expected = "class C\n{\n    void M()\n    {\n        var u = new Uri($\"exchange:{formatter.ExecuteActivity<A, B>()}\");\n        var v = $\"{F<A, B>(),5:N2} {a < b,5} {x.M<A, B>()}\";\n    }\n}\n";
     assert_eq!(format_str(input, &test_options()).formatted, expected);
 }
+
+#[test]
+fn contextual_keyword_operand_of_a_cast_is_formatted_as_a_cast() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401).
+    let input = "class C\n{\n    void M()\n    {\n        byte result = unchecked((byte)and);\n        var e = c ? (string) group! : Ungrouped;\n        var q = from a in b where (a) select a;\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        byte result = unchecked((byte)and);\n        var e = c ? (string)group! : Ungrouped;\n        var q = from a in b where (a) select a;\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
