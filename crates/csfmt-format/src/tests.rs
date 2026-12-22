@@ -909,8 +909,28 @@ fn square_brackets_comma_dot_and_for_semicolon_spacing() {
     opts.space_before_semicolon_in_for_statement = true;
     opts.space_after_semicolon_in_for_statement = false;
 
-    let expected_custom = "class C\n{\n    void M(int [ ] a ,int [,] grid)\n    {\n        var x = a [ 0 ] . ToString();\n        for (int i = 0 ;i < 10 ;i++)\n        {\n        }\n    }\n}\n";
+    let expected_custom = "class C\n{\n    void M(int [ ] a ,int [ , ] grid)\n    {\n        var x = a [ 0 ] . ToString();\n        for (int i = 0 ;i < 10 ;i++)\n        {\n        }\n    }\n}\n";
     assert_ws(expected_default, expected_custom, &opts);
+}
+
+/// A rank specifier holds an omitted array size after `[` and after each `,`; Roslyn spaces
+/// those by `csharp_space_between_empty_square_brackets` and ignores the comma options there.
+/// `new[,]` has no omitted sizes: its commas follow the comma and square bracket options.
+#[test]
+fn omitted_array_sizes_follow_empty_square_brackets_option() {
+    let input = "class C\n{\n    void M()\n    {\n        var a = new[,] { { 1 } };\n        var b = new[ , , ] { };\n        var c = new int[ , ] { };\n        int[ ][ , ] d;\n    }\n}\n";
+
+    let mut opts = test_options();
+    opts.space_between_square_brackets = true;
+    opts.space_after_comma = false;
+    let expected = "class C\n{\n    void M()\n    {\n        var a = new[ , ] { { 1 } };\n        var b = new[ ,, ] { };\n        var c = new int[,] { };\n        int[][,] d;\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+
+    let mut opts = test_options();
+    opts.space_between_empty_square_brackets = true;
+    opts.space_before_comma = true;
+    let expected = "class C\n{\n    void M()\n    {\n        var a = new[,] { { 1 } };\n        var b = new[, ,] { };\n        var c = new int[ , ] { };\n        int[ ][ , ] d;\n    }\n}\n";
+    assert_ws(input, expected, &opts);
 }
 
 #[test]

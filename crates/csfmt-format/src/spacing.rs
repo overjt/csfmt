@@ -383,24 +383,8 @@ fn desired_spacing(
     if prev_is_index_or_array_bracket && next_is_index_or_array_close {
         return bool_space(options.space_between_empty_square_brackets);
     }
-    // Implicitly typed multidimensional array `new[, ,]`: Roslyn separates consecutive
-    // commas with a space (but `int[,,]` and `new int[,,]` stay compact).
-    if prev_pk == SyntaxKind::ArrayCreationExpression
-        && prev.kind == SyntaxKind::Comma
-        && next.kind == SyntaxKind::Comma
-    {
-        let mut k = i;
-        while k > 0 && cst.tokens[k].token.kind == SyntaxKind::Comma {
-            k -= 1;
-        }
-        if cst.tokens[k].token.kind == SyntaxKind::OpenBracket
-            && k > 0
-            && cst.tokens[k - 1].token.is_keyword("new")
-        {
-            return SpaceAction::Single;
-        }
-    }
-    // Multidimensional array rank `int[,]`: no spaces around commas inside rank brackets
+    // Rank specifier with only commas: `int[,]`, `new int[,]` and the implicitly typed
+    // `new[,]`.
     if matches!(
         prev_pk,
         SyntaxKind::ArrayType | SyntaxKind::ArrayCreationExpression
@@ -408,7 +392,28 @@ fn desired_spacing(
         && next.kind == SyntaxKind::Comma)
         || (prev.kind == SyntaxKind::Comma && next.kind == SyntaxKind::CloseBracket))
     {
-        return SpaceAction::None;
+        let mut k = i;
+        while k > 0 && cst.tokens[k].token.kind == SyntaxKind::Comma {
+            k -= 1;
+        }
+        if prev_pk == SyntaxKind::ArrayCreationExpression
+            && cst.tokens[k].token.kind == SyntaxKind::OpenBracket
+            && k > 0
+            && cst.tokens[k - 1].token.is_keyword("new")
+        {
+            // `new[,]` (ImplicitArrayCreationExpression) has no size expressions: its commas
+            // are ordinary bracket commas (`AfterComma`, then `WithinSquareBrackets` next to
+            // the brackets).
+            if prev.kind == SyntaxKind::Comma && next.kind == SyntaxKind::Comma {
+                return bool_space(options.space_after_comma);
+            }
+            return bool_space(options.space_between_square_brackets);
+        }
+        // An array rank specifier holds an OmittedArraySizeExpressionToken (zero width) after
+        // `[` and after each `,`. SpacingFormattingRule spaces `[`/`,` before such a token by
+        // `BetweenEmptySquareBrackets` ("also treat [,] as empty") and excludes commas next to
+        // it from the comma options, leaving no space before `,` and `]`.
+        return bool_space(options.space_between_empty_square_brackets);
     }
     if prev_is_index_or_array_bracket || next_is_index_or_array_close {
         return bool_space(options.space_between_square_brackets);
