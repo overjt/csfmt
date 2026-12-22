@@ -57,6 +57,7 @@ pub fn interpolation_holes(text: &str) -> Vec<InterpolationHole> {
                 if lexer.pos - run_start >= dollars {
                     let start = lexer.pos;
                     let (expression_end, close) = lexer.lex_raw_interpolation_hole(dollars, 1);
+                    let expression_end = alignment_comma(text, start, expression_end, close);
                     holes.push(InterpolationHole { start, expression_end, close });
                 }
                 continue;
@@ -87,6 +88,7 @@ pub fn interpolation_holes(text: &str) -> Vec<InterpolationHole> {
                 lexer.pos += 1;
                 let start = lexer.pos;
                 let (expression_end, close) = lexer.lex_interpolated_hole(verbatim, 1);
+                let expression_end = alignment_comma(text, start, expression_end, close);
                 holes.push(InterpolationHole { start, expression_end, close });
             }
         } else if b == b'}' {
@@ -114,6 +116,23 @@ pub fn interpolation_holes(text: &str) -> Vec<InterpolationHole> {
         }
     }
     holes
+}
+
+/// The end of a hole's expression when the lexer stopped it at a top-level `,`. Roslyn's lexer
+/// only finds the hole's format `:` and closing brace; its parser reads the expression and
+/// takes a `,` after it as the alignment. A comma between type arguments
+/// (`{F<A, B>()}`) is part of the expression, so the hole is read again with the parser
+/// when the text before the comma has a `<`.
+fn alignment_comma(text: &str, start: usize, expression_end: usize, close: usize) -> usize {
+    if text.as_bytes().get(expression_end) != Some(&b',')
+        || !text[start..expression_end].contains('<')
+    {
+        return expression_end;
+    }
+    match crate::parser::interpolation_expression_end(&text[start..close]) {
+        Some(end) if start + end > expression_end => start + end,
+        _ => expression_end,
+    }
 }
 
 /// Tokenizes C# source like [`tokenize`], optionally evaluating preprocessor

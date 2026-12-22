@@ -1308,3 +1308,13 @@ class TupleNew
     assert_eq!(count_descendants(root, SyntaxKind::ConditionalExpression), 1);
 }
 
+
+#[test]
+fn interpolation_hole_expression_takes_the_commas_of_its_type_arguments() {
+    let text = r#"$"{f.M<A, B>()} {F<A, B>(),5:N2} {a < b,5}""#;
+    let holes: Vec<_> = csfmt_syntax::interpolation_holes(text)
+        .iter()
+        .map(|h| &text[h.start..h.expression_end])
+        .collect();
+    assert_eq!(holes, ["f.M<A, B>()", "F<A, B>()", "a < b"]);
+}

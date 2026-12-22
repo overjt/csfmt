@@ -4957,3 +4957,12 @@ fn interface_parameter_list_is_spaced_like_a_primary_constructor() {
     let input = "interface R ( int X ) ;\ninterface I<T> ( T x ) { }\n";
     assert_ws(input, "interface R(int X);\ninterface I<T>(T x) { }\n", &test_options());
 }
+
+#[test]
+fn interpolation_hole_keeps_the_commas_of_type_arguments_in_its_expression() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): Roslyn's parser reads the hole
+    // expression, so the comma of `F<A,B>()` is not the alignment comma.
+    let input = "class C\n{\n    void M()\n    {\n        var u = new Uri($\"exchange:{formatter.ExecuteActivity<A, B>()}\");\n        var v = $\"{F<A,B>( ),5:N2} {a<b,5} {x . M<A ,B>()}\";\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var u = new Uri($\"exchange:{formatter.ExecuteActivity<A, B>()}\");\n        var v = $\"{F<A, B>(),5:N2} {a < b,5} {x.M<A, B>()}\";\n    }\n}\n";
+    assert_eq!(format_str(input, &test_options()).formatted, expected);
+}

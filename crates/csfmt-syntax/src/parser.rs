@@ -40,6 +40,20 @@ pub(crate) fn parse_compilation_unit(tokens: Vec<SyntaxToken>) -> (SyntaxNode, V
     (root, parser.errors)
 }
 
+/// Where the expression at the start of `source` ends, the way Roslyn's parser reads the
+/// expression of an interpolation hole: the offset of the token it stops at, or the length
+/// of `source` when it reads everything. `None` when it stops anywhere else than at a `,`
+/// (alignment), a `:` (format) or the end.
+pub(crate) fn interpolation_expression_end(source: &str) -> Option<usize> {
+    let mut parser = Parser::new(crate::lexer::tokenize(source));
+    parser.parse_expression();
+    match parser.current() {
+        SyntaxKind::Eof => Some(source.len()),
+        SyntaxKind::Comma | SyntaxKind::Colon => Some(parser.current_range().start),
+        _ => None,
+    }
+}
+
 /// See [`Parser::pattern_min_bp`]: equality and tighter operators.
 const PATTERN_BP_AFTER_IS: u8 = 17;
 /// See [`Parser::pattern_min_bp`]: bitwise `|` and tighter operators.
