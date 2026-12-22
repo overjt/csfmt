@@ -5023,3 +5023,13 @@ fn regions_before_continuations_get_the_base_indentation_of_their_position() {
     let expected = "class C\n{\n    void M()\n    {\n        var t = B.Create()\n        #region a\n\n            .With(x => x\n                .Y())\n\n        #endregion\n            .Build();\n        var u = B.Create()\n        #region b\n            .With(1)\n        #endregion\n            .Build();\n    }\n}\n";
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn comment_lines_below_trailing_comments_follow_them_away_from_base_indentation() {
+    // Verified with `dotnet format whitespace`: before a continuation, a comment at csfmt's
+    // indentation can still be away from `GetBaseIndentation` (the interval tree), so Roslyn
+    // reformats the trivia and the lines follow the trailing comment above.
+    let input = "class C\n{\n    public const int A = 1, // a\n        B = 2, // b\n        // continues b\n        // and more\n        C = 3;\n\n    void M()\n    {\n        var s = \"x\" + // first\n                // second\n                \"y\";\n    }\n}\n";
+    let expected = "class C\n{\n    public const int A = 1, // a\n        B = 2, // b\n               // continues b\n               // and more\n        C = 3;\n\n    void M()\n    {\n        var s = \"x\" + // first\n                      // second\n                \"y\";\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}

@@ -1854,6 +1854,28 @@ impl<'s> OriginalLayout<'s> {
             .as_ref()
     }
 
+    /// `Some(true)` when the trivia before token `tok` is one `keeps_comments` analyzes and
+    /// a comment of it is away from its base indentation, so Roslyn reformats the trivia;
+    /// `None` when that is not known.
+    pub(crate) fn comment_off_base_indentation(
+        &self,
+        tok: usize,
+        token_count: usize,
+        columns: &dyn TokenColumns,
+    ) -> Option<bool> {
+        if self.options.indent_style == csfmt_config::IndentStyle::Tab {
+            return None;
+        }
+        let layout = self.layout()?;
+        if layout.token_count != token_count {
+            return None;
+        }
+        let comments = layout.gaps.get(tok)?.as_ref()?;
+        Some(comments.iter().any(|&(position, column)| {
+            layout.tree.base_indentation(position, columns) != Some(column as i64)
+        }))
+    }
+
     /// `GetBaseIndentation` for a position in the trivia before token `tok` (with the
     /// caller's formatted token columns), when known.
     pub(crate) fn base_indentation_before(

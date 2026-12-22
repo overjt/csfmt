@@ -413,13 +413,26 @@ pub(crate) fn format_indent_with_cst<'a>(
                         .flatten();
                     doc_comment_cols[line] = doc_col;
                     // Roslyn reformats the trivia when a comment is not at its base
-                    // indentation, and always with tabs (`indent_style = tab`, or a tab in
+                    // indentation (its own, or `GetBaseIndentation`'s), and always with tabs (`indent_style = tab`, or a tab in
                     // the indentation of one of its lines: no `CodeShapeAnalyzer` shortcut).
                     let reformatted = trivia.kind == SyntaxKind::SingleLineComment
                         && line > 0
                         && (orig_cols[line] != normal
                             || tabs
-                            || ctx.gap_indentation_has_tab(*owner_tok));
+                            || ctx.gap_indentation_has_tab(*owner_tok)
+                            || owner_tok.is_some_and(|owner| {
+                                original.comment_off_base_indentation(
+                                    owner,
+                                    cst.tokens.len(),
+                                    &FormattedColumns {
+                                        cst,
+                                        line_map: &line_map,
+                                        line_target_cols: &line_target_cols,
+                                        first_tok_on_line: &first_tok_on_line,
+                                        tab_width: options.tab_width,
+                                    },
+                                ) == Some(true)
+                            }));
                     let aligned = if doc_col.is_some() {
                         doc_col
                     } else if reformatted {
