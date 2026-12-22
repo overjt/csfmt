@@ -4948,3 +4948,13 @@ fn switch_expression_arm_starting_with_property_pattern_is_indented_like_an_arm(
     let expected = "class C\n{\n    void M()\n    {\n        _ = this switch\n        {\n            { P1: 1 }\n            => true,\n            (0, 1)\n                => true,\n            _\n                    => false\n        };\n\n    }\n}";
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn nested_query_in_from_clause_is_indented_past_from() {
+    // Roslyn's `QueryExpression2`/`QueryExpression4`, checked with `dotnet format whitespace`
+    // (SDK 10.0.401): `QueryExpressionFormattingRule` indents the expression of
+    // `from x in <expr>` one level past `from`.
+    let input = "class C\n{\n    int Method()\n    {\n        var q = from c in \n                        from b in cs\n                        select b\nselect c;\n        var r = \n            from c in \n                        from b in cs\n                        select b\n    select c;\n    }\n}\n";
+    let expected = "class C\n{\n    int Method()\n    {\n        var q = from c in\n                    from b in cs\n                    select b\n                select c;\n        var r =\n            from c in\n                from b in cs\n                select b\n            select c;\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}

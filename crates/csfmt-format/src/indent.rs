@@ -1350,6 +1350,35 @@ impl<'a> IndentCtx<'a> {
                 }
             }
 
+            // The expression of a `from` clause (`QueryExpressionFormattingRule`'s indent
+            // block on `from x in <expr>`, relative to `from`): when it starts its own line,
+            // one level past `from` (a nested query, `from c in\n    from b in cs ...`).
+            if kind == SyntaxKind::QueryClause
+                && cst.tokens[node.first_tok].token.text == "from"
+                && let Some(expr_id) = next_child_on_path
+                && tok_idx == cst.nodes[expr_id].first_tok
+                && tok_idx > node.first_tok
+                && cst.tokens[tok_idx - 1].token.text == "in"
+            {
+                let from_tok = node.first_tok;
+                let from_offset = cst.tokens[from_tok].token.range.start;
+                let from_line = line_map.line_of(from_offset);
+                if tok_line > from_line {
+                    let from_cols = if self.first_tok_on_line[from_line] == Some(from_tok) {
+                        self.line_target(from_line, computed)
+                    } else {
+                        let from_orig_col = visual_col_at(
+                            line_map.line_content(from_line),
+                            from_offset - line_map.starts[from_line],
+                            options.tab_width,
+                        );
+                        (from_orig_col as isize + self.line_delta(from_line, computed)).max(0)
+                            as usize
+                    };
+                    return from_cols + unit;
+                }
+            }
+
             // A line continuing a query clause that starts its own line shifts with that
             // clause (`from o in xs.Where(...)\n      .OrderBy(...)`), like Roslyn.
             if kind == SyntaxKind::QueryExpression
