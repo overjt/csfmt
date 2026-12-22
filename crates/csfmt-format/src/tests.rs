@@ -5980,3 +5980,17 @@ fn multi_line_collection_expression_edges_move_with_their_statement() {
     let expected = "class C\n{\n  void N()\n  {\n    var b = F(1,\n        [\n            C(1),\n                  C(2)\n        // last\n        ]);\n    int[] d = [\n        1,\n              2,\n              ];\n  }\n}\n";
     assert_ws(input, expected, &options);
 }
+
+#[test]
+fn indent_braces_indents_alignment_block_contents_past_the_brace() {
+    // Verified with `dotnet format whitespace`: the braces of a switch expression, an
+    // anonymous method and a property pattern are an alignment block relative to the line
+    // of `{` (or of the pattern's first token), so with `csharp_indent_braces` the contents
+    // and `}` are one level past the indented `{`. An anonymous method's `{` already on its
+    // own line only follows its anchor; one moved there gets the extra level.
+    let input = "class C\n{\n    int N(object o)\n    {\n        var a = o switch\n        {\n            { Length: 1 } => 1,\n            _ => 3\n        };\n        F(delegate\n        {\n            G();\n        });\n        F(delegate {\n            G();\n        });\n        var b = o is string\n        {\n            Length: 1\n        };\n        return 0;\n    }\n}\n";
+    let expected = "class C\n    {\n    int N(object o)\n        {\n        var a = o switch\n            {\n                    { Length: 1 } => 1,\n                _ => 3\n                };\n        F(delegate\n        {\n            G();\n            });\n        F(delegate\n            {\n                G();\n                });\n        var b = o is string\n            {\n                Length: 1\n                };\n        return 0;\n        }\n    }\n";
+    let mut options = test_options();
+    options.indent_braces = true;
+    assert_ws(input, expected, &options);
+}

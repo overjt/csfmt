@@ -237,8 +237,8 @@ pub(crate) fn format_newlines_with_cst(
                     // the line where the lambda begins (`}, y =>\n{` keeps `{` under `}`).
                     // Give it that indentation now; the indentation pass keeps lambda braces
                     // where they are relative to their statement.
-                    if let Some(indent) = lambda_brace_line_indent(cst, source, next_idx) {
-                        edit.replacement.push_str(indent);
+                    if let Some(indent) = lambda_brace_line_indent(cst, source, next_idx, options) {
+                        edit.replacement.push_str(&indent);
                     }
                     edits.push(edit);
                 }
@@ -993,7 +993,12 @@ fn handle_single_line_statements(
 }
 
 /// For the `{` of a lambda block, the leading whitespace of the line where the lambda starts.
-fn lambda_brace_line_indent<'s>(cst: &CstIndex<'_>, source: &'s str, brace_idx: usize) -> Option<&'s str> {
+fn lambda_brace_line_indent(
+    cst: &CstIndex<'_>,
+    source: &str,
+    brace_idx: usize,
+    options: &FormatOptions,
+) -> Option<String> {
     let token = &cst.tokens[brace_idx];
     if token.token.kind != SyntaxKind::OpenBrace {
         return None;
@@ -1012,7 +1017,16 @@ fn lambda_brace_line_indent<'s>(cst: &CstIndex<'_>, source: &'s str, brace_idx: 
         .bytes()
         .take_while(|b| *b == b' ' || *b == b'\t')
         .count();
-    Some(&source[line_start..line_start + indent_len])
+    let mut indent = source[line_start..line_start + indent_len].to_string();
+    // The `{` of an anonymous method (not of a lambda) moved to its own line gets its line
+    // operation's indentation, one more level with `csharp_indent_braces`.
+    let anonymous_method = cst
+        .direct_child_tokens_iter(block.parent?)
+        .any(|t| cst.tokens[t].token.is_keyword("delegate"));
+    if options.indent_braces && anonymous_method {
+        indent.push_str(&" ".repeat(options.indent_size));
+    }
+    Some(indent)
 }
 
 /// The group of a using directive for `dotnet_separate_import_directive_groups`: its form

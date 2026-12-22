@@ -1098,7 +1098,9 @@ impl<'a> IndentCtx<'a> {
             {
                 return None;
             }
-            return Some(self.pattern_open_brace_cols(open_idx, path, computed));
+            // `csharp_indent_braces` adds a level to a property pattern's braces.
+            let braces = if self.options.indent_braces { self.unit_cols } else { 0 };
+            return Some(self.pattern_open_brace_cols(open_idx, path, computed) + braces);
         }
         if open_line >= tok_line {
             return None;
@@ -1109,14 +1111,16 @@ impl<'a> IndentCtx<'a> {
             self.pattern_braces.enclosing(open_idx)?;
             let line_cols = self.line_target(open_line, computed);
             return Some(if tok_idx == close_idx {
-                line_cols
+                line_cols + if self.options.indent_braces { self.unit_cols } else { 0 }
             } else {
                 line_cols + self.unit_cols
             });
         }
         let brace_cols = self.line_target(open_line, computed);
         if tok_idx == close_idx {
-            return Some(brace_cols);
+            // The braces are an alignment block relative to the pattern's first token line:
+            // with `csharp_indent_braces`, `}` is one level past the indented `{`.
+            return Some(brace_cols + if self.options.indent_braces { self.unit_cols } else { 0 });
         }
         // A line continuing a subpattern (`Left: A\n    or B`) keeps its column relative to
         // the line where the subpattern starts.
@@ -1493,12 +1497,18 @@ impl<'a> IndentCtx<'a> {
                             return cols;
                         }
                     }
+                    // The `{` of an anonymous method body on its own line only follows its
+                    // anchor: `csharp_indent_braces` adds nothing to it.
+                    let mut anchored_body_brace = false;
                     if let Some(stmt_line) = active_stmt_anchor_line {
                         let owner_start_line = brace_owner_start_line(cst, line_map, path, pos);
                         let orig_stmt = self.orig_cols[stmt_line];
                         let target_stmt = self.line_target(stmt_line, computed);
                         let stmt_delta = target_stmt as isize - orig_stmt as isize;
+                        let body_block = kind == SyntaxKind::Block
+                            && cst.parent_kind(node_id) == Some(SyntaxKind::LambdaExpression);
                         if owner_start_line > stmt_line {
+                            anchored_body_brace = body_block;
                             // Roslyn keeps a continuation brace where it was relative to
                             // its statement, even at column 0. (A lambda body's brace is
                             // anchored to the line where the lambda starts, which may move
@@ -1528,9 +1538,10 @@ impl<'a> IndentCtx<'a> {
                             // its statement, so it keeps its column relative to it even
                             // when it is left of the statement.
                             cols = (orig_tok_cols as isize + stmt_delta).max(0) as usize;
+                            anchored_body_brace = body_block;
                         }
                     }
-                    if self.braces_indented(node_id) {
+                    if self.braces_indented(node_id) && !anchored_body_brace {
                         cols += unit;
                     }
                     return cols;
@@ -1539,7 +1550,14 @@ impl<'a> IndentCtx<'a> {
                 if tok_idx == close_idx {
                     // When `{` started its own line earlier, align `}` directly with `{`.
                     if open_line < tok_line && open_starts_line {
-                        return self.line_target(open_line, computed);
+                        let open_cols = self.line_target(open_line, computed);
+                        return if self.braces_indented(node_id)
+                            && braces_align_with_open_brace_line(cst, node_id)
+                        {
+                            open_cols + unit
+                        } else {
+                            open_cols
+                        };
                     }
                     // A `}` gets a line operation (`TokenBasedFormattingRule`), and the braces
                     // of a lambda body, an anonymous object or the initializer of an object
@@ -1627,7 +1645,9 @@ impl<'a> IndentCtx<'a> {
                     }
                     if open_line < tok_line && open_starts_line {
                         let brace_col = self.line_target(open_line, computed);
-                        cols = if self.braces_indented(node_id) {
+                        cols = if self.braces_indented(node_id)
+                            && !braces_align_with_open_brace_line(cst, node_id)
+                        {
                             brace_col.saturating_sub(unit)
                         } else {
                             brace_col
@@ -2540,6 +2560,21 @@ impl TokenColumns for FormattedColumns<'_, '_> {
 }
 
 /// `IsLambdaBodyBlock`: the block of a lambda (not of an anonymous method).
+/// Brace containers whose braces Roslyn makes an alignment block relative to the first token
+/// on the line of `{` itself (`AddAlignmentBlockOperationRelativeToFirstTokenOnBaseTokenLine`):
+/// a switch expression and the block of an anonymous method (a lambda's block too, whose
+/// braces `csharp_indent_braces` leaves alone). With indented braces, the contents and `}`
+/// are one level past the indented `{`.
+fn braces_align_with_open_brace_line(cst: &CstIndex<'_>, node_id: usize) -> bool {
+    match cst.nodes[node_id].kind {
+        SyntaxKind::SwitchExpression => true,
+        SyntaxKind::Block => cst.nodes[node_id]
+            .parent
+            .is_some_and(|p| cst.nodes[p].kind == SyntaxKind::LambdaExpression),
+        _ => false,
+    }
+}
+
 fn is_lambda_body_block(cst: &CstIndex<'_>, node_id: usize) -> bool {
     cst.nodes[node_id].kind == SyntaxKind::Block
         && cst.nodes[node_id].parent.is_some_and(|p| {
