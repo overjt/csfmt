@@ -274,6 +274,17 @@ impl<'a> CstIndex<'a> {
             || self.gap_nl_prefix[end_tok] > self.gap_nl_prefix[start_tok]
     }
 
+    /// Whether the node ends with a missing token of Roslyn's tree
+    /// ([`SyntaxNode::ends_with_missing_token`]) that is on a later line than its last real
+    /// token: the missing token follows that token's trailing trivia, so it starts the line
+    /// of the next token and the node spans a line break.
+    pub fn ends_with_missing_token_on_a_later_line(&self, node_id: usize) -> bool {
+        let node = &self.nodes[node_id];
+        node.node.ends_with_missing_token()
+            && node.last_tok > node.first_tok
+            && self.has_line_break_between(node.last_tok - 1, node.last_tok)
+    }
+
     /// Like [`Self::has_newline_within`], but ignores line breaks inside tokens (multi-line
     /// string literals): only the trivia between `start_tok` and `end_tok` counts.
     pub fn has_line_break_between(&self, start_tok: usize, end_tok: usize) -> bool {

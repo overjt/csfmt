@@ -5641,6 +5641,40 @@ fn property_pattern_subpatterns_without_a_name_are_indented_like_named_ones() {
 }
 
 #[test]
+fn query_ending_in_a_missing_token_spans_the_line_break_after_it() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401). Roslyn ends a query body
+    // without `select`/`group` with a missing `select` and identifier, and any query can end
+    // with a missing token (`F(x` misses `)`). The missing token follows the trailing trivia
+    // of the last real token, so it is on the next line: the query is multi-line and
+    // `QueryExpressionFormattingRule` puts each clause on its own line, aligned with `from`.
+    let wrap = |stmt: &str| format!("class C\n{{\n    void M()\n    {{\n        {stmt}\n    }}\n}}\n");
+    let options = test_options();
+    assert_ws(
+        &wrap("var q = from x in xs where x > 0"),
+        &wrap("var q = from x in xs\n                where x > 0"),
+        &options,
+    );
+    assert_ws(
+        &wrap("var q = from x in xs select F(x"),
+        &wrap("var q = from x in xs\n                select F(x"),
+        &options,
+    );
+    // On one line with the token after it, the query stays on one line, and the gap before
+    // that token is the gap of the missing `select` (left as written).
+    assert_ws(
+        &wrap("var q = from x in xs where x > 0  ;"),
+        &wrap("var q = from x in xs where x > 0  ;"),
+        &options,
+    );
+    // A complete query before a missing `;` is not multi-line.
+    assert_ws(
+        &wrap("var q = from x in xs select x"),
+        &wrap("var q = from x in xs select x"),
+        &options,
+    );
+}
+
+#[test]
 fn binary_operator_without_left_operand_takes_a_missing_identifier() {
     // Verified with Roslyn's formatter (SDK 10.0.401 assemblies): in `x = > y`, ParseTerm
     // returns a missing identifier before `>`, so `=` and `>` keep their gap and `>` gets the

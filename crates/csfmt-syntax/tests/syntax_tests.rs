@@ -770,6 +770,45 @@ fn property_pattern_subpatterns_without_a_name_are_patterns() {
 }
 
 #[test]
+fn incomplete_queries_end_with_missing_tokens_like_roslyn() {
+    // Checked against Roslyn's tree: a body without `select`/`group` gets a missing
+    // `select` clause, `into` without a name a missing identifier, and the query node ends
+    // with a missing token whenever one is reported where the query ends.
+    let query = |src: &str| -> (bool, Vec<String>) {
+        let parsed = parse(src);
+        assert_eq!(parsed.syntax().text(), src);
+        let q = parsed
+            .syntax()
+            .descendants()
+            .find(|n| n.kind() == SyntaxKind::QueryExpression)
+            .expect("query")
+            .ends_with_missing_token();
+        (q, parsed.errors().iter().map(|e| e.message.clone()).collect())
+    };
+    let (ends, errors) = query("class C { void M() { var q = from x in xs select x into\n} }");
+    assert!(ends);
+    assert_eq!(
+        errors,
+        [
+            "expected identifier after 'into'",
+            "expected 'select' or 'group' clause",
+            "expected ';' after local declaration"
+        ]
+    );
+    assert!(query("class C { void M() { var q = from x in xs where x > 0; } }").0);
+    assert!(query("class C { void M() { var q = from x in xs select F(x\n} }").0);
+    // (The missing name of `into` is inside the query.)
+    let (ends, errors) = query("class C { void M() { var q = from x in xs select x into select x; } }");
+    assert!(!ends);
+    assert_eq!(errors, ["expected identifier after 'into'"]);
+    assert!(!query("class C { void M() { var q = from x in xs select x\n} }").0);
+    assert!(!query("class C { void M() { F(from x in xs select x; } }").0);
+    let (ends, errors) = query("class C { object M() => from x in xs select x into y select y; }");
+    assert!(!ends);
+    assert!(errors.is_empty());
+}
+
+#[test]
 fn parses_linq_query_expressions() {
     let src = r#"
 class Queries

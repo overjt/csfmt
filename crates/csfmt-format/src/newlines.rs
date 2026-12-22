@@ -187,7 +187,8 @@ pub(crate) fn format_newlines_with_cst(
         {
             let info = &cst.nodes[node_id];
             let is_multiline = info.last_tok > info.first_tok
-                && cst.has_newline_within(info.first_tok, info.last_tok - 1);
+                && (cst.has_newline_within(info.first_tok, info.last_tok - 1)
+                    || cst.ends_with_missing_token_on_a_later_line(node_id));
             // Roslyn never splits a query written on one line (whatever
             // `csharp_preserve_single_line_statements` says).
             if is_multiline {

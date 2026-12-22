@@ -4189,9 +4189,12 @@ impl Parser {
 
     fn parse_query_expression(&mut self) -> SyntaxNode {
         self.in_query += 1;
+        let errors_before = self.errors.len();
         let mut children = Vec::new();
         children.push(SyntaxElement::Node(self.parse_from_clause()));
 
+        // Whether the current query body has its `select` or `group` clause.
+        let mut body_ended = false;
         loop {
             let before = self.steps;
             if self.at_kw("from") {
@@ -4204,17 +4207,17 @@ impl Parser {
                 children.push(SyntaxElement::Node(self.parse_join_clause()));
             } else if self.at_kw("orderby") {
                 children.push(SyntaxElement::Node(self.parse_orderby_clause()));
-            } else if self.at_kw("select") {
-                children.push(SyntaxElement::Node(self.parse_select_clause()));
+            } else if self.at_kw("select") || self.at_kw("group") {
+                let clause = if self.at_kw("select") {
+                    self.parse_select_clause()
+                } else {
+                    self.parse_group_clause()
+                };
+                children.push(SyntaxElement::Node(clause));
+                body_ended = true;
                 if self.at_kw("into") {
                     children.push(SyntaxElement::Node(self.parse_into_clause()));
-                    continue;
-                }
-                break;
-            } else if self.at_kw("group") {
-                children.push(SyntaxElement::Node(self.parse_group_clause()));
-                if self.at_kw("into") {
-                    children.push(SyntaxElement::Node(self.parse_into_clause()));
+                    body_ended = false;
                     continue;
                 }
                 break;
@@ -4225,9 +4228,24 @@ impl Parser {
                 break;
             }
         }
+        if !body_ended {
+            // Roslyn's `ParseQueryBody` ends a body without `select` or `group` with a
+            // `SelectClause` of a missing `select` and a missing identifier.
+            self.expected("expected 'select' or 'group' clause");
+        }
 
         self.in_query -= 1;
-        SyntaxNode::new(SyntaxKind::QueryExpression, children)
+        let node = SyntaxNode::new(SyntaxKind::QueryExpression, children);
+        // A missing token reported at the token after the query is the query's last token.
+        let end = self.current_range().start;
+        if self.errors[errors_before..]
+            .iter()
+            .any(|e| e.recovery == Recovery::MissingToken && e.range.start == end)
+        {
+            node.with_missing_end()
+        } else {
+            node
+        }
     }
 
     fn parse_from_clause(&mut self) -> SyntaxNode {
@@ -4329,11 +4347,34 @@ impl Parser {
         SyntaxNode::new(SyntaxKind::QueryClause, children)
     }
 
+    /// Whether the current token is a query keyword, which Roslyn's `ParseIdentifierToken`
+    /// never takes as an identifier (`into select ...` has a missing name).
+    fn at_query_clause_keyword(&self) -> bool {
+        matches!(
+            self.current_text(),
+            "from"
+                | "where"
+                | "let"
+                | "join"
+                | "orderby"
+                | "group"
+                | "select"
+                | "into"
+                | "on"
+                | "equals"
+                | "by"
+                | "ascending"
+                | "descending"
+        )
+    }
+
     fn parse_into_clause(&mut self) -> SyntaxNode {
         let mut children = Vec::new();
         self.expect_text("into", "expected 'into'", &mut children);
-        if self.at_ident_like() {
+        if self.at_ident_like() && !self.at_query_clause_keyword() {
             self.bump_into(&mut children);
+        } else {
+            self.expected("expected identifier after 'into'");
         }
         SyntaxNode::new(SyntaxKind::QueryClause, children)
     }
