@@ -6023,3 +6023,17 @@ fn tabs_before_directive_comments_in_rewritten_spans_become_spaces() {
     options.preprocessor_symbols = Some(Vec::new());
     assert_ws(input, expected, &options);
 }
+
+#[test]
+fn binary_operators_join_operators_when_the_tokens_stay_the_same() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): with
+    // `csharp_space_around_binary_operators = none`, `a-- - b` becomes `a---b`, which still
+    // lexes as `a` `--` `-` `b` (the lexer reads the longest operator).
+    let mut options = test_options();
+    options.space_around_binary_operators = BinaryOperatorSpacing::None;
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        var y3 = a-- - b;\n        var y4 = a++ + b;\n        var y6 = c && &d;\n        var y8 = a * *p;\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        var y3 = a---b;\n        var y4 = a+++b;\n        var y6 = c&&&d;\n        var y8 = a**p;\n    }\n}\n",
+        &options,
+    );
+}

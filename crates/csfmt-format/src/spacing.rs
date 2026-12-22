@@ -1380,30 +1380,34 @@ fn would_merge(cst: &CstIndex<'_>, i: usize, j: usize) -> bool {
         return true;
     }
 
-    // Operators that combine with the next byte into a longer operator.
+    // Operators that combine with the next token into a longer operator: the lexer reads
+    // the longest operator, so `--` + `-` stays `--` `-` (`a---b`) but `-` + `--` does not.
     if prev.kind == SyntaxKind::Operator
         || next.kind == SyntaxKind::Operator
         || prev.kind == SyntaxKind::Colon
         || prev.kind == SyntaxKind::Dot
     {
-        return matches!(
-            (last_a, first_b),
-            (b'=', b'=' | b'>')
-                | (b'!', b'=')
-                | (b'<', b'=' | b'<')
-                | (b'>', b'=' | b'>')
-                | (b'&', b'&' | b'=')
-                | (b'|', b'|' | b'=')
-                | (b'+', b'+' | b'=')
-                | (b'-', b'-' | b'=' | b'>')
-                | (b'*' | b'/' | b'%' | b'^', b'=')
-                | (b'?', b'?' | b'.' | b'[')
-                | (b':', b':')
-                | (b'.', b'.')
-        );
+        let joined = format!("{}{}", prev.text, next.text);
+        return longest_operator_prefix(&joined) > prev.text.len();
     }
 
     false
+}
+
+/// The length of the longest operator or punctuation token (as csfmt's lexer reads it) that
+/// `text` starts with.
+fn longest_operator_prefix(text: &str) -> usize {
+    const OPERATORS: [&str; 30] = [
+        ">>>=", "<<=", ">>=", ">>>", "??=", "==", "=>", "!=", "<=", ">=", "<<", ">>", "&&", "||",
+        "&=", "|=", "^=", "+=", "-=", "*=", "/=", "%=", "++", "--", "->", "??", "?.", "?[", "::",
+        "..",
+    ];
+    OPERATORS
+        .iter()
+        .filter(|op| text.starts_with(*op))
+        .map(|op| op.len())
+        .max()
+        .unwrap_or_else(|| text.chars().next().map_or(0, char::len_utf8))
 }
 
 fn is_word_like(tok: &SyntaxToken) -> bool {
