@@ -1,8 +1,5 @@
 # Roslyn test cases csfmt does not pass yet (category/name), one per line.
 # Regenerate with CSFMT_ROSLYN_BLESS=1 cargo test -p csfmt-format --test roslyn
-formatting/BugFix5602
-formatting/Bugfix_776513_CheckBraceIfNotMissingBeforeApplyingOperationForBracedBlocks
-formatting/ColumnOfVeryFirstToken
 formatting/ConversionOperator_CorrectlySpaceArgumentList_302a11
 formatting/ConversionOperator_CorrectlySpaceArgumentList_b3510e
 formatting/EmbeddedStatementElse

@@ -4938,3 +4938,24 @@ fn single_line_preservation_follows_roslyns_suppress_operations() {
     options.preserve_single_line_statements = false;
     assert_eq!(format_str(input, &options).formatted, "using System;\nnamespace N { class E { } }\nclass C\n{\n    [A] int f;\n    [A][B] int g = 1;\n    int P { get; set; } = 1;\n    int Q { get; private set; }\n    int R => 1;\n    public C() : base() { }\n    public C(int a) : this() { F(); }\n    ~C() { }\n    void M(int x) { if (x > 0) { F(); } else { G(); } }\n    void N2(int x) { switch (x) { case 1: F(); break; default: break; } }\n    void O(int x)\n    {\n        if (x > 0)\n            F();\n        else\n            G();\n        if (x > 0)\n        { F(); }\n        else if (x < 0)\n        { G(); }\n        while (x > 0)\n        { x--; }\n        for (; ; )\n        { break; }\n        foreach (var i in xs)\n        { F(i); }\n        do\n        { x--; } while (x > 0);\n        using (var d = D())\n        { F(); }\n        lock (o)\n        { F(); }\n        try\n        { F(); }\n        catch (Exception e) { G(); }\n        finally { H(); }\n        var a = new { A = 1, B = 2 };\n        var b = new List<int> { 1, 2 };\n        var c = new X { A = 1, B = { C = 2 } };\n        var d = new X() { A = 1 };\n        X e = new() { A = 1 };\n        var f = x switch { 1 => 2, _ => 3 };\n        var g = from i in xs where i > 0 select i;\n        Func<int, int> h = i => { return i; };\n        Action k = () => { };\n        F(delegate (int i)\n        { G(); });\n        int[] l = { 1, 2 };\n        int[] m = [1, 2];\n        var n = x is { A: 1 };\n        var r = c with { A = 2 };\n        void Local()\n        { F(); }\n        int Local2(int i) => i;\n        F();\n        G();\n        { F(); }\n    label:\n        F();\n        checked\n        { F(); }\n        unsafe\n        { F(); }\n        F(() => { F(); }, () => { G(); });\n    }\n    void T([A] int a, [B] int b) { }\n    event Action Ev { add { } remove { } }\n    int this[int i] { get { return i; } set { } }\n    enum En { A, B }\n    record Rec(int A) { }\n    struct S { }\n    interface I { void M(); }\n}\n");
 }
+
+// =============================================================================
+// Code with syntax errors: Roslyn's missing and skipped tokens
+// =============================================================================
+
+#[test]
+fn gap_around_a_missing_token_is_left_as_written() {
+    // Verified with Roslyn's formatter (SDK 10.0.401 assemblies): no space or line operation
+    // applies next to a missing token, so `}` after `var x = 1` (missing `;`) keeps its
+    // column, and so does the gap between `1` and `y` (`x = 1 y = 2;`).
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        var x = 1\n            }\n}\n",
+        "class C\n{\n    void M()\n    {\n        var x = 1\n            }\n}\n",
+        &test_options(),
+    );
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        x  =  1    y  =  2;\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        x = 1    y = 2;\n    }\n}\n",
+        &test_options(),
+    );
+}

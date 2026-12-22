@@ -30,6 +30,9 @@ impl TextRange {
 pub struct SyntaxError {
     pub message: String,
     pub range: TextRange,
+    /// The parser expected a token here and went on as if it were present: Roslyn puts a
+    /// zero-width *missing* token right before `range.start` (`EatToken` with the wrong kind).
+    pub missing_token: bool,
 }
 
 /// Leading or trailing trivia attached to a `SyntaxToken` (Roslyn model).

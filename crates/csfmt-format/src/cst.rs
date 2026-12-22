@@ -533,6 +533,46 @@ pub(crate) fn target_eol(source: &str, options: &FormatOptions) -> &'static str 
     }
 }
 
+/// Tokens that directly follow a zero-width missing token of Roslyn's tree (a token the
+/// parser expected and did not find: `SyntaxError::missing_token`).
+///
+/// Roslyn's format engine applies no space or line operation to a token pair with a missing
+/// token (`ApplySpaceAndWrappingOperationsBody`: "in error case, we leave code as user
+/// wrote"). As a missing token has no trivia, the whole gap between the real tokens around it
+/// keeps its line breaks and the column of the next token.
+pub(crate) struct MissingTokens {
+    /// Indexed by token index in `CstIndex::tokens`, `tokens.len()` standing for end of file.
+    /// Empty when the tree has no missing token.
+    before: Vec<bool>,
+}
+
+impl MissingTokens {
+    pub(crate) fn build(cst: &CstIndex<'_>, errors: &[csfmt_syntax::SyntaxError]) -> Self {
+        let mut before = Vec::new();
+        for error in errors.iter().filter(|e| e.missing_token) {
+            let offset = error.range.start;
+            let idx = cst.tokens.partition_point(|t| t.token.range.start < offset);
+            let found = if idx < cst.tokens.len() {
+                cst.tokens[idx].token.range.start == offset
+            } else {
+                cst.eof.is_some_and(|eof| eof.range.start == offset)
+            };
+            if found {
+                if before.is_empty() {
+                    before = vec![false; cst.tokens.len() + 1];
+                }
+                before[idx] = true;
+            }
+        }
+        Self { before }
+    }
+
+    /// Whether a missing token sits between token `idx - 1` and token `idx`.
+    pub(crate) fn before(&self, idx: usize) -> bool {
+        self.before.get(idx).copied().unwrap_or(false)
+    }
+}
+
 /// Returns `true` if `range` overlaps any `SyntaxError` range.
 pub(crate) fn overlaps_any_error(range: TextRange, errors: &[csfmt_syntax::SyntaxError]) -> bool {
     errors.iter().any(|e| {

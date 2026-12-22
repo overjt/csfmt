@@ -9,7 +9,7 @@ use csfmt_syntax::{SyntaxError, SyntaxKind, SyntaxNode, SyntaxToken, SyntaxTrivi
 
 use crate::indentation_tree::{OriginalLayout, TokenColumns};
 use crate::cst::{
-    CstIndex, FrozenInitializers, LineMap, PatternBraces, is_collection_initializer,
+    CstIndex, FrozenInitializers, LineMap, MissingTokens, PatternBraces, is_collection_initializer,
     overlaps_any_error,
 };
 
@@ -219,6 +219,7 @@ pub(crate) fn format_indent_with_cst<'a>(
 
     let pattern_braces = PatternBraces::build(cst);
     let frozen = FrozenInitializers::build(cst);
+    let missing = MissingTokens::build(cst, errors);
     let ctx = IndentCtx {
         cst,
         line_map: &line_map,
@@ -274,7 +275,11 @@ pub(crate) fn format_indent_with_cst<'a>(
                 {
                     continue;
                 }
-                if let Some(pre_if_line) = mid_construct_else_anchor[line] {
+                if missing.before(*tok_idx) {
+                    // Roslyn applies no operation to a token after a missing token: the line
+                    // keeps its column (re-emitted with the configured indent style).
+                    orig_cols[line]
+                } else if let Some(pre_if_line) = mid_construct_else_anchor[line] {
                     (orig_cols[line] as isize + ctx.line_delta(pre_if_line, &line_target_cols))
                         .max(0) as usize
                 } else if let Some(start) = follows_lambda_attributes(cst, *tok_idx)
