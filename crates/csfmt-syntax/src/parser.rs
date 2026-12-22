@@ -3578,12 +3578,13 @@ impl Parser {
         if self.at_n_ident_like(idx) && self.at_n_text(idx + 1, "=>") {
             return true;
         }
-        // Parenthesized parameters: `(...) => ...`
+        // Parenthesized parameters: `(...) => ...`, or a tuple return type:
+        // `(A, B) ((A, B) t) => t`.
         if self.at_n(idx, SyntaxKind::OpenParen) {
             if let Some(after) =
                 self.scan_balanced_delim(idx, SyntaxKind::OpenParen, SyntaxKind::CloseParen)
             {
-                return self.at_n_text(after, "=>");
+                return self.at_n_text(after, "=>") || self.tuple_return_type_lambda_at(idx);
             }
             return false;
         }
@@ -3608,6 +3609,18 @@ impl Parser {
             return !conditional && self.at_n_text(after_paren, "=>");
         }
         false
+    }
+
+    /// `(A, B) (...) =>` at lookahead position `idx`: a lambda whose return type is a tuple.
+    fn tuple_return_type_lambda_at(&self, idx: usize) -> bool {
+        let Some(after_ty) = self.scan_type_lookahead(idx) else {
+            return false;
+        };
+        self.at_n(idx, SyntaxKind::OpenParen)
+            && self.at_n(after_ty, SyntaxKind::OpenParen)
+            && self
+                .scan_balanced_delim(after_ty, SyntaxKind::OpenParen, SyntaxKind::CloseParen)
+                .is_some_and(|after| self.at_n_text(after, "=>"))
     }
 
     /// Scanning from lookahead position `start` to the end of the current expression,
@@ -3656,7 +3669,7 @@ impl Parser {
 
         if self.at_ident_like() && self.at_n_text(1, "=>") {
             self.bump_into(&mut children); // single param
-        } else if self.at(SyntaxKind::OpenParen) {
+        } else if self.at(SyntaxKind::OpenParen) && !self.tuple_return_type_lambda_at(0) {
             children.push(SyntaxElement::Node(self.parse_parameter_list()));
         } else {
             // Explicit return type on lambda

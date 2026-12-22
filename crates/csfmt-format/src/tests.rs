@@ -1057,6 +1057,15 @@ fn interpolation_holes_are_formatted_with_any_indentation() {
     assert_eq!(format_str(expected, &opts).formatted, expected);
 }
 
+/// A lambda with a tuple return type (`(A, B) ((A, B) t) => t`) parses as a lambda, and a
+/// tuple type's `)` is never a cast: `(int, int)t` gets a space.
+#[test]
+fn lambda_with_tuple_return_type_and_tuple_typed_names() {
+    let input = "class Program\n{\n    object F = Func((A,B)((A,B)t)=>t);\n    void M((int,int)t) { (int,int)v = default; var w = ((int,int))x; }\n}\n";
+    let expected = "class Program\n{\n    object F = Func((A, B) ((A, B) t) => t);\n    void M((int, int) t) { (int, int) v = default; var w = ((int, int))x; }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
 #[test]
 fn collapses_horizontal_spaces_respecting_declaration_ignore_and_eol_comments() {
     let input = "class C\n{\n    int   x   =   1;   // aligned comment\n    float foo =   2;   // second comment\n}\n";

@@ -228,6 +228,8 @@ fn desired_spacing(
         && !is_control_flow_header_node(prev_pk)
         // `operator (int, int)()`: the parameter list of a conversion operator to a tuple type.
         && next_pk != SyntaxKind::ParameterList
+        // `(int, int)t`: a tuple type is never a cast.
+        && prev_pk != SyntaxKind::TupleType
         && matches!(
             next.kind,
             SyntaxKind::Identifier
