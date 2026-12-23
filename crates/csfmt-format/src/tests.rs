@@ -14074,3 +14074,142 @@ fn collection_expression_close_after_a_trailing_comma_shifts_after_a_shifted_clo
         &options,
     );
 }
+
+#[test]
+fn indent_braces_indents_the_first_of_several_property_patterns_starting_an_arm() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401; linq2db
+    // PostgreSQLProviderDetector under `indent_size = 2`): `IndentUserSettingsFormattingRule`
+    // indents the `{` of every property pattern clause by an indent block over the brace, so an
+    // arm starting with `{` is one level right of the other arms, also when a binary pattern
+    // holds several property patterns (`{ } or { }`).
+    let mut options = test_options();
+    options.indent_size = 2;
+    options.indent_braces = true;
+    let input = "class C\n{\n    int M(V v)\n    {\n        return v switch\n        {\n            { Major: >= 19 } => 1,\n            { Major: > 9 } or { Major: 9, Minor: > 4 } => 2,\n            { Major: > 9 } and { Minor: 3 } => 3,\n            not { Major: 3 } => 4,\n            ({ Major: 3 }) => 5,\n            { } or { } when true => 6,\n            V { Major: 3 } => 8,\n            { } or null => 9,\n            _ => 0,\n        };\n    }\n}\n";
+    let expected = "class C\n  {\n  int M(V v)\n    {\n    return v switch\n      {\n          { Major: >= 19 } => 1,\n          { Major: > 9 } or { Major: 9, Minor: > 4 } => 2,\n          { Major: > 9 } and { Minor: 3 } => 3,\n        not { Major: 3 } => 4,\n        ({ Major: 3 }) => 5,\n          { } or { } when true => 6,\n        V { Major: 3 } => 8,\n          { } or null => 9,\n        _ => 0,\n        };\n    }\n  }\n";
+    assert_ws(input, expected, &options);
+}
+
+#[test]
+fn collection_close_bracket_follows_the_close_bracket_before_its_base_token() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401; linq2db ClickHouseTests and
+    // LoadWithTests under `indent_size = 2`): the `]` of a multi-line collection expression
+    // after a trailing `,` is only moved by the last pass, with the alignment block relative to
+    // the first token on the line of the token before `[`. For the second element of a tuple,
+    // that line starts with the first element's `]`, which the same pass moved earlier
+    // (`previousChangesMap`): the second `]` moves by the same delta.
+    let mut options = test_options();
+    options.indent_size = 2;
+    let input = "class C\n{\n    static (A[] a, B[] b, B[] c) G1() =>\n    (\n        [\n            1,\n            2,\n        ],\n        [\n            3,\n            4,\n        ],\n        [\n            5,\n            6,\n        ]\n    );\n}\n";
+    let expected = "class C\n{\n  static (A[] a, B[] b, B[] c) G1() =>\n  (\n      [\n          1,\n            2,\n      ],\n      [\n          3,\n            4,\n      ],\n      [\n          5,\n            6,\n      ]\n  );\n}\n";
+    assert_ws(input, expected, &options);
+}
+
+#[test]
+fn collection_edges_in_a_multi_line_attributed_parameter_keep_their_column() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401; linq2db ConversionTypeTests under
+    // `indent_size = 2`): the first element and the `]` of a multi-line collection expression
+    // move with their anchor because the collection's suppress operation is looked up
+    // edge-exclusively, but inside a parameter whose attributes span several lines the
+    // parameter's own suppress operation covers those pairs: they keep their column.
+    let mut options = test_options();
+    options.indent_size = 8;
+    let input = "class C\n{\n    [Test]\n    public void T([DataSources([\n            A.B,\n            A.C\n        ])] string context,\n        [Values] bool x)\n    {\n    }\n\n    [DataSources([\n            A.B,\n            A.C\n        ])]\n    public void U() { }\n}\n";
+    let expected = "class C\n{\n        [Test]\n        public void T([DataSources([\n            A.B,\n            A.C\n        ])] string context,\n            [Values] bool x)\n        {\n        }\n\n        [DataSources([\n                A.B,\n            A.C\n            ])]\n        public void U() { }\n}\n";
+    assert_ws(input, expected, &options);
+}
+
+#[test]
+fn comma_after_a_comment_in_an_initializer_moves_with_its_anchor_phase_delta() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401; linq2db GroupByTests under
+    // `indent_size = 2`): a `,` starting a line in an object initializer has no line operation
+    // and is anchored to the line of the creation expression. It moves by the delta that line
+    // has in the anchor phase: a `select new T` clause of a nested query is then where its
+    // first-pass line operation put it (from the outer `from`'s original column), and a
+    // statement in a lambda body has not been shifted with the body yet. The last pass does
+    // not move the `,` again.
+    let mut options = test_options();
+    options.indent_size = 2;
+    let input = "class C\n{\n    void M()\n    {\n        var a =\n            from e in\n                from c in Child\n                select new\n                {\n                    RandValue = rand//.Next(5)\n                    , c.ParentID\n                }\n            select e;\n        Run(x =>\n            {\n                var q = new T\n                {\n                    A = 1 // c\n                    ,\n                    B = 2\n                };\n            });\n        Run(x => new T\n            {\n                A = 1 // c\n                ,\n                B = 2\n            });\n        var r = Items.Select(x =>\n                    new T\n                    {\n                        A = 1 // c\n                        ,\n                        B = 2\n                    });\n        var s = from e in\n                    from c in Child\n                    select new T { A = 1 // c\n                        , B = 2 }\n                select e;\n    }\n}\n";
+    let expected = "class C\n{\n  void M()\n  {\n    var a =\n        from e in\n          from c in Child\n          select new\n          {\n            RandValue = rand//.Next(5)\n                  ,\n            c.ParentID\n          }\n        select e;\n    Run(x =>\n        {\n          var q = new T\n          {\n            A = 1 // c\n                  ,\n            B = 2\n          };\n        });\n    Run(x => new T\n    {\n      A = 1 // c\n            ,\n      B = 2\n    });\n    var r = Items.Select(x =>\n                new T\n                {\n                  A = 1 // c\n                    ,\n                  B = 2\n                });\n    var s = from e in\n              from c in Child\n              select new T\n              {\n                A = 1 // c\n                  ,\n                B = 2\n              }\n            select e;\n  }\n}\n";
+    assert_ws(input, expected, &options);
+}
+
+#[test]
+fn brace_constructs_in_a_condition_continuation_place_their_own_lines() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401; linq2db
+    // SelectQueryOptimizerVisitor under `indent_size = 2`): a line continuing the condition of
+    // `if (`, `while (`, `} while (`, `switch (` or `using (` after a line break has no line
+    // operation and moves with the statement's anchor, but the lines of a brace construct
+    // nested in it keep their own rules: a lambda body's statements and `}` are placed from its
+    // `{` (itself anchored), a switch expression's or an initializer's braces align with the
+    // line where it starts.
+    let input = "class C\n{\n    bool M()\n    {\n        if (\n            Items.Any(delegate (int gi)\n                {\n                    return false;\n                })\n        )\n            return true;\n        if (\n            x switch\n                {\n                    1 => true,\n                    _ => false\n                }\n        )\n            return true;\n        if (\n            new T\n                {\n                    A = 1,\n                    B = 2\n                }.Ok\n        )\n            return true;\n        if (\n            Items.Any(gi =>\n                {\n                    if (gi)\n                    {\n                        return false;\n                    }\n                    // comment\n                    return F(a,\n                        b);\n                })\n        )\n            return true;\n        while (a &&\n            Items.Any(gi =>\n                {\n                    return false;\n                }))\n            return true;\n        do\n        {\n        } while (\n            Items.Any(gi =>\n                {\n                    return false;\n                }));\n        switch (\n            Items.Any(gi =>\n                {\n                    return false;\n                }))\n        {\n        }\n        using (\n            Items.Any(gi =>\n                {\n                    return false;\n                }))\n        {\n        }\n        return true;\n    }\n}\n";
+    let mut options = test_options();
+    options.indent_size = 8;
+    assert_ws(input, "class C\n{\n        bool M()\n        {\n                if (\n                    Items.Any(delegate (int gi)\n                        {\n                                return false;\n                        })\n                )\n                        return true;\n                if (\n                    x switch\n                    {\n                            1 => true,\n                            _ => false\n                    }\n                )\n                        return true;\n                if (\n                    new T\n                    {\n                            A = 1,\n                            B = 2\n                    }.Ok\n                )\n                        return true;\n                if (\n                    Items.Any(gi =>\n                        {\n                                if (gi)\n                                {\n                                        return false;\n                                }\n                                // comment\n                                return F(a,\n                            b);\n                        })\n                )\n                        return true;\n                while (a &&\n                    Items.Any(gi =>\n                        {\n                                return false;\n                        }))\n                        return true;\n                do\n                {\n                } while (\n                    Items.Any(gi =>\n                        {\n                                return false;\n                        }));\n                switch (\n                    Items.Any(gi =>\n                        {\n                                return false;\n                        }))\n                {\n                }\n                using (\n                    Items.Any(gi =>\n                        {\n                                return false;\n                        }))\n                {\n                }\n                return true;\n        }\n}\n", &options);
+    options.indent_size = 2;
+    options.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    assert_ws(input, "class C {\n  bool M() {\n    if (\n        Items.Any(delegate (int gi) {\n          return false;\n        })\n    )\n      return true;\n    if (\n        x switch {\n          1 => true,\n          _ => false\n        }\n    )\n      return true;\n    if (\n        new T {\n          A = 1,\n          B = 2\n        }.Ok\n    )\n      return true;\n    if (\n        Items.Any(gi => {\n          if (gi) {\n            return false;\n          }\n          // comment\n          return F(a,\n                  b);\n        })\n    )\n      return true;\n    while (a &&\n        Items.Any(gi => {\n          return false;\n        }))\n      return true;\n    do {\n    } while (\n        Items.Any(gi => {\n          return false;\n        }));\n    switch (\n        Items.Any(gi => {\n          return false;\n        })) {\n    }\n    using (\n        Items.Any(gi => {\n          return false;\n        })) {\n    }\n    return true;\n  }\n}\n", &options);
+}
+
+#[test]
+fn lines_after_a_format_restore_are_placed_from_the_kept_line() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401; ILSpy TupleTests under the
+    // `indent_size = 2` battery): the whitespace touching a `#pragma warning disable format`
+    // region keeps its text, also the indentation of the first line after `restore`. The lines
+    // Roslyn places relative to that line (the `{` of a lambda opened on it, a continuation of
+    // its statement) take its kept column, not the one it would have had.
+    let input = "class C\n{\n\tpublic (string, Action) T => (null, () => {\n#pragma warning disable format\n\t\t});\n#pragma warning restore format\n\n\tpublic object N => ((string)null, (Action)(() => {\n#pragma warning disable format\n\t\t}));\n#pragma warning restore format\n\n\tvoid M()\n\t{\n#pragma warning disable format\n\t\t\tint x =  1;\n#pragma warning restore format\n\t\t\tvar y = F(a,\n\t\t\t\tb);\n\t\t\tRun(() =>\n\t\t\t{\n\t\t\t\tG();\n\t\t\t});\n\t}\n}\n";
+    let mut options = test_options();
+    assert_ws(input, "class C\n{\n    public (string, Action) T => (null, () =>\n    {\n#pragma warning disable format\n\t\t});\n#pragma warning restore format\n\n\tpublic object N => ((string)null, (Action)(() =>\n    {\n#pragma warning disable format\n\t\t}));\n#pragma warning restore format\n\n\tvoid M()\n    {\n#pragma warning disable format\n\t\t\tint x =  1;\n#pragma warning restore format\n\t\t\tvar y = F(a,\n                b);\n        Run(() =>\n        {\n            G();\n        });\n    }\n}\n", &options);
+    options.indent_size = 8;
+    assert_ws(input, "class C\n{\n        public (string, Action) T => (null, () =>\n        {\n#pragma warning disable format\n\t\t});\n#pragma warning restore format\n\n\tpublic object N => ((string)null, (Action)(() =>\n    {\n#pragma warning disable format\n\t\t}));\n#pragma warning restore format\n\n\tvoid M()\n        {\n#pragma warning disable format\n\t\t\tint x =  1;\n#pragma warning restore format\n\t\t\tvar y = F(a,\n                b);\n                Run(() =>\n                {\n                        G();\n                });\n        }\n}\n", &options);
+}
+
+#[test]
+fn clause_keyword_left_to_its_anchor_in_a_lambda_body_takes_the_anchor_phase_delta() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): with
+    // `csharp_new_line_before_else/catch = false`, an `else` or `catch` kept on its own line by
+    // a comment has no line operation and moves with its anchor, the `if` or `try`, by the delta
+    // that statement has in the anchor phase. In a lambda body, the statement was placed from
+    // the original column of the body's `{` and only shifted with it in the last pass, which
+    // does not move the already moved keyword (nor its comment).
+    let input = "class C\n{\n    void M()\n    {\n        Run(() =>\n        {\n            if (a)\n            {\n                F();\n            }\n            // comment\n            else\n            {\n                G();\n            }\n            try\n            {\n                F();\n            }\n            // comment\n            catch (E e)\n            {\n                G();\n            }\n        });\n    }\n}\n";
+    let mut options = test_options();
+    options.indent_size = 2;
+    options.new_line_before_else = false;
+    options.new_line_before_catch = false;
+    assert_ws(input, "class C\n{\n  void M()\n  {\n    Run(() =>\n    {\n      if (a)\n      {\n        F();\n      }\n          // comment\n          else\n      {\n        G();\n      }\n      try\n      {\n        F();\n      }\n          // comment\n          catch (E e)\n      {\n        G();\n      }\n    });\n  }\n}\n", &options);
+}
+
+#[test]
+fn queries_in_a_header_continuation_inside_a_lambda_body_keep_their_clause_rules() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): in `foreach (var z in\n    from
+    // x ...` (or an `if`/`while` condition) only the query's first `from` continues the header
+    // and moves with the statement's anchor-phase delta. Its clauses have line operations and
+    // the query's alignment block: in a lambda body, they are placed from `from`'s original
+    // column and shifted with the body in the last pass. A nested query after `in` is one
+    // level past the outer `from`'s original column, then shifted with the body too.
+    let input = "class C\n{\n    void M()\n    {\n        Run(() =>\n        {\n            foreach (var z in\n                from x in xs\n                where x > 1 &&\n                    x < 5\n                let y = x\n                orderby y\n                select x)\n            {\n                F(z);\n            }\n            if (\n                (from x in xs\n                 where x > 1\n                 select x).Any())\n                F();\n            while (Any(\n                from x in xs\n                where x > 1\n                select x))\n                F();\n            foreach (var z in from x in xs\n                              where x > 1\n                              select x)\n            {\n            }\n            foreach (var z in\n                from x in\n                    from w in ws\n                    select w\n                select x into q\n                select q)\n            {\n            }\n        });\n        foreach (var z in\n            from x in xs\n            where x > 1\n            select x)\n        {\n        }\n    }\n}\n";
+    let mut options = test_options();
+    options.indent_size = 2;
+    assert_eq!(format_str(input, &options).formatted, "class C\n{\n  void M()\n  {\n    Run(() =>\n    {\n      foreach (var z in\n              from x in xs\n            where x > 1 &&\n                x < 5\n            let y = x\n            orderby y\n            select x)\n      {\n        F(z);\n      }\n      if (\n              (from x in xs\n             where x > 1\n             select x).Any())\n        F();\n      while (Any(\n              from x in xs\n            where x > 1\n            select x))\n        F();\n      foreach (var z in from x in xs\n                        where x > 1\n                        select x)\n      {\n      }\n      foreach (var z in\n              from x in\n              from w in ws\n              select w\n            select x into q\n            select q)\n      {\n      }\n    });\n    foreach (var z in\n        from x in xs\n        where x > 1\n        select x)\n    {\n    }\n  }\n}\n");
+    options.indent_size = 8;
+    assert_eq!(format_str(input, &options).formatted, "class C\n{\n        void M()\n        {\n                Run(() =>\n                {\n                        foreach (var z in\n                    from x in xs\n                        where x > 1 &&\n                            x < 5\n                        let y = x\n                        orderby y\n                        select x)\n                        {\n                                F(z);\n                        }\n                        if (\n                    (from x in xs\n                         where x > 1\n                         select x).Any())\n                                F();\n                        while (Any(\n                    from x in xs\n                        where x > 1\n                        select x))\n                                F();\n                        foreach (var z in from x in xs\n                                          where x > 1\n                                          select x)\n                        {\n                        }\n                        foreach (var z in\n                    from x in\n                                from w in ws\n                                select w\n                        select x into q\n                        select q)\n                        {\n                        }\n                });\n                foreach (var z in\n                    from x in xs\n                    where x > 1\n                    select x)\n                {\n                }\n        }\n}\n");
+}
+
+#[test]
+fn joined_clause_header_lines_follow_the_keyword_when_the_close_brace_is_split_off() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): with
+    // `csharp_new_line_before_catch/else = false`, a `catch` or `else` that started a line is
+    // joined to the `}` before it. The lines continuing its header are anchored to the keyword
+    // (a catch block's anchor starts at `catch`; the `if` of an `else if` is on its line), so they
+    // move by the keyword's column change, also when that `}` shared a line with a statement
+    // (`+ d; }`) and is moved to its own line first.
+    let mut options = test_options();
+    options.new_line_before_catch = false;
+    options.new_line_before_else = false;
+    assert_eq!(format_str("class C\n{\n    void M()\n    {\n        Run(() =>\n        {\n            try { F(a,\n                    b); }\n            catch (E e) when (a ||\n                              b)\n            {\n            }\n        });\n        if (x) { y = a\n            + d; }\n        else if (a ||\n                 b && F(() =>\n                     1))\n            G();\n        try { y = a\n            + d; }\n        catch (E e)\n            when (e != null)\n        {\n        }\n    }\n}\n", &options).formatted, "class C\n{\n    void M()\n    {\n        Run(() =>\n        {\n            try\n            {\n                F(a,\n                    b);\n            } catch (E e) when (a ||\n                                b)\n            {\n            }\n        });\n        if (x)\n        {\n            y = a\n            + d;\n        } else if (a ||\n                   b && F(() =>\n                       1))\n            G();\n        try\n        {\n            y = a\n            + d;\n        } catch (E e)\n              when (e != null)\n        {\n        }\n    }\n}\n");
+    assert_eq!(format_str("class C\n{\n    void M()\n    {\n        try { var x = a +\n                  d; }\n        catch (E e) when (a ||\n                          b)\n        {\n        }\n        try\n        {\n            F(); }\n            catch (E e) when (a ||\n                b)\n        {\n        }\n        try\n        {\n            var y = a\n                + d; } catch (E e) when (a ||\n                        b)\n        {\n        }\n        if (x) { y = a\n            + d; }\n        else if (a ||\n            b)\n        {\n        }\n    }\n}\n", &options).formatted, "class C\n{\n    void M()\n    {\n        try\n        {\n            var x = a +\n                  d;\n        } catch (E e) when (a ||\n                            b)\n        {\n        }\n        try\n        {\n            F();\n        } catch (E e) when (a ||\n              b)\n        {\n        }\n        try\n        {\n            var y = a\n                + d;\n        } catch (E e) when (a ||\n                        b)\n        {\n        }\n        if (x)\n        {\n            y = a\n            + d;\n        } else if (a ||\n              b)\n        {\n        }\n    }\n}\n");
+}
