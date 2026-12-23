@@ -1774,6 +1774,9 @@ impl<'a> IndentCtx<'a> {
         let lambda_open = cst.tokens[first].token.kind == SyntaxKind::OpenBrace
             && cst.nodes[cst.tokens[first].parent].kind == SyntaxKind::Block
             && cst.parent_kind(cst.tokens[first].parent) == Some(SyntaxKind::LambdaExpression);
+        // (A switch label gets a line operation too.)
+        let label = cst.nodes[cst.tokens[first].parent].kind == SyntaxKind::SwitchLabel
+            && cst.nodes[cst.tokens[first].parent].first_tok == first;
         // (After the `]` of a member's or accessor's attribute list, `TokenBasedFormattingRule`
         // gives the next token a line operation.)
         let after_member_attributes = first.checked_sub(1).is_some_and(|prev| {
@@ -1790,6 +1793,7 @@ impl<'a> IndentCtx<'a> {
                 })
         });
         !item
+            && !label
             && !after_member_attributes
             && !follows_lambda_body(cst, first)
             && (lambda_open || self.continued_construct_start_line(first).is_some())
@@ -2724,7 +2728,7 @@ impl<'a> IndentCtx<'a> {
                     && (tok_idx == close || self.pattern_element_start(open, tok_idx) == tok_idx)
             })
         {
-            let delta = self.anchor_line(tok_idx).map_or(0, |l| self.line_delta(l, computed));
+            let delta = self.anchor_line(tok_idx).map_or(0, |l| self.anchor_phase_delta(l, computed));
             return (orig_tok_cols as isize + delta).max(0) as usize;
         }
 
