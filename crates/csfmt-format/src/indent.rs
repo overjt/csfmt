@@ -241,8 +241,19 @@ pub(crate) fn format_indent_with_cst<'a>(
             if !trailing && content[..offset].trim().is_empty() {
                 continue;
             }
-            trailing_comment_cols[line] =
-                Some((visual_col_at(content, offset, options.tab_width), trivia.kind));
+            // (Measured from the line's indentation as `orig_cols` counts it, so that the
+            // line's delta moves it with the code before it: an earlier pass can leave spaces
+            // before the tabs of a line, which tab stops would absorb.)
+            let indent = content.len()
+                - content.trim_start_matches(csfmt_syntax::is_horizontal_whitespace).len();
+            let col = content[indent.min(offset)..offset].chars().fold(orig_cols[line], |col, ch| {
+                if ch == '\t' {
+                    col + options.tab_width - col % options.tab_width
+                } else {
+                    col + 1
+                }
+            });
+            trailing_comment_cols[line] = Some((col, trivia.kind));
         }
     }
     // Target columns of `///` lines that continue a documentation comment starting after
@@ -766,10 +777,24 @@ pub(crate) fn format_indent_with_cst<'a>(
                                 && !ctx.gap_indentation_has_tab(Some(owner))
                                 && original.gap_has_whitespace_before_line_break(owner, cst.tokens.len())
                                     != Some(true)
+                                // (A comment before a token with a new-line operation goes to
+                                // its base indentation, see below.)
+                                && !block_statement_line_operation(cst, owner, options)
                         })
-                            .and_then(|t| ctx.continued_construct_start_line(t))
-                            .filter(|&start| start < line && orig_cols[start] == orig_cols[line])
-                            .map(|start| ctx.line_target(start, &line_target_cols));
+                            .and_then(|t| ctx.continued_construct_start_line(t).map(|start| (t, start)))
+                            .filter(|&(_, start)| start < line && orig_cols[start] == orig_cols[line])
+                            .map(|(owner, start)| {
+                                if is_non_continuation_token(cst, owner) {
+                                    ctx.line_target(start, &line_target_cols)
+                                } else {
+                                    // (A continuation token moves by the delta its statement
+                                    // has when the anchors apply, and is not moved again when
+                                    // the last pass shifts an enclosing lambda body.)
+                                    (orig_cols[line] as isize
+                                        + ctx.anchor_phase_delta(start, &line_target_cols))
+                                    .max(0) as usize
+                                }
+                            });
                     let kept = aligned.is_none() && at_construct_start.is_none() && analyzer_keeps;
                     if kept {
                         keeps_comment_text = true;
@@ -779,14 +804,19 @@ pub(crate) fn format_indent_with_cst<'a>(
                         // starts at `PreserveLinesWithDefaultIndentation`: the base
                         // indentation of its position, which differs from the token's own
                         // after a nested query (whose alignment block spans the trivia that
-                        // follows it).
+                        // follows it), and in a lambda body that the last pass shifts
+                        // (`ApplyBaseTokenIndentationChangesFromTo`): the trivia is formatted
+                        // after every phase, from the indentation tree over the final token
+                        // columns, while the statements were placed from the tree before the
+                        // shift and then moved with their base token.
                         aligned.or(at_construct_start).unwrap_or_else(|| {
                             let default = owner_tok
                                 .filter(|&owner| {
                                     matches!(
                                         trivia.kind,
                                         SyntaxKind::SingleLineComment | SyntaxKind::MultiLineComment
-                                    ) && query_clause_line_operation(cst, owner)
+                                    ) && (query_clause_line_operation(cst, owner)
+                                        || block_statement_line_operation(cst, owner, options))
                                 })
                                 .and_then(|owner| {
                                     original.base_indentation_before(
@@ -4513,6 +4543,64 @@ fn query_clause_line_operation(cst: &CstIndex<'_>, idx: usize) -> bool {
         return false;
     };
     cst.nodes[query].kind == SyntaxKind::QueryExpression && cst.nodes[query].first_tok != idx
+}
+
+/// Whether `TokenBasedFormattingRule.GetAdjustNewLinesOperation` gives token `idx` a new-line
+/// operation as a statement of a block or switch section, or a switch section (after the
+/// `{`, `;` or `}` before it, or after a switch label's `:`), or as the `}` of a block; or
+/// `NewLineUserSettingFormattingRule` as an `else`, `catch` or `finally` keyword that its
+/// option puts on a new line.
+fn block_statement_line_operation(cst: &CstIndex<'_>, idx: usize, options: &FormatOptions) -> bool {
+    let Some(prev) = idx.checked_sub(1) else {
+        return false;
+    };
+    let entry = &cst.tokens[idx];
+    let clause = match cst.nodes[entry.parent].kind {
+        SyntaxKind::ElseClause => entry.token.is_keyword("else").then_some(options.new_line_before_else),
+        SyntaxKind::CatchClause => entry.token.is_keyword("catch").then_some(options.new_line_before_catch),
+        SyntaxKind::FinallyClause => {
+            entry.token.is_keyword("finally").then_some(options.new_line_before_finally)
+        }
+        _ => None,
+    };
+    if let Some(new_line) = clause {
+        return new_line && cst.tokens[prev].token.kind == SyntaxKind::CloseBrace;
+    }
+    // (A section's block `{` after the label gets its new line from
+    // `csharp_new_line_before_open_brace`, or none.)
+    if cst.tokens[prev].token.kind == SyntaxKind::Colon
+        && cst.nodes[cst.tokens[prev].parent].kind == SyntaxKind::SwitchLabel
+    {
+        return cst.tokens[idx].token.kind != SyntaxKind::OpenBrace;
+    }
+    if !matches!(
+        cst.tokens[prev].token.kind,
+        SyntaxKind::OpenBrace | SyntaxKind::Semicolon | SyntaxKind::CloseBrace
+    ) {
+        return false;
+    }
+    if entry.token.kind == SyntaxKind::CloseBrace {
+        return cst.nodes[entry.parent].kind == SyntaxKind::Block;
+    }
+    // The outermost node starting at `idx` that is a statement of a block or section.
+    let mut node = Some(entry.parent);
+    while let Some(id) = node {
+        let n = &cst.nodes[id];
+        if n.first_tok != idx {
+            return false;
+        }
+        if n.kind == SyntaxKind::SwitchSection {
+            return true;
+        }
+        if n.kind.is_statement()
+            && n.parent
+                .is_some_and(|p| matches!(cst.nodes[p].kind, SyntaxKind::Block | SyntaxKind::SwitchSection))
+        {
+            return true;
+        }
+        node = n.parent;
+    }
+    false
 }
 
 struct FormattedColumns<'c, 'a> {
