@@ -13494,3 +13494,31 @@ fn directive_trailing_whitespace_is_trimmed_with_end_of_line_cr() {
     );
 }
 
+#[test]
+fn trailing_whitespace_before_complex_trivia_in_multi_line_initializers_stays() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401) on Unix (platform newline `\n`).
+    // Before a documentation comment or a directive too, not only a comment; not before a
+    // collection expression's `[` (outside its suppression).
+    {
+        let mut options = test_options();
+        options.end_of_line = EndOfLine::Preserve;
+        options.rewritten_whitespace_newline = Some("\n");
+        options.preprocessor_symbols = Some(Vec::new());
+        assert_eq!(
+            format_str("class C\r\n{\r\n    void M()\r\n    {\r\n        var a = new[]\r\n        {\r\n            1, \r\n             /// f\r\n            2, \r\n#if X\r\n            3,\r\n#endif\r\n            4, \r\n            #region R\r\n            5,\r\n            #endregion\r\n        };\r\n        int[] b = [ \r\n            // c\r\n            1, \r\n            /// d\r\n            2, \r\n            ];\r\n        int[] c = \r\n            // e\r\n            [\r\n            1,\r\n            ];\r\n    }\r\n}\r\n", &options).formatted,
+            "class C\r\n{\r\n    void M()\r\n    {\r\n        var a = new[]\r\n        {\r\n            1, \r\n             /// f\r\n            2, \r\n#if X\r\n            3,\r\n#endif\r\n            4, \r\n            #region R\r\n            5,\r\n            #endregion\r\n        };\r\n        int[] b = [ \r\n            // c\r\n            1, \r\n            /// d\r\n            2,\n            ];\r\n        int[] c =\n            // e\n            [\r\n            1,\r\n            ];\r\n    }\r\n}\r\n"
+        );
+    }
+    {
+        let mut options = test_options();
+        options.end_of_line = EndOfLine::Preserve;
+        options.rewritten_whitespace_newline = Some("\n");
+        options.preprocessor_symbols = Some(Vec::new());
+        options.indent_style = IndentStyle::Tab;
+        assert_eq!(
+            format_str("class C\r\n{\r\n    void M()\r\n    {\r\n        var a = new[]\r\n        {\r\n            1, \r\n             /// f\r\n            2, \r\n#if X\r\n            3,\r\n#endif\r\n            4, \r\n            #region R\r\n            5,\r\n            #endregion\r\n        };\r\n        int[] b = [ \r\n            // c\r\n            1, \r\n            /// d\r\n            2, \r\n            ];\r\n        int[] c = \r\n            // e\r\n            [\r\n            1,\r\n            ];\r\n    }\r\n}\r\n", &options).formatted,
+            "class C\r\n{\n\tvoid M()\n\t{\n\t\tvar a = new[]\n\t\t{\n\t\t\t1, \r\n             /// f\r\n            2, \r\n#if X\r\n            3,\r\n#endif\r\n            4, \r\n            #region R\r\n            5,\r\n            #endregion\r\n        };\n\t\tint[] b = [ \r\n            // c\r\n            1, \r\n            /// d\r\n            2,\n\t\t\t];\n\t\tint[] c =\n\t\t\t// e\n\t\t\t[\n\t\t\t1,\n\t\t\t];\n\t}\r\n}\r\n"
+        );
+    }
+}
+
