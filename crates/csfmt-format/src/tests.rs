@@ -5080,6 +5080,17 @@ fn whitespace_only_lines_of_inactive_branches_are_kept() {
 }
 
 #[test]
+fn attributed_parameters_spanning_lines_only_inside_a_raw_string_are_formatted() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): `SuppressFormattingRule`
+    // suppresses an attributed parameter only when it is on several lines, which
+    // `TwoTokensOriginallyOnSameLine` measures by line breaks between tokens: a multi-line
+    // raw or verbatim string in the attribute does not count, so the spaces are formatted.
+    let input = "class C\n{\n    void M(\n        [Description(\"\"\"\n            Text.\n            \"\"\")]      string?   profile     = null,\n        [Description(\"a\")]      bool?     b    = null,\n        [Description(\"a\")]\n            bool?     c    = null,\n        [Description(@\"x\ny\")]      int   d  = 1,\n        [A] /* c\n        */  int   e  = 1)\n    {\n    }\n}\n";
+    let expected = "class C\n{\n    void M(\n        [Description(\"\"\"\n            Text.\n            \"\"\")] string? profile = null,\n        [Description(\"a\")] bool? b = null,\n        [Description(\"a\")]\n            bool?     c    = null,\n        [Description(@\"x\ny\")] int d = 1,\n        [A] /* c\n        */  int   e  = 1)\n    {\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
 fn same_line_embedded_statements_are_indented_unless_they_own_one() {
     // Checked with `dotnet format whitespace` (SDK 10.0.401): `AddEmbeddedStatementsIndentation
     // Operation` indents an embedded statement written on its owner's line (`else switch (x)`,
