@@ -7609,3 +7609,17 @@ fn switch_expression_ending_with_a_comma_before_a_missing_brace_keeps_arms_at_th
     let expected = "class C\n{\n    void M()\n    {\n        var z = x switch\n        {\n        1 => 2,\n        ;\n        var w = x switch\n        {\n            1 => 2\n        ;\n    }\n}\n";
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn comment_on_the_line_of_a_missing_token_keeps_its_column() {
+    // Verified with `dotnet format whitespace`: the first comment after the line break that
+    // a missing token follows keeps its column (rewritten with tabs); the next one is
+    // indented.
+    let input = "class C\n{\n    void M()\n    {\n        F(\n  // c\n            /* d */\n    }\n    int x = 1\n        // e\n  int y;\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        F(\n  // c\n        /* d */\n    }\n    int x = 1\n        // e\n  int y;\n}\n";
+    assert_ws(input, expected, &test_options());
+    let expected = "class C\n{\n\tvoid M()\n\t{\n\t\tF(\n  // c\n\t\t/* d */\n\t}\n\tint x = 1\n\t\t// e\n  int y;\n}\n";
+    let mut opts = test_options();
+    opts.indent_style = IndentStyle::Tab;
+    assert_ws(input, expected, &opts);
+}

@@ -483,7 +483,18 @@ pub(crate) fn format_indent_with_cst<'a>(
                 if skipped.keeps_gap_before(owner_tok.unwrap_or(cst.tokens.len())) {
                     continue;
                 }
-                if trivia.kind == SyntaxKind::PreprocessorDirective {
+                // A comment on the line where a missing token sits (after the line break that
+                // ends the line above) is on the missing token's line for Roslyn: it keeps its
+                // column, written with the configured indent style.
+                if owner_tok.is_some_and(|t| {
+                    missing.before(t)
+                        && !cst.tokens[t].token.leading_trivia.iter().any(|piece| {
+                            piece.kind == SyntaxKind::EndOfLine
+                                && piece.range.start < trivia.range.start
+                        })
+                }) {
+                    orig_cols[line]
+                } else if trivia.kind == SyntaxKind::PreprocessorDirective {
                     let trimmed_after_hash = trivia.text.trim_start_matches('#').trim_start();
                     if trimmed_after_hash.starts_with("region")
                         || trimmed_after_hash.starts_with("endregion")
