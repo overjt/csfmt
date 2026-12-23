@@ -7550,3 +7550,16 @@ fn brackets_starting_a_statement_are_attributes_unless_an_expression_continues()
     let expected = "class C\n{\n    void M()\n    {\n        [A, B] return;\n        [A][B] G();\n        [1, 2].ToString();\n        [A] ;\n    }\n}\n";
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn collection_expression_starting_a_statement_aligns_with_the_line_before() {
+    // Verified with `dotnet format whitespace`: Roslyn aligns the `[` of a collection
+    // expression with the first token on the line of the token before it, so after a block's
+    // `{` the statement is at the column of the `{`. An embedded statement keeps its level.
+    let input = "class C\n{\n    void M()\n    {\n        F();\n        [1].ToString();\n        if (x)\n        {\n            [1].ToString();\n                [2].ToString();\n        }\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        F();\n        [1].ToString();\n        if (x)\n        {\n        [1].ToString();\n        [2].ToString();\n        }\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+    let input = "class C\n{\n    void M()\n    {\n        if (x)\n            [1].ToString();\n        [2].ToString();\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        if (x)\n            [1].ToString();\n            [2].ToString();\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}

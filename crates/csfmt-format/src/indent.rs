@@ -2256,6 +2256,14 @@ impl<'a> IndentCtx<'a> {
                 let open_b_line = line_map.line_of(cst.tokens[open_b].token.range.start);
                 let open_b_starts_line = self.first_tok_on_line[open_b_line] == Some(open_b);
 
+                if tok_idx == open_b && open_b_starts_line && starts_expression_statement(cst, node_id) {
+                    // Roslyn aligns the `[` of a collection expression with the first token on
+                    // the line of the token before it (as the `{` of an initializer), which a
+                    // statement that starts with one also gets: after a block's `{`, the
+                    // statement is at the column of the `{`.
+                    let prev_line = line_map.line_of(cst.tokens[tok_idx - 1].token.range.start);
+                    return self.line_target(prev_line, computed);
+                }
                 if tok_idx == open_b {
                     if let Some(stmt_line) = active_stmt_anchor_line
                         && tok_line > stmt_line
@@ -3182,6 +3190,31 @@ impl TokenColumns for FormattedColumns<'_, '_> {
         let start = self.cst.tokens[tok].token.range.start;
         self.first_tok_on_line[self.line_map.line_of(start)].unwrap_or(tok)
     }
+}
+
+/// Whether `node_id` is the leftmost expression of an expression statement (its first token
+/// starts the statement) in a block, a switch section or after a label. An embedded statement
+/// (`if (x)` then the statement) keeps its indentation.
+fn starts_expression_statement(cst: &CstIndex<'_>, node_id: usize) -> bool {
+    let first = cst.nodes[node_id].first_tok;
+    let mut id = node_id;
+    while let Some(parent) = cst.nodes[id].parent {
+        if cst.nodes[parent].first_tok != first {
+            return false;
+        }
+        if cst.nodes[parent].kind == SyntaxKind::ExpressionStatement {
+            return matches!(
+                cst.parent_kind(parent),
+                Some(
+                    SyntaxKind::Block
+                        | SyntaxKind::SwitchSection
+                        | SyntaxKind::LabeledStatement
+                )
+            );
+        }
+        id = parent;
+    }
+    false
 }
 
 /// The brace pair of `node_id`, also when its `}` is missing ([`CstIndex::unclosed_brace`]):
