@@ -5941,6 +5941,17 @@ fn range_operator_joins_the_lines_of_its_operands() {
 }
 
 #[test]
+fn close_paren_before_a_word_is_spaced_unless_it_ends_a_cast() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): only a cast's `)` takes
+    // `csharp_space_after_cast`; after the `)` of a parameter list, an argument list or a
+    // parenthesized expression a keyword or name gets the usual space (`) where`, `) select`,
+    // `) is`, `) switch`).
+    let input = "class C\n{\n    C(int a):base(a){}\n    C():this(1){}\n    void M<T>(T t)where T:class{}\n    public static implicit operator int(C c)=>1;\n    int this[int i]=>i;\n    void N()\n    {\n        try { } catch (E e)when (e != null) { }\n        if (a)return;\n        while (b)continue;\n        foreach (var x in y)F();\n        using (a)F();\n        lock (o)F();\n        var q = from x in y where (x)select x;\n        var r = (a)?.b;\n        var s = (a)?b:c;\n        var t = (IDictionary<string, object>)Wrapped;\n        var u = ((IDictionary<string, object>)Wrapped);\n        var v = (Func<int>)delegate { return 1; };\n        var w = (a, b)switch { _ => 1 };\n        var z = (a)with { };\n        F(x)(y);\n        var l = (int x)=>x;\n        var m = async (x)=>x;\n        var n = typeof(int)is object;\n        var o = nameof(x)+\"\";\n        var p = default(int)+1;\n        var k = checked(x)+1;\n        var j = new C()is object;\n        var g = sizeof(int)*2;\n        var h = (x)true;\n        var hh = (x)null;\n        var hhh = (x)\"s\";\n        var i4 = (x)1;\n        var i5 = (x)this;\n        var i6 = (x)new C();\n        var i7 = (x)default;\n        var i8 = (A.B)c.d;\n    }\n    event EventHandler E{add{}remove{}}\n}\n";
+    let expected = "class C\n{\n    C(int a) : base(a) { }\n    C() : this(1) { }\n    void M<T>(T t) where T : class { }\n    public static implicit operator int(C c) => 1;\n    int this[int i] => i;\n    void N()\n    {\n        try { } catch (E e) when (e != null) { }\n        if (a) return;\n        while (b) continue;\n        foreach (var x in y) F();\n        using (a) F();\n        lock (o) F();\n        var q = from x in y where (x) select x;\n        var r = (a)?.b;\n        var s = (a) ? b : c;\n        var t = (IDictionary<string, object>)Wrapped;\n        var u = ((IDictionary<string, object>)Wrapped);\n        var v = (Func<int>)delegate { return 1; };\n        var w = (a, b) switch { _ => 1 };\n        var z = (a)with { }\n        ;\n        F(x)(y);\n        var l = (int x) => x;\n        var m = async (x) => x;\n        var n = typeof(int) is object;\n        var o = nameof(x) + \"\";\n        var p = default(int) + 1;\n        var k = checked(x) + 1;\n        var j = new C() is object;\n        var g = sizeof(int) * 2;\n        var h = (x)true;\n        var hh = (x)null;\n        var hhh = (x)\"s\";\n        var i4 = (x)1;\n        var i5 = (x)this;\n        var i6 = (x)new C();\n        var i7 = (x)default;\n        var i8 = (A.B)c.d;\n    }\n    event EventHandler E { add { } remove { } }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
 fn opening_bracket_of_a_multi_line_collection_expression_is_spaced() {
     // Verified with `dotnet format whitespace` (SDK 10.0.401): Roslyn keeps the inside of a
     // multi-line collection expression, but spaces its `[` from the token before (after a
