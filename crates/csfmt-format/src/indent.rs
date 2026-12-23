@@ -2550,9 +2550,12 @@ impl<'a> IndentCtx<'a> {
                         // (Its `{` gets `ForceLinesIfOnSingleLine`, as the `{` of a lambda
                         // body: it is anchored, by the delta of its anchor's line when the
                         // anchors apply, before an outer lambda body shifts that line.)
+                        // (One the newline pass moved to its own line gets its line in the
+                        // first pass, like any brace.)
                         if kind == SyntaxKind::SwitchExpression
                             && start_line < open_line
                             && cst.parent_kind(node_id) == Some(SyntaxKind::LambdaExpression)
+                            && self.original.starts_line(open_idx, cst.tokens.len()) != Some(false)
                         {
                             let delta = self.line_delta(start_line, computed)
                                 - self.late_line_shift(start_line, computed);

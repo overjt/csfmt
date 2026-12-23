@@ -11086,3 +11086,16 @@ fn condition_continuation_moves_with_its_statements_anchor() {
     options.indent_size = 2;
     assert_ws("class C\n{\n    void M()\n    {\n            F(x =>\n            {\n                if (a\n                    && b)\n                {\n                }\n                while (\n                    a\n                    && b)\n                {\n                }\n                do\n                {\n                    F();\n                } while (\n                    a\n                    && b);\n                do\n                {\n                    F();\n                }\n                while (\n                    a);\n            });\n        var o = new O\n        {\n            A = () =>\n            {\n                do\n                {\n                } while (\n                    a);\n            },\n        };\n    }\n}\n", "class C\n{\n  void M()\n  {\n    F(x =>\n    {\n      if (a\n                  && b)\n      {\n      }\n      while (\n                  a\n                  && b)\n      {\n      }\n      do\n      {\n        F();\n      } while (\n                  a\n                  && b);\n      do\n      {\n        F();\n      }\n      while (\n                  a);\n    });\n    var o = new O\n    {\n      A = () =>\n      {\n        do\n        {\n        } while (\n                  a);\n      },\n    };\n  }\n}\n", &options);
 }
+
+#[test]
+fn switch_expression_brace_moved_to_its_own_line_is_placed_by_the_first_pass() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): the `{` of a switch expression
+    // that is a lambda's body gets `ForceLinesIfOnSingleLine`; one on the line of `switch` is
+    // moved to its own line then, indented in the first pass from the first token of the line
+    // where the switch expression starts (its alignment block), with the
+    // `csharp_indent_braces` level. Only a `{` already on its own line is left to its anchor.
+    let mut options = test_options();
+    options.indent_size = 2;
+    options.indent_braces = true;
+    assert_ws("class C\n{\n    string M()\n    {\n        return Regex.Replace(template, @\"x\", match => match.Value switch {\n            \"a\" => 1,\n            // c\n            _ => match.Value\n        });\n    }\n    void N()\n    {\n            sw.Sections.ReplaceList(sw.Sections.OrderBy(s => s.Body switch {\n                Branch b => b.TargetILOffset,\n                _ => (int?)null\n            }).ThenBy(s => s.Labels.Values.FirstOrDefault()));\n            F(x =>\n            {\n                var q = s => s.Body switch {\n                    Branch b => 1,\n                    _ => 2\n                };\n            });\n    }\n}\n", "class C\n  {\n  string M()\n    {\n    return Regex.Replace(template, @\"x\", match => match.Value switch\n      {\n        \"a\" => 1,\n        // c\n        _ => match.Value\n        });\n    }\n  void N()\n    {\n    sw.Sections.ReplaceList(sw.Sections.OrderBy(s => s.Body switch\n      {\n        Branch b => b.TargetILOffset,\n        _ => (int?)null\n        }).ThenBy(s => s.Labels.Values.FirstOrDefault()));\n    F(x =>\n    {\n      var q = s => s.Body switch\n        {\n          Branch b => 1,\n          _ => 2\n          };\n    });\n    }\n  }\n", &options);
+}
