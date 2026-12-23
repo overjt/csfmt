@@ -13480,3 +13480,19 @@ fn lines_after_a_format_restore_are_placed_from_the_kept_line() {
     options.indent_size = 8;
     assert_ws(input, "class C\n{\n        public (string, Action) T => (null, () =>\n        {\n#pragma warning disable format\n\t\t});\n#pragma warning restore format\n\n\tpublic object N => ((string)null, (Action)(() =>\n    {\n#pragma warning disable format\n\t\t}));\n#pragma warning restore format\n\n\tvoid M()\n        {\n#pragma warning disable format\n\t\t\tint x =  1;\n#pragma warning restore format\n\t\t\tvar y = F(a,\n                b);\n                Run(() =>\n                {\n                        G();\n                });\n        }\n}\n", &options);
 }
+
+#[test]
+fn clause_keyword_left_to_its_anchor_in_a_lambda_body_takes_the_anchor_phase_delta() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): with
+    // `csharp_new_line_before_else/catch = false`, an `else` or `catch` kept on its own line by
+    // a comment has no line operation and moves with its anchor, the `if` or `try`, by the delta
+    // that statement has in the anchor phase. In a lambda body, the statement was placed from
+    // the original column of the body's `{` and only shifted with it in the last pass, which
+    // does not move the already moved keyword (nor its comment).
+    let input = "class C\n{\n    void M()\n    {\n        Run(() =>\n        {\n            if (a)\n            {\n                F();\n            }\n            // comment\n            else\n            {\n                G();\n            }\n            try\n            {\n                F();\n            }\n            // comment\n            catch (E e)\n            {\n                G();\n            }\n        });\n    }\n}\n";
+    let mut options = test_options();
+    options.indent_size = 2;
+    options.new_line_before_else = false;
+    options.new_line_before_catch = false;
+    assert_ws(input, "class C\n{\n  void M()\n  {\n    Run(() =>\n    {\n      if (a)\n      {\n        F();\n      }\n          // comment\n          else\n      {\n        G();\n      }\n      try\n      {\n        F();\n      }\n          // comment\n          catch (E e)\n      {\n        G();\n      }\n    });\n  }\n}\n", &options);
+}

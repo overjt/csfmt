@@ -1517,7 +1517,16 @@ impl<'a> IndentCtx<'a> {
         if base_line >= self.line_map.line_of(self.cst.tokens[tok].token.range.start) {
             return None;
         }
-        let delta = self.original_line_start_delta(base, computed)?;
+        let mut delta = self.original_line_start_delta(base, computed)?;
+        // (By the delta the anchor's line has in the anchor phase: an outer lambda body
+        // shifts that line in the last pass, but not this token, already moved then. When
+        // the anchor did not move, the token is not recorded and takes the shift too.)
+        if self.first_tok_on_line[base_line] == Some(base) {
+            let anchored = delta - self.late_line_shift(base_line, computed);
+            if anchored != 0 {
+                delta = anchored;
+            }
+        }
         Some((own as isize + delta).max(0) as usize)
     }
 
