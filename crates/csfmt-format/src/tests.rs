@@ -11754,3 +11754,42 @@ fn switch_expression_brace_in_a_lambda_body_follows_the_lambda_context() {
 "#;
     assert_ws_twice(input, expected_lambdas, expected_lambdas_again, &opts);
 }
+
+#[test]
+fn property_pattern_after_a_typeless_positional_paren_gets_a_space_without_initializer_braces() {
+    // With `object_collection_array_initializers` off, NewLineUserSettingFormattingRule gives
+    // a property pattern's `{` one space (ForceSpaces). SpacingFormattingRule answers first
+    // for the `(` of a parenthesized pattern or of a positional pattern after a type, not for
+    // a positional pattern's leading `(` (checked with dotnet format).
+    let input = r#"class C
+{
+    void M()
+    {
+        if (x is ({ } r)) { }
+        if (x is not ({ })) { }
+        if (x is T({ } r, 1)) { }
+        if (x is ({ A: 1 } and { B: 2 })) { }
+        var y = x switch { ({ } a, 1) => 1, _ => 3 };
+        if (x is ( { } r, var l)) { }
+        if (x is {A:{}}) { }
+        if (x is ({} r)) { }
+    }
+}
+"#;
+    let expected = r#"class C {
+    void M() {
+        if (x is ({ } r)) { }
+        if (x is not ({ })) { }
+        if (x is T({ } r, 1)) { }
+        if (x is ({ A: 1 } and { B: 2 })) { }
+        var y = x switch { ( { } a, 1) => 1, _ => 3 };
+        if (x is ( { } r, var l)) { }
+        if (x is { A: { } }) { }
+        if (x is ({ } r)) { }
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    assert_ws(input, expected, &opts);
+}

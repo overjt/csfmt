@@ -1153,6 +1153,16 @@ fn pattern_spacing(
     if p.is_none() && n.is_none() {
         return None;
     }
+    // The `{` of a property pattern after the `(` of a positional pattern without a type
+    // (`is ( { } a, b)`): `SpacingFormattingRule` has no rule for that `(`, so
+    // `NewLineUserSettingFormattingRule`'s `ForceSpaces(1)` before a property pattern's `{`
+    // applies when `object_collection_array_initializers` is off.
+    if p == Some(PatternRole::PositionalOpen { leading: true })
+        && next.kind == SyntaxKind::OpenBrace
+        && !options.new_line_before_open_brace.object_collection_array_initializers
+    {
+        return Some(SpaceAction::Single);
+    }
     // Positional pattern clause (`IsOpenParenInArgumentListOrPositionalPattern`): its `(`
     // only when a type precedes it, its `)` always.
     let p_call_open = p == Some(PatternRole::PositionalOpen { leading: false });
