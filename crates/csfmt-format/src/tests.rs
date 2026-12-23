@@ -12743,3 +12743,24 @@ fn property_pattern_after_its_type_in_a_list_or_positional_pattern() {
         assert_eq!(format_str(input, &braces).formatted, indented);
     }
 }
+
+#[test]
+fn parameter_attribute_with_a_directive_between_its_arguments_is_left_alone() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): a multi-line attributed
+    // parameter is `AddSuppressAllOperationIfOnMultipleLine` from its first `[`; a directive
+    // inside an attribute list (`[A(\n#if X\n a: 1\n#endif\n\t\t)] string s`) does not make the
+    // attribute conditional, so the `)]` line keeps its tabs.
+    // (Directives evaluated like dotnet format does, with no symbol defined.)
+    let mut options = test_options();
+    options.preprocessor_symbols = Some(Vec::new());
+    let mut none = options.clone();
+    none.new_line_before_open_brace = csfmt_config::NewLineBeforeOpenBrace::none();
+    for (input, expected, joined) in [
+        ("class C\n{\n\t[Test]\n\tpublic void M([A(\n#if X\n\t\ta: false\n#endif\n\t\t)] string context)\n\t{\n\t\tvar e = 1;\n\t}\n\tpublic void N([A(\n#if X\n\t\ta: false\n#endif\n\t\t)] string context) { }\n\tpublic void O(int a,\n#if X\n\t\tint b,\n#endif\n\t\tint c)\n\t{\n\t}\n}\n", "class C\n{\n    [Test]\n    public void M([A(\n#if X\n\t\ta: false\n#endif\n\t\t)] string context)\n    {\n        var e = 1;\n    }\n    public void N([A(\n#if X\n\t\ta: false\n#endif\n\t\t)] string context)\n    { }\n    public void O(int a,\n#if X\n\t\tint b,\n#endif\n        int c)\n    {\n    }\n}\n", "class C {\n    [Test]\n    public void M([A(\n#if X\n\t\ta: false\n#endif\n\t\t)] string context) {\n        var e = 1;\n    }\n    public void N([A(\n#if X\n\t\ta: false\n#endif\n\t\t)] string context) { }\n    public void O(int a,\n#if X\n\t\tint b,\n#endif\n        int c) {\n    }\n}\n"),
+        ("class C\n{\n\tpublic void M([A(\n#if X\n\t\ta: false\n#endif\n\t\t)] string context)\n\t{\n\t}\n\tpublic void N(int a\n#if X\n\t\t, int b\n#endif\n\t\t)\n\t{\n\t}\n\tpublic void O()\n\t{\n\t\tF(a\n#if X\n\t\t\t, b\n#endif\n\t\t\t);\n\t\tF(a,\n#if X\n\t\t\tb,\n#endif\n\t\t\tc);\n\t}\n\t[A(1\n#if X\n\t\t, 2\n#endif\n\t\t)]\n\tpublic void P() { }\n}\n", "class C\n{\n    public void M([A(\n#if X\n\t\ta: false\n#endif\n\t\t)] string context)\n    {\n    }\n    public void N(int a\n#if X\n\t\t, int b\n#endif\n        )\n    {\n    }\n    public void O()\n    {\n        F(a\n#if X\n\t\t\t, b\n#endif\n            );\n        F(a,\n#if X\n\t\t\tb,\n#endif\n            c);\n    }\n    [A(1\n#if X\n\t\t, 2\n#endif\n        )]\n    public void P() { }\n}\n", "class C {\n    public void M([A(\n#if X\n\t\ta: false\n#endif\n\t\t)] string context) {\n    }\n    public void N(int a\n#if X\n\t\t, int b\n#endif\n        ) {\n    }\n    public void O() {\n        F(a\n#if X\n\t\t\t, b\n#endif\n            );\n        F(a,\n#if X\n\t\t\tb,\n#endif\n            c);\n    }\n    [A(1\n#if X\n\t\t, 2\n#endif\n        )]\n    public void P() { }\n}\n"),
+        ("class C\n{\n\tpublic void M([A(\n#if X\n\t\ta: false\n#endif\n\t\t)] string context)\n\t{\n\t}\n\tpublic void N(\n#if X\n\t\t[A]\n#endif\n\t\tint a)\n\t{\n\t}\n\tpublic void O([A(\n#if X\n\t\ta: false,\n#else\n\t\ta: true,\n#endif\n\t\t   b: 1)] [B(\n#if Y\n\t\t\t1\n#endif\n\t\t\t)] string context, int d)\n\t{\n\t}\n\tpublic void P([A(\n#if X\n\t\ta: false\n#endif\n   )]   string    context)\n\t{\n\t}\n}\n", "class C\n{\n    public void M([A(\n#if X\n\t\ta: false\n#endif\n\t\t)] string context)\n    {\n    }\n    public void N(\n#if X\n\t\t[A]\n#endif\n        int a)\n    {\n    }\n    public void O([A(\n#if X\n\t\ta: false,\n#else\n\t\ta: true,\n#endif\n\t\t   b: 1)] [B(\n#if Y\n\t\t\t1\n#endif\n\t\t\t)] string context, int d)\n    {\n    }\n    public void P([A(\n#if X\n\t\ta: false\n#endif\n   )]   string    context)\n    {\n    }\n}\n", "class C {\n    public void M([A(\n#if X\n\t\ta: false\n#endif\n\t\t)] string context) {\n    }\n    public void N(\n#if X\n\t\t[A]\n#endif\n        int a) {\n    }\n    public void O([A(\n#if X\n\t\ta: false,\n#else\n\t\ta: true,\n#endif\n\t\t   b: 1)] [B(\n#if Y\n\t\t\t1\n#endif\n\t\t\t)] string context, int d) {\n    }\n    public void P([A(\n#if X\n\t\ta: false\n#endif\n   )]   string    context) {\n    }\n}\n"),
+    ] {
+        assert_eq!(format_str(input, &options).formatted, expected);
+        assert_eq!(format_str(input, &none).formatted, joined);
+    }
+}

@@ -892,9 +892,17 @@ impl SuppressedParameters {
             };
             let open = cst.nodes[attributes].first_tok;
             let last = node.last_tok - 1;
-            // (Not across a directive: without the project's symbols, the attributes may be
-            // in a branch Roslyn reads as disabled text. Only line breaks between tokens count,
-            // `TwoTokensOriginallyOnSameLine`: not those inside a multi-line raw string.)
+            // A directive inside an attribute list (between its arguments) leaves the list in
+            // place whatever the branch.
+            let lists: Vec<(usize, usize)> = cst
+                .direct_child_nodes_iter(id)
+                .filter(|&c| cst.nodes[c].kind == SyntaxKind::AttributeList)
+                .map(|c| (cst.nodes[c].first_tok, cst.nodes[c].last_tok - 1))
+                .collect();
+            // (Not across a directive elsewhere: without the project's symbols, the
+            // attributes may be in a branch Roslyn reads as disabled text. Only line breaks
+            // between tokens count, `TwoTokensOriginallyOnSameLine`: not those inside a
+            // multi-line raw string.)
             if cst.tokens[open].token.kind == SyntaxKind::OpenBracket
                 && cst.has_line_break_between(open, last)
                 && !(open..last).any(|t| {
@@ -903,6 +911,7 @@ impl SuppressedParameters {
                         .leading_trivia
                         .iter()
                         .any(|tr| tr.kind == SyntaxKind::PreprocessorDirective)
+                        && !lists.iter().any(|&(a, b)| a < t + 1 && t < b)
                 })
             {
                 ranges.push((open, last));
