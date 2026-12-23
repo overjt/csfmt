@@ -986,8 +986,8 @@ impl SuppressedParameters {
 /// branch opened before `open` (`#endif`, `#else` or `#elif` without its `#if` in between).
 fn leaves_conditional_branch(cst: &CstIndex<'_>, open: usize, last: usize) -> bool {
     let mut depth = 0usize;
-    for t in open + 1..=last {
-        for trivia in &cst.tokens[t].token.leading_trivia {
+    for entry in &cst.tokens[open + 1..=last] {
+        for trivia in &entry.token.leading_trivia {
             if trivia.kind != SyntaxKind::PreprocessorDirective {
                 continue;
             }
