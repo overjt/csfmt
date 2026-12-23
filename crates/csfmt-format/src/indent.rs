@@ -2950,8 +2950,14 @@ impl<'a> IndentCtx<'a> {
                     let child_start_line = first_token_line(cst, line_map, child_id);
                     if child_start_line > open_line {
                         if orig_tok_cols > self.orig_cols[open_line] {
-                            return (orig_tok_cols as isize + self.line_delta(open_line, computed))
-                                .max(0) as usize;
+                            // (No line operation: it moves with the statement's anchor, by the
+                            // delta of the statement's line then, not of the line of `(`:
+                            // `} while (` moves otherwise than `do` with
+                            // `csharp_indent_braces`.)
+                            let stmt_line = declaration_header_line(cst, line_map, node_id);
+                            let delta =
+                                self.anchored_stmt_delta(stmt_line, None, tok_idx, path, computed);
+                            return (orig_tok_cols as isize + delta).max(0) as usize;
                         }
                         if !cont_lines.contains(&open_line) {
                             cols += unit;
