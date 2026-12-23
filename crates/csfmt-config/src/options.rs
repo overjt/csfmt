@@ -818,13 +818,20 @@ impl FormatOptions {
         let mut matched = true;
         match key.as_str() {
             // --- .NET Using Directives ---
-            "dotnet_sort_system_directives_first" => {
-                matched = assign_bool(&mut self.sort_system_directives_first, val);
-                self.import_ordering_configured |= matched;
-            }
-            "dotnet_separate_import_directive_groups" => {
-                matched = assign_bool(&mut self.separate_import_directive_groups, val);
-                self.import_ordering_configured |= matched;
+            // Plain `Option2<bool>`s too (`GenerationOptions`), which the whitespace
+            // formatter reads (`TokenBasedFormattingRule` separates using groups): the whole
+            // value goes through `bool.TryParse`, the default otherwise.
+            "dotnet_sort_system_directives_first" | "dotnet_separate_import_directive_groups" => {
+                let (slot, default) = if key == "dotnet_sort_system_directives_first" {
+                    (&mut self.sort_system_directives_first, true)
+                } else {
+                    (&mut self.separate_import_directive_groups, false)
+                };
+                *slot = parse_bool(value.trim()).unwrap_or(default);
+                // csfmt's own switch for organizing imports in style mode.
+                self.import_ordering_configured |= parse_bool(val).is_some();
+                self.severities.remove(&key);
+                return;
             }
 
             // --- C# / .NET Syntactic Style (`dotnet format style`) ---
@@ -1198,15 +1205,6 @@ fn parse_bool(value: &str) -> Option<bool> {
         Some(false)
     } else {
         None
-    }
-}
-
-fn assign_bool(slot: &mut bool, value: &str) -> bool {
-    if let Some(b) = parse_bool(value) {
-        *slot = b;
-        true
-    } else {
-        false
     }
 }
 
