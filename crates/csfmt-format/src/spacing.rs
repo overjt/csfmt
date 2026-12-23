@@ -1462,7 +1462,7 @@ fn is_name_equals(cst: &CstIndex<'_>, assignment: usize) -> bool {
 }
 
 /// `o is T` where everything after `is` is a single type (Roslyn's IsExpression).
-fn is_type_test(cst: &CstIndex<'_>, is_idx: usize) -> bool {
+pub(crate) fn is_type_test(cst: &CstIndex<'_>, is_idx: usize) -> bool {
     let parent = cst.tokens[is_idx].parent;
     let is_tok = cst.tokens[is_idx].token;
     let mut rest = cst.nodes[parent]

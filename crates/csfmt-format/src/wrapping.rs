@@ -495,6 +495,33 @@ impl Generator<'_, '_> {
                 }
             }
             SyntaxKind::SwitchExpressionArm | SyntaxKind::SwitchExpression => add(ops, first, last),
+            // `case <pattern>:` (a `CasePatternSwitchLabel`: one with a `when` clause, a
+            // property or list pattern, a combinator, `var` or a relational operator).
+            SyntaxKind::SwitchLabel => {
+                let mut tokens = self.cst.direct_child_tokens_iter(node_id);
+                if tokens.next().is_some_and(|t| self.cst.tokens[t].token.is_keyword("case"))
+                    && tokens.any(|t| {
+                        let token = self.cst.tokens[t].token;
+                        matches!(token.kind, SyntaxKind::OpenBrace | SyntaxKind::OpenBracket)
+                            || ["when", "and", "or", "not", "var"].iter().any(|k| token.text == *k)
+                            || (token.kind == SyntaxKind::Operator
+                                && ["<", ">", "<=", ">="].contains(&token.text.as_str()))
+                    })
+                {
+                    add(ops, first, last);
+                }
+            }
+            // `expression is <pattern>` (an `IsPatternExpression`, not `o is T`).
+            SyntaxKind::BinaryExpression => {
+                if let Some(is_tok) = self
+                    .cst
+                    .direct_child_tokens_iter(node_id)
+                    .find(|&t| self.cst.tokens[t].token.is_keyword("is"))
+                    && !crate::spacing::is_type_test(self.cst, is_tok)
+                {
+                    add(ops, first, last);
+                }
+            }
             SyntaxKind::ConstructorInitializer => {
                 if let Some(ctor) = self.cst.nodes[node_id].parent
                     && let Some(body) = self.child_of_kind(ctor, SyntaxKind::Block)
