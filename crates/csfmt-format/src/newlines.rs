@@ -44,10 +44,16 @@ pub(crate) fn format_newlines_with_cst(
     // `{`/`}` suppress and line operations still apply: the brace pair is valid).
     let missing = MissingTokens::build(cst, errors);
     let pattern_braces = PatternBraces::build(cst, &missing);
+    let pattern_roles = crate::patterns::PatternRoles::build(cst);
     let unclosed = pattern_braces
         .unclosed
         .iter()
         .map(|&(open, after)| (open, after - 1, false));
+    // With `object_collection_array_initializers` off, the gap before a property pattern's
+    // `{` gets no line operation from any rule (`NewLineUserSettingFormattingRule` answers
+    // `null`, also over the `,` of a switch expression arm): `true` joins it, `false` keeps
+    // its line breaks. Applied after every other rule.
+    let mut pattern_open_gaps: Vec<(usize, bool)> = Vec::new();
     for (open_idx, close_idx, has_close) in pattern_braces
         .pairs
         .iter()
@@ -57,17 +63,18 @@ pub(crate) fn format_newlines_with_cst(
         if open_idx == 0 {
             continue;
         }
+        // With the option off, `NewLineUserSettingFormattingRule` forces the space before a
+        // pattern's `{` (`x is\n{ A: 1 }` joins), one-line or not.
+        if !options
+            .new_line_before_open_brace
+            .object_collection_array_initializers
+        {
+            pattern_open_gaps.push((
+                open_idx,
+                can_pull_pattern_open_brace(cst, &pattern_roles, open_idx, close_idx, has_close),
+            ));
+        }
         if !cst.has_newline_within(open_idx, close_idx) {
-            // With the option off, `NewLineUserSettingFormattingRule` forces the space before
-            // a one-line pattern's `{` too (`x is\n{ A: 1 }` joins), except at the start of a
-            // switch expression arm (after `,` or `{`: `ForceSpacesIfOnSingleLine`).
-            if !options
-                .new_line_before_open_brace
-                .object_collection_array_initializers
-                && can_pull_open_brace_onto_prev_line(cst, open_idx)
-            {
-                set_directive(&mut directives, open_idx, GapDirective::RemoveNewline);
-            }
             continue;
         }
         if options
@@ -75,8 +82,6 @@ pub(crate) fn format_newlines_with_cst(
             .object_collection_array_initializers
         {
             set_directive(&mut directives, open_idx, GapDirective::EnsureNewline);
-        } else if can_pull_open_brace_onto_prev_line(cst, open_idx) {
-            set_directive(&mut directives, open_idx, GapDirective::RemoveNewline);
         }
         if has_close && open_idx + 1 < close_idx {
             set_directive(&mut directives, open_idx + 1, GapDirective::EnsureNewline);
@@ -217,6 +222,14 @@ pub(crate) fn format_newlines_with_cst(
                     }
                 }
             }
+        }
+    }
+
+    for (open_idx, pull) in pattern_open_gaps {
+        if pull {
+            directives.insert(open_idx, GapDirective::RemoveNewline);
+        } else {
+            directives.remove(&open_idx);
         }
     }
 
@@ -1122,6 +1135,67 @@ fn can_pull_open_brace_onto_prev_line(cst: &CstIndex<'_>, open_idx: usize) -> bo
         prev.kind,
         SyntaxKind::Semicolon | SyntaxKind::OpenBrace | SyntaxKind::Comma
     )
+}
+
+/// Whether the `{` of a property pattern joins the previous line with
+/// `object_collection_array_initializers` off. `NewLineUserSettingFormattingRule` then gives
+/// the pair no line operation (overriding the `,` of a switch expression's) and forces one
+/// space (`ForceSpaces`), except before the `{` that starts a switch expression arm whose
+/// pattern is that recursive pattern (`ForceSpacesIfOnSingleLine`). `SpacingFormattingRule`
+/// comes first in the chain and answers itself (keeping the line break) after the `(` of a
+/// parenthesized pattern or of a positional pattern after a type (`C(`; a leading one is
+/// left alone, as a tuple: `(\n{` joins as `( {`), the `[` or a `,` of a list pattern, `and` / `or` and
+/// `not`.
+fn can_pull_pattern_open_brace(
+    cst: &CstIndex<'_>,
+    roles: &crate::patterns::PatternRoles,
+    open_idx: usize,
+    close_idx: usize,
+    has_close: bool,
+) -> bool {
+    use crate::patterns::PatternRole;
+    if matches!(
+        roles.get(open_idx - 1),
+        Some(
+            PatternRole::PositionalOpen { leading: false }
+                | PatternRole::ParenOpen
+                | PatternRole::ListOpen
+                | PatternRole::ListComma
+                | PatternRole::Combinator
+                | PatternRole::Not
+        )
+    ) {
+        return false;
+    }
+    let holder = cst.tokens[open_idx].parent;
+    if cst.nodes[holder].kind == SyntaxKind::SwitchExpressionArm
+        && cst.nodes[holder].first_tok == open_idx
+    {
+        // `{ A: 1 } =>`, `{ A: 1 } when`, `{ A: 1 } x =>`: the arm's pattern is the
+        // recursive pattern itself (not `{ A: 1 } or { B: 2 }`).
+        if !has_close {
+            return false;
+        }
+        let mut next = close_idx + 1;
+        if cst
+            .tokens
+            .get(next)
+            .is_some_and(|t| t.token.kind == SyntaxKind::Identifier && t.token.text != "when")
+        {
+            next += 1;
+        }
+        let direct = cst
+            .tokens
+            .get(next)
+            .is_none_or(|t| matches!(t.token.text.as_str(), "=>" | "when"));
+        return !direct;
+    }
+    // (Elsewhere the generic exclusions hold: a `,` or `{` before the pattern only starts a
+    // switch expression arm, handled above, or a positional subpattern, which joins.)
+    if cst.tokens[open_idx - 1].token.kind == SyntaxKind::Comma {
+        return true;
+    }
+    can_pull_open_brace_onto_prev_line(cst, open_idx)
 }
 
 fn should_expand_initializer_members(
