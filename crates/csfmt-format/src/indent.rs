@@ -1551,9 +1551,7 @@ impl<'a> IndentCtx<'a> {
         // relative to its `{`: it only moves with the alignment block relative to the line
         // of `new`, when that line moved in the anchor phase.
         let implicit_array_close = cst.tokens[tok_idx].token.kind == SyntaxKind::CloseBrace
-            && !cst
-                .direct_child_nodes_iter(parent)
-                .any(|id| cst.nodes[id].kind == SyntaxKind::ArrayType);
+            && !explicit_array_creation(cst, parent);
         // An initializer item gets a line operation after `{` or `,`: it is placed before
         // anchors apply.
         let item_line = |first: usize| {
@@ -4389,13 +4387,22 @@ fn reindented_collection_brace(cst: &CstIndex<'_>, tok_idx: usize, options: &For
                 ))
         }
         SyntaxKind::CloseBrace => {
-            parent_kind == SyntaxKind::ArrayCreationExpression
-                && cst
-                    .direct_child_nodes_iter(parent)
-                    .any(|id| cst.nodes[id].kind == SyntaxKind::ArrayType)
+            parent_kind == SyntaxKind::ArrayCreationExpression && explicit_array_creation(cst, parent)
         }
         _ => false,
     }
+}
+
+/// Whether the array creation `node` names its type (`new int[] {`, `new int[32] {`), as
+/// opposed to `new[] {`: Roslyn's `ArrayCreationExpression`, with an `ArrayType`. (csfmt
+/// parses the sizes of `new int[32]` as a bracketed argument list after the element type.)
+fn explicit_array_creation(cst: &CstIndex<'_>, node: usize) -> bool {
+    cst.direct_child_nodes_iter(node).any(|id| {
+        matches!(
+            cst.nodes[id].kind,
+            SyntaxKind::ArrayType | SyntaxKind::BracketedArgumentList
+        )
+    })
 }
 
 /// `true` when the `when` of case label `label` comes before token `tok_idx`.
