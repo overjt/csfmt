@@ -253,24 +253,22 @@ fn absorb_discovery(
             for g in &proj.global_analyzer_config_files {
                 all_globals.insert(g.clone());
             }
+            let matched: BTreeSet<&PathBuf> =
+                proj.files.iter().filter(|f| filter.matches(f)).collect();
             // Like `dotnet format`, a document compiled by several projects (or target
             // frameworks) is formatted once, with the parse options of the first build
             // that compiles it, in solution then target framework order.
             for build in &proj.builds {
-                for file in &build.files {
-                    if filter.matches(file) {
-                        symbol_map
-                            .entry(file.clone())
-                            .or_insert_with(|| build.preprocessor_symbols.clone());
+                for file in build.files.iter().filter(|f| matched.contains(f)) {
+                    if !symbol_map.contains_key(file) {
+                        symbol_map.insert(file.clone(), build.preprocessor_symbols.clone());
                     }
                 }
             }
-            for file in &proj.files {
-                if filter.matches(file) {
-                    let entry = file_map.entry(file.clone()).or_default();
-                    for g in &proj.global_analyzer_config_files {
-                        entry.insert(g.clone());
-                    }
+            for file in matched {
+                let entry = file_map.entry(file.clone()).or_default();
+                for g in &proj.global_analyzer_config_files {
+                    entry.insert(g.clone());
                 }
             }
             if include_razor {
