@@ -13962,3 +13962,37 @@ fn switch_expression_braces_shift_with_a_line_their_anchor_moved() {
         &options,
     );
 }
+
+#[test]
+fn collection_expression_edge_trivia_is_rewritten_when_the_edge_moves() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401). The token pairs after `[` and
+    // before `]` of a multi-line collection expression are not spacing-suppressed: when the
+    // first element or the `]` moves with its anchor, Roslyn rewrites the complex trivia
+    // before it (`ComplexTrivia.WithIndentation`), dropping the whitespace before each line
+    // break and emptying whitespace-only lines. A `]` after a trailing `,` stays, and so does
+    // that trivia.
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n      static int[] X =>\n        [ \n            //0\n            1,\n         2 \n   \n            //3\n   \n        ];\n      static int[] Y =>\n        [1,\n         2, \n            //3\n        ];\n      void M()\n      {\n            int[] z = [ \n                // c\n                1, \n                2 /* x */ \n                    // d\n                ];\n      }\n}\n",
+        "class C\n{\n    static int[] X =>\n      [\n          //0\n          1,\n         2\n\n      //3\n\n      ];\n    static int[] Y =>\n      [1,\n         2, \n            //3\n        ];\n    void M()\n    {\n        int[] z = [\n            // c\n            1,\n                2 /* x */\n            // d\n            ];\n    }\n}\n",
+        &options,
+    );
+    // In a switch expression arm, the `]` and its comment move by the arm's anchor delta.
+    assert_ws(
+        "class C\n{\n    object M(object x, object yi)\n    {\n            F(a,\n              x switch\n              {\n                  1 =>\n                      2,\n                  _ => y switch\n                  {\n                      2 =>\n                          3,\n                      _ =>\n                          4\n                  }\n              });\n            var z = cond\n                ? 1\n                : x switch\n                {\n                    1 when a ||\n                           b =>\n                        new\n                        {\n                            A = 1\n                        },\n                    2 =>\n                        new[]\n                        {\n                            1\n                        },\n                    3 =>\n                        () =>\n                        {\n                            return 1;\n                        },\n                    _ => 0\n                };\n            return cond\n                       ? x switch\n                         {\n                             1 =>\n                                 2,\n                             _ => 3\n                         }\n                       : (x, y) switch\n                         {\n                             (1, _) =>\n                                 [1,\n                                  2 \n                                     // c\n                                 ],\n                             _ => 3\n                         };\n    }\n}\n",
+        "class C\n{\n    object M(object x, object yi)\n    {\n        F(a,\n          x switch\n          {\n              1 =>\n                  2,\n              _ => y switch\n              {\n                  2 =>\n                      3,\n                  _ =>\n                      4\n              }\n          });\n        var z = cond\n            ? 1\n            : x switch\n            {\n                1 when a ||\n                       b =>\n                    new\n                    {\n                        A = 1\n                    },\n                2 =>\n                    new[]\n                    {\n                            1\n                    },\n                3 =>\n                    () =>\n                    {\n                        return 1;\n                    }\n                ,\n                _ => 0\n            };\n        return cond\n                   ? x switch\n                   {\n                       1 =>\n                               2,\n                       _ => 3\n                   }\n                   : (x, y) switch\n                   {\n                       (1, _) =>\n                               [1,\n                                  2\n                               // c\n                               ],\n                       _ => 3\n                   };\n    }\n}\n",
+        &options,
+    );
+    let mut options = test_options();
+    options.indent_size = 2;
+    options.indent_braces = true;
+    options.indent_case_contents = false;
+    options.indent_switch_labels = false;
+    options.indent_labels = LabelIndentation::FlushLeft;
+    options.indent_case_contents_when_block = false;
+    assert_ws(
+        "class C\n{\n    static int[] X =>\n        [1,\n         2 \n            //3\n        ];\n}\n",
+        "class C\n  {\n  static int[] X =>\n      [1,\n         2\n      //3\n      ];\n  }\n",
+        &options,
+    );
+}

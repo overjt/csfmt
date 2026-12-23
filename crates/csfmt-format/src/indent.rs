@@ -1053,6 +1053,47 @@ pub(crate) fn format_indent_with_cst<'a>(
         reformatted_closes.push(close);
     }
 
+    // The pairs at the edges of a multi-line collection expression (after `[`, before `]`)
+    // are not suppressed either (`is_collection_expression_edge`): when the edge token moves
+    // with its anchor, Roslyn rewrites the complex trivia before it
+    // (`ComplexTrivia.WithIndentation`), which drops the whitespace before each line break
+    // in it (after the token before, after a comment) and empties whitespace-only lines.
+    let mut strip_trailing = vec![false; num_lines];
+    for idx in 1..cst.tokens.len() {
+        if !frozen.is_collection_expression_edge(cst, idx) || !complex_gap(cst, idx) {
+            continue;
+        }
+        let owner_line = line_map.line_of(cst.tokens[idx].token.range.start);
+        if first_tok_on_line[owner_line] != Some(idx)
+            || !line_target_cols[owner_line].is_some_and(|target| {
+                target != leading_ws_cols(line_map.line_content(owner_line), options.tab_width)
+            })
+        {
+            continue;
+        }
+        let trivia: Vec<&SyntaxTrivia> = cst.tokens[idx - 1]
+            .token
+            .trailing_trivia
+            .iter()
+            .chain(&cst.tokens[idx].token.leading_trivia)
+            .collect();
+        // (Directives, disabled text and comments over several lines are left to the other
+        // rules.)
+        if trivia.iter().any(|t| match t.kind {
+            SyntaxKind::Whitespace | SyntaxKind::EndOfLine | SyntaxKind::SingleLineComment => false,
+            SyntaxKind::MultiLineComment => line_map.line_of(t.range.start) != line_map.line_of(t.range.end),
+            _ => true,
+        }) {
+            continue;
+        }
+        for pair in trivia.windows(2) {
+            if pair[0].kind == SyntaxKind::Whitespace && pair[1].kind == SyntaxKind::EndOfLine {
+                strip_trailing[line_map.line_of(pair[0].range.start)] = true;
+            }
+        }
+        reformatted_closes.push(idx);
+    }
+
     // A comment right below a `///` documentation comment shares its line with it for
     // `CodeShapeAnalyzer`: the documentation comment's last line break belongs to it, not to
     // an end-of-line trivia, so the comment is checked against the `///` line's indentation.
@@ -1234,9 +1275,9 @@ pub(crate) fn format_indent_with_cst<'a>(
                 out.push_str(line_map.line_eol(line - 1));
             }
             out.push_str(target_indent);
-            out.push_str(body);
+            out.push_str(strip_end(body, strip_trailing[line]));
         } else {
-            out.push_str(content);
+            out.push_str(strip_end(content, strip_trailing[line]));
         }
         out.push_str(eol);
     }
@@ -4619,6 +4660,15 @@ enum IndentGap {
 
 /// Whether the trivia between token `tok_idx` and the one before holds anything but
 /// whitespace and line breaks (Roslyn's `ComplexTrivia`).
+/// `text` without its trailing horizontal whitespace when `strip` is set.
+fn strip_end(text: &str, strip: bool) -> &str {
+    if strip {
+        text.trim_end_matches(csfmt_syntax::is_horizontal_whitespace)
+    } else {
+        text
+    }
+}
+
 pub(crate) fn complex_gap(cst: &CstIndex<'_>, tok_idx: usize) -> bool {
     tok_idx > 0
         && cst.tokens[tok_idx - 1]
