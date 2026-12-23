@@ -2539,33 +2539,43 @@ impl Parser {
         res
     }
 
+    fn at_function_pointer_type(&self) -> bool {
+        self.at_kw("delegate") && self.at_n_text(1, "*")
+    }
+
+    /// A function pointer type (C# 9): `delegate*<int, void>` or
+    /// `delegate* unmanaged[Cdecl]<int, void>`.
+    fn parse_function_pointer_type(&mut self) -> SyntaxElement {
+        let mut children = Vec::new();
+        self.bump_into(&mut children); // delegate
+        self.bump_into(&mut children); // *
+        if self.at_kw("managed") || self.at_kw("unmanaged") {
+            self.bump_into(&mut children);
+            if self.at(SyntaxKind::OpenBracket) {
+                children.push(SyntaxElement::Node(self.parse_bracketed_argument_list()));
+            }
+        } else if self.at_bad_function_pointer_calling_convention(0) {
+            // Roslyn takes an identifier followed by `[` or `<` as a misspelled
+            // `unmanaged`/`managed` (`delegate*invalid[Cdecl]<int>`), which it leaves as
+            // written: keep it in an error node.
+            self.error("expected 'managed' or 'unmanaged'");
+            let mut bad = Vec::new();
+            self.bump_into(&mut bad);
+            children.push(SyntaxElement::Node(SyntaxNode::new(SyntaxKind::Error, bad)));
+            if self.at(SyntaxKind::OpenBracket) {
+                children.push(SyntaxElement::Node(self.parse_bracketed_argument_list()));
+            }
+        }
+        if self.at_text("<") {
+            children.push(SyntaxElement::Node(self.parse_type_argument_list()));
+        }
+        SyntaxElement::Node(SyntaxNode::new(SyntaxKind::GenericName, children))
+    }
+
     fn parse_type_inner(&mut self, stop_at_ternary: bool) -> SyntaxElement {
         // Function pointer type (C# 9): `delegate*<int, void>` or `delegate* unmanaged[Cdecl]<int, void>`
-        let mut ty = if self.at_kw("delegate") && self.at_n_text(1, "*") {
-            let mut children = Vec::new();
-            self.bump_into(&mut children); // delegate
-            self.bump_into(&mut children); // *
-            if self.at_kw("managed") || self.at_kw("unmanaged") {
-                self.bump_into(&mut children);
-                if self.at(SyntaxKind::OpenBracket) {
-                    children.push(SyntaxElement::Node(self.parse_bracketed_argument_list()));
-                }
-            } else if self.at_bad_function_pointer_calling_convention(0) {
-                // Roslyn takes an identifier followed by `[` or `<` as a misspelled
-                // `unmanaged`/`managed` (`delegate*invalid[Cdecl]<int>`), which it leaves as
-                // written: keep it in an error node.
-                self.error("expected 'managed' or 'unmanaged'");
-                let mut bad = Vec::new();
-                self.bump_into(&mut bad);
-                children.push(SyntaxElement::Node(SyntaxNode::new(SyntaxKind::Error, bad)));
-                if self.at(SyntaxKind::OpenBracket) {
-                    children.push(SyntaxElement::Node(self.parse_bracketed_argument_list()));
-                }
-            }
-            if self.at_text("<") {
-                children.push(SyntaxElement::Node(self.parse_type_argument_list()));
-            }
-            SyntaxElement::Node(SyntaxNode::new(SyntaxKind::GenericName, children))
+        let mut ty = if self.at_function_pointer_type() {
+            self.parse_function_pointer_type()
         } else if self.at(SyntaxKind::OpenParen) {
             SyntaxElement::Node(self.parse_tuple_type())
         } else if self.is_predefined_type_at(0) {
@@ -4613,7 +4623,11 @@ impl Parser {
     }
 
     fn parse_type_for_new(&mut self) -> SyntaxElement {
-        let mut ty = if self.at(SyntaxKind::OpenParen) {
+        // `new delegate*<int, void>[n]`: Roslyn's ParseType reads a function pointer element
+        // type here like anywhere else (ParseFunctionPointerTypeSyntax).
+        let mut ty = if self.at_function_pointer_type() {
+            self.parse_function_pointer_type()
+        } else if self.at(SyntaxKind::OpenParen) {
             SyntaxElement::Node(self.parse_tuple_type())
         } else if self.is_predefined_type_at(0) {
             SyntaxElement::Token(self.bump().unwrap())
