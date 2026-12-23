@@ -219,7 +219,7 @@ fn discover_workspace_files_inner(
 struct ScanAccumulator {
     /// File -> `.globalconfig` files of its owning projects.
     file_map: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
-    /// File -> preprocessor symbols of its first owning project.
+    /// File -> preprocessor symbols of the first project build that compiles it.
     symbol_map: BTreeMap<PathBuf, Vec<String>>,
     all_globals: BTreeSet<PathBuf>,
     projects_count: usize,
@@ -253,11 +253,20 @@ fn absorb_discovery(
             for g in &proj.global_analyzer_config_files {
                 all_globals.insert(g.clone());
             }
+            // Like `dotnet format`, a document compiled by several projects (or target
+            // frameworks) is formatted once, with the parse options of the first build
+            // that compiles it, in solution then target framework order.
+            for build in &proj.builds {
+                for file in &build.files {
+                    if filter.matches(file) {
+                        symbol_map
+                            .entry(file.clone())
+                            .or_insert_with(|| build.preprocessor_symbols.clone());
+                    }
+                }
+            }
             for file in &proj.files {
                 if filter.matches(file) {
-                    symbol_map
-                        .entry(file.clone())
-                        .or_insert_with(|| proj.preprocessor_symbols.clone());
                     let entry = file_map.entry(file.clone()).or_default();
                     for g in &proj.global_analyzer_config_files {
                         entry.insert(g.clone());
