@@ -7418,3 +7418,28 @@ fn reformatted_comments_before_a_query_clause_follow_the_tree_search() {
     let expected = "public class T\n{\n    public virtual Task G1(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                  // g1\n                  where o.OrderID == 10643\n                  select o);\n\n    public virtual Task G2(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                      // g2\n                  where o.OrderID == 10643\n                  select o);\n\n    public virtual Task G3(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                  // g3\n                  where o.OrderID == 10643\n                  select o);\n\n    public virtual Task G4(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                      // g4\n                  where o.OrderID == 10643\n                  select o);\n\n    public virtual Task G5(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                  // g5\n                  where o.OrderID == 10643\n                  select o);\n\n    public virtual Task G6(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                  // g6\n                  where o.OrderID == 10643\n                  select o);\n}\n";
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn lines_anchored_to_a_split_line_move_with_its_original_first_token() {
+    // Verified with `dotnet format whitespace`: `AddAnchorIndentationOperation` anchors a
+    // statement to the first token of its line in the original text, so when the statement
+    // after `{` moves to its own line, its continuation lines move by the delta of `{` (or of
+    // the line's first token when `{` moves too), not by the statement's own.
+    let input = "class C\n{\n    void M()\n    {\n        if (x) {     Foo(\n                \"a\");\n        }\n        if (x)\n          {     Foo(\n                \"a\");\n          }\n        if (x)\n        {     var y = Foo(\n                \"a\");\n        }\n        if (x)\n        {     Foo(); Bar(\n                \"a\");\n        }\n    }\n    void N() {   Foo(\n            \"a\");\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        if (x)\n        {\n            Foo(\n                \"a\");\n        }\n        if (x)\n        {\n            Foo(\n              \"a\");\n        }\n        if (x)\n        {\n            var y = Foo(\n                \"a\");\n        }\n        if (x)\n        {\n            Foo(); Bar(\n                \"a\");\n        }\n    }\n    void N()\n    {\n        Foo(\n            \"a\");\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn split_lines_keep_their_own_delta_for_trailing_comments() {
+    // Verified with `dotnet format whitespace` (preserve single-line statements and blocks
+    // off): comment lines below a trailing comment follow it where its split line put it,
+    // while continuation lines anchored to the split line move with the first token of the
+    // original line (`if`).
+    let input = "class C\n{\n   void M()\n   {\n      if (member == null) return; // Member would be null\n                                  // The valueFactory is already invoked\n                                  // which does not select.\n\n      if (a) { Foo(\n            1); } // after\n      if (b) Bar(1,\n            2); // c\n                // d\n      lock (x)\n      {\n      }\n   }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        if (member == null)\n            return; // Member would be null\n                    // The valueFactory is already invoked\n                    // which does not select.\n\n        if (a)\n        {\n            Foo(\n              1);\n        } // after\n        if (b)\n            Bar(1,\n              2); // c\n                  // d\n        lock (x)\n        {\n        }\n    }\n}\n";
+    let mut options = test_options();
+    options.preserve_single_line_statements = false;
+    options.preserve_single_line_blocks = false;
+    assert_ws(input, expected, &options);
+}

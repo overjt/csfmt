@@ -559,7 +559,7 @@ pub(crate) fn format_indent_with_cst<'a>(
                     // column of the comment above is its column shifted with its line.
                     let shifted = |prev: usize, col: usize| {
                         let delta = cont_delta[prev]
-                            .unwrap_or_else(|| ctx.line_delta(prev, &line_target_cols));
+                            .unwrap_or_else(|| ctx.own_line_delta(prev, &line_target_cols));
                         (col as isize + delta).max(0) as usize
                     };
                     // The `///` lines of a documentation comment are one trivia: Roslyn puts
@@ -704,7 +704,7 @@ pub(crate) fn format_indent_with_cst<'a>(
                             - orig_open_cols as isize
                     }
                     CommentStart::AfterTrivia => cont_delta[open_line]
-                        .unwrap_or_else(|| ctx.line_delta(open_line, &line_target_cols)),
+                        .unwrap_or_else(|| ctx.own_line_delta(open_line, &line_target_cols)),
                 });
                 continue;
             }
@@ -1083,6 +1083,32 @@ impl<'a> IndentCtx<'a> {
     }
 
     fn line_delta(&self, line: usize, computed: &[Option<usize>]) -> isize {
+        if self.suppress_deltas.get() {
+            return 0;
+        }
+        // A line the newline pass split off moves what is anchored to it by the delta of the
+        // first token of its original line: `AddAnchorIndentationOperation` takes
+        // `FirstTokenOfBaseTokenLine` in the original text (`{     Foo(\n"a");` keeps `"a"`
+        // where it is when `{` stays, wherever `Foo` goes).
+        let count = self.cst.tokens.len();
+        if let Some(first) = self.first_tok_on_line[line]
+            && self.original.starts_line(first, count) == Some(false)
+        {
+            let mut base = first;
+            while base > 0 && self.original.starts_line(base, count) == Some(false) {
+                base -= 1;
+            }
+            let base_line = self.line_map.line_of(self.cst.tokens[base].token.range.start);
+            if base_line < line {
+                return self.line_delta(base_line, computed);
+            }
+        }
+        self.own_line_delta(line, computed)
+    }
+
+    /// How far `line` itself moves, for what moves with its tokens (a trailing comment, the
+    /// rest of a block comment that starts on it), not with its anchor.
+    fn own_line_delta(&self, line: usize, computed: &[Option<usize>]) -> isize {
         if self.suppress_deltas.get() {
             return 0;
         }
