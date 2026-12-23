@@ -12674,3 +12674,19 @@ fn gap_holding_a_mid_line_directive_is_left_as_written() {
     options.indent_style = IndentStyle::Tab;
     assert_ws("class C\n{\n    void M()\n    {\n        F(a #, b);\n   G( 1 ,2 );\n        F(a); #x\n   I( 1 ,2 );\n        /* c */ #if X\n        L();\n    }\n}\n", "class C\n{\n\tvoid M()\n\t{\n\t\tF(a #, b);\n   G(1, 2);\n\t\tF(a); #x\n   I(1, 2);\n        /* c */ #if X\n        L();\n\t}\n}\n", &options);
 }
+
+#[test]
+fn region_in_disabled_code_off_its_base_indentation_rewrites_the_trivia() {
+    // Checked with `dotnet format whitespace --folder` (SDK 10.0.401, no symbols): a
+    // `#region` in disabled code keeps its column (`LineColumnRule.Preserve`), but
+    // `CodeShapeAnalyzer.OnRegion` still has the trivia formatted when that column is not
+    // `GetBaseIndentation` of its position (0 at the end of the file), so the span's other
+    // directives are formatted (`#if DEBUG||TESTING` under `none`, `#if A || B`); a region at
+    // its base indentation leaves the span alone.
+    let mut options = test_options();
+    options.preprocessor_symbols = Some(Vec::new());
+    assert_ws("class C\n{\n    int a;\n#if X\n        #region R\n    int b;\n        #endregion\n#endif\n#if A||B\n#endif\n    int c;\n}\n", "class C\n{\n    int a;\n#if X\n        #region R\n    int b;\n        #endregion\n#endif\n#if A || B\n#endif\n    int c;\n}\n", &options);
+    assert_ws("class C\n{\n    int a;\n#if X\n    #region R\n    int b;\n    #endregion\n#endif\n#if A||B\n#endif\n    int c;\n}\n", "class C\n{\n    int a;\n#if X\n    #region R\n    int b;\n    #endregion\n#endif\n#if A||B\n#endif\n    int c;\n}\n", &options);
+    options.space_around_binary_operators = BinaryOperatorSpacing::None;
+    assert_ws("#if X\nnamespace N\n{\n    class C\n    {\n#if DEBUG || TESTING\n        int a;\n#endif\n\n        #region Role\n\n        #endregion\n    }\n}\n#endif\n", "#if X\nnamespace N\n{\n    class C\n    {\n#if DEBUG||TESTING\n        int a;\n#endif\n\n        #region Role\n\n        #endregion\n    }\n}\n#endif\n", &options);
+}

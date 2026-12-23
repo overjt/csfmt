@@ -80,6 +80,16 @@ pub(crate) fn apply(
             continue;
         }
         let old_gap = gap(&before_tokens);
+        // (Bad directives are no regions for `OnRegion`: an `#endregion` that closes none.)
+        let has_region = old_gap.iter().any(|t| {
+            t.kind == SyntaxKind::PreprocessorDirective
+                && matches!(directive_keyword(&t.text), Some("region" | "endregion"))
+        });
+        let bad_directives: &[usize] = match &options.preprocessor_symbols {
+            Some(symbols) if has_region => bad
+                .get_or_insert_with(|| csfmt_syntax::branch_directives(before, symbols).bad),
+            _ => &[],
+        };
         let rewritten = comparable(&old_gap, at_eof) != comparable(&new_gap, at_eof)
             || (at_eof && ends_with_unterminated_line(&old_gap))
             || has_doc_comment_followed_by_directive(&new_gap)
@@ -91,7 +101,16 @@ pub(crate) fn apply(
                 options.tab_width,
             )
             || (comment_before_continuation(&cst, i, &new_gap, after, options.tab_width)
-                && !original.keeps_comments(i, cst.tokens.len(), &columns));
+                && !original.keeps_comments(i, cst.tokens.len(), &columns))
+            || (has_region
+                && region_off_base_indentation(&old_gap, i == 0, options.tab_width, |offset| {
+                    if bad_directives.binary_search(&offset).is_ok() {
+                        return None;
+                    }
+                    original
+                        .base_indentation_at_offset(offset, cst.tokens.len(), &columns)
+                        .or(at_eof.then_some(0))
+                }));
         if !rewritten {
             continue;
         }
@@ -154,6 +173,47 @@ pub(crate) fn apply(
     }
     out.push_str(&after[cursor..]);
     out
+}
+
+/// `CodeShapeAnalyzer.OnRegion`: Roslyn reformats the trivia when a `#region` or
+/// `#endregion` starting its line is not at `GetBaseIndentation` of its position (`base`,
+/// by byte offset in the original document; `None` for a bad directive). That rewrites the span even when the region
+/// keeps its column (in disabled code, `LineColumnRule.Preserve`), so the other directives
+/// of the span are formatted.
+fn region_off_base_indentation(
+    gap: &[SyntaxTrivia],
+    at_file_start: bool,
+    tab_width: usize,
+    base: impl Fn(usize) -> Option<usize>,
+) -> bool {
+    let mut line_start = at_file_start;
+    let mut indentation = 0;
+    for t in gap {
+        match t.kind {
+            SyntaxKind::Whitespace => {
+                if line_start {
+                    indentation += width(&t.text, tab_width);
+                }
+            }
+            SyntaxKind::EndOfLine => {
+                line_start = true;
+                indentation = 0;
+            }
+            SyntaxKind::DisabledText if t.text.ends_with(['\n', '\r']) => {
+                line_start = true;
+                indentation = 0;
+            }
+            SyntaxKind::PreprocessorDirective
+                if line_start
+                    && matches!(directive_keyword(&t.text), Some("region" | "endregion"))
+                    && base(t.range.start).is_some_and(|b| b != indentation) =>
+            {
+                return true;
+            }
+            _ => line_start = false,
+        }
+    }
+    false
 }
 
 /// Roslyn measures the indentation of the token after complex trivia (with a comment, a
