@@ -656,7 +656,34 @@ pub(crate) fn format_indent_with_cst<'a>(
                         keeps_comment_text = true;
                         orig_cols[line]
                     } else {
-                        aligned.or(at_construct_start).unwrap_or(normal)
+                        // A comment group before a token that has a new-line operation
+                        // starts at `PreserveLinesWithDefaultIndentation`: the base
+                        // indentation of its position, which differs from the token's own
+                        // after a nested query (whose alignment block spans the trivia that
+                        // follows it).
+                        aligned.or(at_construct_start).unwrap_or_else(|| {
+                            let default = owner_tok
+                                .filter(|&owner| {
+                                    matches!(
+                                        trivia.kind,
+                                        SyntaxKind::SingleLineComment | SyntaxKind::MultiLineComment
+                                    ) && query_clause_line_operation(cst, owner)
+                                })
+                                .and_then(|owner| {
+                                    original.base_indentation_before(
+                                        owner,
+                                        cst.tokens.len(),
+                                        &FormattedColumns {
+                                            cst,
+                                            line_map: &line_map,
+                                            line_target_cols: &line_target_cols,
+                                            first_tok_on_line: &first_tok_on_line,
+                                            tab_width: options.tab_width,
+                                        },
+                                    )
+                                });
+                            default.unwrap_or(normal)
+                        })
                     }
                 }
             }
@@ -3153,6 +3180,29 @@ fn has_top_level_pattern_combinator(cst: &CstIndex<'_>, is_expr: usize) -> bool 
 
 /// Formatted token columns while the indentation pass runs: lines above the current one
 /// already have their target column.
+/// Whether `QueryExpressionFormattingRule.GetAdjustNewLinesOperation` gives token `idx` a
+/// new-line operation: the keyword starting a query clause (`from`, `where`, `let`, `join`,
+/// `orderby`, `group` or `select`), except the first `from` of a query expression.
+fn query_clause_line_operation(cst: &CstIndex<'_>, idx: usize) -> bool {
+    let entry = &cst.tokens[idx];
+    if !entry.token.kind.is_keyword()
+        || !matches!(
+            entry.token.text.as_str(),
+            "from" | "where" | "let" | "join" | "orderby" | "group" | "select"
+        )
+    {
+        return false;
+    }
+    let clause = &cst.nodes[entry.parent];
+    if clause.kind != SyntaxKind::QueryClause || clause.first_tok != idx {
+        return false;
+    }
+    let Some(query) = clause.parent else {
+        return false;
+    };
+    cst.nodes[query].kind == SyntaxKind::QueryExpression && cst.nodes[query].first_tok != idx
+}
+
 struct FormattedColumns<'c, 'a> {
     cst: &'c CstIndex<'a>,
     line_map: &'c LineMap<'c>,
