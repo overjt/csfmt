@@ -878,7 +878,9 @@ pub(crate) struct SuppressedParameters {
 }
 
 impl SuppressedParameters {
-    pub(crate) fn build(cst: &CstIndex<'_>) -> Self {
+    /// `symbols_known`: the parse evaluated the conditional directives with the project's
+    /// symbols, as Roslyn does (otherwise every `#if` branch was read as code).
+    pub(crate) fn build(cst: &CstIndex<'_>, symbols_known: bool) -> Self {
         let mut ranges: Vec<(usize, usize)> = Vec::new();
         for (id, node) in cst.nodes.iter().enumerate() {
             if node.kind != SyntaxKind::Parameter || node.in_error || node.last_tok <= node.first_tok {
@@ -892,18 +894,13 @@ impl SuppressedParameters {
             };
             let open = cst.nodes[attributes].first_tok;
             let last = node.last_tok - 1;
-            // (Not across a directive: without the project's symbols, the attributes may be
-            // in a branch Roslyn reads as disabled text. Only line breaks between tokens count,
+            // (Without the project's symbols, not when the `[` is inside a conditional branch
+            // that ends within the parameter: the attributes may be in a branch Roslyn reads
+            // as disabled text. Only line breaks between tokens count,
             // `TwoTokensOriginallyOnSameLine`: not those inside a multi-line raw string.)
             if cst.tokens[open].token.kind == SyntaxKind::OpenBracket
                 && cst.has_line_break_between(open, last)
-                && !(open..last).any(|t| {
-                    cst.tokens[t + 1]
-                        .token
-                        .leading_trivia
-                        .iter()
-                        .any(|tr| tr.kind == SyntaxKind::PreprocessorDirective)
-                })
+                && (symbols_known || !leaves_conditional_branch(cst, open, last))
             {
                 ranges.push((open, last));
             }
@@ -935,6 +932,28 @@ impl SuppressedParameters {
         self.range_of(next_idx)
             .is_some_and(|(open, last)| next_idx > open + 1 && next_idx < last)
     }
+}
+
+/// Whether a conditional directive between tokens `open` and `last` closes or switches a
+/// branch opened before `open` (`#endif`, `#else` or `#elif` without its `#if` in between).
+fn leaves_conditional_branch(cst: &CstIndex<'_>, open: usize, last: usize) -> bool {
+    let mut depth = 0usize;
+    for t in open + 1..=last {
+        for trivia in &cst.tokens[t].token.leading_trivia {
+            if trivia.kind != SyntaxKind::PreprocessorDirective {
+                continue;
+            }
+            let body = trivia.text.trim_start().trim_start_matches('#').trim_start();
+            let keyword = &body[..body.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(body.len())];
+            match keyword {
+                "if" => depth += 1,
+                "endif" if depth > 0 => depth -= 1,
+                "endif" | "else" | "elif" if depth == 0 => return true,
+                _ => {}
+            }
+        }
+    }
+    false
 }
 
 /// `true` for an `InitializerExpression` that Roslyn classifies as a collection, array or

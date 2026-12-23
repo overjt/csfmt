@@ -12626,3 +12626,14 @@ fn interpolation_holes_keep_only_edge_gaps_holding_a_comment() {
     let options = test_options();
     assert_ws("class C\n{\n    void M()\n    {\n        var a = $\"{( !x.A ? \" // b\" : null )}\";\n        var b = $\"{F( \"/* x */\" ,1 )}\";\n        var c = $\"{F( 1 /* c */ ,2 )}\";\n        var d = $\"{ /* c */x+1 }\";\n        var e = $@\"{x+1 // c\n}\";\n        var f = $@\"{ // c\n            x+1}\";\n        var g = $\"{x+1/* c */,5}\";\n        var h = $@\"{\n            // c\n            F( 1 ,2 )\n        }\";\n    }\n}\n", "class C\n{\n    void M()\n    {\n        var a = $\"{(!x.A ? \" // b\" : null)}\";\n        var b = $\"{F(\"/* x */\", 1)}\";\n        var c = $\"{F(1 /* c */ , 2)}\";\n        var d = $\"{ /* c */x + 1}\";\n        var e = $@\"{x + 1 // c\n}\";\n        var f = $@\"{ // c\n            x + 1}\";\n        var g = $\"{x + 1/* c */,5}\";\n        var h = $@\"{\n            // c\n            F(1, 2)}\";\n    }\n}\n", &options);
 }
+
+#[test]
+fn multi_line_parameter_attributes_with_directives_are_suppressed_when_symbols_are_known() {
+    // Checked with `dotnet format whitespace --folder` (SDK 10.0.401, no symbols): the
+    // parameter's suppress operation spans from its first attribute's `[` to its last token
+    // whatever directives lie inside (a `#pragma`, a disabled branch in the arguments, or an
+    // `#else` branch holding the attribute); with the symbols known, csfmt's tree matches.
+    let mut options = test_options();
+    options.preprocessor_symbols = Some(Vec::new());
+    assert_ws("class C\n{\n    void M1([A(\n#if X\n        1 ,2\n#endif\n            )] int x , int y ) { }\n    void M2([A( 1 ,2 )]\n#pragma warning disable CA1\n        int x , int y ) { }\n    void M3(\n#if X\n        [A( 1 ,2 )]\n#else\n        [B( 1 ,2 )]\n#endif\n        int x , int y ) { }\n}\n", "class C\n{\n    void M1([A(\n#if X\n        1 ,2\n#endif\n            )] int x, int y)\n    { }\n    void M2([A( 1 ,2 )]\n#pragma warning disable CA1\n        int x, int y)\n    { }\n    void M3(\n#if X\n        [A( 1 ,2 )]\n#else\n        [B( 1 ,2 )]\n#endif\n        int x, int y)\n    { }\n}\n", &options);
+}

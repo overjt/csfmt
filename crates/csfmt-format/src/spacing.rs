@@ -72,7 +72,7 @@ pub(crate) fn format_spacing_with_cst(
     let missing = MissingTokens::build(cst, errors);
     let skipped = SkippedTokens::build(cst, errors);
     let declarations = suppressed_declaration_gaps(cst, options, false);
-    let parameters = SuppressedParameters::build(cst);
+    let parameters = SuppressedParameters::build(cst, options.preprocessor_symbols.is_some());
 
     for i in 0..cst.tokens.len() {
         // Roslyn always strips trailing horizontal whitespace immediately after a code token
@@ -261,7 +261,7 @@ pub(crate) fn token_changing_operator_joins(
     let skipped = SkippedTokens::build(cst, errors);
     // (Not where spacing is suppressed: `ignore`d declarations, multi-line parameters.)
     let declarations = suppressed_declaration_gaps(cst, options, false);
-    let parameters = SuppressedParameters::build(cst);
+    let parameters = SuppressedParameters::build(cst, options.preprocessor_symbols.is_some());
     for i in 0..cst.tokens.len() - 1 {
         let j = i + 1;
         if !(is_binary_or_assignment_operator_token(cst, i)

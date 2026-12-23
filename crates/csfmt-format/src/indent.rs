@@ -287,7 +287,7 @@ pub(crate) fn format_indent_with_cst<'a>(
         declaration_pairs: &declaration_pairs,
     };
     let declarations = crate::spacing::suppressed_declaration_gaps(cst, options, false);
-    let parameters = SuppressedParameters::build(cst);
+    let parameters = SuppressedParameters::build(cst, options.preprocessor_symbols.is_some());
     let mut path_buf: Vec<usize> = Vec::with_capacity(32);
     let mut cont_lines_buf: Vec<usize> = Vec::with_capacity(16);
     let mut regions: Option<RegionRules> = None;
