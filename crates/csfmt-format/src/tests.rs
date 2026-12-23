@@ -13523,3 +13523,91 @@ fn a_block_left_open_at_the_end_of_the_file_is_formatted() {
         assert_ws("class C\n{\n  void M()\n  {\n        int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n  }\n\n  void N()\n  {\n  }\n}\n", "class C\n  {\n  void M()\n    {\n    int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n  }\n\n  void N()\n  {\n  }\n}\n", &options);
     }
 }
+
+#[test]
+fn a_lambda_body_left_open_at_the_end_of_the_file_aligns_with_its_brace_line() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): when a lambda body's `}` is
+    // missing, the alignment block around its braces and its indent block span the same text
+    // (both end at the missing tokens after it), and the alignment block, with no indentation
+    // delta, places the statements at the column of the line holding `{`.
+    {
+        let options = test_options();
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(() =>\n        {\n   a();\n", "class C\n{\n    void M()\n    {\n        Run(() =>\n        {\n        a();\n", &options);
+    }
+    {
+        let options = test_options();
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(() => {\n   a();\n", "class C\n{\n    void M()\n    {\n        Run(() =>\n        {\n        a();\n", &options);
+    }
+    {
+        let options = test_options();
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(delegate\n        {\n   a();\n   if (b)\n   {\n  c();\n   }\n", "class C\n{\n    void M()\n    {\n        Run(delegate\n        {\n        a();\n        if (b)\n        {\n            c();\n        }\n", &options);
+    }
+    {
+        let options = test_options();
+        assert_ws("class C\n{\n  void M()\n  {\n        var f = x =>\n            {\n   a();\n", "class C\n{\n    void M()\n    {\n        var f = x =>\n            {\n            a();\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(() =>\n        {\n   a();\n", "class C\n{\n\tvoid M()\n\t{\n\t\tRun(() =>\n\t\t{\n\t\ta();\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(() => {\n   a();\n", "class C\n{\n\tvoid M()\n\t{\n\t\tRun(() =>\n\t\t{\n\t\ta();\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(delegate\n        {\n   a();\n   if (b)\n   {\n  c();\n   }\n", "class C\n{\n\tvoid M()\n\t{\n\t\tRun(delegate\n\t\t{\n\t\ta();\n\t\tif (b)\n\t\t{\n\t\t\tc();\n\t\t}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n  void M()\n  {\n        var f = x =>\n            {\n   a();\n", "class C\n{\n\tvoid M()\n\t{\n\t\tvar f = x =>\n\t\t\t{\n\t\t\ta();\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_size = 2;
+        options.indent_braces = true;
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(() =>\n        {\n   a();\n", "class C\n  {\n  void M()\n    {\n    Run(() =>\n    {\n    a();\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_size = 2;
+        options.indent_braces = true;
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(() => {\n   a();\n", "class C\n  {\n  void M()\n    {\n    Run(() =>\n    {\n    a();\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_size = 2;
+        options.indent_braces = true;
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(delegate\n        {\n   a();\n   if (b)\n   {\n  c();\n   }\n", "class C\n  {\n  void M()\n    {\n    Run(delegate\n    {\n    a();\n    if (b)\n      {\n      c();\n      }\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_size = 2;
+        options.indent_braces = true;
+        assert_ws("class C\n{\n  void M()\n  {\n        var f = x =>\n            {\n   a();\n", "class C\n  {\n  void M()\n    {\n    var f = x =>\n        {\n        a();\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(() =>\n        {\n   a();\n", "class C {\n    void M() {\n        Run(() => {\n        a();\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(() => {\n   a();\n", "class C {\n    void M() {\n        Run(() => {\n        a();\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(delegate\n        {\n   a();\n   if (b)\n   {\n  c();\n   }\n", "class C {\n    void M() {\n        Run(delegate {\n        a();\n        if (b) {\n            c();\n        }\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+        assert_ws("class C\n{\n  void M()\n  {\n        var f = x =>\n            {\n   a();\n", "class C {\n    void M() {\n        var f = x => {\n        a();\n", &options);
+    }
+}

@@ -3393,6 +3393,11 @@ impl<'a> IndentCtx<'a> {
                 }
 
                 if tok_idx > open_idx && tok_idx < close_idx {
+                    // A lambda body whose `}` is missing: the alignment block around its
+                    // braces and its indent block then span the same text (both end at the
+                    // missing tokens after it), and the alignment block, with no indentation
+                    // delta, places the contents (`IndentBlockFormattingRule`).
+                    let unit = if lambda_body && cst.brace_pair(node_id).is_none() { 0 } else { unit };
                     // A `,` that starts a line between the members of an object initializer or
                     // an anonymous type: no rule gives the pair before it a line operation, so
                     // Roslyn leaves it where it is, moved only with its alignment block's base
