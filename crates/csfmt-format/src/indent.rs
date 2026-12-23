@@ -769,7 +769,13 @@ pub(crate) fn format_indent_with_cst<'a>(
                         })
                             .and_then(|t| ctx.continued_construct_start_line(t))
                             .filter(|&start| start < line && orig_cols[start] == orig_cols[line])
-                            .map(|start| ctx.line_target(start, &line_target_cols));
+                            // (By the delta its statement has when the anchors apply: the
+                            // token is moved then, and is not moved again when the last pass
+                            // shifts an enclosing lambda body.)
+                            .map(|start| {
+                                (orig_cols[line] as isize + ctx.anchor_phase_delta(start, &line_target_cols))
+                                    .max(0) as usize
+                            });
                     let kept = aligned.is_none() && at_construct_start.is_none() && analyzer_keeps;
                     if kept {
                         keeps_comment_text = true;

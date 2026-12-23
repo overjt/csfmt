@@ -12630,3 +12630,18 @@ fn comments_before_statements_in_shifted_lambda_bodies_go_to_the_final_base_inde
         &options,
     );
 }
+
+#[test]
+fn a_comment_at_its_statements_column_moves_with_the_statements_anchor_phase_delta() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401). An argument line that starts
+    // with a block comment at the column of its statement moves when the anchors apply, by the
+    // statement's delta then; the last pass, which shifts the enclosing lambda body, does not
+    // move it again.
+    let mut options = test_options();
+    options.indent_size = 2;
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        Run(() =>\n        {\n            for (int i = 0; i < clauseCount; i++)\n            {\n                if (constValue is ScriptBlock)\n                {\n                    var call = Expression.Call(Expression.Constant(constValue),\n                                                CachedReflectionInfo.ScriptBlock_DoInvokeReturnAsIs,\n                    /*useLocalScope=*/         ExpressionCache.Constant(true),\n                    /*args=*/                  ExpressionCache.NullObjectArray);\n                    var x = Foo(a,\n                        /*b=*/ b,\n                        // line comment\n                        c);\n                }\n            }\n        });\n    }\n}\n",
+        "class C\n{\n  void M()\n  {\n    Run(() =>\n    {\n      for (int i = 0; i < clauseCount; i++)\n      {\n        if (constValue is ScriptBlock)\n        {\n          var call = Expression.Call(Expression.Constant(constValue),\n                                          CachedReflectionInfo.ScriptBlock_DoInvokeReturnAsIs,\n              /*useLocalScope=*/         ExpressionCache.Constant(true),\n              /*args=*/                  ExpressionCache.NullObjectArray);\n          var x = Foo(a,\n                  /*b=*/ b,\n                  // line comment\n                  c);\n        }\n      }\n    });\n  }\n}\n",
+        &options,
+    );
+}
