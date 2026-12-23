@@ -463,8 +463,10 @@ fn parse_brace(chars: &[char], start: usize) -> Option<(Token, usize)> {
                         ));
                     }
 
-                    // Per EditorConfig spec, `{single}` without `,` or `..` is literal.
-                    return None;
+                    // Roslyn's section matcher (`TryCompileChoice`) reads any brace group as a
+                    // choice, so `{cs}` matches `cs` and `{}` the empty string, unlike the
+                    // EditorConfig spec, which keeps a group without `,` or `..` literal.
+                    return Some((Token::BraceAlt(vec![parse_tokens(inner)]), close + 1));
                 }
                 i += 1;
             }

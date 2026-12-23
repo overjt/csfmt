@@ -649,9 +649,15 @@ mod tests {
         assert!(glob_match("{src,tests}/**/*.{cs,csx}", "tests/sub/B.csx"));
         assert!(!glob_match("{src,tests}/**/*.{cs,csx}", "docs/A.cs"));
 
-        // Single-element brace without comma or range is literal per spec
-        assert!(glob_match("{single}.cs", "{single}.cs"));
-        assert!(!glob_match("{single}.cs", "single.cs"));
+        // A brace group without comma or range is still a choice, as in Roslyn (orleans uses
+        // `[*.{received,verified}.{cs}]`); an empty group matches the empty string.
+        assert!(glob_match("{single}.cs", "single.cs"));
+        assert!(!glob_match("{single}.cs", "{single}.cs"));
+        assert!(glob_match("*.{received,verified}.{cs}", "a/X.verified.cs"));
+        assert!(glob_match("*.c{}s", "a.cs"));
+        assert!(glob_match("*.{c}s", "a.cs"));
+        assert!(glob_match("*.{{cs}}", "a.cs"));
+        assert!(glob_match("*.{c{s}}", "a.cs"));
 
         // Unclosed brace is literal
         assert!(glob_match("{a,b.cs", "{a,b.cs"));
