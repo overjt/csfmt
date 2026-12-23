@@ -5880,6 +5880,21 @@ fn cast_in_a_pattern_follows_roslyn_scan_cast_for_patterns() {
 }
 
 #[test]
+fn continuation_lines_of_an_attributed_member_move_with_its_attribute_line() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): AnchorIndentationFormattingRule
+    // anchors a member on its first token, the `[` of its attributes. The parameter lines
+    // move with that line, also when it moves otherwise than the header (`[A]` at column 2,
+    // `internal` at 6), or stays where it is after a skipped `}` (a method after a type in a
+    // namespace is moved into the type).
+    let input = "class S\n{\n  [A]\n      internal void M(\n          int a,\n          int b)\n    {\n    }\n}\n";
+    let expected = "class S\n{\n    [A]\n    internal void M(\n            int a,\n            int b)\n    {\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+    let input = "namespace N;\nclass S\n{\n}\n[A]\ninternal void M(\n    int a,\n    int b)\n{\n}\n\nclass T\n{\n}\n[A] internal void M(\n    int a,\n    int b)\n{\n}\nclass U\n{\n}\ninternal void M(\n    int a,\n    int b)\n{\n}\n";
+    let expected = "namespace N;\n\nclass S\n{\n}\n[A]\n    internal void M(\n    int a,\n    int b)\n    {\n    }\n\nclass T\n{\n}\n[A]\n    internal void M(\n    int a,\n    int b)\n    {\n    }\nclass U\n{\n}\ninternal void M(\n    int a,\n    int b)\n    {\n    }\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
 fn opening_bracket_of_a_multi_line_collection_expression_is_spaced() {
     // Verified with `dotnet format whitespace` (SDK 10.0.401): Roslyn keeps the inside of a
     // multi-line collection expression, but spaces its `[` from the token before (after a

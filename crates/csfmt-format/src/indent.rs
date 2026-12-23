@@ -2358,6 +2358,9 @@ impl<'a> IndentCtx<'a> {
         cont_lines.clear();
         // Track the active statement/member anchor line for expression continuation checks.
         let mut active_stmt_anchor_line: Option<usize> = None;
+        // For a declaration anchor whose attributes start on an earlier line: its header line
+        // and the line of its first `[`, whose delta the continuation lines take.
+        let mut anchor_delta_line: Option<(usize, usize)> = None;
         // With an initializer item as `active_stmt_anchor_line`, the anchor Roslyn uses for
         // the item's continuation lines.
         let mut item_outer_anchor_line: Option<(usize, usize)> = None;
@@ -3138,6 +3141,16 @@ impl<'a> IndentCtx<'a> {
                 {
                     let header_line = declaration_header_line(cst, line_map, node_id);
                     active_stmt_anchor_line = Some(header_line);
+                    // Roslyn's anchor is the declaration's first token, its first attribute's
+                    // `[` (`AnchorIndentationFormattingRule`): the continuation lines move with
+                    // that line, which may move otherwise than the header (`[A]` kept after a
+                    // skipped `}`, or at another column).
+                    let first_line = first_token_line(cst, line_map, node_id);
+                    if first_line < header_line
+                        && self.first_tok_on_line[first_line] == Some(node.first_tok)
+                    {
+                        anchor_delta_line = Some((header_line, first_line));
+                    }
                 }
             }
         }
@@ -3149,7 +3162,11 @@ impl<'a> IndentCtx<'a> {
         if let Some(stmt_line) = active_stmt_anchor_line
             && tok_line > stmt_line
         {
-            let mut stmt_delta = self.anchor_line_delta(stmt_line, computed);
+            let delta_line = match anchor_delta_line {
+                Some((header, first)) if header == stmt_line => first,
+                _ => stmt_line,
+            };
+            let mut stmt_delta = self.anchor_line_delta(delta_line, computed);
             if let Some((item_line, outer)) = item_outer_anchor_line
                 && item_line == stmt_line
                 && !is_non_continuation_token(cst, tok_idx)
