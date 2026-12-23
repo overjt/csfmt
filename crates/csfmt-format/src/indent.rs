@@ -3734,9 +3734,15 @@ impl<'a> IndentCtx<'a> {
                     // A brace construct nested in the condition places its own lines (line
                     // operations of a block's statements, the alignment blocks of a switch
                     // expression or an initializer, the `}` of a block): only the `{` of a
-                    // lambda body, which has none, is left to the statement's anchor.
+                    // lambda body, which has none, is left to the statement's anchor. So does
+                    // a query (`foreach (var x in\n    from y in ys\n    select y)`): its
+                    // clauses get line operations and its alignment block, only its first
+                    // token is a continuation.
                     let in_inner_braces = || {
                         path[pos + 1..].iter().any(|&id| {
+                            if cst.nodes[id].kind == SyntaxKind::QueryExpression {
+                                return tok_idx > cst.nodes[id].first_tok;
+                            }
                             let Some((open, close)) = cst.brace_pair(id) else {
                                 return false;
                             };
@@ -4064,7 +4070,17 @@ impl<'a> IndentCtx<'a> {
                 let from_offset = cst.tokens[from_tok].token.range.start;
                 let from_line = line_map.line_of(from_offset);
                 if tok_line > from_line {
-                    let from_cols = if self.first_tok_on_line[from_line] == Some(from_tok) {
+                    let from_cols = if self.first_tok_on_line[from_line] == Some(from_tok)
+                        && !self.suppress_deltas.get()
+                        && self.anchored_line(from_line)
+                        && let Some(late) = self.outer_block_shift(&path[..pos], tok_idx, computed)
+                    {
+                        // (A `from` left to its anchor is still at its original column in
+                        // the first pass, and the last pass takes the relative blocks in start
+                        // order: an outer lambda body whose base moved shifts the nested query
+                        // before the `from` clause's own block can.)
+                        (self.orig_cols[from_line] as isize + late).max(0) as usize
+                    } else if self.first_tok_on_line[from_line] == Some(from_tok) {
                         self.line_target(from_line, computed)
                     } else {
                         let from_orig_col = visual_col_at(
