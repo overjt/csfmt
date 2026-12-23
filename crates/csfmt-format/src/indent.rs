@@ -1512,14 +1512,10 @@ impl<'a> IndentCtx<'a> {
             let start_line = line_map.line_of(cst.tokens[element_start].token.range.start);
             // (Not when the newline pass just created the start line: it has no indentation.)
             if start_line > open_line && start_line < tok_line && self.orig_cols[start_line] > 0 {
-                // Roslyn shifts it with the line where the whole pattern starts (the switch
-                // arm or `is` expression), not with the subpattern's own line.
-                let holder = cst.tokens[open_idx].parent;
-                let anchor = first_token_line(cst, line_map, holder);
-                return Some(
-                    (self.orig_cols[tok_line] as isize + self.line_delta(anchor, computed)).max(0)
-                        as usize,
-                );
+                // Roslyn shifts it with its anchor (the switch arm, the statement, or the
+                // `switch` statement of a case label), not with the subpattern's own line.
+                let delta = self.anchor_line(tok_idx).map_or(0, |l| self.line_delta(l, computed));
+                return Some((self.orig_cols[tok_line] as isize + delta).max(0) as usize);
             }
         }
         Some(brace_cols + unit)
@@ -1789,8 +1785,9 @@ impl<'a> IndentCtx<'a> {
         let orig_tok_cols = self.orig_cols[tok_line];
         cst.fill_path_from_root(cst.tokens[tok_idx].parent, path);
 
-        // Roslyn keeps the original indentation of every continuation line of a `case`
-        // label (`case X\n    when cond:`), even when the label itself moves.
+        // A continuation line of a `case` label (`case X\n    when cond:`) has no line
+        // operation, and a switch section is no anchor (`AnchorIndentationFormattingRule`):
+        // it moves with the anchor of the `switch` statement, not with the label.
         if let Some(&label) = path
             .iter()
             .rev()
@@ -1804,7 +1801,8 @@ impl<'a> IndentCtx<'a> {
                     && !label_when_precedes(cst, label, open)
             })
         {
-            return orig_tok_cols;
+            let delta = self.anchor_line(tok_idx).map_or(0, |l| self.line_delta(l, computed));
+            return (orig_tok_cols as isize + delta).max(0) as usize;
         }
 
         if let Some(cols) = self.property_pattern_indent(tok_idx, tok_line, path, computed) {

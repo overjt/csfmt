@@ -7396,3 +7396,211 @@ fn conditional_element_access_keeps_its_spacing_in_an_ignored_declaration() {
     let expected = "class C\n{\n    void M()\n    {\n        var v = x?[0];\n        _ = x? [0];\n    }\n}\n";
     assert_ws(input, expected, &opts);
 }
+
+#[test]
+fn case_label_continuations_move_with_the_switch_statement() {
+    // Verified with dotnet format: a case label is no anchor (AnchorIndentationFormattingRule), so
+    // continuation lines of the label and of a property pattern in it move with the switch statement.
+    let input = r#"class C
+{
+    void M(object o)
+    {
+        switch (o)
+        {
+            case string s when s.Length > 0 &&
+                s.Length < 5:
+                break;
+                case int i
+                    when i > 0:
+                break;
+        case long l when l > 0 &&
+            l < 5:
+                break;
+            case X { A: 1 or
+                    2 } x:
+                break;
+        }
+    }
+}
+"#;
+    {
+        let mut opts = test_options();
+        opts.indent_size = 2;
+        let expected = r#"class C
+{
+  void M(object o)
+  {
+    switch (o)
+    {
+      case string s when s.Length > 0 &&
+            s.Length < 5:
+        break;
+      case int i
+                when i > 0:
+        break;
+      case long l when l > 0 &&
+        l < 5:
+        break;
+      case X
+      {
+        A: 1 or
+                2
+      } x:
+        break;
+    }
+  }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_switch_labels = false;
+        let expected = r#"class C
+{
+    void M(object o)
+    {
+        switch (o)
+        {
+        case string s when s.Length > 0 &&
+                s.Length < 5:
+            break;
+        case int i
+                    when i > 0:
+            break;
+        case long l when l > 0 &&
+            l < 5:
+            break;
+        case X
+        {
+            A: 1 or
+                    2
+        } x:
+            break;
+        }
+    }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}
+
+#[test]
+fn property_pattern_continuations_move_with_their_anchor() {
+    // Verified with dotnet format: a line continuing a subpattern moves with the anchor around it
+    // (statement, switch expression arm, or the switch statement of a case label).
+    let input = r#"class C
+{
+    void M(object o)
+    {
+        var b = o != null &&
+            o is X {
+                A: 1 or
+                    2 };
+        var c = o switch
+        {
+            X { A: 1 } or
+                Y {
+                    A: 1 or
+                        2 } => 1,
+        };
+        switch (o)
+        {
+            case X { A: 1 or
+                    2 } x:
+                break;
+            case X
+            {
+                A: 1 or
+                    2
+            } x:
+                break;
+        }
+    }
+}
+"#;
+    {
+        let mut opts = test_options();
+        opts.indent_size = 2;
+        let expected = r#"class C
+{
+  void M(object o)
+  {
+    var b = o != null &&
+        o is X
+        {
+          A: 1 or
+                2
+        };
+    var c = o switch
+    {
+      X { A: 1 } or
+          Y
+      {
+        A: 1 or
+                  2
+      } => 1,
+    };
+    switch (o)
+    {
+      case X
+      {
+        A: 1 or
+                2
+      } x:
+        break;
+      case X
+      {
+        A: 1 or
+                2
+      } x:
+        break;
+    }
+  }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_switch_labels = false;
+        let expected = r#"class C
+{
+    void M(object o)
+    {
+        var b = o != null &&
+            o is X
+            {
+                A: 1 or
+                    2
+            };
+        var c = o switch
+        {
+            X { A: 1 } or
+                Y
+            {
+                A: 1 or
+                        2
+            } => 1,
+        };
+        switch (o)
+        {
+        case X
+        {
+            A: 1 or
+                    2
+        } x:
+            break;
+        case X
+        {
+            A: 1 or
+                    2
+        } x:
+            break;
+        }
+    }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}
