@@ -189,6 +189,17 @@ impl SyntaxNode {
         }
     }
 
+    /// The same node with another kind.
+    pub(crate) fn with_kind(mut self, kind: SyntaxKind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    /// The node's children, to rebuild it with other children.
+    pub(crate) fn into_children(self) -> Vec<SyntaxElement> {
+        self.children
+    }
+
     /// Marks this node as ending with a missing token in Roslyn's tree.
     pub(crate) fn with_missing_end(mut self) -> Self {
         self.missing_end = true;

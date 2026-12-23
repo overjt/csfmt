@@ -322,12 +322,19 @@ impl Parser {
         let mut children = Vec::new();
 
         while !self.at_eof() {
+            // A stray `}` in the global namespace is skipped (`ParseNamespaceBodyWorker`).
+            if self.at(SyntaxKind::CloseBrace) {
+                self.skip_token("unexpected '}' in compilation unit", &mut children);
+                continue;
+            }
             let before = self.steps;
             self.parse_top_level_item(&mut children);
             if self.steps == before {
                 self.skip_token("unexpected token in compilation unit", &mut children);
             }
         }
+
+        self.move_members_into_preceding_types(&mut children, 0);
 
         // Preserve terminal Eof token (with any trailing file trivia) and any leftover tokens.
         while let Some(tok) = self.tokens.pop_front() {
@@ -541,6 +548,7 @@ impl Parser {
         // File-scoped namespace: `namespace Foo.Bar;`
         if self.at(SyntaxKind::Semicolon) {
             self.bump_into(&mut children);
+            let body_start = children.len();
             let mut body = NamespaceBody::default();
             while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
                 let before = self.steps;
@@ -550,6 +558,7 @@ impl Parser {
                 }
             }
             children.append(&mut body.pending);
+            self.move_members_into_preceding_types(&mut children, body_start);
             return SyntaxNode::new(SyntaxKind::FileScopedNamespaceDeclaration, children);
         }
 
@@ -559,6 +568,7 @@ impl Parser {
             "expected '{' or ';' in namespace declaration",
             &mut children,
         ) {
+            let body_start = children.len();
             let mut body = NamespaceBody::default();
             while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
                 let before = self.steps;
@@ -568,6 +578,7 @@ impl Parser {
                 }
             }
             children.append(&mut body.pending);
+            self.move_members_into_preceding_types(&mut children, body_start);
             self.expect_kind(
                 SyntaxKind::CloseBrace,
                 "expected '}' to close namespace",
@@ -629,6 +640,109 @@ impl Parser {
                 out.push(member);
                 body.seen_members = true;
             }
+        }
+    }
+
+    /// Roslyn's `ParseNamespaceBody` recovery for a `}` typed too early: members that are only
+    /// valid in a type (methods, fields, properties...) right after a type declaration that
+    /// ended with a real `}` (and no `;`) move into it. The `}` becomes skipped-tokens trivia
+    /// of the first of them, and the type ends with a missing `}` before the next namespace
+    /// member; when nothing follows, it takes the next token if that is a `}` (the
+    /// namespace's own, which goes missing then).
+    ///
+    /// `children[start..]` are the body's elements: member nodes, skipped tokens and the
+    /// empty statements csfmt makes of `;` (both trivia in Roslyn's tree).
+    fn move_members_into_preceding_types(&mut self, children: &mut Vec<SyntaxElement>, start: usize) {
+        let is_type_only_member = |e: &SyntaxElement| {
+            e.as_node().is_some_and(|n| {
+                matches!(
+                    n.kind(),
+                    SyntaxKind::ConstructorDeclaration
+                        | SyntaxKind::DestructorDeclaration
+                        | SyntaxKind::EventDeclaration
+                        | SyntaxKind::FieldDeclaration
+                        | SyntaxKind::IndexerDeclaration
+                        | SyntaxKind::MethodDeclaration
+                        | SyntaxKind::OperatorDeclaration
+                        | SyntaxKind::PropertyDeclaration
+                )
+            })
+        };
+        if !children[start.min(children.len())..].iter().any(is_type_only_member) {
+            return;
+        }
+        let is_trivia = |e: &SyntaxElement| match e {
+            SyntaxElement::Token(_) => true,
+            SyntaxElement::Node(n) => n.kind() == SyntaxKind::EmptyStatement,
+        };
+        let mut i = start;
+        while i < children.len() {
+            let closes_cleanly = children[i].as_node().is_some_and(|n| {
+                matches!(
+                    n.kind(),
+                    SyntaxKind::ClassDeclaration
+                        | SyntaxKind::StructDeclaration
+                        | SyntaxKind::RecordDeclaration
+                        | SyntaxKind::InterfaceDeclaration
+                ) && n
+                    .children()
+                    .last()
+                    .and_then(SyntaxElement::as_token)
+                    .is_some_and(|close| close.kind == SyntaxKind::CloseBrace)
+            });
+            // (A token skipped right after the type is trailing trivia of its `}`, which then
+            // has a diagnostic: the members stay.)
+            let first = i + 1;
+            if !closes_cleanly || !children.get(first).is_some_and(is_type_only_member) {
+                i += 1;
+                continue;
+            }
+            // The run of type-only members (and the trivia between them).
+            let mut end = first + 1;
+            let mut last_member = first;
+            while end < children.len() {
+                if is_type_only_member(&children[end]) {
+                    last_member = end;
+                } else if !is_trivia(&children[end]) {
+                    break;
+                }
+                end += 1;
+            }
+            let is_last = end == children.len();
+            let run_end = if is_last { end } else { last_member + 1 };
+
+            let moved: Vec<SyntaxElement> = children.drain(i + 1..run_end).collect();
+            let SyntaxElement::Node(ty) = children.remove(i) else {
+                unreachable!("checked above");
+            };
+            let kind = ty.kind();
+            let mut members = ty.into_children();
+            if let Some(SyntaxElement::Token(close)) = members.last() {
+                self.errors.push(SyntaxError {
+                    message: "unexpected '}' before a member".into(),
+                    range: close.range,
+                    recovery: Recovery::SkippedToken,
+                });
+            }
+            members.extend(moved);
+            if is_last {
+                if self.at(SyntaxKind::CloseBrace) {
+                    self.bump_into(&mut members);
+                } else {
+                    self.expected("expected '}' to close type body");
+                }
+            } else if let Some(next) = children[i..].iter().find_map(|e| match e {
+                SyntaxElement::Node(n) => n.first_token(),
+                SyntaxElement::Token(t) => Some(t),
+            }) {
+                self.errors.push(SyntaxError {
+                    message: "expected '}' to close type body".into(),
+                    range: TextRange::new(next.range.start, next.range.start),
+                    recovery: Recovery::MissingToken,
+                });
+            }
+            children.insert(i, SyntaxElement::Node(SyntaxNode::new(kind, members)));
+            i += 1;
         }
     }
 

@@ -7408,3 +7408,22 @@ fn type_and_block_with_missing_close_brace_indent_their_contents() {
     let expected = "namespace N;\n\nclass C\n{\n    void M()\n    {\n        F();\n    }\n";
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn members_after_a_type_in_a_namespace_move_into_it() {
+    // Verified with `dotnet format whitespace`: Roslyn's `ParseNamespaceBody` moves the
+    // type-only members that follow a type into it; the type's `}` becomes skipped trivia and
+    // the type takes the namespace's `}`.
+    let input = "namespace N\n{\n    class C\n    {\n        int a;\n    }\n    void M()\n    {\n        F();\n    }\n    int P { get; set; }\n}\n";
+    let expected = "namespace N\n{\n    class C\n    {\n        int a;\n    }\n    void M()\n        {\n            F();\n        }\n        int P { get; set; }\n    }\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn members_after_a_type_in_a_file_scoped_namespace_move_into_it() {
+    // Verified with `dotnet format whitespace`: a doc comment before a moved member is
+    // indented with it.
+    let input = "namespace N;\n\nclass C\n{\n    void A()\n    {\n    }\n}\n\nvoid B()\n{\n    if (x)\n    {\n        F();\n    }\n}\n\n/// <summary>doc</summary>\nint Z => 1;\n\nclass D\n{\n}\n";
+    let expected = "namespace N;\n\nclass C\n{\n    void A()\n    {\n    }\n}\n\nvoid B()\n    {\n        if (x)\n        {\n            F();\n        }\n    }\n\n    /// <summary>doc</summary>\n    int Z => 1;\n\nclass D\n{\n}\n";
+    assert_ws(input, expected, &test_options());
+}
