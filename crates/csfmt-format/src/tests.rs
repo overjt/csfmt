@@ -7443,3 +7443,25 @@ fn split_lines_keep_their_own_delta_for_trailing_comments() {
     options.preserve_single_line_blocks = false;
     assert_ws(input, expected, &options);
 }
+
+#[test]
+fn complex_trivia_after_a_lone_carriage_return_is_rewritten() {
+    // Verified with `dotnet format whitespace` (on macOS): `ComplexTrivia` measures the next
+    // token's indentation on the text after the span's last `\n`, which after a lone `\r`
+    // holds the comment line too, so the span is rewritten with the platform newline. A
+    // span whose last `\n` follows the `\r`, or without a comment, is left alone.
+    let mut options = test_options();
+    options.rewritten_whitespace_newline = Some("\n");
+    let cases = [
+        ("class A\n{\n    int x; // a\r    int y;\n}\n", "class A\n{\n    int x; // a\n    int y;\n}\n"),
+        ("class A\n{\n    int x;\n    /* a */\r\r    int y;\n}\n", "class A\n{\n    int x;\n    /* a */\n\n    int y;\n}\n"),
+        ("class A\n{\n}\n\n// a\n// b\r", "class A\n{\n}\n\n// a\n// b\n"),
+        ("class A\r{\r}\r\r// a\r", "class A\r{\r}\n\n// a\n"),
+        ("class A\n{\n    int x;\r    // a\n    int y;\n}\n", "class A\n{\n    int x;\r    // a\n    int y;\n}\n"),
+        ("class A\n{\n    int x;\r    int y;\r}\n", "class A\n{\n    int x;\r    int y;\r}\n"),
+        ("class A\n{\n}\n\n// a\r// b\n", "class A\n{\n}\n\n// a\r// b\n"),
+    ];
+    for (input, expected) in cases {
+        assert_ws(input, expected, &options);
+    }
+}
