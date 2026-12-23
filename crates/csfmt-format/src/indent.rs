@@ -2590,7 +2590,9 @@ impl<'a> IndentCtx<'a> {
                 && item_line == stmt_line
                 && !is_non_continuation_token(cst, tok_idx)
             {
-                stmt_delta = self.line_delta(outer, computed);
+                // (A lambda inside the item is the innermost anchor of its body.)
+                let anchor = self.anchor_line(tok_idx).filter(|&l| l >= item_line).unwrap_or(outer);
+                stmt_delta = self.line_delta(anchor, computed);
             } else if let Some(late) = self.late_lambda_shift(stmt_line, path, computed, false)
                 && stmt_delta != late
             {

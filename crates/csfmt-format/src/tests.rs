@@ -8644,3 +8644,99 @@ fn frozen_initializer_edges_in_a_moved_lambda_body_move_like_roslyn() {
         assert_ws(input, expected, &opts);
     }
 }
+
+#[test]
+fn lambda_in_an_initializer_item_anchors_its_body() {
+    // Verified with dotnet format: an initializer item is no anchor, but a lambda in it is: the
+    // lambda's body lines move with the item's line, not with the outer statement (MediatR
+    // OpenBehaviorClosingStrategyTests.cs).
+    let input = r#"class C
+{
+        static readonly Dictionary<string, Func<int, int>> D = new()
+        {
+                ["a"] = s => s,
+                ["b"] = s =>
+                    F(s,
+                        1),
+                ["c"] = s => G(1,
+                    2),
+                B = (x,
+                     y) => x,
+        };
+        void M()
+        {
+                var o = new X
+                {
+                        A = s =>
+                            s + 1,
+                        B = Call(1,
+                            2),
+                };
+        }
+}
+"#;
+    {
+        let opts = test_options();
+        let expected = r#"class C
+{
+    static readonly Dictionary<string, Func<int, int>> D = new()
+    {
+        ["a"] = s => s,
+        ["b"] = s =>
+            F(s,
+                1),
+        ["c"] = s => G(1,
+            2),
+        B = (x,
+             y) => x,
+    };
+    void M()
+    {
+        var o = new X
+        {
+            A = s =>
+                s + 1,
+            B = Call(1,
+                    2),
+        };
+    }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 2;
+        let expected = r#"class C
+{
+  static readonly Dictionary<string, Func<int, int>> D = new()
+  {
+    ["a"] = s => s,
+    ["b"] = s =>
+        F(s,
+            1),
+    ["c"] = s => G(1,
+        2),
+    B = (x,
+         y) => x,
+  };
+  void M()
+  {
+    var o = new X
+    {
+      A = s =>
+          s + 1,
+      B = Call(1,
+                2),
+    };
+  }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 8;
+        assert_ws(input, input, &opts);
+    }
+}
