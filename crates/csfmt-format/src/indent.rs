@@ -959,7 +959,7 @@ pub(crate) fn format_indent_with_cst<'a>(
                 .iter()
                 .chain(&token.leading_trivia)
                 .any(|t| matches!(t.kind, SyntaxKind::SingleLineComment | SyntaxKind::MultiLineComment));
-            let declaration_kept = declarations[idx] && complex_gap(cst, idx) && {
+            let declaration_kept = declarations.get(idx) == Some(&true) && complex_gap(cst, idx) && {
                 let owner_line = line_map.line_of(token.range.start);
                 first_tok_on_line[owner_line] == Some(idx)
                     && line_target_cols[owner_line].is_some_and(|target| {
