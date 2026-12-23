@@ -97,6 +97,42 @@ pub(crate) fn format_newlines_with_cst(
         }
     }
 
+    // `r[x..\n y]`: SpacingFormattingRule gives the `..` of a range expression and each of its
+    // operands no space with `ForceSpaces`, which joins the lines (not a spread `[..\n y]`).
+    for j in 0..cst.tokens.len() {
+        let tok = cst.tokens[j].token;
+        if tok.kind != SyntaxKind::Operator || tok.text != ".." || cst.is_in_error_node(j) {
+            continue;
+        }
+        let parent = cst.tokens[j].parent;
+        let node = &cst.nodes[parent];
+        let (left, right) = match node.kind {
+            // (The operator of `a..b`, not a slice in the list pattern of `o is [1, ..]`.)
+            SyntaxKind::BinaryExpression
+                if matches!(
+                    node.node.children(),
+                    [_, csfmt_syntax::SyntaxElement::Token(op), _] if op.text == ".."
+                ) =>
+            {
+                (true, true)
+            }
+            SyntaxKind::PrefixUnaryExpression
+                if node.first_tok == j
+                    && cst.parent_kind(parent) != Some(SyntaxKind::CollectionExpression) =>
+            {
+                (false, j + 1 < node.last_tok)
+            }
+            SyntaxKind::PostfixUnaryExpression if j + 1 == node.last_tok => (true, false),
+            _ => continue,
+        };
+        if left && j > 0 && !missing.before(j) {
+            set_directive(&mut directives, j, GapDirective::RemoveNewline);
+        }
+        if right && !missing.before(j + 1) {
+            set_directive(&mut directives, j + 1, GapDirective::RemoveNewline);
+        }
+    }
+
     for node_id in 0..cst.nodes.len() {
         let kind = cst.nodes[node_id].kind;
         if kind == SyntaxKind::Error {
