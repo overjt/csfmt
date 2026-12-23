@@ -5973,6 +5973,23 @@ fn missing_comma_in_argument_and_parameter_lists() {
 }
 
 #[test]
+fn switch_expression_arms_stay_at_the_brace_when_a_missing_brace_follows_a_missing_comma() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): Roslyn's switch arm loop leaves
+    // the `}` missing only after a zero-width arm, so a `,` precedes it, missing when the
+    // arms end at `)` or `]`; the arms then stay at the level of the `{` line, as after a real
+    // `,`.
+    for (input, expected) in [
+        ("class C\n{\n    void M()\n    {\n        F(x switch\n        {\n            1 => 2);\n        G();\n    }\n}\n", "class C\n{\n    void M()\n    {\n        F(x switch\n        {\n        1 => 2);\n        G();\n    }\n}\n"),
+        ("class C\n{\n    void M()\n    {\n        F(x switch\n        {\n            1 => 2,\n            3 => 4);\n        G();\n    }\n}\n", "class C\n{\n    void M()\n    {\n        F(x switch\n        {\n        1 => 2,\n        3 => 4);\n        G();\n    }\n}\n"),
+        ("class C\n{\n    void M()\n    {\n        F(x switch\n        {\n            1 => 2\n            );\n        G();\n    }\n}\n", "class C\n{\n    void M()\n    {\n        F(x switch\n        {\n        1 => 2\n            );\n        G();\n    }\n}\n"),
+        ("class C\n{\n    void M()\n    {\n        var q = r[x switch\n        {\n            1 => 2];\n        G();\n    }\n}\n", "class C\n{\n    void M()\n    {\n        var q = r[x switch\n        {\n        1 => 2];\n        G();\n    }\n}\n"),
+        ("class C\n{\n    void M()\n    {\n        F(a, x switch\n            {\n                1 => 2,\n                _ => y switch\n                {\n                    3 => 4)), b);\n        G();\n    }\n}\n", "class C\n{\n    void M()\n    {\n        F(a, x switch\n        {\n        1 => 2,\n        _ => y switch\n        {\n        3 => 4)), b);\n        G();\n    }\n}\n"),
+    ] {
+        assert_ws(input, expected, &test_options());
+    }
+}
+
+#[test]
 fn opening_bracket_of_a_multi_line_collection_expression_is_spaced() {
     // Verified with `dotnet format whitespace` (SDK 10.0.401): Roslyn keeps the inside of a
     // multi-line collection expression, but spaces its `[` from the token before (after a

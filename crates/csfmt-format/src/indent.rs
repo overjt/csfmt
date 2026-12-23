@@ -2374,12 +2374,18 @@ impl<'a> IndentCtx<'a> {
             // 1. Brace-delimited containers
             // -----------------------------------------------------------------
             // A switch expression that ends with a `,` before its missing `}` puts its arms at
-            // the level of the line of its `{` (verified with `dotnet format`; without the
-            // `,`, they are indented).
+            // the level of the line of its `{` (verified with `dotnet format`). Roslyn's arm
+            // loop only leaves the `}` missing after a zero-width arm, so a `,` always comes
+            // before it: a real one, or a missing one when the arms end at a `)` or `]`
+            // (`F(x switch { 1 => 2);`). (csfmt also ends the arms at a `;`, which Roslyn takes
+            // for a `,` before going on; its arms are indented.)
             if kind == SyntaxKind::SwitchExpression
                 && let Some(open_idx) = cst.unclosed_brace(node_id)
                 && tok_idx > open_idx
-                && cst.tokens[node.last_tok - 1].token.kind == SyntaxKind::Comma
+                && (cst.tokens[node.last_tok - 1].token.kind == SyntaxKind::Comma
+                    || cst.tokens.get(node.last_tok).is_some_and(|t| {
+                        matches!(t.token.kind, SyntaxKind::CloseParen | SyntaxKind::CloseBracket)
+                    }))
             {
                 let open_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
                 return self.line_target(open_line, computed);
