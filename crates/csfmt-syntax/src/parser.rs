@@ -355,8 +355,54 @@ impl Parser {
             out.push(SyntaxElement::Node(self.parse_type_declaration(Vec::new())));
         } else if self.at_top_level_name_without_declarator() {
             out.push(SyntaxElement::Node(self.parse_top_level_declaration_without_name()));
+        } else if self.at_top_level_member_with_modifiers() {
+            out.push(self.parse_top_level_member());
         } else {
             out.push(SyntaxElement::Node(self.parse_statement()));
+        }
+    }
+
+    /// A top-level member whose modifiers (after its attributes) include one that cannot start
+    /// a statement (`public`, `override`...). Roslyn's `ParseMemberDeclarationOrStatementCore`
+    /// eats the modifiers and, with modifiers, never tries a statement: it reads a member.
+    fn at_top_level_member_with_modifiers(&self) -> bool {
+        let mut idx = self.skip_attributes_lookahead(0);
+        while self.is_member_modifier_at(idx) {
+            if self.peek(idx).is_some_and(|t| {
+                matches!(
+                    t.text.as_str(),
+                    "public"
+                        | "private"
+                        | "protected"
+                        | "internal"
+                        | "abstract"
+                        | "sealed"
+                        | "virtual"
+                        | "override"
+                        | "volatile"
+                        | "required"
+                )
+            }) {
+                return true;
+            }
+            idx += 1;
+        }
+        false
+    }
+
+    /// The member of [`Parser::at_top_level_member_with_modifiers`]. Roslyn first tries a
+    /// local function there (its modifiers are not checked by the parser), so a method is a
+    /// global statement holding a local function; fields, properties and the like stay
+    /// members of the compilation unit.
+    fn parse_top_level_member(&mut self) -> SyntaxElement {
+        let outer = std::mem::replace(&mut self.in_type_member, false);
+        let member = self.parse_member_declaration();
+        self.in_type_member = outer;
+        match member {
+            SyntaxElement::Node(node) if node.kind() == SyntaxKind::MethodDeclaration => {
+                SyntaxElement::Node(node.with_kind(SyntaxKind::LocalFunctionStatement))
+            }
+            other => other,
         }
     }
 
@@ -1428,7 +1474,7 @@ impl Parser {
             children.push(SyntaxElement::Node(self.parse_type_parameter_list()));
         }
         if self.at(SyntaxKind::OpenParen) {
-            children.push(SyntaxElement::Node(self.parse_parameter_list()));
+            children.push(SyntaxElement::Node(self.parse_lambda_parameter_list()));
         }
         while self.at_kw("where") {
             children.push(SyntaxElement::Node(
@@ -1766,11 +1812,22 @@ impl Parser {
     // -------------------------------------------------------------------------
 
     fn parse_parameter_list(&mut self) -> SyntaxNode {
+        self.parse_parameter_list_ex(false)
+    }
+
+    /// The parameter list of a lambda or an extension block, whose parameters need no name:
+    /// a lone identifier is the parameter's name (a lambda's) or its type (Roslyn's
+    /// `forExtensionOrUnion`).
+    fn parse_lambda_parameter_list(&mut self) -> SyntaxNode {
+        self.parse_parameter_list_ex(true)
+    }
+
+    fn parse_parameter_list_ex(&mut self, names_optional: bool) -> SyntaxNode {
         let mut children = Vec::new();
         self.expect_kind(SyntaxKind::OpenParen, "expected '('", &mut children);
         while !self.at_eof() && !self.at(SyntaxKind::CloseParen) {
             let before = self.steps;
-            children.push(SyntaxElement::Node(self.parse_parameter()));
+            children.push(SyntaxElement::Node(self.parse_parameter(names_optional)));
             if self.at(SyntaxKind::Comma) {
                 self.bump_into(&mut children);
             } else if !self.at(SyntaxKind::CloseParen) {
@@ -1794,7 +1851,7 @@ impl Parser {
         self.expect_kind(SyntaxKind::OpenBracket, "expected '['", &mut children);
         while !self.at_eof() && !self.at(SyntaxKind::CloseBracket) {
             let before = self.steps;
-            children.push(SyntaxElement::Node(self.parse_parameter()));
+            children.push(SyntaxElement::Node(self.parse_parameter(false)));
             if self.at(SyntaxKind::Comma) {
                 self.bump_into(&mut children);
             } else if !self.at(SyntaxKind::CloseBracket) {
@@ -1813,7 +1870,9 @@ impl Parser {
         SyntaxNode::new(SyntaxKind::BracketedParameterList, children)
     }
 
-    fn parse_parameter(&mut self) -> SyntaxNode {
+    /// A parameter. Unless `names_optional`, a parameter missing its name gets a missing
+    /// identifier, like Roslyn's `ParseParameter` (`M(int, string)` while typing).
+    fn parse_parameter(&mut self, names_optional: bool) -> SyntaxNode {
         let mut children = Vec::new();
         self.parse_attribute_lists(&mut children);
         while self.peek(0).is_some_and(|t| {
@@ -1833,7 +1892,11 @@ impl Parser {
                 Some(SyntaxKind::Comma | SyntaxKind::CloseParen | SyntaxKind::CloseBracket)
             )
         {
+            let arglist = self.at_text("__arglist");
             self.bump_into(&mut children);
+            if !names_optional && !arglist {
+                self.expected("expected parameter name");
+            }
         } else if !self.at(SyntaxKind::CloseParen)
             && !self.at(SyntaxKind::CloseBracket)
             && !self.at(SyntaxKind::Comma)
@@ -1843,6 +1906,13 @@ impl Parser {
             children.push(ty);
             if self.at_ident_like() {
                 self.bump_into(&mut children);
+            } else if !names_optional
+                && matches!(
+                    self.current(),
+                    SyntaxKind::Comma | SyntaxKind::CloseParen | SyntaxKind::CloseBracket
+                )
+            {
+                self.expected("expected parameter name");
             }
         }
 
@@ -4168,7 +4238,7 @@ impl Parser {
         if self.at_ident_like() && self.at_n_text(1, "=>") {
             self.bump_into(&mut children); // single param
         } else if self.at(SyntaxKind::OpenParen) && !self.tuple_return_type_lambda_at(0) {
-            children.push(SyntaxElement::Node(self.parse_parameter_list()));
+            children.push(SyntaxElement::Node(self.parse_lambda_parameter_list()));
         } else {
             // Explicit return type on lambda
             if self.at_kw("ref") {
@@ -4180,7 +4250,7 @@ impl Parser {
             let ret_ty = self.parse_type();
             children.push(ret_ty);
             if self.at(SyntaxKind::OpenParen) {
-                children.push(SyntaxElement::Node(self.parse_parameter_list()));
+                children.push(SyntaxElement::Node(self.parse_lambda_parameter_list()));
             }
         }
 

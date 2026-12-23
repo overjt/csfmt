@@ -7427,3 +7427,48 @@ fn members_after_a_type_in_a_file_scoped_namespace_move_into_it() {
     let expected = "namespace N;\n\nclass C\n{\n    void A()\n    {\n    }\n}\n\nvoid B()\n    {\n        if (x)\n        {\n            F();\n        }\n    }\n\n    /// <summary>doc</summary>\n    int Z => 1;\n\nclass D\n{\n}\n";
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn top_level_members_with_modifiers_are_parsed_like_roslyn() {
+    // Verified with `dotnet format whitespace`: a method with modifiers at the top level is a
+    // local function statement, fields and properties stay members, and without the unions
+    // language version `public union U(int?, int);` is a method whose parameters have no names.
+    let input = "using System;\n[A] public void F() {  }\npublic int X;\npublic int P { get; set; }\npublic union U(int?, int);\nclass C { }\n";
+    let expected = "using System;\n[A] public void F() { }\npublic int X;\npublic int P { get; set; }\npublic union U(int?, int);\nclass C { }\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn parameters_without_names_keep_their_spacing() {
+    // Verified with `dotnet format whitespace`: the gap before a missing parameter name is
+    // left as written.
+    let input = "class C\n{\n    void M(int  , string )\n    {\n    }\n    void N(Foo  , Bar )\n    {\n    }\n}\n";
+    assert_ws(input, input, &test_options());
+}
+
+#[test]
+fn union_declaration_is_a_method_with_missing_parameter_names() {
+    // Verified with `dotnet format whitespace`: the attributes of `public union Outer(...)`
+    // after `[A] public class Data { }` belong to a member Roslyn moves into the namespace's
+    // last type (missing parameter names keep the method from being a valid member).
+    let input = "namespace N;\n\n[A]\n[UnionTag<int>(0)]\npublic union IntOrString(int, string);\n\n[A]\npublic class Data\n{\n}\n\n[A]\n[UnionTag<IntOrString>(0)]\n[UnionTag<Windows>(1)]\npublic union Outer(IntOrString, Windows);\n\npublic class P { }\n";
+    let expected = "namespace N;\n\n[A]\n[UnionTag<int>(0)]\npublic union IntOrString(int, string);\n\n[A]\npublic class Data\n{\n}\n\n[A]\n    [UnionTag<IntOrString>(0)]\n    [UnionTag<Windows>(1)]\n    public union Outer(IntOrString, Windows);\n\npublic class P { }\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn members_after_a_type_at_the_top_level_move_into_it() {
+    // Verified with `dotnet format whitespace`: the type then misses its `}` (no namespace
+    // `}` to take); `public int X;` right after the type's `}` is moved too.
+    let input = "class C\n{\n}\npublic int X;\n  public int Y { get; }\nclass D { }\n";
+    let expected = "class C\n{\n}\npublic int X;\n    public int Y { get; }\nclass D { }\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn stray_close_brace_in_a_type_ends_it() {
+    // Verified with `dotnet format whitespace`: the members after the stray `}` are top-level
+    // members, and the last `}` is skipped text.
+    let input = "class C\n{\n    int x;\n    }\n    public int P { get; }\n}\n";
+    assert_ws(input, input, &test_options());
+}
