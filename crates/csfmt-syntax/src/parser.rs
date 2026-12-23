@@ -707,7 +707,7 @@ impl Parser {
             out.push(SyntaxElement::Node(self.parse_extern_alias_directive()));
             return;
         }
-        if !self.at(SyntaxKind::Semicolon) && !(self.at_kw("extern") && self.at_n_text(1, "alias")) {
+        if !(self.at(SyntaxKind::Semicolon) || (self.at_kw("extern") && self.at_n_text(1, "alias"))) {
             body.seen_past_extern_aliases = true;
         }
         if self.is_using_directive() {
