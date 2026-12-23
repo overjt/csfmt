@@ -881,6 +881,10 @@ fn desired_spacing(
             }
             return bool_space(options.space_before_semicolon_in_for_statement);
         }
+        // `[A] ;`: `SpacingFormattingRule`'s "attribute case ] *" comes before the `;` rule.
+        if prev.kind == SyntaxKind::CloseBracket && prev_pk == SyntaxKind::AttributeList {
+            return SpaceAction::Single;
+        }
         // An empty statement after another statement on the same line (`x = 1; ;`) or as the
         // body of a control statement (`for (...) ;`); not after `else`, `do`, `{` or a label.
         if matches!(prev.kind, SyntaxKind::Semicolon | SyntaxKind::CloseParen)

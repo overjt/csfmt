@@ -2617,6 +2617,14 @@ impl Parser {
         if self.looks_like_local_function() {
             return self.parse_local_function_statement();
         }
+        if self.at(SyntaxKind::OpenBracket) && self.statement_brackets_are_attributes() {
+            let mut children = Vec::new();
+            self.parse_attribute_lists(&mut children);
+            let stmt = self.parse_statement_inner();
+            let kind = stmt.kind();
+            children.extend(stmt.into_children());
+            return SyntaxNode::new(kind, children);
+        }
         if self.looks_like_local_declaration() {
             return self.parse_local_declaration_statement();
         }
@@ -3219,6 +3227,90 @@ impl Parser {
             || (self.is_predefined_type_at(idx)
                 && !self.at_n(idx + 1, SyntaxKind::Dot)
                 && !self.at_n(idx + 1, SyntaxKind::OpenParen))
+    }
+
+    /// At a `[` that starts a statement: whether the brackets are attribute lists rather than
+    /// a collection expression (Roslyn's `ParseStatementAttributeDeclarations`). After the
+    /// first `[...]` and any `[...]` that follow it, a token that continues an expression
+    /// (`.`, `?`, `!`, `++`, `--`, `->`, a binary or assignment operator, `switch {`,
+    /// `with {`) makes them a collection expression. So does a `(` after more than one
+    /// `[...]`, unless a type and an identifier follow it (`[A][B] (int, int) F()`).
+    fn statement_brackets_are_attributes(&self) -> bool {
+        let Some(mut idx) = self.scan_bracket_delim(0) else {
+            return false;
+        };
+        let mut had_bracket_argument_list = false;
+        while self.at_n(idx, SyntaxKind::OpenBracket) {
+            let Some(after) = self.scan_bracket_delim(idx) else {
+                return false;
+            };
+            idx = after;
+            had_bracket_argument_list = true;
+        }
+        let Some(next) = self.peek(idx) else {
+            return false;
+        };
+        let continues_expression = match next.kind {
+            SyntaxKind::Dot => true,
+            SyntaxKind::Keyword if matches!(next.text.as_str(), "is" | "as") => true,
+            SyntaxKind::Operator => matches!(
+                next.text.as_str(),
+                "." | ".."
+                    | "?"
+                    | "?."
+                    | "?["
+                    | "!"
+                    | "++"
+                    | "--"
+                    | "->"
+                    | "??"
+                    | "||"
+                    | "&&"
+                    | "|"
+                    | "^"
+                    | "&"
+                    | "=="
+                    | "!="
+                    | "<"
+                    | "<="
+                    | ">"
+                    | ">="
+                    | "<<"
+                    | ">>"
+                    | ">>>"
+                    | "+"
+                    | "-"
+                    | "*"
+                    | "/"
+                    | "%"
+                    | "="
+                    | "+="
+                    | "-="
+                    | "*="
+                    | "/="
+                    | "%="
+                    | "&="
+                    | "|="
+                    | "^="
+                    | "<<="
+                    | ">>="
+                    | ">>>="
+                    | "??="
+            ),
+            _ => {
+                matches!(next.text.as_str(), "switch" | "with")
+                    && self.at_n(idx + 1, SyntaxKind::OpenBrace)
+            }
+        };
+        if continues_expression {
+            return false;
+        }
+        if had_bracket_argument_list && next.kind == SyntaxKind::OpenParen {
+            return self
+                .scan_type_lookahead(idx)
+                .is_some_and(|after| self.at_n_ident_like(after));
+        }
+        true
     }
 
     fn skip_attributes_lookahead(&self, mut idx: usize) -> usize {

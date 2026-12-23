@@ -7540,3 +7540,13 @@ fn question_before_a_bracket_starts_a_conditional_when_a_colon_follows() {
     let expected = "class C\n{\n    object M(bool c, int[] x)\n    {\n        int[] a = c ? [1] : [2];\n        int[] b = c ? [1, 2] : [];\n        var d = c ? x?[0] : 1;\n        var e = c ? d ? [1] : [2] : null;\n        return F(c ? [1] : [2], x?[1]);\n    }\n}\n";
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn brackets_starting_a_statement_are_attributes_unless_an_expression_continues() {
+    // Verified with `dotnet format whitespace`: `ParseStatementAttributeDeclarations` reads
+    // `[A, B]` before `return` as attributes (spaced as such, `[A] ;` included), and
+    // `[1, 2]` before `.` as a collection expression.
+    let input = "class C\n{\n    void M()\n    {\n        [A, B]  return;\n        [A]  [B]  G();\n        [1, 2] .ToString();\n        [A]  ;\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        [A, B] return;\n        [A][B] G();\n        [1, 2].ToString();\n        [A] ;\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
