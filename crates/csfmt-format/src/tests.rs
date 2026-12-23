@@ -13178,3 +13178,21 @@ fn comment_lines_in_interpolation_hole_edges_align_to_the_next_token() {
     options.indent_style = IndentStyle::Tab;
     assert_ws(input, "class C\n{\n\tvoid M()\n\t{\n\t\tvar a = $@\"{x + 1\n  // c\n  }\";\n\t\tvar c = $@\"{\n\t\t /* c */\n\t\t x + 1}\";\n\t\tvar f = $\"\"\"\n            {F(1, 2) // c\n\t }\n            \"\"\";\n\t}\n}\n", &options);
 }
+
+#[test]
+fn comments_in_a_block_after_a_multi_line_string_use_the_line_where_the_string_starts() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): a comment before a statement
+    // of a lambda body that follows a multi-line raw string goes to `GetBaseIndentation`,
+    // whose base token line (`FirstTokenOfBaseTokenLine`) crosses the string back to the
+    // line where it starts, as for the statements.
+    let mut options = test_options();
+    options.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    assert_eq!(
+        format_str("class C\n{\n    async Task M()\n    {\n        await using var fixture = await F.CreateAsync(s => s.Map(\"/late\", \"\"\"\n            <p>x</p>\n            \"\"\"), configure: options =>\n            {\n                // This checks completion.\n                options.A = 1;\n                // second\n                options.B = 2;\n            });\n        Run(x => x.Map(\"\"\"\n            y\n            \"\"\"), o =>\n            {\n                // comment\n                o.A = 1;\n            });\n    }\n}\n", &options).formatted,
+        "class C {\n    async Task M() {\n        await using var fixture = await F.CreateAsync(s => s.Map(\"/late\", \"\"\"\n            <p>x</p>\n            \"\"\"), configure: options => {\n            // This checks completion.\n            options.A = 1;\n            // second\n            options.B = 2;\n        });\n        Run(x => x.Map(\"\"\"\n            y\n            \"\"\"), o => {\n            // comment\n            o.A = 1;\n        });\n    }\n}\n"
+    );
+    assert_eq!(
+        format_str("class C\n{\n    void M()\n    {\n        var s = Do(@\"a\nb\", x =>\n        {\n            // c1\n            x.A();\n        });\n        Do($\"\"\"\n            {a}\n            \"\"\", () => {\n                // c2\n                B();\n            }, y => y switch {\n                // c3\n                1 => 2,\n                _ => 3\n            });\n        if (Check(\"\"\"\n            z\n            \"\"\")) {\n            // c4\n            Q();\n        }\n    }\n}\n", &options).formatted,
+        "class C {\n    void M() {\n        var s = Do(@\"a\nb\", x => {\n            // c1\n            x.A();\n        });\n        Do($\"\"\"\n            {a}\n            \"\"\", () => {\n            // c2\n            B();\n        }, y => y switch {\n            // c3\n            1 => 2,\n            _ => 3\n        });\n        if (Check(\"\"\"\n            z\n            \"\"\")) {\n            // c4\n            Q();\n        }\n    }\n}\n"
+    );
+}

@@ -4906,8 +4906,26 @@ impl TokenColumns for FormattedColumns<'_, '_> {
     }
 
     fn first_on_line(&self, tok: usize) -> usize {
-        let start = self.cst.tokens[tok].token.range.start;
-        self.first_tok_on_line[self.line_map.line_of(start)].unwrap_or(tok)
+        // `TokenStream.FirstTokenOfBaseTokenLine` only looks at the whitespace between
+        // tokens: it walks back across a multi-line token (a raw, verbatim or interpolated
+        // string) ending on the line, to the first token of the line where that one starts.
+        let mut tok = tok;
+        loop {
+            let start = self.cst.tokens[tok].token.range.start;
+            let first = self.first_tok_on_line[self.line_map.line_of(start)].unwrap_or(tok);
+            if first == 0 {
+                return first;
+            }
+            let prev = &self.cst.tokens[first - 1].token;
+            if prev.range.start < prev.range.end
+                && self.line_map.line_of(prev.range.start) < self.line_map.line_of(start)
+                && self.line_map.line_of(prev.range.end - 1) == self.line_map.line_of(start)
+            {
+                tok = first - 1;
+                continue;
+            }
+            return first;
+        }
     }
 }
 
