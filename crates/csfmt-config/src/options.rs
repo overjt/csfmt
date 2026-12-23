@@ -1113,15 +1113,17 @@ impl FormatOptions {
                     _ => EndOfLine::Lf,
                 };
             }
-            // `dotnet format`'s `CharsetFormatter` leaves the file alone for an unknown value.
+            // `dotnet format`'s `CharsetFormatter.GetCharset`: an unknown value (`"utf-8-bom"`
+            // in quotes, `utf-8-bom:none`, empty) is UTF-8 without BOM; only `unset` leaves
+            // the file's encoding alone.
             "charset" => {
                 self.charset = match lower.as_str() {
-                    "utf-8" => Charset::Utf8,
                     "utf-8-bom" => Charset::Utf8Bom,
                     "latin1" => Charset::Latin1,
                     "utf-16le" => Charset::Utf16Le,
                     "utf-16be" => Charset::Utf16Be,
-                    _ => Charset::Preserve,
+                    "unset" => Charset::Preserve,
+                    _ => Charset::Utf8,
                 };
             }
             // `FinalNewlineFormatter`: no `bool.TryParse`-able value, no change.

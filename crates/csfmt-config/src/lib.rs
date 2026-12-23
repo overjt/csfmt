@@ -3434,10 +3434,16 @@ dotnet_style_explicit_tuple_names = false:none
         let native = if cfg!(windows) { EndOfLine::CrLf } else { EndOfLine::Lf };
         assert_eq!(with("end_of_line", "crlf:none").end_of_line, native);
         assert_eq!(with("end_of_line", "CRLF").end_of_line, EndOfLine::CrLf);
-        // Unknown charsets and final-newline values leave the file alone.
+        // An unknown charset is UTF-8 without BOM (orleans' `charset = "utf-8-bom"`), `unset`
+        // leaves the file alone; an unknown final-newline value changes nothing.
         assert_eq!(with("charset", "utf-8-bom").charset, Charset::Utf8Bom);
+        for value in ["utf-8-bom:none", "\"utf-8-bom\"", "bogus", ""] {
+            let mut opts = with("charset", "utf-8-bom");
+            opts.apply_property("charset", value);
+            assert_eq!(opts.charset, Charset::Utf8, "{value}");
+        }
         let mut opts = with("charset", "utf-8-bom");
-        opts.apply_property("charset", "utf-8-bom:none");
+        opts.apply_property("charset", "unset");
         assert_eq!(opts.charset, Charset::Preserve);
         let mut opts = with("insert_final_newline", "true");
         opts.apply_property("insert_final_newline", "true:none");
