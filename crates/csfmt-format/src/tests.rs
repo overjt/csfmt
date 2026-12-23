@@ -6542,6 +6542,31 @@ fn top_level_local_declaration_without_a_name_skips_the_tokens_after_it() {
 }
 
 #[test]
+fn assignment_before_a_brace_has_a_missing_right_operand() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401). `{` is no expression term: only a
+    // named assignment of an object initializer reads it as an initializer. Elsewhere the right
+    // operand is missing, the statement's `;` too, and `{ 1, 2}` is a block whose last pair
+    // (next to the missing `;`) is left alone; the `;` after it is an empty statement.
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        x = {1, 2};\n        y  +=  {3};\n        F( 1 );\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        x = { 1, 2}\n        ;\n        y +=  { 3}\n        ;\n        F(1);\n    }\n}\n",
+        &options,
+    );
+    assert_ws(
+        "public const int {1}={2};\n",
+        "public const int { 1}={ 2}\n;\n",
+        &options,
+    );
+    // In an object initializer, `A = {` is a nested initializer.
+    assert_ws(
+        "var c = new C { A = { 1,2 }, B = { X = 1, Y = { [0] = { 2 } } }, D = {E={}} };\n",
+        "var c = new C { A = { 1, 2 }, B = { X = 1, Y = { [0] = { 2 } } }, D = { E = { } } };\n",
+        &options,
+    );
+}
+
+#[test]
 fn switch_expression_arms_continue_past_a_missing_comma() {
     // Verified with `dotnet format whitespace` (SDK 10.0.401). Roslyn's switch expression
     // keeps reading arms until `}`: after `1 => 2,` the statement `F();` is an arm (`F()`, a

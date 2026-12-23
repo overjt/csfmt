@@ -4280,7 +4280,13 @@ impl Parser {
             let mut children = vec![lhs];
             self.bump_into(&mut children); // operator
             let rhs = if is_assign && self.at(SyntaxKind::OpenBrace) {
-                SyntaxElement::Node(self.parse_initializer_expression(true))
+                // `{` is no expression term (`ParseTerm`): outside the named assignments of
+                // an object initializer (`ParseObjectInitializerNamedAssignment`, parsed in
+                // `parse_initializer_expression`), Roslyn's right operand is a missing
+                // identifier and the `{` is left to what follows (a block after the
+                // statement's missing `;`).
+                self.expected("expected expression");
+                SyntaxElement::Node(SyntaxNode::new(SyntaxKind::Error, Vec::new()))
             } else {
                 self.parse_expr_bp(r_bp)
             };
@@ -4728,6 +4734,21 @@ impl Parser {
                     self.bump_into(&mut assign);
                     assign.push(self.parse_variable_initializer());
                 }
+                children.push(SyntaxElement::Node(SyntaxNode::new(
+                    SyntaxKind::AssignmentExpression,
+                    assign,
+                )));
+            } else if self.at_ident_like()
+                && self.at_n_text(1, "=")
+                && self.at_n(2, SyntaxKind::OpenBrace)
+            {
+                // A named assignment (`IsNamedAssignment`) whose value is an initializer:
+                // `ParseObjectInitializerNamedAssignment` reads `{` with
+                // `ParseExpressionOrInitializer`.
+                let mut assign = Vec::new();
+                self.bump_into(&mut assign);
+                self.bump_into(&mut assign);
+                assign.push(SyntaxElement::Node(self.parse_initializer_expression(true)));
                 children.push(SyntaxElement::Node(SyntaxNode::new(
                     SyntaxKind::AssignmentExpression,
                     assign,
