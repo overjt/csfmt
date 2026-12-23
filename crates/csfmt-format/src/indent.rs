@@ -317,7 +317,9 @@ pub(crate) fn format_indent_with_cst<'a>(
                 && !cst.nodes[cst.tokens[tok].parent].in_error
                 && let Some(anchor_line) = ctx.anchor_line(tok)
             {
-                let delta = ctx.line_delta(anchor_line, &line_target_cols);
+                // (By the anchor line's delta in the anchor phase: in a lambda body the last
+                // pass shifts that line after, but not this one, already moved.)
+                let delta = ctx.anchor_phase_delta(anchor_line, &line_target_cols);
                 if delta != 0 {
                     let cols = (orig_cols[line] as isize + delta).max(0) as usize;
                     line_target_cols[line] = Some(cols);
@@ -391,6 +393,17 @@ pub(crate) fn format_indent_with_cst<'a>(
                     {
                         Some(late) if cst.tokens[*tok_idx].token.kind == SyntaxKind::CloseBrace => late,
                         Some(late) => delta - late,
+                        // (A `}`, and the `{` of an object creation's initializer, are not
+                        // anchored: the last pass shifts them with the first relative block
+                        // around them whose base moved, in start order: an outer lambda body
+                        // before the initializer's own block relative to the line of `new`.)
+                        None if cst.tokens[*tok_idx].token.kind == SyntaxKind::CloseBrace
+                            || cst.parent_kind(cst.tokens[*tok_idx].parent)
+                                == Some(SyntaxKind::ObjectCreationExpression) =>
+                        {
+                            ctx.outer_block_shift(&path_buf, *tok_idx, &line_target_cols)
+                                .unwrap_or(delta)
+                        }
                         None => delta,
                     }
                 };
@@ -937,6 +950,91 @@ pub(crate) fn format_indent_with_cst<'a>(
         }
     }
 
+    // The pair before the `}` of a frozen initializer touches the edge of its suppressed
+    // span, so it is not suppressed: when that `}` moves, Roslyn rewrites the trivia before
+    // it (`ComplexTrivia.WithIndentation`), putting its comments and regions at the base
+    // indentation of their position (the initializer's contents) and other directives at
+    // column 0.
+    let mut reformatted_closes: Vec<usize> = Vec::new();
+    for &(_, close) in frozen.outer_ranges() {
+        if cst.tokens[close].token.kind != SyntaxKind::CloseBrace || close == 0 {
+            continue;
+        }
+        let close_line = line_map.line_of(cst.tokens[close].token.range.start);
+        if first_tok_on_line[close_line] != Some(close)
+            || !line_target_cols[close_line].is_some_and(|target| {
+                target != leading_ws_cols(line_map.line_content(close_line), options.tab_width)
+            })
+        {
+            continue;
+        }
+        let first = line_map.line_of(cst.tokens[close - 1].token.range.end) + 1;
+        let trivia_lines: Vec<(usize, &SyntaxTrivia)> = (first..close_line)
+            .filter_map(|line| match anchors[line] {
+                LineAnchor::LeadingTrivia {
+                    trivia,
+                    owner_tok: Some(owner),
+                } if owner == close => Some((line, trivia)),
+                _ => None,
+            })
+            .collect();
+        // (Only plain comments and directives: a multi-line or documentation comment, or a
+        // disabled branch, is left as it is.)
+        if trivia_lines.is_empty()
+            || (first..close_line).any(|line| {
+                protected_lines[line]
+                    || matches!(anchors[line], LineAnchor::MultilineCommentContinuation { .. })
+            })
+            || trivia_lines.iter().any(|(_, t)| {
+                !matches!(
+                    t.kind,
+                    SyntaxKind::SingleLineComment
+                        | SyntaxKind::MultiLineComment
+                        | SyntaxKind::PreprocessorDirective
+                )
+            })
+        {
+            continue;
+        }
+        let columns = FormattedColumns {
+            cst,
+            line_map: &line_map,
+            line_target_cols: &line_target_cols,
+            first_tok_on_line: &first_tok_on_line,
+            tab_width: options.tab_width,
+        };
+        let base_before =
+            |tok: usize| original.base_indentation_before(tok, cst.tokens.len(), &columns);
+        let mut targets = Vec::with_capacity(trivia_lines.len());
+        for &(line, trivia) in &trivia_lines {
+            let cols = match directive_keyword(trivia) {
+                Some("region" | "endregion") => {
+                    match regions
+                        .get_or_insert_with(|| RegionRules::build(cst, source, options))
+                        .rule(trivia.range.start)
+                    {
+                        RegionRule::Preserve => None,
+                        RegionRule::NotRegion => Some(0),
+                        RegionRule::MatchRegion(owner) => base_before(owner.unwrap_or(close)),
+                        RegionRule::Default => base_before(close),
+                    }
+                }
+                Some(_) => Some(0),
+                None => base_before(close),
+            };
+            targets.push((line, cols));
+        }
+        if targets.iter().any(|(_, cols)| cols.is_none()) {
+            continue;
+        }
+        for (line, cols) in targets {
+            let cols = cols.unwrap_or(0);
+            line_target_cols[line] = Some(cols);
+            line_indents[line] = Some(render_indent(cols, options));
+        }
+        reformatted_closes.push(close);
+    }
+
     // A comment right below a `///` documentation comment shares its line with it for
     // `CodeShapeAnalyzer`: the documentation comment's last line break belongs to it, not to
     // an end-of-line trivia, so the comment is checked against the `///` line's indentation.
@@ -1006,7 +1104,9 @@ pub(crate) fn format_indent_with_cst<'a>(
                         target == leading_ws_cols(line_map.line_content(owner_line), options.tab_width)
                     })
             };
-            if (has_comment && frozen.freezes_gap_before(idx)) || declaration_kept {
+            if (has_comment && frozen.freezes_gap_before(idx) && !reformatted_closes.contains(&idx))
+                || declaration_kept
+            {
                 let first = line_map.line_of(cst.tokens[idx - 1].token.range.end);
                 let last = line_map.line_of(token.range.start);
                 for slot in &mut lines[first..=last] {
@@ -1581,9 +1681,7 @@ impl<'a> IndentCtx<'a> {
         // relative to its `{`: it only moves with the alignment block relative to the line
         // of `new`, when that line moved in the anchor phase.
         let implicit_array_close = cst.tokens[tok_idx].token.kind == SyntaxKind::CloseBrace
-            && !cst
-                .direct_child_nodes_iter(parent)
-                .any(|id| cst.nodes[id].kind == SyntaxKind::ArrayType);
+            && !explicit_array_creation(cst, parent);
         // An initializer item gets a line operation after `{` or `,`: it is placed before
         // anchors apply.
         let item_line = |first: usize| {
@@ -1612,11 +1710,14 @@ impl<'a> IndentCtx<'a> {
             // placed by a line operation, before the anchors.)
             SyntaxKind::ArrayCreationExpression if implicit_array_close => self.first_tok_on_line
                 [new_line]
-                .filter(|&first| self.enclosing_construct_start_line(first).is_some())
+                .filter(|&first| {
+                    self.enclosing_construct_start_line(first).is_some()
+                        && !follows_member_attributes(cst, first)
+                })
                 .map(|_| new_line),
             SyntaxKind::ArrayCreationExpression => Some(new_line),
             SyntaxKind::ObjectCreationExpression => self.first_tok_on_line[new_line]
-                .filter(|&first| !item_line(first))
+                .filter(|&first| !item_line(first) && !follows_member_attributes(cst, first))
                 .and_then(|first| self.continued_construct_start_line(first))
                 .map(|_| new_line),
             _ => None,
@@ -1875,25 +1976,14 @@ impl<'a> IndentCtx<'a> {
         let lambda_open = cst.tokens[first].token.kind == SyntaxKind::OpenBrace
             && cst.nodes[cst.tokens[first].parent].kind == SyntaxKind::Block
             && cst.parent_kind(cst.tokens[first].parent) == Some(SyntaxKind::LambdaExpression);
-        // A query clause has a line operation, aligned with `from`: it moves after the
-        // anchors only with a `from` that its own anchor moves (one starting a line or after
-        // `(`s on an anchored line), not with one on a line the first pass placed.
-        let unmoved_clause = is_query_clause_line_op(cst, first) && {
-            let query = cst.nodes[cst.tokens[first].parent].parent;
-            query.is_none_or(|q| {
-                let from_tok = cst.nodes[q].first_tok;
-                let from_line = self.line_map.line_of(cst.tokens[from_tok].token.range.start);
-                from_line >= line
-                    || self.first_tok_on_line[from_line].is_none_or(|from_first| {
-                        follows_nested_query_in(cst, from_first)
-                            || !(from_first..from_tok)
-                                .all(|t| cst.tokens[t].token.kind == SyntaxKind::OpenParen)
-                            || (from_first != from_tok && !self.anchored_line(from_line))
-                    })
-            })
-        };
+        // (A switch label and a query clause's keyword get a line operation too.)
+        let label = (cst.nodes[cst.tokens[first].parent].kind == SyntaxKind::SwitchLabel
+            && cst.nodes[cst.tokens[first].parent].first_tok == first)
+            || query_clause_line_operation(cst, first)
+            || nested_query_start(cst, first);
         !item
-            && !unmoved_clause
+            && !label
+            && !follows_member_attributes(cst, first)
             && !follows_lambda_body(cst, first)
             && (lambda_open || self.continued_construct_start_line(first).is_some())
             && self.original.starts_line(first, cst.tokens.len()).unwrap_or(true)
@@ -2000,6 +2090,46 @@ impl<'a> IndentCtx<'a> {
                     let base_line = self.string_owner_line(
                         self.line_map.line_of(cst.tokens[base].token.range.start),
                     );
+                    if self.anchored_line(base_line) {
+                        let delta = self.line_delta(base_line, computed);
+                        if delta != 0 {
+                            return Some(delta);
+                        }
+                    }
+                    continue;
+                }
+                // The `{` of a switch expression that is a lambda's body is anchored
+                // (`ForceLinesIfOnSingleLine`, when it already started a line), and its arms
+                // and `}` are an alignment block relative to it
+                // (`AddAlignmentBlockOperationRelativeToFirstTokenOnBaseTokenLine`): they move
+                // by the `{`'s anchor delta in the last pass.
+                SyntaxKind::SwitchExpression => {
+                    let Some((open, close)) = cst.brace_pair(id) else { continue };
+                    if tok_idx <= open
+                        || tok_idx > close
+                        || cst.parent_kind(id) != Some(SyntaxKind::LambdaExpression)
+                        || self.original.starts_line(open, cst.tokens.len()) != Some(true)
+                    {
+                        continue;
+                    }
+                    let open_line = self.line_map.line_of(cst.tokens[open].token.range.start);
+                    if self.first_tok_on_line[open_line] == Some(open) {
+                        let delta = self.line_delta(open_line, computed);
+                        if delta != 0 {
+                            return Some(delta);
+                        }
+                    }
+                    continue;
+                }
+                // A query is an alignment block relative to `from`, from its body (the
+                // clause after the first `from`) to its end (`QueryExpressionFormattingRule`):
+                // when an anchor moved the line of `from`, it shifts the lines after.
+                SyntaxKind::QueryExpression => {
+                    let Some(body) = cst.direct_child_nodes_iter(id).nth(1) else { continue };
+                    if tok_idx < cst.nodes[body].first_tok || tok_idx > node.last_tok {
+                        continue;
+                    }
+                    let base_line = first_token_line(cst, self.line_map, id);
                     if self.anchored_line(base_line) {
                         let delta = self.line_delta(base_line, computed);
                         if delta != 0 {
@@ -2831,7 +2961,7 @@ impl<'a> IndentCtx<'a> {
                     && (tok_idx == close || self.pattern_element_start(open, tok_idx) == tok_idx)
             })
         {
-            let delta = self.anchor_line(tok_idx).map_or(0, |l| self.line_delta(l, computed));
+            let delta = self.anchor_line(tok_idx).map_or(0, |l| self.anchor_phase_delta(l, computed));
             return (orig_tok_cols as isize + delta).max(0) as usize;
         }
 
@@ -2973,7 +3103,10 @@ impl<'a> IndentCtx<'a> {
                         if start_line < open_line {
                             // (Placed in the first pass from that line's original place when
                             // an outer lambda body shifts it later, like a lambda's brace.)
-                            let mut cols = if kind == SyntaxKind::InitializerExpression {
+                            let mut cols = if matches!(
+                                kind,
+                                SyntaxKind::InitializerExpression | SyntaxKind::SwitchExpression
+                            ) {
                                 self.lambda_brace_line_cols(path, pos, start_line, tok_idx, computed)
                             } else {
                                 self.line_target(start_line, computed)
@@ -3012,8 +3145,10 @@ impl<'a> IndentCtx<'a> {
                                 .filter(|&p| cst.nodes[p].kind == SyntaxKind::LambdaExpression)
                                 .map(|p| first_token_line(cst, line_map, p))
                                 .filter(|&l| l > stmt_line && l < open_line);
+                            // (By that line's delta in the anchor phase: the last pass
+                            // may shift the line after, but not the brace, already moved.)
                             let delta = match lambda_line {
-                                Some(l) => self.line_delta(l, computed),
+                                Some(l) => self.anchor_phase_delta(l, computed),
                                 None => stmt_delta,
                             };
                             cols = (orig_tok_cols as isize + delta).max(0) as usize;
@@ -3643,11 +3778,30 @@ impl<'a> IndentCtx<'a> {
                             // (`into` in a query nested in an outer clause is anchored to
                             // that clause: it moves by the clause's first-pass delta.)
                             delta
-                        } else if into && let Some((stmt_line, _)) = stmt_late() {
-                            // (`into` has no line operation: its anchor, the statement, moves
-                            // it by the statement's delta in the anchor phase, before the
-                            // last pass shifts the lambda body.)
-                            self.anchored_stmt_delta(stmt_line, stmt_line, None, tok_idx, path, computed)
+                        } else if into
+                            && let Some(anchor) = path[..pos].iter().rev().find_map(|&id| {
+                                let k = cst.nodes[id].kind;
+                                (k == SyntaxKind::QueryClause
+                                    || k == SyntaxKind::LambdaExpression
+                                    || is_continuation_anchor(k))
+                                .then(|| first_token_line(cst, line_map, id))
+                            })
+                        {
+                            // (A continuation has no line operation: it moves with the
+                            // innermost anchor around the query, an enclosing query clause,
+                            // lambda or statement, by the delta that anchor's line has in
+                            // the anchor phase; the last pass does not move it again.)
+                            self.anchor_phase_delta(anchor, computed)
+                        } else if !into
+                            && self.anchored_line(from_line)
+                            && let Some(late) = self.outer_block_shift(&path[..pos], tok_idx, computed)
+                        {
+                            // (The clause's line operation runs in the first pass, from the
+                            // column `from` has then: its line, left to its anchor, has not
+                            // moved yet. The last pass takes the relative blocks in start
+                            // order, so an outer lambda body or initializer whose base moved
+                            // shifts the clause before the query's own alignment block can.)
+                            late
                         } else if !into
                             && let Some(first) = self.first_tok_on_line[from_line]
                             && (first..from_tok)
@@ -3737,12 +3891,11 @@ impl<'a> IndentCtx<'a> {
                         )
                     })
                     .is_none_or(|&id| {
-                        // The braces of a lambda block in the clause shift with it too.
+                        // The `{` of a lambda block in the clause shifts with it too (it is
+                        // anchored; its `}` has a line operation, placed from the `{`).
                         (cst.nodes[id].kind == SyntaxKind::Block
                             && cst.parent_kind(id) == Some(SyntaxKind::LambdaExpression)
-                            && cst
-                                .brace_pair(id)
-                                .is_some_and(|(open, close)| tok_idx == open || tok_idx == close))
+                            && cst.brace_pair(id).is_some_and(|(open, _)| tok_idx == open))
                             // So does the first `from` of a nested query (`join e in (\n
                             // from e2 ...`): it has no line operation
                             // (`IsFirstFromKeywordInExpression`), only the clause's anchor,
@@ -3782,7 +3935,9 @@ impl<'a> IndentCtx<'a> {
                     } else if let Some(delta) = self.query_clause_first_pass_delta(clause_line) {
                         delta
                     } else {
-                        self.line_delta(clause_line, computed)
+                        // (The clause's delta in the anchor phase: an outer lambda body may
+                        // shift the clause's line after, but not this line, already moved.)
+                        self.anchor_phase_delta(clause_line, computed)
                     };
                     return (orig_tok_cols as isize + delta).max(0) as usize;
                 }
@@ -3927,14 +4082,75 @@ fn mark_hole_lines(
         if holes.iter().any(|h| {
             h.start <= pos
                 && pos <= h.close
-                && (pos == h.close
-                    || csfmt_syntax::tokenize(&text[h.start..h.close])
-                        .iter()
-                        .any(|t| t.range.start == pos - h.start))
+                && (pos == h.close || {
+                    let tokens = csfmt_syntax::tokenize(&text[h.start..h.close]);
+                    tokens.iter().any(|t| t.range.start == pos - h.start)
+                        && !in_frozen_hole_initializer(&tokens, pos - h.start)
+                })
         }) {
             *slot = Some(idx);
         }
     }
+}
+
+/// Whether offset `pos` of a hole expression (lexed as `tokens`) is strictly inside the
+/// braces of an array or collection initializer there (`new[] {`, `new int[3] {`,
+/// `new List<int> {` with no `=` among its items): `SuppressFormattingRule` suppresses a
+/// multi-line one, so a line starting in it keeps its place.
+fn in_frozen_hole_initializer(tokens: &[SyntaxToken], pos: usize) -> bool {
+    let tokens: Vec<&SyntaxToken> = tokens
+        .iter()
+        .filter(|t| !matches!(t.kind, SyntaxKind::Whitespace | SyntaxKind::EndOfLine))
+        .collect();
+    let mut stack: Vec<usize> = Vec::new();
+    for (i, t) in tokens.iter().enumerate() {
+        match t.kind {
+            SyntaxKind::OpenBrace => stack.push(i),
+            SyntaxKind::CloseBrace => {
+                let Some(open) = stack.pop() else { continue };
+                let (start, end) = (tokens[open].range.start, t.range.start);
+                if pos <= start || pos >= end {
+                    continue;
+                }
+                // (After `]` of an array creation's type, or after the type of an object
+                // creation, `new T` / `new T(...)`.)
+                let creation = open > 0
+                    && (tokens[open - 1].kind == SyntaxKind::CloseBracket
+                        || tokens[..open]
+                            .iter()
+                            .rev()
+                            .take_while(|p| {
+                                !matches!(
+                                    p.kind,
+                                    SyntaxKind::OpenBrace
+                                        | SyntaxKind::CloseBrace
+                                        | SyntaxKind::Semicolon
+                                        | SyntaxKind::Comma
+                                ) && p.text != "=>"
+                            })
+                            .any(|p| p.text == "new"));
+                // (A top-level `=` makes it an object initializer, which is formatted.)
+                let mut depth = 0usize;
+                let assigns = tokens[open + 1..i].iter().any(|p| {
+                    match p.kind {
+                        SyntaxKind::OpenBrace | SyntaxKind::OpenParen | SyntaxKind::OpenBracket => {
+                            depth += 1
+                        }
+                        SyntaxKind::CloseBrace | SyntaxKind::CloseParen | SyntaxKind::CloseBracket => {
+                            depth = depth.saturating_sub(1)
+                        }
+                        _ => {}
+                    }
+                    depth == 0 && p.text == "="
+                });
+                if creation && !assigns {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Whether a line holds only whitespace, as C# defines it (Roslyn's `SyntaxFacts.IsWhitespace`
@@ -4515,13 +4731,22 @@ fn reindented_collection_brace(cst: &CstIndex<'_>, tok_idx: usize, options: &For
                 ))
         }
         SyntaxKind::CloseBrace => {
-            parent_kind == SyntaxKind::ArrayCreationExpression
-                && cst
-                    .direct_child_nodes_iter(parent)
-                    .any(|id| cst.nodes[id].kind == SyntaxKind::ArrayType)
+            parent_kind == SyntaxKind::ArrayCreationExpression && explicit_array_creation(cst, parent)
         }
         _ => false,
     }
+}
+
+/// Whether the array creation `node` names its type (`new int[] {`, `new int[32] {`), as
+/// opposed to `new[] {`: Roslyn's `ArrayCreationExpression`, with an `ArrayType`. (csfmt
+/// parses the sizes of `new int[32]` as a bracketed argument list after the element type.)
+fn explicit_array_creation(cst: &CstIndex<'_>, node: usize) -> bool {
+    cst.direct_child_nodes_iter(node).any(|id| {
+        matches!(
+            cst.nodes[id].kind,
+            SyntaxKind::ArrayType | SyntaxKind::BracketedArgumentList
+        )
+    })
 }
 
 /// `true` when the `when` of case label `label` comes before token `tok_idx`.
@@ -4573,6 +4798,38 @@ fn query_clause_line_operation(cst: &CstIndex<'_>, idx: usize) -> bool {
         return false;
     };
     cst.nodes[query].kind == SyntaxKind::QueryExpression && cst.nodes[query].first_tok != idx
+}
+
+/// Whether `tok` follows the `]` of a member's, accessor's or compilation unit's attribute
+/// list: `TokenBasedFormattingRule` gives it a line operation, so a line it starts is placed
+/// in the first pass and is no continuation of the declaration starting at `[`.
+fn follows_member_attributes(cst: &CstIndex<'_>, tok: usize) -> bool {
+    tok.checked_sub(1).is_some_and(|prev| {
+        let list = cst.tokens[prev].parent;
+        cst.tokens[prev].token.kind == SyntaxKind::CloseBracket
+            && cst.nodes[list].kind == SyntaxKind::AttributeList
+            && cst.nodes[list].parent.is_some_and(|owner| {
+                let kind = cst.nodes[owner].kind;
+                kind.is_member_declaration()
+                    || matches!(kind, SyntaxKind::AccessorDeclaration | SyntaxKind::CompilationUnit)
+            })
+    })
+}
+
+/// Whether `idx` starts a query expression that is the expression of an outer `from ... in`
+/// (`IsNestedQueryExpression`): `QueryExpressionFormattingRule` gives it a line operation.
+fn nested_query_start(cst: &CstIndex<'_>, idx: usize) -> bool {
+    idx > 0
+        && cst.tokens[idx - 1].token.text == "in"
+        && cst.tokens[idx - 1].token.kind.is_keyword()
+        && {
+            let clause = cst.tokens[idx - 1].parent;
+            cst.nodes[clause].kind == SyntaxKind::QueryClause
+                && cst.tokens[cst.nodes[clause].first_tok].token.text == "from"
+                && cst.direct_child_nodes_iter(clause).any(|id| {
+                    cst.nodes[id].kind == SyntaxKind::QueryExpression && cst.nodes[id].first_tok == idx
+                })
+        }
 }
 
 /// Whether `TokenBasedFormattingRule.GetAdjustNewLinesOperation` gives token `idx` a new-line

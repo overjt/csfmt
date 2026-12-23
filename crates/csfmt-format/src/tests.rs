@@ -12747,6 +12747,167 @@ fn lambda_in_a_select_item_after_a_from_on_the_statement_line_moves_with_the_ite
 }
 
 #[test]
+fn member_line_after_attributes_is_not_anchored() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): after the `]` of a member's or
+    // accessor's attribute list, `TokenBasedFormattingRule` gives the next token a line operation,
+    // so the member's line is placed in the first pass and is no anchored line: the body of a
+    // lambda on it is not shifted again in the last pass, and a statement's continuation moves by
+    // the statement's delta.
+    let mut options = test_options();
+    options.indent_size = 2;
+    options.indent_braces = true;
+    assert_ws("namespace N\n{\n    public class C\n    {\n        [Fact]\n        [Trait(\"a\", \"b\")]\n        public async Task M() => await this.A(() => {\n            var p = Source.From(1)\n                .Ask(2)\n                .Run(3);\n            return Task.CompletedTask;\n        }, _m);\n\n        [Fact] public void M2() => F(x => {\n            var p = Source.From(1)\n                .Ask(2);\n        });\n\n        public int P\n        {\n            [Obsolete]\n            get => F(() => {\n                var p = Source.From(1)\n                    .Ask(2);\n                return 1;\n            });\n        }\n\n        [Fact]\n        public void M3()\n        {\n            F(x => {\n                var p = Source.From(1)\n                    .Ask(2);\n            });\n        }\n\n        [Fact]\n        public Func<int> M4 = () => {\n                var p = Source.From(1)\n                    .Ask(2);\n                return 1;\n            };\n    }\n}\n", "namespace N\n  {\n  public class C\n    {\n    [Fact]\n    [Trait(\"a\", \"b\")]\n    public async Task M() => await this.A(() =>\n    {\n      var p = Source.From(1)\n          .Ask(2)\n          .Run(3);\n      return Task.CompletedTask;\n    }, _m);\n\n    [Fact]\n    public void M2() => F(x =>\n    {\n      var p = Source.From(1)\n          .Ask(2);\n    });\n\n    public int P\n      {\n      [Obsolete]\n      get => F(() =>\n      {\n        var p = Source.From(1)\n            .Ask(2);\n        return 1;\n      });\n      }\n\n    [Fact]\n    public void M3()\n      {\n      F(x =>\n      {\n        var p = Source.From(1)\n            .Ask(2);\n      });\n      }\n\n    [Fact]\n    public Func<int> M4 = () =>\n    {\n      var p = Source.From(1)\n          .Ask(2);\n      return 1;\n    };\n    }\n  }\n", &options);
+}
+
+#[test]
+fn switch_label_continuation_moves_by_its_anchor_phase_delta() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): a `case` label's continuation
+    // (`when ...`) has no line operation and moves with its anchor (the `switch` statement, or the
+    // section's first token when the section holds a block) by the delta that anchor's line has
+    // in the anchor phase: in a lambda body the last pass shifts the anchor's line afterwards, but
+    // not the continuation, already moved. A `case` label has a line operation itself, so its line
+    // is no anchored line.
+    let mut options = test_options();
+    options.indent_size = 2;
+    options.indent_braces = true;
+    options.indent_switch_labels = false;
+    options.indent_case_contents = false;
+    options.indent_case_contents_when_block = false;
+    assert_ws("namespace N\n{\n    class C\n    {\n        void M()\n        {\n            When(1, e =>\n            {\n                switch (e.FsmEvent)\n                {\n                    case A a\n                        when a.B(c):\n                    case Q q\n                        when q.Z:\n                        Log.Info(\"x\");\n                        return Stop();\n                    case D d when e.S is O od &&\n                                  d.M(\n                                      x):\n                        return Stay();\n                    case F f\n                        when f.X:\n                    {\n                        var y = f\n                            .G();\n                        return 1;\n                    }\n                    default:\n                        return F(1,\n                            2);\n                }\n            });\n            var r = list.Select(x =>\n                {\n                    switch (x)\n                    {\n                        case 1\n                          when y:\n                            break;\n                    }\n                    return x switch\n                    {\n                        A a\n                            when a.B => 1,\n                        _ => 2\n                    };\n                });\n        }\n    }\n}\n", "namespace N\n  {\n  class C\n    {\n    void M()\n      {\n      When(1, e =>\n      {\n        switch (e.FsmEvent)\n          {\n        case A a\n                      when a.B(c):\n        case Q q\n                      when q.Z:\n        Log.Info(\"x\");\n        return Stop();\n        case D d when e.S is O od &&\n                                d.M(\n                                    x):\n        return Stay();\n        case F f\n                  when f.X:\n          {\n          var y = f\n                    .G();\n          return 1;\n          }\n        default:\n        return F(1,\n                  2);\n          }\n      });\n      var r = list.Select(x =>\n          {\n            switch (x)\n              {\n            case 1\n                        when y:\n            break;\n              }\n            return x switch\n              {\n                A a\n                          when a.B => 1,\n                _ => 2\n                };\n          });\n      }\n    }\n  }\n", &options);
+}
+
+#[test]
+fn query_clause_after_an_anchored_from_takes_the_outer_lambda_shift() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): a query clause keyword has a line
+    // operation, aligned in the first pass with `from` where it is then; a `from` line left to
+    // its anchor has not moved yet. The last pass takes the relative blocks in start order: an
+    // outer lambda body whose `{` moved shifts the clause before the query's own alignment block
+    // (relative to `from`) can, and that block shifts the lines after `from` (an initializer's
+    // `{`) when only the `from` line moved. A nested query's `from` has a line operation too.
+    // dotnet is not idempotent there.
+    let mut options = test_options();
+    options.indent_size = 2;
+    options.indent_braces = true;
+    assert_ws_twice("class C\n{\n        public static IEnumerable<D> S() =>\n            from spec in TestDataSpec.Specs\n            select new D(spec.Arguments)\n            {\n                Properties = // c\n                    {\n                        [\"E\"] = { 1 }\n                    }\n            }\n                .Set(spec.A);\n\n        void M()\n        {\n            F(f => a =>\n                       (from isect in\n                          from thing in a.Things\n                          select thing.I(a.Ray)\n                        where isect != null\n                        select isect));\n            Receive<L>(listens =>\n            {\n                var q2 =\n                    (from m in listens\n                    group m by m.A\n                          into g\n                    select g);\n            });\n        }\n}\n", "class C\n  {\n  public static IEnumerable<D> S() =>\n      from spec in TestDataSpec.Specs\n      select new D(spec.Arguments)\n        {\n        Properties = // c\n              {\n                        [\"E\"] = { 1 }\n              }\n        }\n          .Set(spec.A);\n\n  void M()\n    {\n    F(f => a =>\n               (from isect in\n                  from thing in a.Things\n                  select thing.I(a.Ray)\n                where isect != null\n                select isect));\n    Receive<L>(listens =>\n    {\n      var q2 =\n                  (from m in listens\n             group m by m.A\n                        into g\n             select g);\n    });\n    }\n  }\n", "class C\n  {\n  public static IEnumerable<D> S() =>\n      from spec in TestDataSpec.Specs\n      select new D(spec.Arguments)\n        {\n        Properties = // c\n              {\n                        [\"E\"] = { 1 }\n              }\n        }\n          .Set(spec.A);\n\n  void M()\n    {\n    F(f => a =>\n               (from isect in\n                  from thing in a.Things\n                  select thing.I(a.Ray)\n                where isect != null\n                select isect));\n    Receive<L>(listens =>\n    {\n      var q2 =\n                  (from m in listens\n                   group m by m.A\n                        into g\n                   select g);\n    });\n    }\n  }\n", &options);
+}
+
+#[test]
+fn query_continuation_and_lambda_brace_move_by_anchor_phase_deltas() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): in a lambda body that the last pass
+    // shifts, a query continuation (`into g`, anchored to the statement) and the `{` of a lambda
+    // in a clause (anchored to the clause's line) move by the delta their anchor's line has in the
+    // anchor phase, and are not moved again. The lambda's `}` has a line operation: it is placed
+    // from the `{`'s first-pass column and then gets the late shift. dotnet is not idempotent
+    // there.
+    let mut options = test_options();
+    options.indent_size = 2;
+    options.indent_braces = true;
+    assert_ws_twice("namespace N\n{\n    class C\n    {\n        void M()\n        {\n            Receive<L>(listens =>\n            {\n                var q = from m in listens\n                        group m by m.A\n                            into g\n                        select g;\n                var q2 =\n                    (from m in listens\n                    group m by m.A\n                          into g\n                    select new { g.Key }).Select(x =>\n                         {\n                             return 1;\n                         });\n                var q3 = from m in listens\n                         where m.Select(y =>\n                             {\n                                 return y;\n                             })\n                         select m;\n                F(from a in b\n                  let c = a.Where(z =>\n                     {\n                         return z;\n                     })\n                  select c);\n            });\n            var q4 = from m in listens\n                     group m by m.A\n                         into g\n                     select g;\n        }\n    }\n}\n", "namespace N\n  {\n  class C\n    {\n    void M()\n      {\n      Receive<L>(listens =>\n      {\n        var q = from m in listens\n                group m by m.A\n                          into g\n                select g;\n        var q2 =\n                  (from m in listens\n               group m by m.A\n                        into g\n               select new { g.Key }).Select(x =>\n                          {\n                     return 1;\n                   });\n        var q3 = from m in listens\n                 where m.Select(y =>\n                           {\n                         return y;\n                       })\n                 select m;\n        F(from a in b\n          let c = a.Where(z =>\n                   {\n                 return z;\n               })\n          select c);\n      });\n      var q4 = from m in listens\n               group m by m.A\n                   into g\n               select g;\n      }\n    }\n  }\n", "namespace N\n  {\n  class C\n    {\n    void M()\n      {\n      Receive<L>(listens =>\n      {\n        var q = from m in listens\n                group m by m.A\n                          into g\n                select g;\n        var q2 =\n                  (from m in listens\n                   group m by m.A\n                        into g\n                   select new { g.Key }).Select(x =>\n                              {\n                                return 1;\n                              });\n        var q3 = from m in listens\n                 where m.Select(y =>\n                           {\n                             return y;\n                           })\n                 select m;\n        F(from a in b\n          let c = a.Where(z =>\n                   {\n                     return z;\n                   })\n          select c);\n      });\n      var q4 = from m in listens\n               group m by m.A\n                   into g\n               select g;\n      }\n    }\n  }\n", &options);
+}
+
+#[test]
+fn sized_array_creation_brace_moves_like_a_typed_one() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): `new int[32] {` is an array
+    // creation with an `ArrayType` for Roslyn, like `new int[] {`: the `}` of its frozen
+    // initializer is in the alignment block relative to `{` and moves with it, unlike the `}` of
+    // `new[] {`.
+    let mut options = test_options();
+    options.indent_size = 2;
+    assert_ws("namespace N\n{\n    class B\n    {\n        int[] T => new int[32]\n        {\n            1, 2\n        };\n        int[,] U => new int[2, 2]\n        {\n            { 1, 2 }, { 3, 4 }\n        };\n        void M()\n        {\n            var a = new int[3]\n            {\n                1, 2, 3\n            };\n            F(new byte[n]\n                {\n                    1, 2\n                });\n            var b = new int[3][]\n                    {\n                        null, null, null\n                    };\n        }\n    }\n}\n", "namespace N\n{\n  class B\n  {\n    int[] T => new int[32]\n    {\n            1, 2\n    };\n    int[,] U => new int[2, 2]\n    {\n            { 1, 2 }, { 3, 4 }\n    };\n    void M()\n    {\n      var a = new int[3]\n      {\n                1, 2, 3\n      };\n      F(new byte[n]\n          {\n                    1, 2\n          });\n      var b = new int[3][]\n              {\n                        null, null, null\n              };\n    }\n  }\n}\n", &options);
+}
+
+#[test]
+fn frozen_initializer_brace_takes_an_outer_lambda_shift_first() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): the `}` of a frozen initializer and
+    // the `{` of an object creation's initializer are not anchored; the last pass shifts them with
+    // the first relative block around them whose base moved, in start order: a lambda body whose
+    // `{` its anchor moved comes before the initializer's own block, relative to the line of
+    // `new` (which moved by the statement's smaller anchor-phase delta). An array initializer's
+    // `{` is anchored and keeps that delta.
+    let mut options = test_options();
+    options.indent_size = 2;
+    options.indent_braces = true;
+    assert_ws("namespace N\n{\n    class C\n    {\n        public async Task A()\n        {\n            await this.A(async() => {\n                RunnableGraph.FromGraph(GraphDsl.Create(b =>\n                {\n                    var source =\n                        Source.From(new[]\n                        {\n                            new K(1, \"a\"),\n                            new K(3, \"c\")\n                        });\n                    var s2 =\n                        Source.From(new int[]\n                        {\n                            1,\n                            3\n                        });\n                    var s3 =\n                        Source.From(new List<int>\n                        {\n                            1,\n                            3\n                        });\n                    var s4 = Source.From(new[]\n                        {\n                            1,\n                            3\n                        });\n                    F(new[]\n                    {\n                        1,\n                    });\n                    return 1;\n                }));\n            });\n        }\n    }\n}\n", "namespace N\n  {\n  class C\n    {\n    public async Task A()\n      {\n      await this.A(async () =>\n      {\n        RunnableGraph.FromGraph(GraphDsl.Create(b =>\n        {\n          var source =\n                      Source.From(new[]\n                      {\n                            new K(1, \"a\"),\n                            new K(3, \"c\")\n                });\n          var s2 =\n                      Source.From(new int[]\n                      {\n                            1,\n                            3\n                });\n          var s3 =\n                      Source.From(new List<int>\n                {\n                            1,\n                            3\n                });\n          var s4 = Source.From(new[]\n                      {\n                            1,\n                            3\n                });\n          F(new[]\n                  {\n                        1,\n            });\n          return 1;\n        }));\n      });\n      }\n    }\n  }\n", &options);
+}
+
+#[test]
+fn switch_arm_continuation_in_a_lambda_body_switch_moves_by_the_arm_phase_delta() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): the `{` of a switch expression that
+    // is a lambda's body is anchored when it already started a line, and the arms and `}` are an
+    // alignment block relative to it: the last pass shifts them by the `{`'s anchor delta. An
+    // arm's continuation moves with the arm's anchor by the arm's first-pass delta and is not
+    // moved again. dotnet is not idempotent there.
+    let mut options = test_options();
+    options.indent_size = 2;
+    options.indent_braces = true;
+    assert_ws_twice("namespace N\n{\n    public class P\n    {\n        private static readonly M R = r => r switch\n        {\n            \"String\" => (\n                ToolTip: T.R,\n                ListItemText: \"String\"),\n            \"L\" => list.Select(x =>\n                {\n                    return x;\n                }),\n            \"N\" => new O\n            {\n                A = 1,\n            },\n            \"Q\" => r switch\n            {\n                1 => F(1,\n                    2),\n                _ => 0\n            },\n            _ => G(\n                1)\n        };\n\n        void M()\n        {\n            F(a => a switch\n            {\n                1 => F(1,\n                    2),\n                _ => (\n                    T: 1,\n                    U: 2)\n            });\n        }\n    }\n}\n", "namespace N\n  {\n  public class P\n    {\n    private static readonly M R = r => r switch\n    {\n      \"String\" => (\n              ToolTip: T.R,\n              ListItemText: \"String\"),\n      \"L\" => list.Select(x =>\n              {\n              return x;\n            }),\n      \"N\" => new O\n        {\n        A = 1,\n        },\n      \"Q\" => r switch\n        {\n          1 => F(1,\n                  2),\n          _ => 0\n          },\n      _ => G(\n              1)\n      };\n\n    void M()\n      {\n      F(a => a switch\n      {\n        1 => F(1,\n                  2),\n        _ => (\n                  T: 1,\n                  U: 2)\n        });\n      }\n    }\n  }\n", "namespace N\n  {\n  public class P\n    {\n    private static readonly M R = r => r switch\n    {\n      \"String\" => (\n              ToolTip: T.R,\n              ListItemText: \"String\"),\n      \"L\" => list.Select(x =>\n              {\n                return x;\n              }),\n      \"N\" => new O\n        {\n        A = 1,\n        },\n      \"Q\" => r switch\n        {\n          1 => F(1,\n                  2),\n          _ => 0\n          },\n      _ => G(\n              1)\n      };\n\n    void M()\n      {\n      F(a => a switch\n      {\n        1 => F(1,\n                  2),\n        _ => (\n                  T: 1,\n                  U: 2)\n        });\n      }\n    }\n  }\n", &options);
+}
+
+#[test]
+fn frozen_initializer_after_member_attributes_stays() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): the member's line after its
+    // attribute lists gets a line operation (`TokenBasedFormattingRule`), so it is no continuation
+    // of the declaration that starts at `[`: the braces of a frozen initializer on it are not
+    // moved with it, as without attributes.
+    let mut options = test_options();
+    options.indent_size = 2;
+    options.indent_braces = true;
+    assert_ws("namespace N\n{\n    public class P\n    {\n        [JsonIgnore]\n        public O<B> S { get; set; } = new()\n        {\n            new A(\"{c}\", 1),\n            new B(\"{a}\", 2)\n        };\n\n        [A]\n        public static int[] U = new[]\n        {\n            1,\n        };\n\n        [A]\n        public static List<int> V = new List<int>\n        {\n            1,\n        };\n\n        [A]\n        [B]\n        public static int[] W = new int[]\n        {\n            1,\n        };\n\n        public int X\n        {\n            [A]\n            get => new List<int>\n            {\n                1,\n            }.Count;\n        }\n    }\n}\n", "namespace N\n  {\n  public class P\n    {\n    [JsonIgnore]\n    public O<B> S { get; set; } = new()\n        {\n            new A(\"{c}\", 1),\n            new B(\"{a}\", 2)\n        };\n\n    [A]\n    public static int[] U = new[]\n    {\n            1,\n        };\n\n    [A]\n    public static List<int> V = new List<int>\n        {\n            1,\n        };\n\n    [A]\n    [B]\n    public static int[] W = new int[]\n    {\n            1,\n    };\n\n    public int X\n      {\n      [A]\n      get => new List<int>\n            {\n                1,\n            }.Count;\n      }\n    }\n  }\n", &options);
+}
+
+#[test]
+fn continued_switch_expression_brace_starts_from_its_base_line_original_place() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): the `{` of a switch expression on a
+    // continuation line gets its line operation in the first pass, relative to the first token
+    // of the line where the switch starts, which its anchor has not moved yet; in a lambda body
+    // the last pass then shifts it (and its arms) with the body, before the switch's own block.
+    // dotnet is not idempotent there.
+    let mut options = test_options();
+    options.indent_size = 2;
+    options.indent_braces = true;
+    assert_ws_twice("namespace N;\n\nclass C\n{\n    public static D Capture() => S.Run(async () =>\n    {\n        foreach (DataFormat format in transfer.Formats)\n        {\n            string name = format == D.Text ? C.U :\n                format == D.File ? C.F : format.Identifier switch\n                {\n                    \"CF_DIB\" => C.Dib,\n                    _ => format.Identifier\n                };\n            var x = a\n                .B(c switch\n                {\n                    1 => 2,\n                });\n            var y = a switch\n            {\n                1 => 2,\n            };\n            var z =\n                a switch\n                {\n                    1 => b switch\n                    {\n                        2 => 3,\n                    },\n                };\n        }\n    });\n}\n", "namespace N;\n\nclass C\n  {\n  public static D Capture() => S.Run(async () =>\n  {\n    foreach (DataFormat format in transfer.Formats)\n      {\n      string name = format == D.Text ? C.U :\n            format == D.File ? C.F : format.Identifier switch\n                {\n                  \"CF_DIB\" => C.Dib,\n                  _ => format.Identifier\n                  };\n      var x = a\n            .B(c switch\n                {\n                  1 => 2,\n                  });\n      var y = a switch\n        {\n          1 => 2,\n          };\n      var z =\n            a switch\n                {\n                  1 => b switch\n                    {\n                      2 => 3,\n                      },\n                  };\n      }\n  });\n  }\n", "namespace N;\n\nclass C\n  {\n  public static D Capture() => S.Run(async () =>\n  {\n    foreach (DataFormat format in transfer.Formats)\n      {\n      string name = format == D.Text ? C.U :\n            format == D.File ? C.F : format.Identifier switch\n              {\n                \"CF_DIB\" => C.Dib,\n                _ => format.Identifier\n                };\n      var x = a\n            .B(c switch\n              {\n                1 => 2,\n                });\n      var y = a switch\n        {\n          1 => 2,\n          };\n      var z =\n            a switch\n              {\n                1 => b switch\n                  {\n                    2 => 3,\n                    },\n                };\n      }\n  });\n  }\n", &options);
+}
+
+#[test]
+fn interpolation_hole_line_moves_by_its_anchor_phase_delta() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): a line starting inside an
+    // interpolation hole has no line operation and moves with its anchor (the statement) by the
+    // delta that line has in the anchor phase; in a lambda body the last pass shifts the
+    // statement afterwards, but not this line, already moved.
+    // dotnet is not idempotent there.
+    let mut options = test_options();
+    options.indent_size = 2;
+    options.indent_braces = true;
+    assert_ws_twice("namespace N\n{\n    class C\n    {\n        void M()\n        {\n            MsgAdapter = Context.ActorOf(act =>\n            {\n                act.ReceiveAny((_, ctx) =>\n                {\n                    var errorMessage =\n                        $\"Message was [{_.GetType()\n                            .Name}]\";\n                    var e2 = $\"Message was [{_.GetType()\n                        .Name}] and {F(1,\n                            2)}\";\n                    G($\"a {b\n                        .C} d\");\n                });\n            });\n            var e3 = $\"Message was [{_.GetType()\n                .Name}]\";\n        }\n    }\n}\n", "namespace N\n  {\n  class C\n    {\n    void M()\n      {\n      MsgAdapter = Context.ActorOf(act =>\n      {\n        act.ReceiveAny((_, ctx) =>\n              {\n            var errorMessage =\n                      $\"Message was [{_.GetType()\n                          .Name}]\";\n            var e2 = $\"Message was [{_.GetType()\n                      .Name}] and {F(1,\n                          2)}\";\n            G($\"a {b\n                      .C} d\");\n          });\n      });\n      var e3 = $\"Message was [{_.GetType()\n          .Name}]\";\n      }\n    }\n  }\n", "namespace N\n  {\n  class C\n    {\n    void M()\n      {\n      MsgAdapter = Context.ActorOf(act =>\n      {\n        act.ReceiveAny((_, ctx) =>\n              {\n                var errorMessage =\n                          $\"Message was [{_.GetType()\n                              .Name}]\";\n                var e2 = $\"Message was [{_.GetType()\n                          .Name}] and {F(1,\n                              2)}\";\n                G($\"a {b\n                          .C} d\");\n              });\n      });\n      var e3 = $\"Message was [{_.GetType()\n          .Name}]\";\n      }\n    }\n  }\n", &options);
+}
+
+#[test]
+fn frozen_initializer_in_an_interpolation_hole_keeps_its_lines() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): a line starting inside a multi-line
+    // array or collection initializer in an interpolation hole is suppressed
+    // (`SuppressFormattingRule`) and keeps its place; one in an object initializer, or in a call's
+    // arguments, moves with its anchor like other hole lines.
+    let mut options = test_options();
+    options.indent_size = 2;
+    assert_ws("class C\n{\n        private static string E(int position) => position > O\n            ? $\"{position}|{I[position - O - 1]}\"\n            : $\"{position}|{new[] { \"\", \"open\",\n                \"before-completion\", \"before-close\" }[position]}\";\n        void M()\n        {\n                var s = $\"{position}|{new[] { \"\", \"open\",\n                    \"before-completion\", \"before-close\" }[position]}\";\n                var t = $\"{position}|{F(1,\n                    2)}\";\n                var u = $\"{new List<int> { 1,\n                    2 }.Count}\";\n                var v = $\"{new X { A = 1,\n                    B = 2 }.A}\";\n                var w = $\"{new int[2] { 1,\n                    2 }.Length}\";\n        }\n}\n", "class C\n{\n  private static string E(int position) => position > O\n      ? $\"{position}|{I[position - O - 1]}\"\n      : $\"{position}|{new[] { \"\", \"open\",\n                \"before-completion\", \"before-close\" }[position]}\";\n  void M()\n  {\n    var s = $\"{position}|{new[] { \"\", \"open\",\n                    \"before-completion\", \"before-close\" }[position]}\";\n    var t = $\"{position}|{F(1,\n        2)}\";\n    var u = $\"{new List<int> { 1,\n                    2 }.Count}\";\n    var v = $\"{new X\n    {\n      A = 1,\n      B = 2\n    }.A}\";\n    var w = $\"{new int[2] { 1,\n                    2 }.Length}\";\n  }\n}\n", &options);
+}
+
+#[test]
+fn trivia_before_a_moved_frozen_close_brace_is_reformatted() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): the pair before the `}` of a frozen
+    // array or collection initializer is not spacing-suppressed (it touches the edge of the
+    // suppressed span), so when the `}` moves Roslyn rewrites the trivia before it: comments and
+    // regions go to the base indentation of their position (the contents' level; an `#endregion`
+    // to its `#region`'s), other directives and a bad `#endregion` to column 0. When the `}`
+    // stays, the trivia stays too.
+    let mut options = test_options();
+    options.indent_size = 2;
+    options.indent_braces = true;
+    options.preprocessor_symbols = Some(Vec::new());
+    assert_ws("namespace N\n{\n    class C\n    {\n        private static readonly T[] s = new T[]\n        {\n            #region A\n            /* x */ T.K,\n            #endregion A\n\n            #region B\n            /* y */ T.K,\n\n            #endregion B\n        };\n        private static readonly T[] s2 = new T[]\n        {\n            T.K,\n            // c\n        };\n        void M()\n        {\n            var a = new int[]\n            {\n                1,\n                #endregion\n            };\n        }\n    }\n}\n", "namespace N\n  {\n  class C\n    {\n    private static readonly T[] s = new T[]\n    {\n            #region A\n            /* x */ T.K,\n            #endregion A\n\n            #region B\n            /* y */ T.K,\n\n      #endregion B\n    };\n    private static readonly T[] s2 = new T[]\n    {\n            T.K,\n      // c\n    };\n    void M()\n      {\n      var a = new int[]\n      {\n                1,\n#endregion\n      };\n      }\n    }\n  }\n", &options);
+}
+
+#[test]
 fn comments_before_statements_in_shifted_lambda_bodies_go_to_the_final_base_indentation() {
     // Checked with `dotnet format whitespace` (SDK 10.0.401). A comment group before a token
     // with a new-line operation (a statement, a switch section or the `}` of a block) is placed

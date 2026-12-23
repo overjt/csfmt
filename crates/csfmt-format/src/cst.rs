@@ -851,6 +851,11 @@ impl FrozenInitializers {
         Self { ranges: outer }
     }
 
+    /// The outermost frozen `(open, close)` pairs, sorted by `open`.
+    pub(crate) fn outer_ranges(&self) -> &[(usize, usize)] {
+        &self.ranges
+    }
+
     /// The outermost frozen `(open, close)` pair holding token `tok_idx`.
     pub(crate) fn range_of(&self, tok_idx: usize) -> Option<(usize, usize)> {
         let end = self.ranges.partition_point(|&(open, _)| open <= tok_idx);
