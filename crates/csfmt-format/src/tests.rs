@@ -1069,6 +1069,36 @@ fn rewritten_directive_expressions_follow_spacing_options() {
     assert_ws(input, expected, &opts);
 }
 
+/// A file that does not end with a line break after a directive, a comment or disabled text:
+/// the span before the end-of-file token is reformatted (`WithIndentation(0)` for its last
+/// line), so its directives are formatted, even when nothing else changes there. A file
+/// inside an inactive `#if` is all that span. Verified with `dotnet format whitespace`.
+#[test]
+fn unterminated_last_line_rewrites_the_span_before_end_of_file() {
+    let mut opts = test_options();
+    opts.preprocessor_symbols = Some(Vec::new());
+    // The whole file is disabled text before the end-of-file token.
+    let input = "#if (A||B)\nusing System;\nclass C\n{\n#if X||Y   \n    int x;\n#endif\n}\n#endif";
+    let expected = "#if (A || B)\nusing System;\nclass C\n{\n#if X || Y\n    int x;\n#endif\n}\n#endif";
+    assert_ws(input, expected, &opts);
+    assert_ws(&format!("{input}\n"), &format!("{input}\n"), &opts);
+    let mut none = opts.clone();
+    none.space_around_binary_operators = BinaryOperatorSpacing::None;
+    none.space_after_keywords_in_control_flow_statements = false;
+    none.space_between_parentheses.expressions = true;
+    let input = "#if (NET4 || NET45)\nusing System;\n#endif";
+    assert_ws(input, "#if( NET4||NET45 )\nusing System;\n#endif", &none);
+    // Only the last span: the first directive is not in it.
+    let input = "#if  A||B  \nusing System;\n#endif\nclass C { }\n#if X||Y\n#endif\n// c";
+    let expected = "#if  A||B  \nusing System;\n#endif\nclass C { }\n#if X || Y\n#endif\n// c";
+    assert_ws(input, expected, &opts);
+    let input = "class C { }\n#if X||Y\nfoo";
+    assert_ws(input, "class C { }\n#if X || Y\nfoo", &opts);
+    // Not when formatting is disabled there.
+    let input = "class C { }\n#pragma warning disable format\n#if X||Y\n#endif\n// c";
+    assert_ws(input, input, &opts);
+}
+
 /// `csharp_space_around_declaration_statements = ignore`: Spacing is suppressed from the first to the last token of fields, events, local
 /// declarations (using declarations too) and enum members; properties, assignments and `for`
 /// headers are spaced as usual.

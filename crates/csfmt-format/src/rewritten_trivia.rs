@@ -81,6 +81,7 @@ pub(crate) fn apply(
         }
         let old_gap = gap(&before_tokens);
         let rewritten = comparable(&old_gap, at_eof) != comparable(&new_gap, at_eof)
+            || (at_eof && ends_with_unterminated_line(&old_gap))
             || has_doc_comment_followed_by_directive(&new_gap)
             || (options.indent_style == IndentStyle::Tab && is_complex_before_line_start(&old_gap))
             || continues_trailing_comment(&new_gap, after, after_tokens[i], options.tab_width)
@@ -534,6 +535,21 @@ fn is_complex_before_line_start(gap: &[SyntaxTrivia]) -> bool {
 }
 
 /// An indented documentation comment directly followed by a directive. Roslyn's
+/// The span before the end of the file when the file does not end with a line break after
+/// a line holding something (a directive, a comment, disabled text): `EndOfFileTokenFormattingRule`
+/// preserves the lines before the end-of-file token, whose indentation is 0, and the span's
+/// `Spaces` is the width of its last line (`ProcessTextBetweenTokens`), so
+/// `ApplyPreserveLinesOperation` asks for `WithIndentation(0)`, which reformats the whole span
+/// (`AbstractComplexTrivia.WithIndentation`) without asking `CodeShapeAnalyzer`. A file
+/// whose code sits in an inactive `#if` is all such a span: every directive in it is
+/// formatted (`#if (A||B)` becomes `#if (A || B)`). (A last line of whitespace only is
+/// removed by the other passes, which rewrites the span anyway.)
+fn ends_with_unterminated_line(gap: &[SyntaxTrivia]) -> bool {
+    let text: String = gap.iter().map(|t| t.text.as_str()).collect();
+    text.rfind(['\n', '\r'])
+        .is_some_and(|last_break| last_break + 1 < text.len())
+}
+
 /// `CodeShapeAnalyzer` does not reset the line's indentation after a documentation comment
 /// (its line breaks are inside the trivia), so the directive looks indented and the span is
 /// always reformatted. Not when the comment is at column 0.
