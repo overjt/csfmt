@@ -8330,3 +8330,140 @@ fn array_initializer_braces_in_initializer_items_move_with_their_anchor() {
         assert_ws(input, expected, &opts);
     }
 }
+
+#[test]
+fn case_label_continuations_in_a_section_with_a_block_move_with_case() {
+    // Verified with dotnet format: a block in a switch section is anchored from the section's
+    // first token to its `}` (AnchorIndentationFormattingRule), so the labels' continuation lines
+    // move with `case` there (moq SimplifySetupAnalyzer.cs).
+    let input = r#"class C
+{
+    void M(object o)
+    {
+        switch (o)
+        {
+                case string s
+                    when s.Length > 0:
+                    {
+                        break;
+                    }
+                case X { A: 1 } x
+                    when x.B is { C: 1 } &&
+                         x.D:
+                    F();
+                    {
+                        break;
+                    }
+            case int i
+                when i > 0:
+            case long l
+                when l > 0:
+                {
+                    break;
+                }
+        }
+    }
+}
+"#;
+    {
+        let opts = test_options();
+        let expected = r#"class C
+{
+    void M(object o)
+    {
+        switch (o)
+        {
+            case string s
+                when s.Length > 0:
+                {
+                    break;
+                }
+            case X { A: 1 } x
+                when x.B is { C: 1 } &&
+                     x.D:
+                F();
+                {
+                    break;
+                }
+            case int i
+                when i > 0:
+            case long l
+                when l > 0:
+                {
+                    break;
+                }
+        }
+    }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 2;
+        let expected = r#"class C
+{
+  void M(object o)
+  {
+    switch (o)
+    {
+      case string s
+          when s.Length > 0:
+        {
+          break;
+        }
+      case X { A: 1 } x
+          when x.B is { C: 1 } &&
+               x.D:
+        F();
+        {
+          break;
+        }
+      case int i
+          when i > 0:
+      case long l
+          when l > 0:
+        {
+          break;
+        }
+    }
+  }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_switch_labels = false;
+        let expected = r#"class C
+{
+    void M(object o)
+    {
+        switch (o)
+        {
+        case string s
+            when s.Length > 0:
+            {
+                break;
+            }
+        case X { A: 1 } x
+            when x.B is { C: 1 } &&
+                 x.D:
+            F();
+            {
+                break;
+            }
+        case int i
+            when i > 0:
+        case long l
+            when l > 0:
+            {
+                break;
+            }
+        }
+    }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}

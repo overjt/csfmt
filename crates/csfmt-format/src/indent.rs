@@ -1362,6 +1362,18 @@ impl<'a> IndentCtx<'a> {
         let mut node = Some(self.cst.tokens[tok_idx].parent);
         while let Some(id) = node {
             let n = &self.cst.nodes[id];
+            // A block in a switch section is anchored to the section's first token, up to
+            // its `}`: that anchor covers the section's labels.
+            if n.kind == SyntaxKind::SwitchSection
+                && tok_idx > n.first_tok
+                && self.cst.direct_child_nodes_iter(id).any(|child| {
+                    self.cst.nodes[child].kind == SyntaxKind::Block
+                        && tok_idx < self.cst.nodes[child].last_tok
+                })
+            {
+                let start = self.cst.tokens[n.first_tok].token.range.start;
+                return Some(self.line_map.line_of(start));
+            }
             if matches!(
                 n.kind,
                 SyntaxKind::LambdaExpression
