@@ -7631,3 +7631,18 @@ fn array_initializer_with_missing_close_brace_leaves_its_contents() {
     let input = "class C\n{\n    void M()\n    {\n        int[] a = new int[] { 1, 2,\n        G();\n        int[] b = { 1,\n        2\n        ;\n    }\n}\n";
     assert_ws(input, input, &test_options());
 }
+
+#[test]
+fn initializer_member_after_a_missing_comma_stays_in_the_initializer() {
+    // Verified with `dotnet format whitespace`: `ParseCommaSeparatedSyntaxList` reads a token
+    // that can start a member as the next member, after a missing `,`.
+    let input = "class C\n{\n    void M()\n    {\n        var a = new Foo\n        {\n            A = 1\n            B = 2,\n        };\n        var b = new List<int> { 1 2 };\n        var c = new { X = 1\n        Y = 2 };\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var a = new Foo\n        {\n            A = 1\n            B = 2,\n        };\n        var b = new List<int> { 1 2 };\n        var c = new\n        {\n            X = 1\n        Y = 2\n        };\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+    // The list then runs to the method's `}`: `Foo(list);` is in it.
+    let input = "public class C\n{\n    public void M()\n    {\n        var list = new List<int> { 1, 2, 3\n        Foo(list);\n    }\n}\n";
+    let expected = "public class C {\n    public void M() {\n        var list = new List<int> { 1, 2, 3\n        Foo(list);\n    }\n}\n";
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    assert_ws(input, expected, &opts);
+}

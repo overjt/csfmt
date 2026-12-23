@@ -4370,6 +4370,10 @@ impl Parser {
                     self.consume_preprocessor_alt_branch(&mut children);
                 } else if self.steps == before {
                     self.skip_token("unexpected token in initializer", &mut children);
+                } else if self.can_start_expression_at(0) {
+                    // Roslyn's `ParseCommaSeparatedSyntaxList` takes a token that can start
+                    // another member for one, after a missing `,`.
+                    self.expected("expected ','");
                 } else {
                     break;
                 }
