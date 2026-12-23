@@ -1920,6 +1920,29 @@ impl<'a> IndentCtx<'a> {
                     }
                     continue;
                 }
+                // The `{` of a switch expression that is a lambda's body is anchored
+                // (`ForceLinesIfOnSingleLine`, when it already started a line), and its arms
+                // and `}` are an alignment block relative to it
+                // (`AddAlignmentBlockOperationRelativeToFirstTokenOnBaseTokenLine`): they move
+                // by the `{`'s anchor delta in the last pass.
+                SyntaxKind::SwitchExpression => {
+                    let Some((open, close)) = cst.brace_pair(id) else { continue };
+                    if tok_idx <= open
+                        || tok_idx > close
+                        || cst.parent_kind(id) != Some(SyntaxKind::LambdaExpression)
+                        || self.original.starts_line(open, cst.tokens.len()) != Some(true)
+                    {
+                        continue;
+                    }
+                    let open_line = self.line_map.line_of(cst.tokens[open].token.range.start);
+                    if self.first_tok_on_line[open_line] == Some(open) {
+                        let delta = self.line_delta(open_line, computed);
+                        if delta != 0 {
+                            return Some(delta);
+                        }
+                    }
+                    continue;
+                }
                 // A query is an alignment block relative to `from`, from its body (the
                 // clause after the first `from`) to its end (`QueryExpressionFormattingRule`):
                 // when an anchor moved the line of `from`, it shifts the lines after.
