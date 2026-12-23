@@ -241,8 +241,19 @@ pub(crate) fn format_indent_with_cst<'a>(
             if !trailing && content[..offset].trim().is_empty() {
                 continue;
             }
-            trailing_comment_cols[line] =
-                Some((visual_col_at(content, offset, options.tab_width), trivia.kind));
+            // (Measured from the line's indentation as `orig_cols` counts it, so that the
+            // line's delta moves it with the code before it: an earlier pass can leave spaces
+            // before the tabs of a line, which tab stops would absorb.)
+            let indent = content.len()
+                - content.trim_start_matches(csfmt_syntax::is_horizontal_whitespace).len();
+            let col = content[indent.min(offset)..offset].chars().fold(orig_cols[line], |col, ch| {
+                if ch == '\t' {
+                    col + options.tab_width - col % options.tab_width
+                } else {
+                    col + 1
+                }
+            });
+            trailing_comment_cols[line] = Some((col, trivia.kind));
         }
     }
     // Target columns of `///` lines that continue a documentation comment starting after

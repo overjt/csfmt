@@ -12645,3 +12645,18 @@ fn a_comment_at_its_statements_column_moves_with_the_statements_anchor_phase_del
         &options,
     );
 }
+
+#[test]
+fn a_comment_below_a_trailing_comment_follows_it_on_a_tab_indented_line_after_a_joined_else() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401). Joining `}` and `else` shifts
+    // the embedded statements of the `else if` (spaces before their tabs); the trailing
+    // comment's column is measured from the line's indentation, so that the comment below it
+    // follows it.
+    let mut options = test_options();
+    options.new_line_before_else = false;
+    assert_ws(
+        "class C\n{\n\tvoid M()\n\t{\n\t\twhile (current != null)\n\t\t{\n\t\t\tif (a)\n\t\t\t{\n\t\t\t\tx = 1;\n\t\t\t}\n\t\t\telse if (b)\n\t\t\t\t(c, d) = F(e, f);\n\t\t\telse if (b)\n\t\t\t\t(c, d) = F(e, f); // single-boundary form -> start\n\t\t\t// IAndExpected.And and IBoundaryExpected.Between are markers.\n\n\t\t\tframeSeen = true;\n\t\t}\n\t}\n}\n",
+        "class C\n{\n    void M()\n    {\n        while (current != null)\n        {\n            if (a)\n            {\n                x = 1;\n            } else if (b)\n                (c, d) = F(e, f);\n            else if (b)\n                (c, d) = F(e, f); // single-boundary form -> start\n                                  // IAndExpected.And and IBoundaryExpected.Between are markers.\n\n            frameSeen = true;\n        }\n    }\n}\n",
+        &options,
+    );
+}
