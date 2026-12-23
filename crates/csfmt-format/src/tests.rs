@@ -1124,6 +1124,20 @@ fn multi_line_parameter_attributes_suppress_formatting() {
     assert_ws(input, expected, &opts);
 }
 
+/// With `csharp_space_around_binary_operators = none`, the operators Roslyn joins into other
+/// tokens (`x! == y` -> `x!==y`) stay apart where spacing is suppressed: in an `ignore`d
+/// declaration and in a parameter whose attributes span several lines.
+/// Verified with `dotnet format whitespace`.
+#[test]
+fn token_changing_joins_respect_spacing_suppression() {
+    let input = "class C\n{\n    int f = x! == y;\n    void M([Foo]\n        int a = 2 - -3)\n    {\n        var a = x! == y;\n        var b = 2 - -b;\n        a = x! == y;\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_around_binary_operators = BinaryOperatorSpacing::None;
+    opts.space_around_declaration_statements = DeclarationStatementSpacing::Ignore;
+    let expected = input.replace("        a = x! == y;", "        a=x!==y;");
+    assert_eq!(format_str(input, &opts).formatted, expected);
+}
+
 /// `csharp_space_around_declaration_statements = ignore`: Spacing is suppressed from the first to the last token of fields, events, local
 /// declarations (using declarations too) and enum members; properties, assignments and `for`
 /// headers are spaced as usual.

@@ -259,6 +259,9 @@ pub(crate) fn token_changing_operator_joins(
     let wrapped = wrapped_initializer_ranges(cst);
     let missing = MissingTokens::build(cst, errors);
     let skipped = SkippedTokens::build(cst, errors);
+    // (Not where spacing is suppressed: `ignore`d declarations, multi-line parameters.)
+    let declarations = suppressed_declaration_gaps(cst, options, false);
+    let parameters = SuppressedParameters::build(cst);
     for i in 0..cst.tokens.len() - 1 {
         let j = i + 1;
         if !(is_binary_or_assignment_operator_token(cst, i)
@@ -267,6 +270,8 @@ pub(crate) fn token_changing_operator_joins(
             || cst.has_comment_or_directive_between(i, j)
             || frozen.freezes_gap_before(j)
             || wrapped.iter().any(|&(open, close)| open < j && j <= close)
+            || declarations[j]
+            || parameters.suppresses_gap_before(j)
             || cst.is_in_error_node(i)
             || cst.is_in_error_node(j)
             || skipped.keeps_gap_before(j)
