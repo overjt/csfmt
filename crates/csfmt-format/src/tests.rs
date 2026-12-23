@@ -5615,6 +5615,271 @@ fn contextual_keyword_operand_of_a_cast_is_formatted_as_a_cast() {
 }
 
 #[test]
+fn cast_or_parenthesized_expression_follows_roslyn_scan_cast() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401), with
+    // `csharp_space_after_cast = true` so that casts show. Roslyn's ScanCast: a predefined,
+    // array, nullable, pointer or alias-qualified type is always a cast; after a generic or
+    // tuple type, or a name that may be an expression, the next token decides (CanFollowCast):
+    // `(x)--`, `(A<int>)-c` and `((int, int))-x` are not casts, `(A<int>)[1]` and `(A)[]` are.
+    let input = r#"class C
+{
+    void M()
+    {
+        a = (List<int>)-x;
+        a = (A<B>)+c;
+        a = ((int, int))-x;
+        a = (A<B>)++c;
+        a = (x)^y;
+        a = (x)--;
+        a = (x)++;
+        a = (A<int>)[1];
+        a = (A)[];
+        a = (A)[1];
+        a = (A<B>)!c;
+        a = (A)!c;
+        a = (A)~c;
+        a = (A)@"s";
+        a = (A)$"s{1}";
+        a = (A)throw e;
+        a = (A)c switch { _ => 1 };
+        a = (A)default;
+        a = (A)ref c;
+        a = (A)::c;
+        a = (int*)p;
+        a = (int**)p;
+        a = (A*)p;
+        a = (A?)p;
+        a = (A[])p;
+        a = (A.B)c;
+        a = (A.B)-c;
+        a = (global::A)-c;
+        a = (global::A)c;
+        a = (A<B>)c;
+        a = (A<B>.C)c;
+        a = (A<B>.C)-c;
+        a = (A<int>)-c;
+        a = (int)-c;
+        a = (int[])-c;
+        a = (A)await;
+        a = (A)await c;
+        a = (A)stackalloc int[1];
+        a = (A)new C();
+        a = (A)typeof(C);
+        a = (A)(c);
+        a = ((A, B))(c);
+        a = ((A a, B b))c;
+        a = (dynamic)c;
+        a = (var)c;
+        a = (nint)-c;
+        a = (A)*p;
+        a = (A)&p;
+        a = (A)..c;
+        f((x)--, (y)++);
+        (x)++;
+        (x.y)--;
+        (x[0])--;
+        b = (x)is int;
+        b = (x)as int;
+        b = (A<B>)?.c;
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    void M()
+    {
+        a = (List<int>) - x;
+        a = (A<B>) + c;
+        a = ((int, int)) - x;
+        a = (A<B>)++c;
+        a = (x) ^ y;
+        a = (x)--;
+        a = (x)++;
+        a = (A<int>) [1];
+        a = (A) [];
+        a = (A)[1];
+        a = (A<B>) !c;
+        a = (A) !c;
+        a = (A) ~c;
+        a = (A) @"s";
+        a = (A) $"s{1}";
+        a = (A) throw e;
+        a = (A) c switch { _ => 1 };
+        a = (A) default;
+        a = (A) ref c;
+        a = (A)::c;
+        a = (int*) p;
+        a = (int**) p;
+        a = (A*) p;
+        a = (A?) p;
+        a = (A[]) p;
+        a = (A.B) c;
+        a = (A.B) - c;
+        a = (global::A) -c;
+        a = (global::A) c;
+        a = (A<B>) c;
+        a = (A<B>.C) c;
+        a = (A<B>.C) - c;
+        a = (A<int>) - c;
+        a = (int) -c;
+        a = (int[]) -c;
+        a = (A) await;
+        a = (A) await c;
+        a = (A) stackalloc int[1];
+        a = (A) new C();
+        a = (A) typeof(C);
+        a = (A) (c);
+        a = ((A, B)) (c);
+        a = ((A a, B b)) c;
+        a = (dynamic) c;
+        a = (var) c;
+        a = (nint) - c;
+        a = (A) * p;
+        a = (A) & p;
+        a = (A)..c;
+        f((x)--, (y)++);
+        (x)++;
+        (x.y)--;
+        (x[0])--;
+        b = (x) is int;
+        b = (x) as int;
+        b = (A<B>)?.c;
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.space_after_cast = true;
+    assert_ws(input, expected, &opts);
+    let expected_default = r#"class C
+{
+    void M()
+    {
+        a = (List<int>) - x;
+        a = (A<B>) + c;
+        a = ((int, int)) - x;
+        a = (A<B>)++c;
+        a = (x) ^ y;
+        a = (x)--;
+        a = (x)++;
+        a = (A<int>)[1];
+        a = (A)[];
+        a = (A)[1];
+        a = (A<B>)!c;
+        a = (A)!c;
+        a = (A)~c;
+        a = (A)@"s";
+        a = (A)$"s{1}";
+        a = (A)throw e;
+        a = (A)c switch { _ => 1 };
+        a = (A)default;
+        a = (A)ref c;
+        a = (A)::c;
+        a = (int*)p;
+        a = (int**)p;
+        a = (A*)p;
+        a = (A?)p;
+        a = (A[])p;
+        a = (A.B)c;
+        a = (A.B) - c;
+        a = (global::A)-c;
+        a = (global::A)c;
+        a = (A<B>)c;
+        a = (A<B>.C)c;
+        a = (A<B>.C) - c;
+        a = (A<int>) - c;
+        a = (int)-c;
+        a = (int[])-c;
+        a = (A)await;
+        a = (A)await c;
+        a = (A)stackalloc int[1];
+        a = (A)new C();
+        a = (A)typeof(C);
+        a = (A)(c);
+        a = ((A, B))(c);
+        a = ((A a, B b))c;
+        a = (dynamic)c;
+        a = (var)c;
+        a = (nint) - c;
+        a = (A) * p;
+        a = (A) & p;
+        a = (A)..c;
+        f((x)--, (y)++);
+        (x)++;
+        (x.y)--;
+        (x[0])--;
+        b = (x) is int;
+        b = (x) as int;
+        b = (A<B>)?.c;
+    }
+}
+"#;
+    assert_ws(input, expected_default, &test_options());
+}
+
+
+#[test]
+fn cast_to_a_generic_type_with_a_tuple_type_argument() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): the commas of a tuple type
+    // argument do not make `(Flow<int, (A<int>, B), C>)` a tuple.
+    let input = "class C\n{\n    void M()\n    {\n        var a = ((Flow<int, (IImmutableList<int>, Source<int, NotUsed>), NotUsed>)f).Run();\n    }\n}\n";
+    assert_ws(input, input, &test_options());
+}
+
+#[test]
+fn cast_in_a_pattern_follows_roslyn_scan_cast_for_patterns() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401), `csharp_space_after_cast = true`.
+    // In a pattern, `+ - & * ..` after a predefined type are unary (`(long)..2`), but after a
+    // generic type `-` is binary (`(A<int>) - c`).
+    let input = r#"class C
+{
+    void M()
+    {
+        b = x is (int)-1;
+        b = x is (A)-1;
+        b = x is (A.B)c;
+        b = x is (A) and B;
+        b = x is (int)+1 or 2;
+        b = x is (A<int>)c;
+        b = x is (A<int>)-c;
+        b = x switch { (int)-1 => 1, (A)c => 2, (A) when y => 3, (long)..2 => 4, _ => 0 };
+        switch (x)
+        {
+            case (int)-1: break;
+            case (A)c: break;
+            case (A.B)C.D: break;
+            case (A)!c: break;
+        }
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    void M()
+    {
+        b = x is (int) -1;
+        b = x is (A) - 1;
+        b = x is (A.B) c;
+        b = x is (A) and B;
+        b = x is (int) +1 or 2;
+        b = x is (A<int>) c;
+        b = x is (A<int>) - c;
+        b = x switch { (int) -1 => 1, (A) c => 2, (A) when y => 3, (long) ..2 => 4, _ => 0 };
+        switch (x)
+        {
+            case (int) -1: break;
+            case (A) c: break;
+            case (A.B) C.D: break;
+            case (A) !c: break;
+        }
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.space_after_cast = true;
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
 fn opening_bracket_of_a_multi_line_collection_expression_is_spaced() {
     // Verified with `dotnet format whitespace` (SDK 10.0.401): Roslyn keeps the inside of a
     // multi-line collection expression, but spaces its `[` from the token before (after a

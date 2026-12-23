@@ -513,6 +513,10 @@ fn desired_spacing(
             && is_method_call_like(cst.parent_kind(next_parent)))
         // `(int, int)t`: a tuple type is never a cast.
         && prev_pk != SyntaxKind::TupleType
+        // `(x)is int`: no cast precedes `is`, `as` or `switch` (Roslyn's CanFollowCast), the
+        // keyword is a binary operator.
+        && !(next.kind == SyntaxKind::Keyword
+            && matches!(next.text.as_str(), "is" | "as" | "switch"))
         && matches!(
             next.kind,
             SyntaxKind::Identifier

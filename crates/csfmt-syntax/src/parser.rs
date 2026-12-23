@@ -3656,6 +3656,7 @@ impl Parser {
     /// just past its `>`.
     fn scan_type_argument_list(&self, idx: usize, end: usize) -> Option<usize> {
         let mut angle = 0usize;
+        let mut paren = 0usize;
         let mut i = idx;
         while i < end {
             let tok = self.peek(i)?;
@@ -3663,6 +3664,15 @@ impl Parser {
                 "<" => angle += 1,
                 ">" => angle -= 1,
                 ">>" => angle = angle.checked_sub(2)?,
+                // A tuple type argument (`Flow<int, (A<int>, B), C>`) opens after `<`, `,` or
+                // another tuple's `(`.
+                "(" if self
+                    .peek(i.wrapping_sub(1))
+                    .is_some_and(|t| matches!(t.text.as_str(), "<" | "," | "(")) =>
+                {
+                    paren += 1;
+                }
+                ")" => paren = paren.checked_sub(1)?,
                 "," | "." | "?" | "[" | "]" | "*" | "::" => {}
                 _ if matches!(tok.kind, SyntaxKind::Identifier | SyntaxKind::Keyword) => {}
                 _ => return None,
@@ -4757,7 +4767,7 @@ impl Parser {
     /// `(int)SyntaxKind.VoidKeyword` or `(byte)'\r'`, rather than a parenthesized or
     /// positional pattern.
     fn pattern_starts_with_cast(&self) -> bool {
-        if !self.looks_like_cast() {
+        if !self.scan_cast(true) {
             return false;
         }
         let Some(after_ty) = self.scan_type_lookahead(1) else {
@@ -5276,6 +5286,12 @@ impl Parser {
 
     /// Implements C# spec §12.9.7 cast disambiguation for `(Type)expr`.
     fn looks_like_cast(&self) -> bool {
+        self.scan_cast(false)
+    }
+
+    /// Roslyn's `ScanCast`: `(` type `)`, then a decision by what the type must be
+    /// (`ScanTypeFlags`) and the token after `)`.
+    fn scan_cast(&self, for_pattern: bool) -> bool {
         if !self.at(SyntaxKind::OpenParen) {
             return false;
         }
@@ -5289,23 +5305,97 @@ impl Parser {
         let Some(next) = self.peek(after_paren) else {
             return false;
         };
-
-        // Predefined keyword types (`(int)-1`), arrays (`(int[])x`), nullables (`(int?)x`),
-        // generics (`(List<int>)x`), pointers (`(byte*)p`), and tuple types (`(int, int)x`)
-        // unambiguously cast any unary operand, including `+` and `-`.
-        let clearly_a_type = self.is_predefined_type_at(1)
-            || self.at_n(1, SyntaxKind::OpenParen)
-            || self.peek(after_ty.saturating_sub(1)).is_some_and(|t| {
-                matches!(t.text.as_str(), "?" | "]" | "*" | ">" | ">>" | ">>>")
-            });
-
-        if clearly_a_type {
-            return self.can_start_cast_operand(next, true);
+        if !self.cast_operand_is_not_query_keyword(next) {
+            return false;
         }
+        match self.cast_type_shape(1, after_ty) {
+            // Predefined, array, nullable, pointer and alias-qualified types are casts
+            // whatever follows; in a pattern the tokens with unary and binary forms (and `..`)
+            // are read as unary.
+            CastTypeShape::Definite => {
+                !for_pattern
+                    || matches!(next.text.as_str(), "+" | "-" | "&" | "*" | "..")
+                    || can_follow_cast(next)
+            }
+            // `(X<Y>)[...]` and `((A, B))[...]` cast a collection expression.
+            CastTypeShape::GenericOrTuple => {
+                next.kind == SyntaxKind::OpenBracket || can_follow_cast(next)
+            }
+            // `(A)[]` casts an empty collection expression; `(A)[1]` indexes `(A)`.
+            CastTypeShape::Ambiguous => {
+                (next.kind == SyntaxKind::OpenBracket
+                    && self.at_n(after_paren + 1, SyntaxKind::CloseBracket))
+                    || can_follow_cast(next)
+            }
+        }
+    }
 
-        // For `(Ident)` or `(A.B)`, per C# spec §12.9.7, `+`, `-`, `*`, `&` are binary ops,
-        // NOT casts; `~`, `!`, `(`, literals, identifiers, `new`, etc. ARE casts.
-        self.can_start_cast_operand(next, false)
+    /// What Roslyn's `ScanType` says of the type in `start..end` (`end` at the cast's `)`).
+    fn cast_type_shape(&self, start: usize, end: usize) -> CastTypeShape {
+        let last = self.peek(end.wrapping_sub(1)).map(|t| t.text.as_str());
+        if matches!(last, Some("?" | "]" | "*"))
+            || self.is_roslyn_predefined_type_at(start)
+            || self.at_n_kw(start, "delegate")
+        {
+            return CastTypeShape::Definite;
+        }
+        // `A::B` (with type arguments or not, but no `.` after it): AliasQualifiedName.
+        if self.at_n_text(start + 1, "::") {
+            let mut depth = 0usize;
+            let dotted = (start + 2..end).any(|k| {
+                let text = self.peek(k).map_or("", |t| t.text.as_str());
+                match text {
+                    "<" => depth += 1,
+                    ">" => depth = depth.saturating_sub(1),
+                    ">>" => depth = depth.saturating_sub(2),
+                    ">>>" => depth = depth.saturating_sub(3),
+                    _ => {}
+                }
+                depth == 0 && matches!(text, "." | "::")
+            });
+            if !dotted {
+                return CastTypeShape::Definite;
+            }
+        }
+        // A type argument list followed by `)` is definitely one (GenericTypeOrMethod); so is
+        // a tuple type.
+        if matches!(last, Some(">" | ">>" | ">>>")) || self.at_n(start, SyntaxKind::OpenParen) {
+            return CastTypeShape::GenericOrTuple;
+        }
+        CastTypeShape::Ambiguous
+    }
+
+    /// Roslyn's `SyntaxFacts.IsPredefinedType`: keywords only (`nint`, `dynamic` and `var`
+    /// are identifiers to the parser).
+    fn is_roslyn_predefined_type_at(&self, idx: usize) -> bool {
+        self.is_predefined_type_at(idx)
+            && !self
+                .peek(idx)
+                .is_some_and(|t| matches!(t.text.as_str(), "nint" | "nuint" | "dynamic" | "var"))
+    }
+
+    /// `IsCurrentTokenQueryKeywordInQuery`: a cast is not taken when the token after `)` is
+    /// a query keyword inside a query (`where (x) select x`).
+    fn cast_operand_is_not_query_keyword(&self, tok: &SyntaxToken) -> bool {
+        tok.kind != SyntaxKind::ContextualKeyword
+            || self.in_query == 0
+            || !matches!(
+                tok.text.as_str(),
+                "from"
+                    | "where"
+                    | "join"
+                    | "on"
+                    | "equals"
+                    | "into"
+                    | "let"
+                    | "orderby"
+                    | "ascending"
+                    | "descending"
+                    | "select"
+                    | "group"
+                    | "by"
+            )
+            || self.token_after_is_dot(tok)
     }
 
     /// Whether the token following `tok` (which must be one of the lookahead tokens) is `.`.
@@ -5315,82 +5405,6 @@ impl Parser {
             .iter()
             .position(|t| std::ptr::eq(t, tok));
         position.is_some_and(|i| self.at_n(i + 1, SyntaxKind::Dot))
-    }
-
-    fn can_start_cast_operand(&self, tok: &SyntaxToken, allow_ambiguous_sign: bool) -> bool {
-        match tok.kind {
-            SyntaxKind::Identifier
-            | SyntaxKind::NumericLiteral
-            | SyntaxKind::StringLiteral
-            | SyntaxKind::CharLiteral
-            | SyntaxKind::OpenParen => true,
-            // A collection expression operand (`(int[])[1, 2]`) only after a type that cannot
-            // be an expression: Roslyn's ScanCast does not let `[` follow an ambiguous
-            // `(x)` / `(A.B)`, which stays an element access of a parenthesized expression.
-            SyntaxKind::OpenBracket => allow_ambiguous_sign,
-            // A contextual keyword is an identifier to Roslyn's ScanCast (`(byte)and`,
-            // `(string) group`), except a query keyword inside a query
-            // (IsCurrentTokenQueryKeywordInQuery): `where (x) select x` is no cast. Pattern
-            // combinators are handled by `pattern_starts_with_cast`.
-            SyntaxKind::ContextualKeyword => {
-                self.in_query == 0
-                    || !matches!(
-                        tok.text.as_str(),
-                        "from"
-                            | "where"
-                            | "join"
-                            | "on"
-                            | "equals"
-                            | "into"
-                            | "let"
-                            | "orderby"
-                            | "ascending"
-                            | "descending"
-                            | "select"
-                            | "group"
-                            | "by"
-                    )
-                    || self.token_after_is_dot(tok)
-            }
-            SyntaxKind::Keyword => matches!(
-                tok.text.as_str(),
-                "new"
-                    | "this"
-                    | "base"
-                    | "true"
-                    | "false"
-                    | "null"
-                    | "default"
-                    | "typeof"
-                    | "sizeof"
-                    | "checked"
-                    | "unchecked"
-                    | "stackalloc"
-                    | "delegate"
-                    | "ref"
-                    | "bool"
-                    | "byte"
-                    | "sbyte"
-                    | "short"
-                    | "ushort"
-                    | "int"
-                    | "uint"
-                    | "long"
-                    | "ulong"
-                    | "float"
-                    | "double"
-                    | "decimal"
-                    | "char"
-                    | "string"
-                    | "object"
-            ),
-            SyntaxKind::Operator => {
-                matches!(tok.text.as_str(), "~" | "!" | "^" | "++" | "--")
-                    || (allow_ambiguous_sign
-                        && matches!(tok.text.as_str(), "+" | "-" | "*" | "&"))
-            }
-            _ => false,
-        }
     }
 
     fn can_start_expression(&self) -> bool {
@@ -5710,6 +5724,80 @@ impl Parser {
         }
 
         false
+    }
+}
+
+/// The kinds of `ScanTypeFlags` that `ScanCast` tells apart.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CastTypeShape {
+    /// MustBeType, NullableType, PointerOrMultiplication or AliasQualifiedName.
+    Definite,
+    /// GenericTypeOrMethod or TupleType.
+    GenericOrTuple,
+    /// NonGenericTypeOrExpression (or GenericTypeOrExpression).
+    Ambiguous,
+}
+
+/// Roslyn's `CanFollowCast`: whether `tok`, after `(X)` with an ambiguous `X`, makes it a
+/// cast. Binary and postfix operators, closers and separators do not (`(x)--`, `(a)+b`).
+fn can_follow_cast(tok: &SyntaxToken) -> bool {
+    match tok.kind {
+        SyntaxKind::Semicolon
+        | SyntaxKind::CloseParen
+        | SyntaxKind::CloseBracket
+        | SyntaxKind::OpenBracket
+        | SyntaxKind::OpenBrace
+        | SyntaxKind::CloseBrace
+        | SyntaxKind::Comma
+        | SyntaxKind::Colon
+        | SyntaxKind::Dot
+        | SyntaxKind::Eof => false,
+        SyntaxKind::Keyword => !matches!(tok.text.as_str(), "as" | "is" | "switch"),
+        SyntaxKind::Operator => !matches!(
+            tok.text.as_str(),
+            "=" | "+="
+                | "-="
+                | "*="
+                | "/="
+                | "%="
+                | "&="
+                | "^="
+                | "|="
+                | "<<="
+                | ">>="
+                | ">>>="
+                | "?"
+                | "?."
+                | "?["
+                | "||"
+                | "&&"
+                | "|"
+                | "^"
+                | "&"
+                | "=="
+                | "!="
+                | "<"
+                | "<="
+                | ">"
+                | ">="
+                | "??="
+                | "<<"
+                | ">>"
+                | ">>>"
+                | "+"
+                | "-"
+                | "*"
+                | "/"
+                | "%"
+                | "++"
+                | "--"
+                | "->"
+                | "??"
+                | "=>"
+                // Roslyn lexes `..` as two `.` tokens here.
+                | ".."
+        ),
+        _ => true,
     }
 }
 
