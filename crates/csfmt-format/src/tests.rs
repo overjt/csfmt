@@ -7604,3 +7604,237 @@ fn property_pattern_continuations_move_with_their_anchor() {
         assert_ws(input, expected, &opts);
     }
 }
+
+#[test]
+fn type_parameter_after_its_attributes_gets_the_base_indentation() {
+    // Verified with dotnet format: `] T` in a type parameter list gets a line operation
+    // (TokenBasedFormattingRule, attribute list not owned by a member), so T goes to the base
+    // indentation of the declaration.
+    let input = r#"class C
+{
+    sealed class M<
+        [A(1,
+              2)]
+        T>(string s)
+        where T : class
+    {
+    }
+    void F(
+        [A]
+            int x,
+        [B]
+            int y)
+    {
+    }
+    void G([A]
+            int x)
+    {
+    }
+    void H<
+            [A]
+                T>()
+    {
+    }
+}
+"#;
+    {
+        let opts = test_options();
+        let expected = r#"class C
+{
+    sealed class M<
+        [A(1,
+              2)]
+    T>(string s)
+        where T : class
+    {
+    }
+    void F(
+        [A]
+            int x,
+        [B]
+            int y)
+    {
+    }
+    void G([A]
+            int x)
+    {
+    }
+    void H<
+            [A]
+    T>()
+    {
+    }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 2;
+        let expected = r#"class C
+{
+  sealed class M<
+      [A(1,
+            2)]
+  T>(string s)
+      where T : class
+  {
+  }
+  void F(
+      [A]
+            int x,
+      [B]
+            int y)
+  {
+  }
+  void G([A]
+            int x)
+  {
+  }
+  void H<
+          [A]
+  T>()
+  {
+  }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}
+
+#[test]
+fn multi_line_attributed_parameter_keeps_its_inner_lines() {
+    // Verified with dotnet format: SuppressFormattingRule suppresses all formatting from the
+    // first `[` of a multi-line parameter to its last token; only the pair ending with the last
+    // token is outside the edge-exclusive span and moves with the anchor.
+    let input = r#"namespace N
+{
+    record R(
+        [property: A]
+            int X,
+        [A] int Y =
+                5);
+    class C
+    {
+        void M()
+        {
+            var f = ([A]
+                int x,
+                int y) => x;
+            F(([A]
+                    int x) => x);
+        }
+        int this[
+            [A]
+                int i] => i;
+        void G<[A]
+                T>(
+            [A] // c
+                int x)
+        {
+        }
+    }
+}
+"#;
+    {
+        let opts = test_options();
+        let expected = r#"namespace N
+{
+    record R(
+        [property: A]
+            int X,
+        [A] int Y =
+                5);
+    class C
+    {
+        void M()
+        {
+            var f = ([A]
+                int x,
+                int y) => x;
+            F(([A]
+                    int x) => x);
+        }
+        int this[
+            [A]
+                int i] => i;
+        void G<[A]
+        T>(
+            [A] // c
+                int x)
+        {
+        }
+    }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 2;
+        let expected = r#"namespace N
+{
+  record R(
+      [property: A]
+            int X,
+      [A] int Y =
+              5);
+  class C
+  {
+    void M()
+    {
+      var f = ([A]
+                int x,
+          int y) => x;
+      F(([A]
+                    int x) => x);
+    }
+    int this[
+        [A]
+                int i] => i;
+    void G<[A]
+    T>(
+        [A] // c
+                int x)
+    {
+    }
+  }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 8;
+        let expected = r#"namespace N
+{
+        record R(
+            [property: A]
+            int X,
+            [A] int Y =
+                    5);
+        class C
+        {
+                void M()
+                {
+                        var f = ([A]
+                int x,
+                            int y) => x;
+                        F(([A]
+                    int x) => x);
+                }
+                int this[
+                    [A]
+                int i] => i;
+                void G<[A]
+                T>(
+                    [A] // c
+                int x)
+                {
+                }
+        }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}

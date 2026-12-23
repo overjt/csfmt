@@ -433,9 +433,12 @@ pub(crate) fn format_indent_with_cst<'a>(
                 {
                     continue;
                 }
-                if missing.before(*tok_idx) {
-                    // Roslyn applies no operation to a token after a missing token: the line
-                    // keeps its column (re-emitted with the configured indent style).
+                if missing.before(*tok_idx)
+                    || in_multi_line_attributed_parameter(cst, &line_map, *tok_idx)
+                {
+                    // Roslyn applies no operation to a token after a missing token, nor in a
+                    // suppressed parameter: the line keeps its column (re-emitted with the
+                    // configured indent style).
                     orig_cols[line]
                 } else if let Some(pre_if_line) = mid_construct_else_anchor[line] {
                     (orig_cols[line] as isize + ctx.line_delta(pre_if_line, &line_target_cols))
@@ -466,8 +469,9 @@ pub(crate) fn format_indent_with_cst<'a>(
                     .then(|| ctx.enclosing_construct_start_line(*tok_idx))
                     .flatten()
                 {
-                    // Roslyn puts a lambda's parameters (or modifiers) starting a line after
-                    // its attribute lists at the level of the enclosing statement.
+                    // Roslyn puts a lambda's parameters (or modifiers), or a type parameter,
+                    // starting a line after its attribute lists at the level of the
+                    // enclosing statement or member.
                     ctx.line_target(start, &line_target_cols)
                 } else {
                     ctx.indent_cols_of_token(
@@ -2964,7 +2968,9 @@ fn starts_with_else_or_elif_directive(cst: &CstIndex<'_>, node_id: usize) -> boo
 /// (where the code token immediately before `#if` did not terminate a statement/block,
 /// such as `=>`, `:`, `)`, `?`, `,`, or an operator). For such lines, returns the line
 /// number of the pre-`#if` anchor token so indentation preserves its relative offset.
-/// Whether `tok_idx` is the first token after the attribute lists of a lambda.
+/// Whether `tok_idx` is the first token after the attribute lists of a lambda or of a type
+/// parameter: `TokenBasedFormattingRule` gives it a line operation (`] *` on an attribute
+/// list that is not a member's, an accessor's or the compilation unit's).
 fn follows_lambda_attributes(cst: &CstIndex<'_>, tok_idx: usize) -> bool {
     let Some(prev) = tok_idx.checked_sub(1) else {
         return false;
@@ -2976,9 +2982,41 @@ fn follows_lambda_attributes(cst: &CstIndex<'_>, tok_idx: usize) -> bool {
     if cst.nodes[attributes].kind != SyntaxKind::AttributeList {
         return false;
     }
-    cst.nodes[attributes].parent.is_some_and(|lambda| {
-        cst.nodes[lambda].kind == SyntaxKind::LambdaExpression && tok_idx < cst.nodes[lambda].last_tok
+    cst.nodes[attributes].parent.is_some_and(|owner| match cst.nodes[owner].kind {
+        SyntaxKind::LambdaExpression => tok_idx < cst.nodes[owner].last_tok,
+        // (Type parameters have no node of their own: their attributes are in the list.)
+        SyntaxKind::TypeParameterList => true,
+        _ => false,
     })
+}
+
+/// Whether `tok_idx` is inside a parameter with attribute lists that spans several lines,
+/// past its first token and before its last: `SuppressFormattingRule` suppresses all
+/// formatting from the first `[` to the parameter's last token then, so neither line
+/// operations nor anchor deltas move these lines. (The pair ending with the last token is
+/// not edge-exclusively inside the suppressed span: anchor deltas still move it.)
+fn in_multi_line_attributed_parameter(
+    cst: &CstIndex<'_>,
+    line_map: &LineMap<'_>,
+    tok_idx: usize,
+) -> bool {
+    let mut node = Some(cst.tokens[tok_idx].parent);
+    while let Some(id) = node {
+        let n = &cst.nodes[id];
+        if n.kind == SyntaxKind::Parameter {
+            return tok_idx > n.first_tok
+                && tok_idx + 1 < n.last_tok
+                && cst.tokens[n.first_tok].token.kind == SyntaxKind::OpenBracket
+                && cst.nodes[cst.tokens[n.first_tok].parent].kind == SyntaxKind::AttributeList
+                && line_map.line_of(cst.tokens[n.first_tok].token.range.start)
+                    < line_map.line_of(cst.tokens[n.last_tok - 1].token.range.start);
+        }
+        if n.kind.is_statement() || n.kind.is_member_declaration() {
+            return false;
+        }
+        node = n.parent;
+    }
+    false
 }
 
 fn compute_mid_construct_else_anchors(
