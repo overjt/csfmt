@@ -84,6 +84,11 @@ pub(crate) fn apply(
             || has_doc_comment_followed_by_directive(&new_gap)
             || (options.indent_style == IndentStyle::Tab && is_complex_before_line_start(&old_gap))
             || continues_trailing_comment(&new_gap, after, after_tokens[i], options.tab_width)
+            || lone_cr_mismeasures_indentation(
+                &old_gap,
+                visual_column(after, after_tokens[i].range.start, options.tab_width),
+                options.tab_width,
+            )
             || (comment_before_continuation(&cst, i, &new_gap, after, options.tab_width)
                 && !original.keeps_comments(i, cst.tokens.len(), &columns));
         if !rewritten {
@@ -148,6 +153,36 @@ pub(crate) fn apply(
     }
     out.push_str(&after[cursor..]);
     out
+}
+
+/// Roslyn measures the indentation of the token after complex trivia (with a comment, a
+/// directive or disabled text) on the text after the span's last `\n` (`ComplexTrivia`:
+/// `GetLastLineText`). After a lone `\r` line break that text also holds the line before it,
+/// so the token's indentation operation finds the wrong width and rewrites the span (its
+/// line breaks then get the platform newline).
+fn lone_cr_mismeasures_indentation(gap: &[SyntaxTrivia], column: usize, tab_width: usize) -> bool {
+    if gap
+        .iter()
+        .all(|t| matches!(t.kind, SyntaxKind::Whitespace | SyntaxKind::EndOfLine))
+    {
+        return false;
+    }
+    let text: String = gap.iter().map(|t| t.text.as_str()).collect();
+    let tail = text.rfind('\n').map_or(text.as_str(), |i| &text[i + 1..]);
+    tail.contains('\r') && width(tail, tab_width) != column
+}
+
+/// The display width of `text` from column 0 (every character but a tab is one column).
+fn width(text: &str, tab_width: usize) -> usize {
+    let tab_width = tab_width.max(1);
+    text.chars()
+        .fold(0, |col, c| if c == '\t' { col + tab_width - col % tab_width } else { col + 1 })
+}
+
+/// The column of `offset` in `text`, lines ending at `\n` or `\r`.
+fn visual_column(text: &str, offset: usize, tab_width: usize) -> usize {
+    let line_start = text[..offset].rfind(['\n', '\r']).map_or(0, |i| i + 1);
+    width(&text[line_start..offset], tab_width)
 }
 
 fn push_with_line_breaks(out: &mut String, text: &str, newline: &str) {

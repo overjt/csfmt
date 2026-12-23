@@ -7398,6 +7398,75 @@ fn conditional_element_access_keeps_its_spacing_in_an_ignored_declaration() {
 }
 
 #[test]
+fn comments_after_a_nested_query_take_its_alignment_block_indentation() {
+    // Verified with `dotnet format whitespace`: a comment group before a query clause starts
+    // at `PreserveLinesWithDefaultIndentation`, i.e. `GetBaseIndentation` of its position.
+    // After a nested query that is the nested query's alignment block (its span runs to the
+    // next token), so the comments move to the nested `from` even when they sit at the
+    // clause's column, while the clause itself stays aligned with the outer query.
+    let input = "class C\n{\n    void M()\n    {\n        var q1 = from a in xs\n                 let b = from c in ys\n                         select c\n                   // c1\n                           where a\n                 select b;\n        var q2 = from a in xs\n                 let b = from c in ys\n                         select c\n                       where a\n                 select b;\n        var q3 = from a in xs\n                 let b = from c in ys\n                         select c\n                         // c3\n                 select b;\n        var q4 = from a in xs\n                 let b = from c in ys\n                         select c\n                   /* c4 */\n                 select b;\n        var q5 = from a in xs\n                 let b = from c in ys\n                         select c\n                 // c5\n                 select b;\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var q1 = from a in xs\n                 let b = from c in ys\n                         select c\n                         // c1\n                 where a\n                 select b;\n        var q2 = from a in xs\n                 let b = from c in ys\n                         select c\n                 where a\n                 select b;\n        var q3 = from a in xs\n                 let b = from c in ys\n                         select c\n                         // c3\n                 select b;\n        var q4 = from a in xs\n                 let b = from c in ys\n                         select c\n                         /* c4 */\n                 select b;\n        var q5 = from a in xs\n                 let b = from c in ys\n                         select c\n                         // c5\n                 select b;\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn reformatted_comments_before_a_query_clause_follow_the_tree_search() {
+    // Verified with `dotnet format whitespace`: in six identical members, Roslyn's interval
+    // tree search returns the `from` clause's interval (one level past `from`) for the
+    // comments of members 2 and 4 and the query's alignment interval for the others.
+    let input = "public class T\n{\n    public virtual Task G1(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                    // g1\n                  where o.OrderID == 10643\n                  select o);\n\n    public virtual Task G2(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                    // g2\n                  where o.OrderID == 10643\n                  select o);\n\n    public virtual Task G3(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                    // g3\n                  where o.OrderID == 10643\n                  select o);\n\n    public virtual Task G4(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                    // g4\n                  where o.OrderID == 10643\n                  select o);\n\n    public virtual Task G5(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                    // g5\n                  where o.OrderID == 10643\n                  select o);\n\n    public virtual Task G6(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                    // g6\n                  where o.OrderID == 10643\n                  select o);\n}\n";
+    let expected = "public class T\n{\n    public virtual Task G1(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                  // g1\n                  where o.OrderID == 10643\n                  select o);\n\n    public virtual Task G2(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                      // g2\n                  where o.OrderID == 10643\n                  select o);\n\n    public virtual Task G3(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                  // g3\n                  where o.OrderID == 10643\n                  select o);\n\n    public virtual Task G4(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                      // g4\n                  where o.OrderID == 10643\n                  select o);\n\n    public virtual Task G5(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                  // g5\n                  where o.OrderID == 10643\n                  select o);\n\n    public virtual Task G6(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                  // g6\n                  where o.OrderID == 10643\n                  select o);\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn lines_anchored_to_a_split_line_move_with_its_original_first_token() {
+    // Verified with `dotnet format whitespace`: `AddAnchorIndentationOperation` anchors a
+    // statement to the first token of its line in the original text, so when the statement
+    // after `{` moves to its own line, its continuation lines move by the delta of `{` (or of
+    // the line's first token when `{` moves too), not by the statement's own.
+    let input = "class C\n{\n    void M()\n    {\n        if (x) {     Foo(\n                \"a\");\n        }\n        if (x)\n          {     Foo(\n                \"a\");\n          }\n        if (x)\n        {     var y = Foo(\n                \"a\");\n        }\n        if (x)\n        {     Foo(); Bar(\n                \"a\");\n        }\n    }\n    void N() {   Foo(\n            \"a\");\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        if (x)\n        {\n            Foo(\n                \"a\");\n        }\n        if (x)\n        {\n            Foo(\n              \"a\");\n        }\n        if (x)\n        {\n            var y = Foo(\n                \"a\");\n        }\n        if (x)\n        {\n            Foo(); Bar(\n                \"a\");\n        }\n    }\n    void N()\n    {\n        Foo(\n            \"a\");\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn split_lines_keep_their_own_delta_for_trailing_comments() {
+    // Verified with `dotnet format whitespace` (preserve single-line statements and blocks
+    // off): comment lines below a trailing comment follow it where its split line put it,
+    // while continuation lines anchored to the split line move with the first token of the
+    // original line (`if`).
+    let input = "class C\n{\n   void M()\n   {\n      if (member == null) return; // Member would be null\n                                  // The valueFactory is already invoked\n                                  // which does not select.\n\n      if (a) { Foo(\n            1); } // after\n      if (b) Bar(1,\n            2); // c\n                // d\n      lock (x)\n      {\n      }\n   }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        if (member == null)\n            return; // Member would be null\n                    // The valueFactory is already invoked\n                    // which does not select.\n\n        if (a)\n        {\n            Foo(\n              1);\n        } // after\n        if (b)\n            Bar(1,\n              2); // c\n                  // d\n        lock (x)\n        {\n        }\n    }\n}\n";
+    let mut options = test_options();
+    options.preserve_single_line_statements = false;
+    options.preserve_single_line_blocks = false;
+    assert_ws(input, expected, &options);
+}
+
+#[test]
+fn complex_trivia_after_a_lone_carriage_return_is_rewritten() {
+    // Verified with `dotnet format whitespace` (on macOS): `ComplexTrivia` measures the next
+    // token's indentation on the text after the span's last `\n`, which after a lone `\r`
+    // holds the comment line too, so the span is rewritten with the platform newline. A
+    // span whose last `\n` follows the `\r`, or without a comment, is left alone.
+    let mut options = test_options();
+    options.rewritten_whitespace_newline = Some("\n");
+    let cases = [
+        ("class A\n{\n    int x; // a\r    int y;\n}\n", "class A\n{\n    int x; // a\n    int y;\n}\n"),
+        ("class A\n{\n    int x;\n    /* a */\r\r    int y;\n}\n", "class A\n{\n    int x;\n    /* a */\n\n    int y;\n}\n"),
+        ("class A\n{\n}\n\n// a\n// b\r", "class A\n{\n}\n\n// a\n// b\n"),
+        ("class A\r{\r}\r\r// a\r", "class A\r{\r}\n\n// a\n"),
+        ("class A\n{\n    int x;\r    // a\n    int y;\n}\n", "class A\n{\n    int x;\r    // a\n    int y;\n}\n"),
+        ("class A\n{\n    int x;\r    int y;\r}\n", "class A\n{\n    int x;\r    int y;\r}\n"),
+        ("class A\n{\n}\n\n// a\r// b\n", "class A\n{\n}\n\n// a\r// b\n"),
+    ];
+    for (input, expected) in cases {
+        assert_ws(input, expected, &options);
+    }
+}
+
+#[test]
 fn case_label_continuations_move_with_the_switch_statement() {
     // Verified with dotnet format: a case label is no anchor (AnchorIndentationFormattingRule), so
     // continuation lines of the label and of a property pattern in it move with the switch statement.
