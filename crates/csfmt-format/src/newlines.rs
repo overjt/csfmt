@@ -89,7 +89,9 @@ pub(crate) fn format_newlines_with_cst(
     // `x is int[]\n    ? a : b`: the `ForceSpaces` of "no space between an array type and ?"
     // joins the lines, like those of ranges and indexes (`a..\n b`, `^\n 1`).
     for j in 1..cst.tokens.len() {
-        if (crate::spacing::question_after_array_type(cst, j) || range_or_index_gap(cst, j))
+        if (crate::spacing::question_after_array_type(cst, j)
+            || range_or_index_gap(cst, j)
+            || is_var_deconstruction_paren(cst, j))
             && !cst.is_in_error_node(j)
             && !missing.before(j)
         {
@@ -1013,6 +1015,25 @@ pub(crate) fn brace_newline_setting(
         // Property patterns (`{ Prop: 1 }`) and switch expressions are not governed by the 12 flags.
         _ => None,
     }
+}
+
+/// Whether token `j` is the `(` of a deconstruction declaration's designation after `var`
+/// (`var (a, b) = F()`, `foreach (var (a, b) in x)`; not a `var (a, b)` pattern):
+/// `IsOpenParenInVarDeconstructionDeclaration`, one space with `ForceSpaces`, which joins
+/// the lines.
+fn is_var_deconstruction_paren(cst: &CstIndex<'_>, j: usize) -> bool {
+    let entry = &cst.tokens[j];
+    let before = &cst.tokens[j - 1];
+    entry.token.kind == SyntaxKind::OpenParen
+        && cst.nodes[entry.parent].kind == SyntaxKind::TupleExpression
+        && cst.nodes[entry.parent].first_tok == j
+        && before.token.text == "var"
+        && cst.nodes[entry.parent].parent == Some(before.parent)
+        && match cst.nodes[before.parent].kind {
+            SyntaxKind::TupleExpression => cst.nodes[before.parent].first_tok == j - 1,
+            SyntaxKind::ForEachStatement => true,
+            _ => false,
+        }
 }
 
 /// Whether the gap before token `j` is one `SpacingFormattingRule` gives no space with

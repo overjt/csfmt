@@ -12637,3 +12637,13 @@ fn multi_line_parameter_attributes_with_directives_are_suppressed_when_symbols_a
     options.preprocessor_symbols = Some(Vec::new());
     assert_ws("class C\n{\n    void M1([A(\n#if X\n        1 ,2\n#endif\n            )] int x , int y ) { }\n    void M2([A( 1 ,2 )]\n#pragma warning disable CA1\n        int x , int y ) { }\n    void M3(\n#if X\n        [A( 1 ,2 )]\n#else\n        [B( 1 ,2 )]\n#endif\n        int x , int y ) { }\n}\n", "class C\n{\n    void M1([A(\n#if X\n        1 ,2\n#endif\n            )] int x, int y)\n    { }\n    void M2([A( 1 ,2 )]\n#pragma warning disable CA1\n        int x, int y)\n    { }\n    void M3(\n#if X\n        [A( 1 ,2 )]\n#else\n        [B( 1 ,2 )]\n#endif\n        int x, int y)\n    { }\n}\n", &options);
 }
+
+#[test]
+fn var_deconstruction_paren_joins_the_line_of_var() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): SpacingFormattingRule gives the
+    // `(` of a deconstruction declaration's designation after `var`
+    // (`IsOpenParenInVarDeconstructionDeclaration`) one space with `ForceSpaces`, which joins
+    // the lines (not across a comment); a `var (e, f)` pattern has no such rule.
+    let options = test_options();
+    assert_ws("class C\n{\n    void M()\n    {\n        var\n            (a, b) = F();\n        if (o is var\n            (e, f)) { }\n        foreach (var\n            (g, h) in x) { }\n        var // c\n            (m, n) = F();\n        var\n            (o, (p, q)) = F();\n    }\n}\n", "class C\n{\n    void M()\n    {\n        var (a, b) = F();\n        if (o is var\n            (e, f)) { }\n        foreach (var (g, h) in x) { }\n        var // c\n            (m, n) = F();\n        var (o, (p, q)) = F();\n    }\n}\n", &options);
+}
