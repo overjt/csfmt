@@ -115,6 +115,18 @@ pub(crate) fn normalize_line_endings(text: &str, eol: &str) -> String {
 ///
 /// Falls back to `after` when the token sequences cannot be aligned.
 pub(crate) fn format_around_edits(before: &str, after: &str, options: &FormatOptions) -> String {
+    format_around_edits_with(before, after, options, &[])
+}
+
+/// [`format_around_edits`], also formatting the nodes of `after` at the byte ranges in
+/// `formatted_nodes` (nodes a fix annotates with `Formatter.Annotation`): the gap before
+/// each of their tokens.
+pub(crate) fn format_around_edits_with(
+    before: &str,
+    after: &str,
+    options: &FormatOptions,
+    formatted_nodes: &[(usize, usize)],
+) -> String {
     if before == after {
         return after.to_string();
     }
@@ -132,37 +144,84 @@ pub(crate) fn format_around_edits(before: &str, after: &str, options: &FormatOpt
     let new_keys: Vec<String> = after_tokens.tokens.iter().map(key).collect();
     let old_refs: Vec<&str> = old_keys.iter().map(String::as_str).collect();
     let new_refs: Vec<&str> = new_keys.iter().map(String::as_str).collect();
-    let mut is_new = vec![false; n];
-    // `touched[k]`: gap `k` (before token `k`; `n` = after the last token) is formatted.
-    let mut touched = vec![false; n + 1];
-    let mut next_new = 0usize;
-    // Index in `before` of the token matched to the previous `after` token.
-    let mut prev_old: Option<usize> = None;
+    // `matched[k]`: the token of `before` that token `k` of `after` is, if it is not new.
+    let mut matched: Vec<Option<usize>> = vec![None; n];
     for op in diff_lines(&old_refs, &new_refs) {
-        match op {
-            DiffOp::Equal(oi, ni) => {
-                // Tokens removed between two kept tokens, or a gap whose text the fix changed.
-                let removed = prev_old.map_or(oi > 0, |p| oi != p + 1);
-                let gap_changed = before_tokens.gap_text(before, oi) != after_tokens.gap_text(after, ni);
-                if removed || gap_changed {
-                    touched[ni] = true;
+        if let DiffOp::Equal(oi, ni) = op {
+            matched[ni] = Some(oi);
+        }
+    }
+    // A run of new tokens can slide over an equal token (`; } }` against `; }`: which `}`
+    // is new?). Keep the alignment where the kept token's whitespace did not change.
+    let gap_eq = |o: usize, a: usize| {
+        u8::from(before_tokens.gap_text(before, o) == after_tokens.gap_text(after, a))
+    };
+    let score = |a: usize, o: usize| gap_eq(o, a) + gap_eq(o + 1, a + 1);
+    let mut i = 0;
+    while i < n {
+        if matched[i].is_some() {
+            i += 1;
+            continue;
+        }
+        let (mut s, mut e) = (i, i);
+        while e < n && matched[e].is_none() {
+            e += 1;
+        }
+        while s > 0 && new_keys[s - 1] == new_keys[e - 1] {
+            let Some(o) = matched[s - 1] else { break };
+            if score(e - 1, o) <= score(s - 1, o) {
+                break;
+            }
+            matched[e - 1] = Some(o);
+            matched[s - 1] = None;
+            s -= 1;
+            e -= 1;
+        }
+        while e < n && new_keys[s] == new_keys[e] {
+            let Some(o) = matched[e] else { break };
+            if score(s, o) <= score(e, o) {
+                break;
+            }
+            matched[s] = Some(o);
+            matched[e] = None;
+            s += 1;
+            e += 1;
+        }
+        i = e.max(i + 1);
+    }
+
+    let is_new: Vec<bool> = matched.iter().map(Option::is_none).collect();
+    // `touched[k]`: gap `k` (before token `k`; `n` = after the last token) is formatted:
+    // next to a new token, where tokens were removed, or changed by the fix.
+    let mut touched = vec![false; n + 1];
+    let mut prev_old: Option<usize> = None;
+    for k in 0..n {
+        match matched[k] {
+            None => {
+                touched[k] = true;
+                touched[k + 1] = true;
+            }
+            Some(o) => {
+                let removed = match (k, prev_old) {
+                    (0, _) => o > 0,
+                    (_, Some(p)) => !is_new[k - 1] && o != p + 1,
+                    (_, None) => false,
+                };
+                if removed || before_tokens.gap_text(before, o) != after_tokens.gap_text(after, k) {
+                    touched[k] = true;
                 }
-                prev_old = Some(oi);
-                next_new = ni + 1;
-            }
-            DiffOp::Insert(ni) => {
-                is_new[ni] = true;
-                touched[ni] = true;
-                touched[ni + 1] = true;
-                next_new = ni + 1;
-            }
-            DiffOp::Delete(_) => {
-                touched[next_new] = true;
+                prev_old = Some(o);
             }
         }
     }
-    if prev_old.map_or(!before_tokens.tokens.is_empty(), |p| p + 1 != before_tokens.tokens.len())
-        || before_tokens.gap_text(before, before_tokens.tokens.len()) != after_tokens.gap_text(after, n)
+    for (k, &(start, _)) in after_tokens.ranges.iter().enumerate() {
+        if formatted_nodes.iter().any(|&(s, e)| s <= start && start < e) {
+            touched[k] = true;
+        }
+    }
+    let old_n = before_tokens.tokens.len();
+    if prev_old.map_or(old_n > 0, |p| p + 1 != old_n)
+        || before_tokens.gap_text(before, old_n) != after_tokens.gap_text(after, n)
     {
         touched[n] = true;
     }
@@ -199,7 +258,11 @@ pub(crate) fn format_around_edits(before: &str, after: &str, options: &FormatOpt
             if k > 0 && is_new[k - 1] && after_tokens.tokens[k - 1].1 == "}" {
                 let next = after_tokens.tokens.get(k).map(|t| t.1.as_str());
                 let next_is_do_while = next == Some("while") && closes_do_body(&after_tokens, k - 1);
-                if !matches!(next, None | Some("}" | "else" | "catch" | "finally")) && !next_is_do_while {
+                if next_is_do_while {
+                    // `LineBreaksAfterCloseBrace`: one line break before the `while` of a
+                    // `do` (no user option covers it).
+                    gap = ensure_line_break(&gap, newline, line_indentation(&out));
+                } else if !matches!(next, None | Some("}" | "else" | "catch" | "finally")) {
                     gap = ensure_blank_line(&gap, newline);
                 }
             }
@@ -297,6 +360,22 @@ fn rewrite_newlines(gap: &str, newline: &str) -> String {
         }
     }
     out
+}
+
+/// A gap without a line break (and without comments) becomes a line break followed by
+/// `indentation`.
+fn ensure_line_break(gap: &str, newline: &str, indentation: &str) -> String {
+    if gap.contains(['\n', '\r']) || gap.contains("/*") || gap.contains("//") {
+        return gap.to_string();
+    }
+    format!("{newline}{indentation}")
+}
+
+/// The indentation of the last line of `text`.
+fn line_indentation(text: &str) -> &str {
+    let start = text.rfind(['\n', '\r']).map_or(0, |p| p + 1);
+    let line = &text[start..];
+    &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
 }
 
 /// A gap that breaks the line once gets a second line break (a blank line) before its

@@ -91,7 +91,21 @@ pub(crate) fn apply_style_rules(
     }
 
     // 2. Using directive placement (outside <-> inside namespace)
-    step!(apply_using_directive_placement, "IDE0065", "Fix using directive placement.");
+    if after_fix.is_some() {
+        // The fix annotates the moved directives with `Formatter.Annotation`
+        // (`MisplacedUsingDirectivesCodeFixProvider`): all their whitespace is formatted.
+        let next = apply_using_directive_placement(&current, options);
+        if next != current {
+            let moved = moved_using_directives(&current, &next, options);
+            let next = crate::code_style::format_around_edits_with(&current, &next, options, &moved);
+            if let Some(t) = tracker.as_deref_mut() {
+                t.record_rule(&current, &next, "IDE0065", "Fix using directive placement.");
+            }
+            current = next;
+        }
+    } else {
+        step!(apply_using_directive_placement, "IDE0065", "Fix using directive placement.");
+    }
 
     // 3. Require explicit accessibility modifiers (`private` / `internal` / `public`)
     step!(apply_require_accessibility_modifiers, "IDE0040", "Add accessibility modifiers.");
@@ -894,6 +908,35 @@ fn convert_to_block_scoped_namespace(source: &str, options: &FormatOptions) -> S
 // =============================================================================
 // 2. `csharp_using_directive_placement`
 // =============================================================================
+
+/// Byte ranges (leading trivia included) of the using directives of `after` that changed
+/// container (compilation unit <-> namespace) from `before`.
+fn moved_using_directives(before: &str, after: &str, options: &FormatOptions) -> Vec<(usize, usize)> {
+    fn directives(text: &str, options: &FormatOptions) -> Vec<(bool, String, (usize, usize))> {
+        let parsed = crate::parse_source(text, options);
+        let mut out = Vec::new();
+        let visit = |node: &SyntaxNode, in_namespace: bool, out: &mut Vec<_>| {
+            for child in node.child_nodes().filter(|c| c.kind() == SyntaxKind::UsingDirective) {
+                let range = child.range();
+                let full_start = child.first_token().map_or(range.start, |t| t.full_range().start);
+                out.push((in_namespace, child.trimmed_text(), (full_start, child.trimmed_range().end)));
+            }
+        };
+        visit(parsed.syntax(), false, &mut out);
+        for ns in parsed.syntax().child_nodes().filter(|c| {
+            matches!(c.kind(), SyntaxKind::NamespaceDeclaration | SyntaxKind::FileScopedNamespaceDeclaration)
+        }) {
+            visit(ns, true, &mut out);
+        }
+        out
+    }
+    let old = directives(before, options);
+    directives(after, options)
+        .into_iter()
+        .filter(|(inside, text, _)| old.iter().any(|(o_inside, o_text, _)| o_inside != inside && o_text == text))
+        .map(|(_, _, range)| range)
+        .collect()
+}
 
 fn apply_using_directive_placement(source: &str, options: &FormatOptions) -> String {
     if options.is_rule_disabled("IDE0065", Some("csharp_using_directive_placement")) {

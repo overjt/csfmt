@@ -14745,3 +14745,21 @@ fn code_style_block_scoped_namespace_indents_with_tabs_and_spaces() {
         "csharp_style_namespace_declarations = block_scoped:warning\nindent_style = tab\nindent_size = 6\ntab_width = 4",
     );
 }
+
+#[test]
+fn code_style_formats_new_braces_of_a_chain_and_breaks_before_the_while_of_a_do() {
+    assert_code_style(
+        "namespace N\n{\n    class C\n    {\n        int M(int x)\n        {\n            if (x > 0) return 1; else if (x < 0) return -1; else return 0;\n        }\n        void L(int[] a)\n        {\n            foreach (var i in a) System.Console.WriteLine(i);\n            do System.Console.WriteLine(); while (false);\n            while (a.Length > 9) { if (a.Length > 10) break; }\n        }\n    }\n}\n",
+        "namespace N\n{\n    class C\n    {\n        int M(int x)\n        {\n            if (x > 0)\n            {\n                return 1;\n            }\n            else if (x < 0)\n            {\n                return -1;\n            }\n            else\n            {\n                return 0;\n            }\n        }\n        void L(int[] a)\n        {\n            foreach (var i in a)\n            {\n                System.Console.WriteLine(i);\n            }\n\n            do\n            {\n                System.Console.WriteLine();\n            }\n            while (false);\n            while (a.Length > 9) { if (a.Length > 10)\n                {\n                    break;\n                }\n            }\n        }\n    }\n}\n",
+        "csharp_prefer_braces = true:warning",
+    );
+}
+
+#[test]
+fn code_style_reindents_using_directives_moved_into_a_namespace() {
+    assert_code_style(
+        "using System;\nusing System.Text;\n\nnamespace N\n{\n    using System.Linq;\n\n    class C { }\n}\n",
+        "namespace N\n{\n    using System;\n    using System.Text;\n    using System.Linq;\n\n    class C { }\n}\n",
+        "csharp_using_directive_placement = inside_namespace:warning",
+    );
+}
