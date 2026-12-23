@@ -6608,6 +6608,34 @@ fn lines_after_a_missing_argument_comma_move_with_their_anchor() {
 }
 
 #[test]
+fn modifiers_before_a_brace_start_a_property_with_a_missing_type() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401). After modifiers, Roslyn reads a
+    // missing type and name before `{` and parses an accessor list: `{0}` keeps its skipped
+    // `0` as written, `{Name}` holds an unknown accessor (`{ Name }`), and what follows the
+    // `}` starts a new line.
+    let options = test_options();
+    assert_ws(
+        "public {0} X;\ninternal static {Name} {get;set;}\nclass C\n{\n    public {0} X;\n    private {get; set;}\n    public {0} = 1;\n}\n",
+        "public {0}\nX;\ninternal static { Name }\n{ get; set; }\nclass C\n{\n    public {0}\n    X;\n    private { get; set; }\n    public {0} = 1;\n}\n",
+        &options,
+    );
+}
+
+#[test]
+fn unknown_accessor_names_are_accessors() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401). Roslyn's `ParseAccessorDeclaration`
+    // keeps a name other than `get`/`set`/`init`/`add`/`remove` as an
+    // `UnknownAccessorDeclaration`, with a body only when `{`, `=>` or `;` follows; it is spaced
+    // like any accessor.
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n    public int P {Name}\n    public int Q {  get;Foo;set;  }\n    public int R { value => 1; }\n    public int S { Foo {return 1;} }\n    event E X {Add;remove;}\n}\n",
+        "class C\n{\n    public int P { Name }\n    public int Q { get; Foo; set; }\n    public int R { value => 1; }\n    public int S { Foo { return 1; } }\n    event E X { Add; remove; }\n}\n",
+        &options,
+    );
+}
+
+#[test]
 fn switch_expression_arms_continue_past_a_missing_comma() {
     // Verified with `dotnet format whitespace` (SDK 10.0.401). Roslyn's switch expression
     // keeps reading arms until `}`: after `1 => 2,` the statement `F();` is an arm (`F()`, a

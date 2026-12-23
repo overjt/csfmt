@@ -1446,6 +1446,15 @@ impl Parser {
         {
             return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::IncompleteMember, children));
         }
+        // Modifiers then `{` (`public {0} X;` in a template): Roslyn's `ParseReturnType` gives
+        // a missing type, `ParseMemberName` a missing name, and the `{` starts the accessor
+        // list of a property.
+        if has_modifiers && self.at(SyntaxKind::OpenBrace) {
+            self.expected("expected type");
+            self.expected("expected member name");
+            self.parse_property_or_indexer_body(&mut children);
+            return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::PropertyDeclaration, children));
+        }
         let member_ty = self.parse_type();
         // A one-element tuple type (`(T)`): Roslyn's parser inserts a missing `,` and a missing
         // element before its `)`, and the type's errors keep `(T) {` from looking like a
@@ -1986,6 +1995,19 @@ impl Parser {
         {
             self.bump_into(&mut children);
             self.parse_method_or_accessor_body(&mut children, true);
+        } else if self.at_ident_like() {
+            // Another name (`{Name}` in a template): Roslyn keeps it as the name of an
+            // `UnknownAccessorDeclaration` (with `ERR_GetOrSetExpected` on it), which only
+            // takes a body when `{`, `=>` or `;` follows.
+            self.errors.push(SyntaxError {
+                message: "expected accessor ('get', 'set', 'init', 'add', 'remove')".into(),
+                range: self.current_range(),
+                recovery: Recovery::KeptToken,
+            });
+            self.bump_into(&mut children);
+            if self.at(SyntaxKind::OpenBrace) || self.at_text("=>") || self.at(SyntaxKind::Semicolon) {
+                self.parse_method_or_accessor_body(&mut children, true);
+            }
         } else if !self.at(SyntaxKind::CloseBrace) && !self.at_eof() {
             self.expected("expected accessor ('get', 'set', 'init', 'add', 'remove')");
             self.bump_into(&mut children);
