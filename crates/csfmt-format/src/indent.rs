@@ -299,6 +299,11 @@ pub(crate) fn format_indent_with_cst<'a>(
     };
     let declarations = crate::spacing::suppressed_declaration_gaps(cst, options, false);
     let parameters = SuppressedParameters::build(cst, options.preprocessor_symbols.is_some());
+    let suppressed_ranges = if source.contains("pragma") {
+        crate::suppression::suppressed_ranges(cst.nodes[0].node)
+    } else {
+        Vec::new()
+    };
     let mut path_buf: Vec<usize> = Vec::with_capacity(32);
     let mut cont_lines_buf: Vec<usize> = Vec::with_capacity(16);
     let mut regions: Option<RegionRules> = None;
@@ -347,6 +352,18 @@ pub(crate) fn format_indent_with_cst<'a>(
             matches!(anchors[line], LineAnchor::Token(t) if declaration_pairs[t]),
         );
         let target_cols = match &anchors[line] {
+            // A line whose leading whitespace touches a `#pragma warning disable format`
+            // region (the first line after `restore` too) keeps its column: the lines Roslyn
+            // places relative to it see it there.
+            LineAnchor::Token(tok_idx)
+                if *tok_idx > 0
+                    && suppressed_ranges.iter().any(|&(start, end)| {
+                        start < cst.tokens[*tok_idx].token.range.start
+                            && cst.tokens[*tok_idx - 1].token.range.end < end
+                    }) =>
+            {
+                orig_cols[line]
+            }
             LineAnchor::Token(tok_idx)
                 if frozen.freezes_line_starting_at(*tok_idx)
                     && !frozen.is_collection_expression_open(cst, *tok_idx) =>

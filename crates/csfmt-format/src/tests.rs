@@ -13466,3 +13466,17 @@ fn brace_constructs_in_a_condition_continuation_place_their_own_lines() {
     options.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
     assert_ws(input, "class C {\n  bool M() {\n    if (\n        Items.Any(delegate (int gi) {\n          return false;\n        })\n    )\n      return true;\n    if (\n        x switch {\n          1 => true,\n          _ => false\n        }\n    )\n      return true;\n    if (\n        new T {\n          A = 1,\n          B = 2\n        }.Ok\n    )\n      return true;\n    if (\n        Items.Any(gi => {\n          if (gi) {\n            return false;\n          }\n          // comment\n          return F(a,\n                  b);\n        })\n    )\n      return true;\n    while (a &&\n        Items.Any(gi => {\n          return false;\n        }))\n      return true;\n    do {\n    } while (\n        Items.Any(gi => {\n          return false;\n        }));\n    switch (\n        Items.Any(gi => {\n          return false;\n        })) {\n    }\n    using (\n        Items.Any(gi => {\n          return false;\n        })) {\n    }\n    return true;\n  }\n}\n", &options);
 }
+
+#[test]
+fn lines_after_a_format_restore_are_placed_from_the_kept_line() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401; ILSpy TupleTests under the
+    // `indent_size = 2` battery): the whitespace touching a `#pragma warning disable format`
+    // region keeps its text, also the indentation of the first line after `restore`. The lines
+    // Roslyn places relative to that line (the `{` of a lambda opened on it, a continuation of
+    // its statement) take its kept column, not the one it would have had.
+    let input = "class C\n{\n\tpublic (string, Action) T => (null, () => {\n#pragma warning disable format\n\t\t});\n#pragma warning restore format\n\n\tpublic object N => ((string)null, (Action)(() => {\n#pragma warning disable format\n\t\t}));\n#pragma warning restore format\n\n\tvoid M()\n\t{\n#pragma warning disable format\n\t\t\tint x =  1;\n#pragma warning restore format\n\t\t\tvar y = F(a,\n\t\t\t\tb);\n\t\t\tRun(() =>\n\t\t\t{\n\t\t\t\tG();\n\t\t\t});\n\t}\n}\n";
+    let mut options = test_options();
+    assert_ws(input, "class C\n{\n    public (string, Action) T => (null, () =>\n    {\n#pragma warning disable format\n\t\t});\n#pragma warning restore format\n\n\tpublic object N => ((string)null, (Action)(() =>\n    {\n#pragma warning disable format\n\t\t}));\n#pragma warning restore format\n\n\tvoid M()\n    {\n#pragma warning disable format\n\t\t\tint x =  1;\n#pragma warning restore format\n\t\t\tvar y = F(a,\n                b);\n        Run(() =>\n        {\n            G();\n        });\n    }\n}\n", &options);
+    options.indent_size = 8;
+    assert_ws(input, "class C\n{\n        public (string, Action) T => (null, () =>\n        {\n#pragma warning disable format\n\t\t});\n#pragma warning restore format\n\n\tpublic object N => ((string)null, (Action)(() =>\n    {\n#pragma warning disable format\n\t\t}));\n#pragma warning restore format\n\n\tvoid M()\n        {\n#pragma warning disable format\n\t\t\tint x =  1;\n#pragma warning restore format\n\t\t\tvar y = F(a,\n                b);\n                Run(() =>\n                {\n                        G();\n                });\n        }\n}\n", &options);
+}
