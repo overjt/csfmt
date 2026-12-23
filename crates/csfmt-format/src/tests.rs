@@ -12660,3 +12660,17 @@ fn a_comment_below_a_trailing_comment_follows_it_on_a_tab_indented_line_after_a_
         &options,
     );
 }
+
+#[test]
+fn an_attributed_parameter_across_a_pragma_or_region_is_left_alone() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401). `#pragma`, `#nullable` and
+    // `#region` inside a parameter whose attributes span several lines do not stop its
+    // suppress operation: its lines and comments keep their text, even with tabs.
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "public class C\n{\n    [KernelFunction(\"ConfigureEmailAddress\")]\n    public async Task<string> CollectEmailAsync(\n        [Description(\"The email address provided by the user\")]\n        // ReSharper disable once InconsistentNaming\n#pragma warning disable CA1707 // Identifiers should not contain underscores\n          string email_address,\n#pragma warning restore CA1707 // Identifiers should not contain underscores\n        KernelArguments arguments)\n    {\n        return \"\";\n    }\n\n    public void M2(\n            [Description(\"x\")]\n    #nullable enable\n            string? a,\n        [Foo]\n#region R\n        int b)\n#endregion\n    {\n    }\n}\n",
+        "public class C\n{\n\t[KernelFunction(\"ConfigureEmailAddress\")]\n\tpublic async Task<string> CollectEmailAsync(\n\t\t[Description(\"The email address provided by the user\")]\n        // ReSharper disable once InconsistentNaming\n#pragma warning disable CA1707 // Identifiers should not contain underscores\n          string email_address,\n#pragma warning restore CA1707 // Identifiers should not contain underscores\n\t\tKernelArguments arguments)\n\t{\n\t\treturn \"\";\n\t}\n\n\tpublic void M2(\n\t\t\t[Description(\"x\")]\n    #nullable enable\n            string? a,\n\t\t[Foo]\n#region R\n        int b)\n\t#endregion\n\t{\n\t}\n}\n",
+        &options,
+    );
+}
