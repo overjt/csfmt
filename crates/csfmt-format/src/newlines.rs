@@ -1137,10 +1137,13 @@ fn should_expand_initializer_members(
 
     let option_enabled = if is_anon {
         options.new_line_before_members_in_anonymous_types
-    } else if matches!(
-        parent_kind,
-        Some(SyntaxKind::ObjectCreationExpression | SyntaxKind::WithExpression)
-    ) {
+    } else if parent_kind == Some(SyntaxKind::WithExpression) {
+        // A `with { }` initializer is a `WithInitializerExpression`: the user-setting rule
+        // only overrides commas of `ObjectInitializerExpression`, so its commas keep
+        // `TokenBasedFormattingRule`'s `IsCommaInInitializerExpression` line (1, preserve)
+        // whatever `csharp_new_line_before_members_in_object_initializers` says.
+        true
+    } else if parent_kind == Some(SyntaxKind::ObjectCreationExpression) {
         // Object initializer vs collection initializer: object initializers contain `Prop = val`
         // (`AssignmentExpression`) members.
         is_object_initializer(cst, node_id)

@@ -12595,3 +12595,16 @@ fn initializer_brace_inside_an_ignored_declaration_keeps_its_line_target() {
     options.space_around_declaration_statements = DeclarationStatementSpacing::Ignore;
     assert_ws("class C\n{\n\tvoid M()\n\t{\n\t\t{\n\t\t\tvar query = from e in db.GetTable<SomeEntity>()\n\t\t\t\tselect new\n\t\t\t\t{\n\t\t\t\t\tV1 = e.Other!.StrValue + \"_B\",\n\t\t\t\t\te.Other,\n\t\t\t\t\tInner = new\n\t\t\t\t\t{\n\t\t\t\t\t\te.Other.Id,\n\t\t\t\t\t\te.Other.StrValue\n\t\t\t\t\t}\n\t\t\t\t};\n\t\t}\n\t}\n}\n", "class C\n{\n    void M()\n    {\n        {\n            var query = from e in db.GetTable<SomeEntity>()\n                        select new\n                        {\n                            V1 = e.Other!.StrValue + \"_B\",\n                            e.Other,\n                            Inner = new\n                            {\n                                e.Other.Id,\n                                e.Other.StrValue\n                            }\n                        };\n        }\n    }\n}\n", &options);
 }
+
+#[test]
+fn with_initializer_members_go_on_their_own_lines_whatever_the_object_initializer_option() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): a `with { }` initializer is a
+    // `WithInitializerExpression`, whose commas `NewLineUserSettingFormattingRule` does not
+    // override, so `csharp_new_line_before_members_in_object_initializers = false` keeps
+    // `new C { A = 1, B = 2 }` members together but still splits multi-line `with` ones.
+    let mut options = test_options();
+    options.new_line_before_members_in_object_initializers = false;
+    let input = "class C\n{\n    void M()\n    {\n        var s = x with\n        {\n            A = 1, B = 2\n        };\n        var t = new C\n        {\n            A = 1, B = 2\n        };\n        var u = x with { A = 1, B = 2 };\n        var v = new { A = 1, B = 2 };\n        var w = new\n        {\n            A = 1, B = 2\n        };\n        var y = x with\n        {\n            A = 1, B = 2,\n        };\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var s = x with\n        {\n            A = 1,\n            B = 2\n        };\n        var t = new C\n        {\n            A = 1, B = 2\n        };\n        var u = x with { A = 1, B = 2 };\n        var v = new { A = 1, B = 2 };\n        var w = new\n        {\n            A = 1,\n            B = 2\n        };\n        var y = x with\n        {\n            A = 1,\n            B = 2,\n        };\n    }\n}\n";
+    assert_eq!(format_str(input, &options).formatted, expected);
+}
