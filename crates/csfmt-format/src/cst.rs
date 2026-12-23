@@ -950,6 +950,20 @@ pub(crate) fn is_collection_initializer(cst: &CstIndex<'_>, node_id: usize) -> b
     ) {
         return false;
     }
+    // An array creation's initializer (`new[] { a = x }`, `stackalloc`) or a declaration's
+    // (`int[] a = { b = 1 };`) is an array initializer even when its elements are
+    // assignments: the parser decides by the parent, not by the elements.
+    if matches!(
+        parent,
+        Some(
+            SyntaxKind::ArrayCreationExpression
+                | SyntaxKind::LocalDeclarationStatement
+                | SyntaxKind::FieldDeclaration
+                | SyntaxKind::PropertyDeclaration
+        )
+    ) {
+        return true;
+    }
     let mut has_children = cst.direct_child_tokens_iter(node_id).any(|t| {
         !matches!(
             cst.tokens[t].token.kind,
