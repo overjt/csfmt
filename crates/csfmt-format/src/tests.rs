@@ -11027,3 +11027,22 @@ fn interpolation_holes_are_formatted_with_indented_braces() {
         assert_ws(input, expected, &opts);
     }
 }
+
+#[test]
+fn anchored_lambda_brace_moves_by_its_anchor_before_the_late_shift() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): the `{` of a lambda body, and of
+    // a switch expression that is a lambda's body, gets `ForceLinesIfOnSingleLine`
+    // (`NewLineUserSettingFormattingRule`), so the first pass leaves it where it was and the
+    // anchor phase moves it by the delta its anchor's line has then: before the last pass
+    // (`ApplyBaseTokenIndentationChangesFromTo`) shifts that line with an outer lambda body or
+    // an initializer whose base line an anchor moved (`.AddRetry(new()`). The lines placed
+    // from the `{` in the first pass (arms, statements, `}`) move with that last shift only.
+    // dotnet is not idempotent there: the second pass is checked too.
+    let input = "class C\n{\n    void M()\n    {\n        F(b =>\n        {\n            b.Add(new O\n            {\n                S = args => args.Outcome switch\n                {\n                    A => 1,\n                    _ => 2,\n                },\n            });\n        });\n        var p = new B()\n            .AddRetry(new()\n            {\n                S = args => args.Outcome switch\n                {\n                    { E: X } => 1,\n                    _ => 2,\n                },\n            })\n            .AddChaos(new O\n            {\n                G = static async args =>\n                {\n                    await Task.Delay(1);\n                },\n            })\n            .Build();\n    }\n}\n";
+    let mut options = test_options();
+    assert_ws(input, input, &options);
+    options.indent_size = 2;
+    assert_ws_twice(input, "class C\n{\n  void M()\n  {\n    F(b =>\n    {\n      b.Add(new O\n      {\n        S = args => args.Outcome switch\n            {\n              A => 1,\n              _ => 2,\n            },\n      });\n    });\n    var p = new B()\n        .AddRetry(new()\n        {\n          S = args => args.Outcome switch\n              {\n              { E: X } => 1,\n              _ => 2,\n            },\n        })\n        .AddChaos(new O\n        {\n          G = static async args =>\n              {\n              await Task.Delay(1);\n            },\n        })\n        .Build();\n  }\n}\n", "class C\n{\n  void M()\n  {\n    F(b =>\n    {\n      b.Add(new O\n      {\n        S = args => args.Outcome switch\n            {\n              A => 1,\n              _ => 2,\n            },\n      });\n    });\n    var p = new B()\n        .AddRetry(new()\n        {\n          S = args => args.Outcome switch\n              {\n                { E: X } => 1,\n                _ => 2,\n              },\n        })\n        .AddChaos(new O\n        {\n          G = static async args =>\n              {\n                await Task.Delay(1);\n              },\n        })\n        .Build();\n  }\n}\n", &options);
+    options.indent_braces = true;
+    assert_ws_twice(input, "class C\n  {\n  void M()\n    {\n    F(b =>\n    {\n      b.Add(new O\n        {\n        S = args => args.Outcome switch\n            {\n              A => 1,\n              _ => 2,\n              },\n        });\n    });\n    var p = new B()\n        .AddRetry(new()\n          {\n          S = args => args.Outcome switch\n              {\n                { E: X } => 1,\n              _ => 2,\n              },\n          })\n        .AddChaos(new O\n          {\n          G = static async args =>\n              {\n              await Task.Delay(1);\n            },\n          })\n        .Build();\n    }\n  }\n", "class C\n  {\n  void M()\n    {\n    F(b =>\n    {\n      b.Add(new O\n        {\n        S = args => args.Outcome switch\n            {\n              A => 1,\n              _ => 2,\n              },\n        });\n    });\n    var p = new B()\n        .AddRetry(new()\n          {\n          S = args => args.Outcome switch\n              {\n                  { E: X } => 1,\n                _ => 2,\n                },\n          })\n        .AddChaos(new O\n          {\n          G = static async args =>\n              {\n                await Task.Delay(1);\n              },\n          })\n        .Build();\n    }\n  }\n", &options);
+}
