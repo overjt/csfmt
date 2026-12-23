@@ -777,15 +777,23 @@ pub(crate) fn format_indent_with_cst<'a>(
                                 && !ctx.gap_indentation_has_tab(Some(owner))
                                 && original.gap_has_whitespace_before_line_break(owner, cst.tokens.len())
                                     != Some(true)
+                                // (A comment before a token with a new-line operation goes to
+                                // its base indentation, see below.)
+                                && !block_statement_line_operation(cst, owner, options)
                         })
-                            .and_then(|t| ctx.continued_construct_start_line(t))
-                            .filter(|&start| start < line && orig_cols[start] == orig_cols[line])
-                            // (By the delta its statement has when the anchors apply: the
-                            // token is moved then, and is not moved again when the last pass
-                            // shifts an enclosing lambda body.)
-                            .map(|start| {
-                                (orig_cols[line] as isize + ctx.anchor_phase_delta(start, &line_target_cols))
+                            .and_then(|t| ctx.continued_construct_start_line(t).map(|start| (t, start)))
+                            .filter(|&(_, start)| start < line && orig_cols[start] == orig_cols[line])
+                            .map(|(owner, start)| {
+                                if is_non_continuation_token(cst, owner) {
+                                    ctx.line_target(start, &line_target_cols)
+                                } else {
+                                    // (A continuation token moves by the delta its statement
+                                    // has when the anchors apply, and is not moved again when
+                                    // the last pass shifts an enclosing lambda body.)
+                                    (orig_cols[line] as isize
+                                        + ctx.anchor_phase_delta(start, &line_target_cols))
                                     .max(0) as usize
+                                }
                             });
                     let kept = aligned.is_none() && at_construct_start.is_none() && analyzer_keeps;
                     if kept {
@@ -808,7 +816,7 @@ pub(crate) fn format_indent_with_cst<'a>(
                                         trivia.kind,
                                         SyntaxKind::SingleLineComment | SyntaxKind::MultiLineComment
                                     ) && (query_clause_line_operation(cst, owner)
-                                        || block_statement_line_operation(cst, owner))
+                                        || block_statement_line_operation(cst, owner, options))
                                 })
                                 .and_then(|owner| {
                                     original.base_indentation_before(
@@ -4407,11 +4415,25 @@ fn query_clause_line_operation(cst: &CstIndex<'_>, idx: usize) -> bool {
 
 /// Whether `TokenBasedFormattingRule.GetAdjustNewLinesOperation` gives token `idx` a new-line
 /// operation as a statement of a block or switch section, or a switch section (after the
-/// `{`, `;` or `}` before it, or after a switch label's `:`), or as the `}` of a block.
-fn block_statement_line_operation(cst: &CstIndex<'_>, idx: usize) -> bool {
+/// `{`, `;` or `}` before it, or after a switch label's `:`), or as the `}` of a block; or
+/// `NewLineUserSettingFormattingRule` as an `else`, `catch` or `finally` keyword that its
+/// option puts on a new line.
+fn block_statement_line_operation(cst: &CstIndex<'_>, idx: usize, options: &FormatOptions) -> bool {
     let Some(prev) = idx.checked_sub(1) else {
         return false;
     };
+    let entry = &cst.tokens[idx];
+    let clause = match cst.nodes[entry.parent].kind {
+        SyntaxKind::ElseClause => entry.token.is_keyword("else").then_some(options.new_line_before_else),
+        SyntaxKind::CatchClause => entry.token.is_keyword("catch").then_some(options.new_line_before_catch),
+        SyntaxKind::FinallyClause => {
+            entry.token.is_keyword("finally").then_some(options.new_line_before_finally)
+        }
+        _ => None,
+    };
+    if let Some(new_line) = clause {
+        return new_line && cst.tokens[prev].token.kind == SyntaxKind::CloseBrace;
+    }
     if cst.tokens[prev].token.kind == SyntaxKind::Colon
         && cst.nodes[cst.tokens[prev].parent].kind == SyntaxKind::SwitchLabel
     {
@@ -4423,7 +4445,6 @@ fn block_statement_line_operation(cst: &CstIndex<'_>, idx: usize) -> bool {
     ) {
         return false;
     }
-    let entry = &cst.tokens[idx];
     if entry.token.kind == SyntaxKind::CloseBrace {
         return cst.nodes[entry.parent].kind == SyntaxKind::Block;
     }
