@@ -13361,3 +13361,18 @@ fn indent_braces_indents_the_first_of_several_property_patterns_starting_an_arm(
     let expected = "class C\n  {\n  int M(V v)\n    {\n    return v switch\n      {\n          { Major: >= 19 } => 1,\n          { Major: > 9 } or { Major: 9, Minor: > 4 } => 2,\n          { Major: > 9 } and { Minor: 3 } => 3,\n        not { Major: 3 } => 4,\n        ({ Major: 3 }) => 5,\n          { } or { } when true => 6,\n        V { Major: 3 } => 8,\n          { } or null => 9,\n        _ => 0,\n        };\n    }\n  }\n";
     assert_ws(input, expected, &options);
 }
+
+#[test]
+fn collection_close_bracket_follows_the_close_bracket_before_its_base_token() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401; linq2db ClickHouseTests and
+    // LoadWithTests under `indent_size = 2`): the `]` of a multi-line collection expression
+    // after a trailing `,` is only moved by the last pass, with the alignment block relative to
+    // the first token on the line of the token before `[`. For the second element of a tuple,
+    // that line starts with the first element's `]`, which the same pass moved earlier
+    // (`previousChangesMap`): the second `]` moves by the same delta.
+    let mut options = test_options();
+    options.indent_size = 2;
+    let input = "class C\n{\n    static (A[] a, B[] b, B[] c) G1() =>\n    (\n        [\n            1,\n            2,\n        ],\n        [\n            3,\n            4,\n        ],\n        [\n            5,\n            6,\n        ]\n    );\n}\n";
+    let expected = "class C\n{\n  static (A[] a, B[] b, B[] c) G1() =>\n  (\n      [\n          1,\n            2,\n      ],\n      [\n          3,\n            4,\n      ],\n      [\n          5,\n            6,\n      ]\n  );\n}\n";
+    assert_ws(input, expected, &options);
+}

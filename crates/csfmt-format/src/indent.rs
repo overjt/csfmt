@@ -1998,6 +1998,20 @@ impl<'a> IndentCtx<'a> {
         self.outer_block_shift(&path[..pos], tok_idx, computed)
     }
 
+    /// Whether `line` starts with the `]` of a collection expression whose `[` is on an
+    /// earlier line.
+    fn starts_with_collection_close(&self, line: usize) -> bool {
+        let cst = self.cst;
+        self.first_tok_on_line[line].is_some_and(|first| {
+            let node = cst.tokens[first].parent;
+            cst.tokens[first].token.kind == SyntaxKind::CloseBracket
+                && cst.nodes[node].kind == SyntaxKind::CollectionExpression
+                && cst.nodes[node].last_tok == first + 1
+                && self.line_map.line_of(cst.tokens[cst.nodes[node].first_tok].token.range.start)
+                    < line
+        })
+    }
+
     /// Whether the first token of `line` is one Roslyn's first pass leaves where it was, for
     /// its anchor to move it (`AnchorOperationCandidate`): a token continuing its statement
     /// that already started a line (no line operation, or `ForceLinesIfOnSingleLine` between
@@ -2136,7 +2150,10 @@ impl<'a> IndentCtx<'a> {
                     let base_line = self.string_owner_line(
                         self.line_map.line_of(cst.tokens[base].token.range.start),
                     );
-                    if self.anchored_line(base_line) {
+                    // (Also when that line starts with the `]` of a multi-line collection
+                    // expression that moved: by its anchor, or earlier in this pass. Either way
+                    // it is in `previousChangesMap`: `( [\n..\n], [\n..\n] )`.)
+                    if self.anchored_line(base_line) || self.starts_with_collection_close(base_line) {
                         let delta = self.line_delta(base_line, computed);
                         if delta != 0 {
                             return Some(delta);
