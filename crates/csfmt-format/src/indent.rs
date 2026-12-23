@@ -3508,14 +3508,18 @@ impl<'a> IndentCtx<'a> {
                             // last pass shifts the lambda body.)
                             self.anchored_stmt_delta(stmt_line, stmt_line, None, tok_idx, path, computed)
                         } else if !into
-                            && self.first_tok_on_line[from_line] == Some(from_tok)
-                            && !follows_nested_query_in(cst, from_tok)
-                            && let Some((_, late)) = stmt_late()
+                            && let Some(first) = self.first_tok_on_line[from_line]
+                            && (first..from_tok)
+                                .all(|t| cst.tokens[t].token.kind == SyntaxKind::OpenParen)
+                            && !follows_nested_query_in(cst, first)
+                            && let Some((stmt_line, late)) = stmt_late()
+                            && stmt_line != from_line
                         {
-                            // A `from` starting its line has no line operation: the clause
-                            // is placed at its original column, and the last pass shifts the
-                            // clause with an outer lambda body before `from`'s own anchor
-                            // delta can reach it (the clause is then a moved line).
+                            // A `from` starting a continuation line of the statement (or
+                            // only after `(`s) has no line operation: the clause is placed
+                            // at its original column, and the last pass shifts the clause
+                            // with an outer lambda body before `from`'s own anchor delta can
+                            // reach it (the clause is then a moved line).
                             late
                         } else {
                             self.line_delta(from_line, computed)
