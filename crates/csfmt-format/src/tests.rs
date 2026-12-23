@@ -6950,13 +6950,13 @@ fn endregion_at_its_base_indentation_moves_when_its_trivia_is_reformatted_anyway
     // indentation, or a token that moves (`ComplexTrivia.WithIndentation`); the `#endregion`
     // then gets its `#region`'s base indentation (`CSharpTriviaFormatter`) even when it was
     // already at its own.
-    let input = "#region a\npublic class C\n{\n    void M() { }\n\n    #endregion\n    \n    int x;\n}\n";
-    let expected = "#region a\npublic class C\n{\n    void M() { }\n\n#endregion\n\n    int x;\n}\n";
+    let input = "#region a\npublic class C\n{\n    void M()\n    {\n        F();\n    }\n\n    #endregion\n    \n    int x;\n}\n";
+    let expected = "#region a\npublic class C\n{\n    void M()\n    {\n        F();\n    }\n\n#endregion\n\n    int x;\n}\n";
     assert_ws(input, expected, &test_options());
-    let head = "class C\n{\n    void M()\n    {\n        #region a\n        var h = F(o =>\n        {\n            o.X = 1;";
+    let head = "class C\n{\n    void M()\n    {\n        #region a\n        F(o =>\n        {\n            o.X = 1;";
     let tail = "            o.Y();\n        });\n    }\n}\n";
     for (gap, expected_gap) in [
-        ("\n            \n\n            #endregion\n", "\n\n\n        #endregion\n"),
+        ("\n            \n            #endregion\n", "\n\n        #endregion\n"),
         ("   \n            #endregion\n", "\n        #endregion\n"),
         ("\n            // c\n           // d\n            #endregion\n", "\n            // c\n            // d\n        #endregion\n"),
     ] {
