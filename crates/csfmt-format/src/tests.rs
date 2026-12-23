@@ -8206,3 +8206,51 @@ fn kr_block_in_switch_section_joins_the_statement_before_it() {
 "#;
     assert_ws(input, expected, &opts);
 }
+
+#[test]
+fn kr_switch_arm_property_pattern_brace_is_not_indented_by_indent_braces() {
+    // Verified with `dotnet format whitespace`: with `object_collection_array_initializers` off,
+    // a property pattern's `{` gets no line operation (`NewLineUserSettingFormattingRule`), so
+    // one that starts a switch expression arm only moves with its anchor: the
+    // `csharp_indent_braces` level of its brace pair does not apply to it.
+    let input = r#"class C
+{
+    object M(Type type) => type switch
+    {
+        { IsValueType: true } => 1,
+        Type s when s == null => 2,
+        { IsInterface: true } => 3,
+        _ => 4
+    };
+    object N(Type type)
+    {
+        var x = type switch
+        {
+            { IsValueType: true } => 1,
+            _ => 4
+        };
+        return x;
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    opts.indent_braces = true;
+    let expected = r#"class C {
+    object M(Type type) => type switch {
+        { IsValueType: true } => 1,
+        Type s when s == null => 2,
+        { IsInterface: true } => 3,
+        _ => 4
+        };
+    object N(Type type) {
+        var x = type switch {
+            { IsValueType: true } => 1,
+            _ => 4
+            };
+        return x;
+        }
+    }
+"#;
+    assert_ws(input, expected, &opts);
+}

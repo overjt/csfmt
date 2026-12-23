@@ -617,7 +617,9 @@ pub(crate) fn format_indent_with_cst<'a>(
                         .then_some(*owner_tok)
                         .flatten()
                         .filter(|&owner| {
-                            !((ctx.kr_anchored_brace(owner) || ctx.kr_anchored_clause_keyword(owner))
+                            !((ctx.kr_anchored_brace(owner)
+                                || ctx.kr_anchored_clause_keyword(owner)
+                                || ctx.kr_anchored_pattern_brace(owner))
                                 && normal
                                     != orig_cols[line_map.line_of(cst.tokens[owner].token.range.start)])
                                 && !tabs
@@ -1077,6 +1079,16 @@ impl<'a> IndentCtx<'a> {
             && tok > 0
             && cst.tokens[tok - 1].token.kind == SyntaxKind::CloseBrace
             && self.starts_line_now_and_before(tok)
+    }
+
+    /// Whether `open` is a property pattern's `{` on its own line (a switch expression arm's
+    /// first token, or kept there by a comment) with `object_collection_array_initializers`
+    /// off: `NewLineUserSettingFormattingRule` gives it no line operation either, so it
+    /// moves with its anchor only (`csharp_indent_braces` does not indent it).
+    fn kr_anchored_pattern_brace(&self, open: usize) -> bool {
+        !self.options.new_line_before_open_brace.object_collection_array_initializers
+            && self.pattern_braces.innermost(open).is_some_and(|(o, _)| o == open)
+            && self.starts_line_now_and_before(open)
     }
 
     fn starts_line_now_and_before(&self, tok: usize) -> bool {
@@ -1982,13 +1994,15 @@ impl<'a> IndentCtx<'a> {
             return orig_tok_cols;
         }
 
-        if let Some(cols) = self.property_pattern_indent(tok_idx, tok_line, path, computed) {
+        if (self.kr_anchored_brace(tok_idx)
+            || self.kr_anchored_clause_keyword(tok_idx)
+            || self.kr_anchored_pattern_brace(tok_idx))
+            && let Some(cols) = self.anchored_cols(tok_idx, computed)
+        {
             return cols;
         }
 
-        if (self.kr_anchored_brace(tok_idx) || self.kr_anchored_clause_keyword(tok_idx))
-            && let Some(cols) = self.anchored_cols(tok_idx, computed)
-        {
+        if let Some(cols) = self.property_pattern_indent(tok_idx, tok_line, path, computed) {
             return cols;
         }
 
