@@ -7646,3 +7646,1110 @@ fn initializer_member_after_a_missing_comma_stays_in_the_initializer() {
     opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
     assert_ws(input, expected, &opts);
 }
+
+#[test]
+fn kr_case_label_block_brace_stays_on_label_line_without_single_line_statements() {
+    // Verified with `dotnet format whitespace`: `NewLineUserSettingFormattingRule` replaces the
+    // `: *` line operation of a `case` label's block with `control_blocks`'s (none when off),
+    // even with `csharp_preserve_single_line_statements = false`.
+    let input = r#"class C {
+    void M(int x) {
+        switch (x) {
+            case 1: {
+                Foo();
+                break;
+            }
+            case 2:
+            case 3:
+            {
+                Bar();
+                break;
+            }
+            default: Baz(); break;
+        }
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    opts.preserve_single_line_statements = false;
+    let expected = r#"class C {
+    void M(int x) {
+        switch (x) {
+            case 1: {
+                    Foo();
+                    break;
+                }
+            case 2:
+            case 3: {
+                    Bar();
+                    break;
+                }
+            default:
+                Baz();
+                break;
+        }
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn kr_plain_block_after_closing_line_is_indented_from_its_enclosing_block() {
+    // Verified with `dotnet format whitespace`: a method, `foreach` or `switch` body opened by
+    // `) {` on a line of its own has no alignment block in Roslyn: it is indented from its
+    // enclosing block. An object initializer follows the line of its `new`, a lambda body or
+    // an anonymous type the line of its `{`.
+    let input = r#"class C {
+    public C(
+        string name) : base("test", new Dictionary<string, string> {
+            ["uid"] = name
+        }) {
+        _name = name;
+    }
+    void M(
+        int a
+        ) {
+        var p = new P(
+            a
+            ) {
+            X = 1
+        };
+        foreach (var x in Get(
+            a
+            )) {
+            Foo();
+        }
+        switch (Get(
+            a
+            )) {
+            case 1:
+                break;
+        }
+        Run(a, () => {
+            Foo();
+        }, x => new {
+            A = 1
+        });
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    let expected = r#"class C {
+    public C(
+        string name) : base("test", new Dictionary<string, string> {
+            ["uid"] = name
+        }) {
+        _name = name;
+    }
+    void M(
+        int a
+        ) {
+        var p = new P(
+            a
+            ) {
+            X = 1
+        };
+        foreach (var x in Get(
+            a
+            )) {
+            Foo();
+        }
+        switch (Get(
+            a
+            )) {
+            case 1:
+                break;
+        }
+        Run(a, () => {
+            Foo();
+        }, x => new {
+            A = 1
+        });
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn switch_expression_arm_starting_with_property_pattern_stays_after_comma() {
+    // Verified with `dotnet format whitespace`: `AddBraceSuppressOperations` starts a property
+    // pattern's suppress operation at the token before its `{`, so `, { } v => v` written on
+    // one line is not broken.
+    let input = r#"class C {
+    object M(object value) {
+        return value switch {
+            1 => null, { } v => v,
+            2 => null, { Length: 2 } and { Count: 3 } => 2,
+            3 => null, int i => i,
+            _ => null
+        };
+    }
+}
+"#;
+    let opts = test_options();
+    let expected = r#"class C
+{
+    object M(object value)
+    {
+        return value switch
+        {
+            1 => null, { } v => v,
+            2 => null, { Length: 2 } and { Count: 3 } => 2,
+            3 => null,
+            int i => i,
+            _ => null
+        };
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn kr_aligned_braces_in_constructor_initializer_follow_the_header_line() {
+    // Verified with `dotnet format whitespace`: an initializer, switch expression, lambda body
+    // or anonymous type opened on a constructor's header line is indented from that line, not
+    // as a continuation of `: base(...)` or of the primary constructor's base type.
+    let input = r#"public class P(int inner) : Base(new() {
+    Name = inner
+}) {
+    public P(long s) : this(s switch {
+        1 => 2,
+        _ => 3
+    }) {
+    }
+    public P(byte e) : base(x => {
+        Foo();
+    }, new {
+        A = 1
+    }) {
+    }
+    public P(int s) : this(s,
+            b) {
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    let expected = r#"public class P(int inner) : Base(new() {
+    Name = inner
+}) {
+    public P(long s) : this(s switch {
+        1 => 2,
+        _ => 3
+    }) {
+    }
+    public P(byte e) : base(x => {
+        Foo();
+    }, new {
+        A = 1
+    }) {
+    }
+    public P(int s) : this(s,
+            b) {
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn switch_expression_braces_follow_the_line_of_their_open_brace() {
+    // Verified with `dotnet format whitespace`: a switch expression's `{`-based alignment block
+    // (`AddBlockIndentationOperation`) overrides the one based on its governing expression:
+    // arms are one level past the first token of the line holding `{`, and `}` aligns with it.
+    let input = r#"class C {
+    private static Func<int> G(int a)
+        => a switch
+    {
+        1 => 2,
+        _ => 3,
+    };
+    int H(int a) {
+        var x = a
+            switch
+        {
+            1 => 2,
+            _ => 3,
+        };
+        Foo(a, b
+            .Length switch {
+            1 => 2,
+            _ => 3,
+        });
+        return Foo(a,
+            b) switch {
+                1 => 2,
+                _ => 3,
+            };
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    opts.new_line_before_open_brace.methods = true;
+    let expected = r#"class C {
+    private static Func<int> G(int a)
+        => a switch {
+            1 => 2,
+            _ => 3,
+        };
+    int H(int a)
+    {
+        var x = a
+            switch {
+                1 => 2,
+                _ => 3,
+            };
+        Foo(a, b
+            .Length switch {
+                1 => 2,
+                _ => 3,
+            });
+        return Foo(a,
+            b) switch {
+                1 => 2,
+                _ => 3,
+            };
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn kr_brace_and_clause_keyword_left_on_their_line_move_with_their_anchor() {
+    // Verified with `dotnet format whitespace`: a `{` (or `else`, `catch`, `finally`) the brace
+    // and new-line options leave on the line before, but that a comment or a directive keeps on
+    // its own line, has no line operation: Roslyn moves it with its anchor
+    // (`AnchorOperationCandidate`), the column change of `else` joined to `}` here.
+    let input = r#"class C
+{
+    void M()
+    {
+        if (a)
+        {
+            A();
+        }
+        else // comment
+        {
+            B();
+        }
+        try
+        {
+            A();
+        }
+        catch (E) // comment
+        {
+            B();
+        }
+        finally // comment
+        {
+            C();
+        }
+        if (a)
+        {
+            A();
+        }
+        else if (b)
+        {
+            B();
+        }
+#region r
+#endregion
+        else
+        {
+            D();
+        }
+        if (a)
+        {
+            A();
+        }
+        else /* c */ if (b) // c
+        {
+            B();
+        }
+        else
+            // comment
+        {
+            D();
+        }
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    opts.new_line_before_else = false;
+    opts.new_line_before_catch = false;
+    opts.new_line_before_finally = false;
+    let expected = r#"class C {
+    void M() {
+        if (a) {
+            A();
+        } else // comment
+          {
+            B();
+        }
+        try {
+            A();
+        } catch (E) // comment
+          {
+            B();
+        } finally // comment
+          {
+            C();
+        }
+        if (a) {
+            A();
+        } else if (b) {
+            B();
+        }
+        #region r
+        #endregion
+          else {
+            D();
+        }
+        if (a) {
+            A();
+        } else /* c */ if (b) // c
+          {
+            B();
+        } else
+          // comment
+          {
+            D();
+        }
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn kr_brace_left_on_its_line_keeps_its_column() {
+    // Verified with `dotnet format whitespace`: such a `{` keeps its original column when its
+    // anchor does not move; the block's contents and `}` are indented from the enclosing block.
+    let input = r#"class C // c
+      {
+    void M() // c
+  {
+        if (a) // comment
+             {
+            B();
+        }
+        foreach (var x in y) // c
+     {
+        }
+        Run(() => // c
+               {
+                   A();
+               });
+       if (b) {
+        } else // c
+     {
+        }
+    }
+    int P // c
+         {
+        get // c
+           {
+            return 1;
+        }
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    opts.new_line_before_else = false;
+    let expected = r#"class C // c
+      {
+    void M() // c
+  {
+        if (a) // comment
+             {
+            B();
+        }
+        foreach (var x in y) // c
+     {
+        }
+        Run(() => // c
+               {
+                   A();
+               });
+        if (b) {
+        } else // c
+     {
+        }
+    }
+    int P // c
+         {
+        get // c
+           {
+            return 1;
+        }
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn kr_empty_for_statement_keeps_its_body_brace_on_its_own_line() {
+    // Verified with `dotnet format whitespace`: SpacingFormattingRule's `IsEmptyForStatement`
+    // branch gives `) {` of `for (;;)` `ForceSpacesIfOnSingleLine`, so a `{` on the next line is
+    // not pulled up by `control_blocks = false`; it moves with its anchor only.
+    let input = r#"class C {
+    void M() {
+        for (; ; )
+          {
+            Foo();
+        }
+        for (;;)
+        {
+        }
+        for (;;) {
+        }
+        for (;;) { Foo(); }
+        if (a) {
+        } else for (;;)
+        {
+        }
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    let expected = r#"class C {
+    void M() {
+        for (; ; )
+          {
+            Foo();
+        }
+        for (; ; )
+        {
+        }
+        for (; ; ) {
+        }
+        for (; ; ) { Foo(); }
+        if (a) {
+        }
+        else for (; ; )
+        {
+        }
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn kr_object_initializer_contents_follow_the_line_of_new() {
+    // Verified with `dotnet format whitespace`: an object initializer whose `{` ends a line is
+    // indented by its alignment block, one level past the first token on the line of `new`
+    // (after `=>` on its own line, in a nested argument, or on a line that begins inside a
+    // verbatim string, which belongs to the line where the string starts).
+    let input = r#"class C
+{
+    private static Options GetRetryOptions() =>
+    new()
+    {
+        Max = 3,
+        Delay = 2
+    };
+    private static Options Get2() =>
+        new Options
+        {
+            Max = 3
+        };
+    void M()
+    {
+        var x = JsonConvert.DeserializeObject<Foo>(@"{
+  ""a"": 1
+}", new JsonSerializerSettings
+            {
+                ContractResolver = new Resolver { A = 1 }
+            });
+        Run(
+            new Panel(
+                    dex.GetRenderable(new ExceptionSettings
+                    {
+                        Format = 1,
+                        Resolver = 2,
+                    }))
+                .Expand());
+        var y = a
+            ? new Foo
+            {
+                A = 1
+            }
+            : null;
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    let expected = r#"class C {
+    private static Options GetRetryOptions() =>
+    new() {
+        Max = 3,
+        Delay = 2
+    };
+    private static Options Get2() =>
+        new Options {
+            Max = 3
+        };
+    void M() {
+        var x = JsonConvert.DeserializeObject<Foo>(@"{
+  ""a"": 1
+}", new JsonSerializerSettings {
+            ContractResolver = new Resolver { A = 1 }
+        });
+        Run(
+            new Panel(
+                    dex.GetRenderable(new ExceptionSettings {
+                        Format = 1,
+                        Resolver = 2,
+                    }))
+                .Expand());
+        var y = a
+            ? new Foo {
+                A = 1
+            }
+            : null;
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn kr_anonymous_type_and_with_initializer_contents_follow_their_base_line() {
+    // Verified with `dotnet format whitespace`: the same holds for anonymous types and `with`
+    // expressions (base token `new` or the expression's first token).
+    let input = r#"class C
+{
+    private static List<int> Get() =>
+    new List<int>
+    {
+        1,
+        2
+    };
+    private static object Get2() =>
+        new
+        {
+            A = 1
+        };
+    private static R Get3() =>
+        r with
+        {
+            A = 1
+        };
+    void M()
+    {
+        Run(
+            new Panel(
+                    dex.GetRenderable(new List<int>
+                    {
+                        1,
+                        2,
+                    }))
+                .Expand());
+        Run(
+            new Panel(
+                    dex.GetRenderable(new
+                    {
+                        A = 1,
+                    }))
+                .Expand());
+        var d = Foo(a,
+            new Dictionary<int, int>
+            {
+                { 1, 2 },
+                { 3, 4 }
+            });
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    let expected = r#"class C {
+    private static List<int> Get() =>
+    new List<int>
+    {
+        1,
+        2
+    };
+    private static object Get2() =>
+        new {
+            A = 1
+        };
+    private static R Get3() =>
+        r with {
+            A = 1
+        };
+    void M() {
+        Run(
+            new Panel(
+                    dex.GetRenderable(new List<int>
+                    {
+                        1,
+                        2,
+                    }))
+                .Expand());
+        Run(
+            new Panel(
+                    dex.GetRenderable(new {
+                        A = 1,
+                    }))
+                .Expand());
+        var d = Foo(a,
+            new Dictionary<int, int>
+            {
+                { 1, 2 },
+                { 3, 4 }
+            });
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn comments_before_an_anchor_moved_clause_keyword_move_with_it() {
+    // Verified with `dotnet format whitespace`: comment lines before an `else` that a comment
+    // keeps on its own line move with it when its anchor moves it (`ApplyAnchorIndentation`
+    // formats the trivia at the token's new column), instead of staying at the column where
+    // their statement starts.
+    let input = r#"class C
+{
+    void M()
+    {
+        if (a)
+        {
+            A();
+        }
+        else if (b)
+        {
+            B();
+        }
+        // comment one
+        // comment two
+        else if (c)
+        {
+            C();
+        }
+        try
+        {
+        }
+        /* block */
+        catch
+        {
+        }
+        if (a)
+        {
+        }
+            // misaligned
+        else
+        {
+        }
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    opts.new_line_before_else = false;
+    opts.new_line_before_catch = false;
+    let expected = r#"class C {
+    void M() {
+        if (a) {
+            A();
+        } else if (b) {
+            B();
+        }
+          // comment one
+          // comment two
+          else if (c) {
+            C();
+        }
+        try {
+        }
+        /* block */
+        catch {
+        }
+        if (a) {
+        }
+        // misaligned
+        else {
+        }
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn kr_block_in_switch_section_joins_the_statement_before_it() {
+    // Verified with `dotnet format whitespace`: a block directly in a switch section is a
+    // control block (`IsControlBlock`), so with `control_blocks` off its `{` joins the line of
+    // the statement or block before it (`F(); {`, `} {`); a standalone block elsewhere does not.
+    let input = r#"class C
+{
+    void M(int x)
+    {
+        switch (x)
+        {
+            case 1:
+                Foo();
+                {
+                    Bar();
+                }
+                break;
+            case 2:
+                {
+                    Bar();
+                }
+                {
+                    Baz();
+                }
+                break;
+            case 3:
+                Foo(); { Bar(); }
+                break;
+        }
+        Foo();
+        {
+            Bar();
+        }
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    let expected = r#"class C {
+    void M(int x) {
+        switch (x) {
+            case 1:
+                Foo(); {
+                    Bar();
+                }
+                break;
+            case 2: {
+                    Bar();
+                } {
+                    Baz();
+                }
+                break;
+            case 3:
+                Foo(); { Bar(); }
+                break;
+        }
+        Foo();
+        {
+            Bar();
+        }
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn kr_switch_arm_property_pattern_brace_is_not_indented_by_indent_braces() {
+    // Verified with `dotnet format whitespace`: with `object_collection_array_initializers` off,
+    // a property pattern's `{` gets no line operation (`NewLineUserSettingFormattingRule`), so
+    // one that starts a switch expression arm only moves with its anchor: the
+    // `csharp_indent_braces` level of its brace pair does not apply to it.
+    let input = r#"class C
+{
+    object M(Type type) => type switch
+    {
+        { IsValueType: true } => 1,
+        Type s when s == null => 2,
+        { IsInterface: true } => 3,
+        _ => 4
+    };
+    object N(Type type)
+    {
+        var x = type switch
+        {
+            { IsValueType: true } => 1,
+            _ => 4
+        };
+        return x;
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    opts.indent_braces = true;
+    let expected = r#"class C {
+    object M(Type type) => type switch {
+        { IsValueType: true } => 1,
+        Type s when s == null => 2,
+        { IsInterface: true } => 3,
+        _ => 4
+        };
+    object N(Type type) {
+        var x = type switch {
+            { IsValueType: true } => 1,
+            _ => 4
+            };
+        return x;
+        }
+    }
+"#;
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn kr_one_line_property_pattern_joins_the_line_before() {
+    // Verified with `dotnet format whitespace`: with `object_collection_array_initializers` off,
+    // the space before a property pattern's `{` is forced for a one-line pattern too
+    // (`x is\n{ A: 1 }`, `case\n{ A: 1 }:` join), but not at the start of a switch expression
+    // arm, where the `{` keeps its column (`{ IsAbstract: true }` misindented stays).
+    let input = r#"class C
+{
+    object M(Type type) => type switch
+    {
+        { IsValueType: true } => 1,
+        Type s when s == null => 2,
+        {
+            IsInterface: true,
+            IsPublic: false
+        } => 3,
+          { IsAbstract: true } => 5,
+        _ => 4
+    };
+    void N()
+    {
+        if (x is
+            { Length: 1 })
+        {
+        }
+        switch (o)
+        {
+            case
+                { Length: 2 }:
+                break;
+        }
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    let expected = r#"class C {
+    object M(Type type) => type switch {
+        { IsValueType: true } => 1,
+        Type s when s == null => 2,
+        {
+            IsInterface: true,
+            IsPublic: false
+        } => 3,
+          { IsAbstract: true } => 5,
+        _ => 4
+    };
+    void N() {
+        if (x is { Length: 1 }) {
+        }
+        switch (o) {
+            case { Length: 2 }:
+                break;
+        }
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn kr_subpattern_continuation_keeps_its_column_after_a_joined_brace() {
+    // Verified with `dotnet format whitespace`: a line continuing a subpattern has no line
+    // operation, so it keeps its column relative to the pattern's anchor line, also when the
+    // pattern's `{` ends a line (`is {` under K&R).
+    let input = r#"class C
+{
+    void M()
+    {
+        if (property is { Key:
+                SpanStartTimestampPropertyName or
+                ParentSpanIdPropertyName })
+        {
+            continue;
+        }
+        if (property is { Key: 1,
+                Value:
+                      2 or
+                    3 })
+        {
+        }
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    let expected = r#"class C {
+    void M() {
+        if (property is {
+            Key:
+                SpanStartTimestampPropertyName or
+                ParentSpanIdPropertyName
+        }) {
+            continue;
+        }
+        if (property is {
+            Key: 1,
+            Value:
+                      2 or
+                    3
+        }) {
+        }
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn kr_top_level_property_pattern_close_brace_follows_its_parent_line() {
+    // Verified with `dotnet format whitespace`: a property pattern's braces are an alignment
+    // block relative to the first token on the line where the pattern's parent starts (`=> type
+    // is`, `(method... is`, `case`), so a `}` on its own line after a `{` that ends a line aligns
+    // with that line (one level further with `csharp_indent_braces`), whatever the pattern's
+    // original indentation; a case label's continuation level does not apply to it.
+    let input = r#"class C
+{
+    public static bool IsAnyMockInterface(ITypeSymbol? type)
+        => type is INamedTypeSymbol {
+            Name: "IMock" or "Mock",
+            ContainingNamespace: { Name: "Moq", ContainingNamespace.IsGlobalNamespace: true },
+        };
+    void M()
+    {
+        var isVerifyFactory = isVerify ||
+            (method.ContainingType is {
+                Name: "Verify",
+                ContainingNamespace: { Name: "Moq" },
+            } && method.Name is "Called");
+        switch (x)
+        {
+            case GenericNameSyntax {
+                Identifier.ValueText: "IMock" or "Mock" or
+                    "Verification"
+            } generic:
+                break;
+        }
+        var y = x switch {
+            Foo {
+                A: 1
+            } => 1,
+            _ => 2
+        };
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    opts.indent_braces = true;
+    let expected = r#"class C {
+    public static bool IsAnyMockInterface(ITypeSymbol? type)
+        => type is INamedTypeSymbol {
+            Name: "IMock" or "Mock",
+            ContainingNamespace: { Name: "Moq", ContainingNamespace.IsGlobalNamespace: true },
+            };
+    void M() {
+        var isVerifyFactory = isVerify ||
+            (method.ContainingType is {
+                Name: "Verify",
+                ContainingNamespace: { Name: "Moq" },
+                } && method.Name is "Called");
+        switch (x) {
+            case GenericNameSyntax {
+                Identifier.ValueText: "IMock" or "Mock" or
+                    "Verification"
+                } generic:
+                break;
+            }
+        var y = x switch {
+            Foo {
+                A: 1
+                } => 1,
+            _ => 2
+            };
+        }
+    }
+"#;
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn comments_after_a_nested_query_take_its_alignment_block_indentation() {
+    // Verified with `dotnet format whitespace`: a comment group before a query clause starts
+    // at `PreserveLinesWithDefaultIndentation`, i.e. `GetBaseIndentation` of its position.
+    // After a nested query that is the nested query's alignment block (its span runs to the
+    // next token), so the comments move to the nested `from` even when they sit at the
+    // clause's column, while the clause itself stays aligned with the outer query.
+    let input = "class C\n{\n    void M()\n    {\n        var q1 = from a in xs\n                 let b = from c in ys\n                         select c\n                   // c1\n                           where a\n                 select b;\n        var q2 = from a in xs\n                 let b = from c in ys\n                         select c\n                       where a\n                 select b;\n        var q3 = from a in xs\n                 let b = from c in ys\n                         select c\n                         // c3\n                 select b;\n        var q4 = from a in xs\n                 let b = from c in ys\n                         select c\n                   /* c4 */\n                 select b;\n        var q5 = from a in xs\n                 let b = from c in ys\n                         select c\n                 // c5\n                 select b;\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var q1 = from a in xs\n                 let b = from c in ys\n                         select c\n                         // c1\n                 where a\n                 select b;\n        var q2 = from a in xs\n                 let b = from c in ys\n                         select c\n                 where a\n                 select b;\n        var q3 = from a in xs\n                 let b = from c in ys\n                         select c\n                         // c3\n                 select b;\n        var q4 = from a in xs\n                 let b = from c in ys\n                         select c\n                         /* c4 */\n                 select b;\n        var q5 = from a in xs\n                 let b = from c in ys\n                         select c\n                         // c5\n                 select b;\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn reformatted_comments_before_a_query_clause_follow_the_tree_search() {
+    // Verified with `dotnet format whitespace`: in six identical members, Roslyn's interval
+    // tree search returns the `from` clause's interval (one level past `from`) for the
+    // comments of members 2 and 4 and the query's alignment interval for the others.
+    let input = "public class T\n{\n    public virtual Task G1(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                    // g1\n                  where o.OrderID == 10643\n                  select o);\n\n    public virtual Task G2(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                    // g2\n                  where o.OrderID == 10643\n                  select o);\n\n    public virtual Task G3(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                    // g3\n                  where o.OrderID == 10643\n                  select o);\n\n    public virtual Task G4(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                    // g4\n                  where o.OrderID == 10643\n                  select o);\n\n    public virtual Task G5(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                    // g5\n                  where o.OrderID == 10643\n                  select o);\n\n    public virtual Task G6(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                    // g6\n                  where o.OrderID == 10643\n                  select o);\n}\n";
+    let expected = "public class T\n{\n    public virtual Task G1(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                  // g1\n                  where o.OrderID == 10643\n                  select o);\n\n    public virtual Task G2(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                      // g2\n                  where o.OrderID == 10643\n                  select o);\n\n    public virtual Task G3(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                  // g3\n                  where o.OrderID == 10643\n                  select o);\n\n    public virtual Task G4(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                      // g4\n                  where o.OrderID == 10643\n                  select o);\n\n    public virtual Task G5(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                  // g5\n                  where o.OrderID == 10643\n                  select o);\n\n    public virtual Task G6(bool async)\n        => AssertQuery(\n            ss => from o in ss.Set<Order>()\n                  // g6\n                  where o.OrderID == 10643\n                  select o);\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn lines_anchored_to_a_split_line_move_with_its_original_first_token() {
+    // Verified with `dotnet format whitespace`: `AddAnchorIndentationOperation` anchors a
+    // statement to the first token of its line in the original text, so when the statement
+    // after `{` moves to its own line, its continuation lines move by the delta of `{` (or of
+    // the line's first token when `{` moves too), not by the statement's own.
+    let input = "class C\n{\n    void M()\n    {\n        if (x) {     Foo(\n                \"a\");\n        }\n        if (x)\n          {     Foo(\n                \"a\");\n          }\n        if (x)\n        {     var y = Foo(\n                \"a\");\n        }\n        if (x)\n        {     Foo(); Bar(\n                \"a\");\n        }\n    }\n    void N() {   Foo(\n            \"a\");\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        if (x)\n        {\n            Foo(\n                \"a\");\n        }\n        if (x)\n        {\n            Foo(\n              \"a\");\n        }\n        if (x)\n        {\n            var y = Foo(\n                \"a\");\n        }\n        if (x)\n        {\n            Foo(); Bar(\n                \"a\");\n        }\n    }\n    void N()\n    {\n        Foo(\n            \"a\");\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn split_lines_keep_their_own_delta_for_trailing_comments() {
+    // Verified with `dotnet format whitespace` (preserve single-line statements and blocks
+    // off): comment lines below a trailing comment follow it where its split line put it,
+    // while continuation lines anchored to the split line move with the first token of the
+    // original line (`if`).
+    let input = "class C\n{\n   void M()\n   {\n      if (member == null) return; // Member would be null\n                                  // The valueFactory is already invoked\n                                  // which does not select.\n\n      if (a) { Foo(\n            1); } // after\n      if (b) Bar(1,\n            2); // c\n                // d\n      lock (x)\n      {\n      }\n   }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        if (member == null)\n            return; // Member would be null\n                    // The valueFactory is already invoked\n                    // which does not select.\n\n        if (a)\n        {\n            Foo(\n              1);\n        } // after\n        if (b)\n            Bar(1,\n              2); // c\n                  // d\n        lock (x)\n        {\n        }\n    }\n}\n";
+    let mut options = test_options();
+    options.preserve_single_line_statements = false;
+    options.preserve_single_line_blocks = false;
+    assert_ws(input, expected, &options);
+}
+
+#[test]
+fn complex_trivia_after_a_lone_carriage_return_is_rewritten() {
+    // Verified with `dotnet format whitespace` (on macOS): `ComplexTrivia` measures the next
+    // token's indentation on the text after the span's last `\n`, which after a lone `\r`
+    // holds the comment line too, so the span is rewritten with the platform newline. A
+    // span whose last `\n` follows the `\r`, or without a comment, is left alone.
+    let mut options = test_options();
+    options.rewritten_whitespace_newline = Some("\n");
+    let cases = [
+        ("class A\n{\n    int x; // a\r    int y;\n}\n", "class A\n{\n    int x; // a\n    int y;\n}\n"),
+        ("class A\n{\n    int x;\n    /* a */\r\r    int y;\n}\n", "class A\n{\n    int x;\n    /* a */\n\n    int y;\n}\n"),
+        ("class A\n{\n}\n\n// a\n// b\r", "class A\n{\n}\n\n// a\n// b\n"),
+        ("class A\r{\r}\r\r// a\r", "class A\r{\r}\n\n// a\n"),
+        ("class A\n{\n    int x;\r    // a\n    int y;\n}\n", "class A\n{\n    int x;\r    // a\n    int y;\n}\n"),
+        ("class A\n{\n    int x;\r    int y;\r}\n", "class A\n{\n    int x;\r    int y;\r}\n"),
+        ("class A\n{\n}\n\n// a\r// b\n", "class A\n{\n}\n\n// a\r// b\n"),
+    ];
+    for (input, expected) in cases {
+        assert_ws(input, expected, &options);
+    }
+}

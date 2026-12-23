@@ -54,7 +54,20 @@ pub(crate) fn format_newlines_with_cst(
         .map(|&(open, close)| (open, close, true))
         .chain(unclosed)
     {
-        if open_idx == 0 || !cst.has_newline_within(open_idx, close_idx) {
+        if open_idx == 0 {
+            continue;
+        }
+        if !cst.has_newline_within(open_idx, close_idx) {
+            // With the option off, `NewLineUserSettingFormattingRule` forces the space before
+            // a one-line pattern's `{` too (`x is\n{ A: 1 }` joins), except at the start of a
+            // switch expression arm (after `,` or `{`: `ForceSpacesIfOnSingleLine`).
+            if !options
+                .new_line_before_open_brace
+                .object_collection_array_initializers
+                && can_pull_open_brace_onto_prev_line(cst, open_idx)
+            {
+                set_directive(&mut directives, open_idx, GapDirective::RemoveNewline);
+            }
             continue;
         }
         if options
@@ -236,7 +249,7 @@ pub(crate) fn format_newlines_with_cst(
     // inside one that was on one line is never broken. `RoslynLineBreak` gaps always follow them.
     let suppression = (exact
         || directives.values().any(|&d| d == GapDirective::RoslynLineBreak))
-    .then(|| WrappingSuppression::build(cst, options));
+    .then(|| WrappingSuppression::build(cst, options, &pattern_braces.pairs));
     let mut edits = Vec::new();
     let mut clause_shifts = Vec::new();
     for (&next_idx, &directive) in &directives {
@@ -748,7 +761,7 @@ fn is_last_token_of_statement(cst: &CstIndex<'_>, tok_idx: usize) -> bool {
 
 /// Whether the `}` before an `else` closes a node that hangs directly off the `if` (its own
 /// block, or a `switch`): Roslyn compares `}.Parent.Parent` with `else.Parent.Parent`.
-fn close_brace_belongs_to_if(cst: &CstIndex<'_>, else_clause: usize) -> bool {
+pub(crate) fn close_brace_belongs_to_if(cst: &CstIndex<'_>, else_clause: usize) -> bool {
     let first = cst.nodes[else_clause].first_tok;
     let brace_owner = cst.tokens[first - 1].parent;
     cst.nodes[brace_owner].parent == cst.nodes[else_clause].parent
@@ -899,7 +912,7 @@ fn handle_brace_container(
 }
 
 /// Evaluates `csharp_new_line_before_open_brace` across all 12 official Roslyn contexts.
-fn brace_newline_setting(
+pub(crate) fn brace_newline_setting(
     cst: &CstIndex<'_>,
     node_id: usize,
     options: &FormatOptions,
@@ -1036,6 +1049,29 @@ fn can_pull_open_brace_onto_prev_line(cst: &CstIndex<'_>, open_idx: usize) -> bo
         return false;
     }
     let prev = cst.tokens[open_idx - 1].token;
+    // `for (;;) {`: SpacingFormattingRule's `IsEmptyForStatement` branch answers for every
+    // token after one of an empty for statement, `)` before the body included, with
+    // `ForceSpacesIfOnSingleLine` (before `NewLineUserSettingFormattingRule` can force the
+    // space): a `{` on the next line stays there.
+    if prev.kind == SyntaxKind::CloseParen {
+        let parent = cst.tokens[open_idx - 1].parent;
+        if cst.nodes[parent].kind == SyntaxKind::ForStatement
+            && crate::spacing::is_empty_for_statement(cst, parent)
+        {
+            return false;
+        }
+    }
+    // A block directly in a switch section is a control block (`IsControlBlock`): with
+    // `control_blocks` off, `NewLineUserSettingFormattingRule` replaces the `; *` line
+    // operation with none and forces the space, so `F(); {` joins too.
+    if prev.kind == SyntaxKind::Semicolon {
+        let block = cst.tokens[open_idx].parent;
+        if cst.nodes[block].kind == SyntaxKind::Block
+            && cst.parent_kind(block) == Some(SyntaxKind::SwitchSection)
+        {
+            return true;
+        }
+    }
     // Do not pull a standalone `{` onto a previous statement's `;`, `{`, `,`, or `:` (except `case`?).
     !matches!(
         prev.kind,
@@ -1163,6 +1199,12 @@ fn handle_single_line_statements(
                 let second_k = cst.nodes[window[1]].kind;
                 let is_stmt_pair = (first_k.is_statement() || first_k == SyntaxKind::SwitchLabel)
                     && (second_k.is_statement() || second_k == SyntaxKind::SwitchLabel);
+                // `case X: {`, `case X: F(); {`: `NewLineUserSettingFormattingRule` replaces
+                // the `: *` or `; *` line operation of the `{` of a block in a switch section
+                // (a control block) with `control_blocks`'s, which the brace rules apply.
+                if kind == SyntaxKind::SwitchSection && second_k == SyntaxKind::Block {
+                    continue;
+                }
                 if is_stmt_pair {
                     let next_tok = cst.nodes[window[1]].first_tok;
                     // After a block's `}`, the `} *` line operation decides alone
