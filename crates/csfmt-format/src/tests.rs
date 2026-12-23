@@ -7601,3 +7601,11 @@ fn extern_alias_directives_are_parsed_before_other_elements() {
     let expected = "extern alias A;\nusing System;\n  extern alias B;\nnamespace N\n{\n    extern alias C;\n    using X;\n    class D { }\n}\n";
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn switch_expression_ending_with_a_comma_before_a_missing_brace_keeps_arms_at_the_brace() {
+    // Verified with `dotnet format whitespace`.
+    let input = "class C\n{\n    void M()\n    {\n        var z = x switch\n        {\n            1 => 2,\n        ;\n        var w = x switch\n        {\n            1 => 2\n        ;\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var z = x switch\n        {\n        1 => 2,\n        ;\n        var w = x switch\n        {\n            1 => 2\n        ;\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}

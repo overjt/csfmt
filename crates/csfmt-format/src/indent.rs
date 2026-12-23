@@ -1849,6 +1849,17 @@ impl<'a> IndentCtx<'a> {
             // -----------------------------------------------------------------
             // 1. Brace-delimited containers
             // -----------------------------------------------------------------
+            // A switch expression that ends with a `,` before its missing `}` puts its arms at
+            // the level of the line of its `{` (verified with `dotnet format`; without the
+            // `,`, they are indented).
+            if kind == SyntaxKind::SwitchExpression
+                && let Some(open_idx) = cst.unclosed_brace(node_id)
+                && tok_idx > open_idx
+                && cst.tokens[node.last_tok - 1].token.kind == SyntaxKind::Comma
+            {
+                let open_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
+                return self.line_target(open_line, computed);
+            }
             if let Some((open_idx, close_idx)) = brace_pair_or_unclosed(cst, node_id) {
                 let open_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
                 let open_starts_line = self.first_tok_on_line[open_line] == Some(open_idx);
