@@ -6504,6 +6504,44 @@ fn top_level_name_before_a_literal_skips_the_tokens_after_it() {
 }
 
 #[test]
+fn const_field_without_a_name_outside_a_type_ends_before_the_brace() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401). Roslyn's
+    // `ParseConstantFieldDeclaration` reads a field, never a property; at the top level or in a
+    // namespace it skips nothing after the missing name, so the field ends there (missing name
+    // and `;`), `{0}` is a block (`{ 0}`: the pairs next to its missing `;` are left as
+    // written) and `= "{1}";` an assignment with a missing left operand.
+    let options = test_options();
+    assert_ws(
+        "public const string {0} = \"{1}\"; // c\n",
+        "public const string { 0} = \"{1}\"; // c\n",
+        &options,
+    );
+    assert_ws(
+        "public const string {0}  =  \"{1}\";\nF( 1 );\n",
+        "public const string { 0}  = \"{1}\";\nF(1);\n",
+        &options,
+    );
+    assert_ws(
+        "namespace N;\npublic  const  string  {0}  ;\n  public const string {0} = F( 1 );\n",
+        "namespace N;\n\npublic const string  {0}  ;\npublic const string { 0} = F(1);\n",
+        &options,
+    );
+}
+
+#[test]
+fn top_level_local_declaration_without_a_name_skips_the_tokens_after_it() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401). A predefined type or `const`
+    // starts a local declaration statement; at the top level, the tokens after its missing name
+    // are skipped up to `;`, `,` or `}`, and left as written.
+    let options = test_options();
+    assert_ws(
+        "string  {0}  ;\nF( 1 );\nconst string {0} = \"{1}\";\nconst int  5 ,x;\nint {a b}\n",
+        "string  {0}  ;\nF(1);\nconst string {0} = \"{1}\";\nconst int  5 , x;\nint {a b}\n",
+        &options,
+    );
+}
+
+#[test]
 fn switch_expression_arms_continue_past_a_missing_comma() {
     // Verified with `dotnet format whitespace` (SDK 10.0.401). Roslyn's switch expression
     // keeps reading arms until `}`: after `1 => 2,` the statement `F();` is an arm (`F()`, a

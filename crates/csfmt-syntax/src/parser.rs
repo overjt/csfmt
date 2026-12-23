@@ -460,9 +460,16 @@ impl Parser {
     /// rejects the statement it gets for it (a lone identifier missing its `;`, kept for
     /// completion, `isAcceptableNonDeclarationStatement`), and after `ParseMemberName` finds no
     /// name, parses a local declaration of type `Name` whose variable name is missing.
+    /// A predefined type (`string {0};`) or `const` before the type (`const string {0} = ...`)
+    /// goes the same way: Roslyn parses a local declaration statement for it directly, and
+    /// at the top level `ParseVariableDeclarators` skips the same tokens after its missing
+    /// name.
     fn at_top_level_name_without_declarator(&self) -> bool {
-        self.at(SyntaxKind::Identifier)
-            && self.peek(1).is_some_and(|t| {
+        let start = usize::from(self.at_kw("const"));
+        let is_type = self.at_n(start, SyntaxKind::Identifier)
+            || (self.is_predefined_type_at(start) && !self.at_n_kw(start, "void"));
+        is_type
+            && self.peek(start + 1).is_some_and(|t| {
                 matches!(
                     t.kind,
                     SyntaxKind::NumericLiteral
@@ -480,6 +487,9 @@ impl Parser {
     /// member: `IsNamespaceMemberStartOrStop`), so they can span lines.
     fn parse_top_level_declaration_without_name(&mut self) -> SyntaxNode {
         let mut children = Vec::new();
+        if self.at_kw("const") {
+            self.bump_into(&mut children);
+        }
         children.push(self.parse_type());
         self.expected("expected variable name");
         loop {
@@ -1443,6 +1453,25 @@ impl Parser {
         if self.at_operator_keyword() {
             self.parse_operator_declaration_tail(&mut children);
             return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::OperatorDeclaration, children));
+        }
+
+        // 6a'. `const T` without a name, outside a type: Roslyn's `ParseConstantFieldDeclaration`
+        //      always reads a field (never a property), and at the top level or in a namespace
+        //      (`variableDeclarationsExpected` is false) `ParseVariableDeclarators` stops at the
+        //      first token after the missing name without skipping anything, so the field ends
+        //      with a missing name and a missing `;`, and what follows (`{0}` in a template's
+        //      `const string {0} = "{1}";`) is parsed anew.
+        if !self.in_type_member
+            && children[mod_start..]
+                .iter()
+                .any(|c| matches!(c, SyntaxElement::Token(t) if t.text == "const"))
+            && !self.at_ident_like()
+            && !self.at(SyntaxKind::Comma)
+            && !self.at(SyntaxKind::Semicolon)
+        {
+            self.expected("expected variable name");
+            self.expected("expected ';' after field declaration");
+            return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::FieldDeclaration, children));
         }
 
         // 6b. Indexer: `public T this[int index] { get; set; }`

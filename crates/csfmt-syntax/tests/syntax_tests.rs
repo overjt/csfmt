@@ -844,6 +844,21 @@ fn top_level_name_before_a_literal_is_a_declaration_with_a_missing_name() {
 }
 
 #[test]
+fn const_field_without_a_name_outside_a_type_is_a_field() {
+    // Checked against Roslyn's tree: a `FieldDeclaration` with a missing declarator and `;`,
+    // then a block `{0}` and an assignment with a missing left operand.
+    let src = "public const string {0} = \"{1}\";";
+    let parsed = parse(src);
+    assert_eq!(parsed.syntax().text(), src);
+    assert_eq!(count_descendants(parsed.syntax(), SyntaxKind::FieldDeclaration), 1);
+    assert_eq!(count_descendants(parsed.syntax(), SyntaxKind::PropertyDeclaration), 0);
+    assert_eq!(count_descendants(parsed.syntax(), SyntaxKind::Block), 1);
+    // In a type, the declarators skip the tokens instead: not this recovery's.
+    let parsed = parse("namespace N { public const string {0} = \"{1}\"; }");
+    assert_eq!(count_descendants(parsed.syntax(), SyntaxKind::PropertyDeclaration), 0);
+}
+
+#[test]
 fn switch_expression_arms_recover_like_roslyn() {
     // Checked against Roslyn's tree (`parseSwitchExpressionArms`).
     let arms = |src: &str| -> (usize, Vec<(String, csfmt_syntax::Recovery)>) {
