@@ -7530,3 +7530,13 @@ fn question_after_an_array_type_is_joined_to_it() {
     let expected = "class C\n{\n    object M(int[] x) => e is int[]? 1\n        : new int[3]? x?[0] : null;\n}\n";
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn question_before_a_bracket_starts_a_conditional_when_a_colon_follows() {
+    // Verified with `dotnet format whitespace`: `c ?[1] : [2]` is a conditional whose
+    // when-true part is a collection expression, while `c ? x?[0] : 1` keeps the conditional
+    // access (`containsTernaryCollectionToReinterpret`).
+    let input = "class C\n{\n    object M(bool c, int[] x)\n    {\n        int[] a = c ?[1] : [2];\n        int[] b = c?[1, 2] :[];\n        var d = c ? x?[0] : 1;\n        var e = c ? d ?[1] : [2] : null;\n        return F(c ?[1] : [2], x?[1]);\n    }\n}\n";
+    let expected = "class C\n{\n    object M(bool c, int[] x)\n    {\n        int[] a = c ? [1] : [2];\n        int[] b = c ? [1, 2] : [];\n        var d = c ? x?[0] : 1;\n        var e = c ? d ? [1] : [2] : null;\n        return F(c ? [1] : [2], x?[1]);\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}

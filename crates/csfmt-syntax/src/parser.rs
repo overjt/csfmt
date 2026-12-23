@@ -70,6 +70,9 @@ struct Parser {
     /// `TerminatorState.IsPossibleMemberStartOrStop`), which widens the tokens that end a
     /// statement list (`ends_statement_list`).
     in_type_member: bool,
+    /// Conditional expressions of the expression being parsed whose `:` is still to come
+    /// (inside their when-true part), for [`Parser::question_bracket_is_ternary`].
+    ternary_pending: usize,
     stack_base: usize,
     stack_budget: usize,
     max_expression_chain: usize,
@@ -90,6 +93,7 @@ impl Parser {
             in_query: 0,
             in_switch_arm_when: false,
             in_type_member: false,
+            ternary_pending: 0,
             stack_base: stack_position(),
             stack_budget,
             max_expression_chain: (stack_budget / STACK_BYTES_PER_TREE_LEVEL)
@@ -3499,7 +3503,9 @@ impl Parser {
             return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::Error, Vec::new()));
         }
         self.depth += 1;
+        let outer_ternaries = std::mem::take(&mut self.ternary_pending);
         let res = self.parse_expr_bp(0);
+        self.ternary_pending = outer_ternaries;
         self.depth -= 1;
         res
     }
@@ -3564,10 +3570,9 @@ impl Parser {
                     continue;
                 }
                 if self.at(SyntaxKind::OpenBracket)
-                    || self.at_text("?[")
-                    || (self.at_text("?")
-                        && self.at_n(1, SyntaxKind::OpenBracket)
-                        && !self.question_starts_ternary(0))
+                    || ((self.at_text("?[")
+                        || (self.at_text("?") && self.at_n(1, SyntaxKind::OpenBracket)))
+                        && !self.question_bracket_is_ternary())
                 {
                     let mut children = vec![lhs];
                     if self.at_text("?") && self.at_n(1, SyntaxKind::OpenBracket) {
@@ -3606,14 +3611,17 @@ impl Parser {
             }
 
             // Conditional ternary `? true_expr : false_expr` (right-assoc, bp = 4)
-            if self.at_text("?") {
+            if self.at_text("?") || self.at_text("?[") {
                 let (l_bp, r_bp) = (4u8, 3u8);
                 if l_bp < min_bp {
                     break;
                 }
                 let mut children = vec![lhs];
-                self.bump_into(&mut children); // ?
+                // (`c ?[1] : [2]`: the `[` starts a collection expression.)
+                self.bump_question_split_into(&mut children); // ?
+                self.ternary_pending += 1;
                 let when_true = self.parse_expr_bp(0);
+                self.ternary_pending -= 1;
                 children.push(when_true);
                 self.expect_kind(
                     SyntaxKind::Colon,
@@ -5195,6 +5203,59 @@ impl Parser {
 
     /// Disambiguates `?` after a type in `is`/`as` expressions: returns `true` when `?`
     /// begins a ternary conditional (`x is Foo ? a : b`) rather than a `NullableType`.
+    /// At `?[` (or `?` then `[`): whether the `?` starts a conditional expression whose
+    /// when-true part is a collection expression (`c ? [1] : [2]`) rather than a conditional
+    /// element access (`x?[1]`). Roslyn's `isStartOfElementBindingExpression` parses what
+    /// follows the `?` as a conditional's when-true part and takes the `?` for a conditional
+    /// if a `:` comes next. When that leaves an enclosing conditional without its `:`
+    /// (`a ? b?[c] : d`), `consumeConditionalExpression` parses it again as an element access
+    /// (`containsTernaryCollectionToReinterpret`): the `:` must be one more than those the
+    /// enclosing conditionals still need.
+    fn question_bracket_is_ternary(&self) -> bool {
+        let joined = self.at_text("?[");
+        let mut needed = self.ternary_pending + 1;
+        let mut i = 1;
+        let mut paren_depth = 0usize;
+        let mut bracket_depth = usize::from(joined);
+        let mut brace_depth = 0usize;
+        let mut ternary_depth = 0usize;
+        while let Some(tok) = self.peek(i) {
+            let top = paren_depth == 0 && bracket_depth == 0 && brace_depth == 0;
+            match tok.kind {
+                SyntaxKind::Eof => return false,
+                SyntaxKind::OpenParen => paren_depth += 1,
+                SyntaxKind::OpenBracket => bracket_depth += 1,
+                SyntaxKind::OpenBrace => brace_depth += 1,
+                SyntaxKind::CloseParen if paren_depth == 0 => return false,
+                SyntaxKind::CloseBracket if bracket_depth == 0 => return false,
+                SyntaxKind::CloseBrace if brace_depth == 0 => return false,
+                SyntaxKind::CloseParen => paren_depth -= 1,
+                SyntaxKind::CloseBracket => bracket_depth -= 1,
+                SyntaxKind::CloseBrace => brace_depth -= 1,
+                SyntaxKind::Semicolon | SyntaxKind::Comma if top => return false,
+                SyntaxKind::Colon if top => {
+                    if ternary_depth > 0 {
+                        ternary_depth -= 1;
+                    } else {
+                        needed -= 1;
+                        if needed == 0 {
+                            return true;
+                        }
+                    }
+                }
+                SyntaxKind::Operator if tok.text == "?[" => bracket_depth += 1,
+                SyntaxKind::Operator
+                    if tok.text == "?" && top && self.can_start_expression_at(i + 1) =>
+                {
+                    ternary_depth += 1;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        false
+    }
+
     fn question_starts_ternary(&self, start: usize) -> bool {
         if !self.at_n_text(start, "?") {
             return false;
