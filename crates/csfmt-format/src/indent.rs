@@ -924,6 +924,9 @@ pub(crate) fn format_indent_with_cst<'a>(
                 && line_target_cols[owner_line].is_some_and(|target| {
                     target == leading_ws_cols(line_map.line_content(owner_line), options.tab_width)
                 })
+                // (Before a token that continues its construct, `GetBaseIndentation` is not
+                // the token's column: left to the rules above.)
+                && ctx.continued_construct_start_line(owner).is_none()
                 && !ctx.gap_indentation_has_tab(Some(owner))
                 && original.gap_has_whitespace_before_line_break(owner, cst.tokens.len()) != Some(true)
                 && !shape_analyzer_formats_gap(cst, owner, &line_map, &line_target_cols, options)

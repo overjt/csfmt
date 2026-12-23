@@ -6651,6 +6651,13 @@ fn a_comment_right_below_a_doc_comment_is_checked_at_the_doc_comments_indentatio
         "namespace N\n{\n    /// <summary>x</summary>\n    // moved token\n    public interface I\n    {\n    }\n\n    /// <summary>x</summary>\n    // doc misplaced\n    public interface J { }\n\n    /// <summary>x</summary>\n// trailing ws   \n    public interface K { }\n\n    /// <summary>x</summary>\n        // deeper\n    public interface L { }\n\n    /// <summary>x</summary>\n/* multi\n   line */\n    public interface M { }\n\n    /// a\n    /// b\n// after two\n    public interface O { }\n\n    class C\n    {\n        void F()\n        {\n            /// in body\n// col0 in body\n            int x = 1;\n            /// in body\n    // indented in body\n            x++;\n        }\n\n        /// <summary>x</summary>\n// c1\n        // c2\n        int P { get; }\n\n        /// <summary>x</summary>\n        [Obsolete]\n        // after attr\n        int Q { get; }\n    }\n}\n",
         &options,
     );
+    // (Before a token continuing its declaration, `GetBaseIndentation` is not the token's
+    // column: the record parameter's comment is reformatted.)
+    assert_ws(
+        "namespace N\n{\n    enum E\n    {\n        /// <summary>x</summary>\n// enum member\n        A,\n        /// <summary>x</summary>\n  /* b */ // c\n        B,\n    }\n\n    /// <summary>x</summary>\n// one\n    #region R\n    class D { }\n    #endregion\n\n    /// <summary>x</summary>\n// one\n\n    class F { }\n\n    /// <summary>x</summary>\n    /// <remarks>y</remarks>\n// one\n// two\n    class G { }\n\n    record R(\n        /// <summary>p</summary>\n// param\n        int X);\n}\n",
+        "namespace N\n{\n    enum E\n    {\n        /// <summary>x</summary>\n// enum member\n        A,\n        /// <summary>x</summary>\n  /* b */ // c\n        B,\n    }\n\n    /// <summary>x</summary>\n// one\n    #region R\n    class D { }\n    #endregion\n\n    /// <summary>x</summary>\n// one\n\n    class F { }\n\n    /// <summary>x</summary>\n    /// <remarks>y</remarks>\n    // one\n    // two\n    class G { }\n\n    record R(\n        /// <summary>p</summary>\n        // param\n        int X);\n}\n",
+        &options,
+    );
     let mut tabs = test_options();
     tabs.indent_style = IndentStyle::Tab;
     assert_ws(
