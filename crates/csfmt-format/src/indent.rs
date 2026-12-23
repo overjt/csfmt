@@ -3198,7 +3198,16 @@ impl<'a> IndentCtx<'a> {
                     } else {
                         None
                     };
-                } else if is_continuation_anchor(kind)
+                } else if (is_continuation_anchor(kind)
+                    // A file-scoped namespace is a member declaration for
+                    // `AnchorIndentationFormattingRule`: the continuation lines of its name
+                    // keep their place relative to `namespace`. (Its members have their own
+                    // anchors.)
+                    || (kind == SyntaxKind::FileScopedNamespaceDeclaration
+                        && !(node.first_tok..tok_idx).any(|t| {
+                            cst.tokens[t].token.kind == SyntaxKind::Semicolon
+                                && cst.tokens[t].parent == node_id
+                        })))
                     && next_child_on_path
                         .is_none_or(|cid| cst.nodes[cid].kind != SyntaxKind::AttributeList)
                 {

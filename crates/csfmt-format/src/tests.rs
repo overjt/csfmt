@@ -6724,6 +6724,42 @@ fn blank_lines_with_whitespace_stay_in_comment_trivia_of_a_declaration_with_igno
 }
 
 #[test]
+fn continuation_lines_of_a_file_scoped_namespace_name_keep_their_place() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): a file-scoped namespace is a
+    // member declaration for `AnchorIndentationFormattingRule`, so the continuation lines
+    // of its name keep their column relative to `namespace` (EventStore
+    // `namespace A.B.\n\trecovery;`), written again with tabs under `indent_style = tab`.
+    let options = test_options();
+    assert_ws(
+        "namespace A.B.\n      recovery;\n\nclass C { }\n",
+        "namespace A.B.\n      recovery;\n\nclass C { }\n",
+        &options,
+    );
+    let mut tabs = test_options();
+    tabs.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "namespace A.B.\n      recovery;\n\nclass C { }\n",
+        "namespace A.B.\n\t  recovery;\n\nclass C { }\n",
+        &tabs,
+    );
+    assert_ws(
+        "  namespace A.B.\n      recovery;\n\nclass C { }\n",
+        "namespace A.B.\n\trecovery;\n\nclass C { }\n",
+        &tabs,
+    );
+    assert_ws(
+        "namespace A.B. // c\n      recovery // d\n  ;\n\nclass C { }\n",
+        "namespace A.B. // c\n\t  recovery // d\n  ;\n\nclass C { }\n",
+        &tabs,
+    );
+    assert_ws(
+        "namespace A.\n    B.\n        C;\nclass C\n{\n    int x =\n        1;\n}\n",
+        "namespace A.\n\tB.\n\t\tC;\n\nclass C\n{\n\tint x =\n\t\t1;\n}\n",
+        &tabs,
+    );
+}
+
+#[test]
 fn indent_braces_moves_only_the_anonymous_method_braces_roslyn_places() {
     // Checked with `dotnet format whitespace` (SDK 10.0.401): `csharp_indent_braces` gives
     // the braces of an anonymous method (not of a lambda) an indent block, but a `{` already
