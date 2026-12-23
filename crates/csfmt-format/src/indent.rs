@@ -2964,10 +2964,26 @@ impl<'a> IndentCtx<'a> {
                         cont_lines.clear();
                         continue;
                     }
-                    // An embedded statement written on the header's line (`if (ok) Run(() =>`)
-                    // is not indented: its later lines are relative to that line, like Roslyn.
-                    if first_token_line(cst, line_map, child_id)
-                        != first_token_line(cst, line_map, node_id)
+                    // An embedded statement written on the header's line is not indented when it
+                    // owns an embedded statement itself (`IsEmbeddedStatementOwner`: `else
+                    // while (x)\n    F();`); others are (`else switch (x)\n    {`, `else try`),
+                    // though what is aligned to that line stays relative to it (`if (ok)
+                    // Run(() =>\n{`).
+                    let same_line_owner = matches!(
+                        child_kind,
+                        SyntaxKind::IfStatement
+                            | SyntaxKind::WhileStatement
+                            | SyntaxKind::DoStatement
+                            | SyntaxKind::ForStatement
+                            | SyntaxKind::ForEachStatement
+                            | SyntaxKind::UsingStatement
+                            | SyntaxKind::FixedStatement
+                            | SyntaxKind::LockStatement
+                            | SyntaxKind::LabeledStatement
+                    );
+                    if !same_line_owner
+                        || first_token_line(cst, line_map, child_id)
+                            != first_token_line(cst, line_map, node_id)
                     {
                         cols += unit;
                     }
