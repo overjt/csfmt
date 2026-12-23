@@ -13372,3 +13372,19 @@ fn comments_before_a_top_level_label_stay_at_the_statement_level() {
     options.indent_block_contents = false;
     assert_ws(input, "using System;\n\ngoto Case1;\n\n// Link: a\nCase1: // first\nConsole.WriteLine(1);\n/* block */\nCase3: Console.WriteLine(3);\nif (x)\n{\n// c1\nL1:\nF();\n}\nclass C\n{\n    void M()\n    {\n    // c2\nL2:;\n    }\n}\n", &options);
 }
+
+#[test]
+fn a_comma_starting_a_line_in_an_enum_moves_with_the_enum_declaration() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): no rule gives the token pair
+    // before an enum's `,` a line operation, and the enum members' anchors end before it,
+    // so a `,` that starts a line (after a directive too) keeps its column, moved only with
+    // the enum declaration's anchor.
+    let options = test_options();
+    let input = "enum E\n{\n    All =\n        A | B\n#if X\n        | C,\n#else\n        ,\n#endif\n    Std =\n        A\n#if X\n        | C\n#endif\n                ,\n    S\n  ,\n}\n";
+    assert_ws(input, input, &options);
+    assert_ws(
+        "namespace N\n{\n      class C\n      {\n              [Flags]\n              enum E\n              {\n                  A = 1\n                      , B = 2\n                  // c\n                      ,\n                  C\n                      /* x */ , D\n              }\n          [Flags] enum G\n          {\n              P\n          ,\n              Q,\n          }\n      }\n}\n",
+        "namespace N\n{\n    class C\n    {\n        [Flags]\n        enum E\n        {\n            A = 1\n                , B = 2\n                // c\n                ,\n            C\n                /* x */ , D\n        }\n        [Flags]\n        enum G\n        {\n            P\n        ,\n            Q,\n        }\n    }\n}\n",
+        &options,
+    );
+}

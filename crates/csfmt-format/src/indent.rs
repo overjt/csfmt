@@ -3383,14 +3383,20 @@ impl<'a> IndentCtx<'a> {
                 }
 
                 if tok_idx > open_idx && tok_idx < close_idx {
-                    // A `,` that starts a line between the members of an object initializer or
-                    // an anonymous type: no rule gives the pair before it a line operation, so
-                    // Roslyn leaves it where it is, moved only with its alignment block's base
-                    // token (the creation expression's line).
+                    // A `,` that starts a line between the members of an object initializer,
+                    // an anonymous type or an enum: no rule gives the pair before it a line
+                    // operation, so Roslyn leaves it where it is, moved only with its
+                    // alignment block's base token (the creation expression's line) or, in an
+                    // enum, with its anchor (`AnchorIndentationFormattingRule`: the enum
+                    // declaration's, as the members' anchors end before the `,`).
                     if tok.kind == SyntaxKind::Comma
                         && cst.tokens[tok_idx].parent == node_id
                         && self.original.starts_line(tok_idx, cst.tokens.len()) == Some(true)
-                        && let Some(base) = if kind == SyntaxKind::AnonymousObjectCreationExpression {
+                        && let Some(base) = if matches!(
+                            kind,
+                            SyntaxKind::AnonymousObjectCreationExpression
+                                | SyntaxKind::EnumDeclaration
+                        ) {
                             Some(node.first_tok)
                         } else {
                             self.initializer_alignment_base(node_id)
