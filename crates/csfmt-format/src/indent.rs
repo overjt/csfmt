@@ -1829,7 +1829,7 @@ impl<'a> IndentCtx<'a> {
             // -----------------------------------------------------------------
             // 1. Brace-delimited containers
             // -----------------------------------------------------------------
-            if let Some((open_idx, close_idx)) = cst.brace_pair(node_id) {
+            if let Some((open_idx, close_idx)) = brace_pair_or_unclosed(cst, node_id) {
                 let open_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
                 let open_starts_line = self.first_tok_on_line[open_line] == Some(open_idx);
                 let lambda_body = kind == SyntaxKind::Block
@@ -3178,6 +3178,31 @@ impl TokenColumns for FormattedColumns<'_, '_> {
         let start = self.cst.tokens[tok].token.range.start;
         self.first_tok_on_line[self.line_map.line_of(start)].unwrap_or(tok)
     }
+}
+
+/// The brace pair of `node_id`, also when its `}` is missing ([`CstIndex::unclosed_brace`]):
+/// then the second index is the token after the node, which the pair does not hold.
+pub(crate) fn brace_pair_or_unclosed(cst: &CstIndex<'_>, node_id: usize) -> Option<(usize, usize)> {
+    cst.brace_pair(node_id).or_else(|| {
+        let open = cst.unclosed_brace(node_id)?;
+        matches!(
+            cst.nodes[node_id].kind,
+            SyntaxKind::NamespaceDeclaration
+                | SyntaxKind::ClassDeclaration
+                | SyntaxKind::StructDeclaration
+                | SyntaxKind::RecordDeclaration
+                | SyntaxKind::InterfaceDeclaration
+                | SyntaxKind::EnumDeclaration
+                | SyntaxKind::ExtensionDeclaration
+                | SyntaxKind::AccessorList
+                | SyntaxKind::Block
+                | SyntaxKind::SwitchStatement
+                | SyntaxKind::AnonymousObjectCreationExpression
+                | SyntaxKind::InitializerExpression
+                | SyntaxKind::SwitchExpression
+        )
+        .then_some((open, cst.nodes[node_id].last_tok))
+    })
 }
 
 /// Brace containers whose braces Roslyn makes an alignment block relative to the first token

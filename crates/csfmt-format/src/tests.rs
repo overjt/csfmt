@@ -7396,3 +7396,15 @@ fn conditional_element_access_keeps_its_spacing_in_an_ignored_declaration() {
     let expected = "class C\n{\n    void M()\n    {\n        var v = x?[0];\n        _ = x? [0];\n    }\n}\n";
     assert_ws(input, expected, &opts);
 }
+
+#[test]
+fn type_and_block_with_missing_close_brace_indent_their_contents() {
+    // Verified with `dotnet format whitespace`: a brace pair whose `}` is missing still
+    // indents its contents (Roslyn's `IsValidBracketOrBracePair` accepts a missing `}`).
+    let input = "class C\n{\nvoid M()\n{\nif (x) {\nF();\n}\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        if (x)\n        {\n            F();\n        }\n    }\n";
+    assert_ws(input, expected, &test_options());
+    let input = "namespace N;\nclass C\n{\nvoid M()\n{\nF();\n}\n";
+    let expected = "namespace N;\n\nclass C\n{\n    void M()\n    {\n        F();\n    }\n";
+    assert_ws(input, expected, &test_options());
+}
