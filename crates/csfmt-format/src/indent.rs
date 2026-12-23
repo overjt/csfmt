@@ -523,7 +523,25 @@ pub(crate) fn format_indent_with_cst<'a>(
                 {
                     continue;
                 }
-                if missing.before(*tok_idx)
+                if missing.list_comma_before(*tok_idx)
+                    && (!cst.tokens[*tok_idx].token.leading_trivia.is_empty()
+                        || cst.tokens[*tok_idx - 1].token.trailing_trivia.iter().all(|t| {
+                            matches!(t.kind, SyntaxKind::Whitespace | SyntaxKind::EndOfLine)
+                        }))
+                    && let Some(anchor_line) = ctx.anchor_line(*tok_idx)
+                {
+                    // Roslyn applies no operation to a token after a missing token, but when
+                    // no rule gives the pair a line operation (after a missing `,` between
+                    // arguments or parameters; not after a missing `;` or before `}`), its
+                    // anchor still moves it (`AnchorOperationCandidate`,
+                    // `ApplyAnchorIndentation`): the line keeps its column plus the delta of
+                    // its anchor in the anchor phase. (The missing `,` itself starts the line
+                    // for Roslyn and moves by that delta too, so a token right after it at
+                    // column 0 ends at the delta: see `missing_comma_lines`. Not after a
+                    // comment, which leaves the `,` at column 0.)
+                    (orig_cols[line] as isize + ctx.anchor_phase_delta(anchor_line, &line_target_cols))
+                        .max(0) as usize
+                } else if missing.before(*tok_idx)
                     || in_multi_line_attributed_parameter(cst, &line_map, *tok_idx)
                 {
                     // Roslyn applies no operation to a token after a missing token, nor in a
@@ -1129,6 +1147,52 @@ pub(crate) fn format_indent_with_cst<'a>(
         lines
     });
 
+    // A `,` missing between two arguments or parameters at the start of a line (the token
+    // before it ends its line) is the first token of that line for Roslyn: no rule gives it
+    // a line operation, so its anchor moves it (`AnchorOperationCandidate`) and writes the
+    // anchor's delta as indentation in front of it, before the next token's leading trivia.
+    // `missing_comma_lines[line]` is that indentation, for the line the missing `,` starts
+    // (only when it moves right; a negative indentation writes nothing; and only after plain
+    // whitespace). The next token's
+    // leading trivia follows it as written when it holds a line break or a comment there;
+    // when it is plain whitespace, the token's own line operation writes the line break the
+    // gap needs in front of its new indentation: a blank line holding the `,`'s indentation.
+    let mut missing_comma_lines: Vec<Option<(usize, String)>> = vec![None; num_lines];
+    for idx in 1..cst.tokens.len() {
+        if !missing.list_comma_before(idx) {
+            continue;
+        }
+        let token = cst.tokens[idx].token;
+        let prev = cst.tokens[idx - 1].token;
+        // (Only after plain whitespace: when the token before ends its line with a comment,
+        // the complex trivia there writes no indentation in front of the missing token.)
+        if !prev.trailing_trivia.last().is_some_and(|t| t.kind == SyntaxKind::EndOfLine)
+            || !prev
+                .trailing_trivia
+                .iter()
+                .all(|t| matches!(t.kind, SyntaxKind::Whitespace | SyntaxKind::EndOfLine))
+        {
+            continue;
+        }
+        let Some(anchor_line) = ctx.anchor_line(idx) else {
+            continue;
+        };
+        let comma_line = line_map.line_of(prev.range.end) + 1;
+        let token_line = line_map.line_of(token.range.start);
+        if comma_line >= num_lines || protected_lines[comma_line] {
+            continue;
+        }
+        let delta = ctx.anchor_phase_delta(anchor_line, &line_target_cols);
+        let plain_gap = comma_line == token_line
+            && token.leading_trivia.iter().all(|t| t.kind == SyntaxKind::Whitespace);
+        if delta > 0 && !plain_gap {
+            missing_comma_lines[comma_line] = Some((idx, render_indent(delta as usize, options)));
+        } else if plain_gap && !token.leading_trivia.is_empty() {
+            missing_comma_lines[comma_line] =
+                Some((idx, render_indent(delta.max(0) as usize, options)));
+        }
+    }
+
     // 4. Rebuild output line by line.
     let mut out = String::with_capacity(source.len());
     for line in 0..num_lines {
@@ -1143,6 +1207,17 @@ pub(crate) fn format_indent_with_cst<'a>(
                 }
                 _ => out.push_str(content),
             }
+            out.push_str(eol);
+            continue;
+        }
+
+        if let Some((tok, indent)) = &missing_comma_lines[line]
+            && !matches!(anchors[line], LineAnchor::Token(t) if t == *tok)
+        {
+            // The line the missing `,` starts holds the next token's leading trivia (or a
+            // comment before it): the `,`'s indentation, then the line as written.
+            out.push_str(indent);
+            out.push_str(content);
             out.push_str(eol);
             continue;
         }
@@ -1217,8 +1292,16 @@ pub(crate) fn format_indent_with_cst<'a>(
                     .leading_trivia
                     .iter()
                     .any(|t| t.kind == SyntaxKind::EndOfLine)
+                && !cst.tokens[tok].token.leading_trivia.is_empty()
                 && target_indent.as_str() != &content[..content.len() - body.len()]
             {
+                // (After a missing `,` between arguments, the blank line holds the `,`'s
+                // indentation.)
+                if let Some((t, indent)) = &missing_comma_lines[line]
+                    && *t == tok
+                {
+                    out.push_str(indent);
+                }
                 out.push_str(line_map.line_eol(line - 1));
             }
             out.push_str(target_indent);

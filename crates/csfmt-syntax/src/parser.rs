@@ -59,6 +59,10 @@ const PATTERN_BP_AFTER_IS: u8 = 17;
 /// See [`Parser::pattern_min_bp`]: bitwise `|` and tighter operators.
 const PATTERN_BP_NESTED: u8 = 11;
 
+/// The message of a `,` missing between two arguments or parameters (Roslyn's
+/// `ParseCommaSeparatedSyntaxList` inserts it before a token that can start the next one).
+pub const MISSING_LIST_COMMA: &str = "expected ',' between arguments or parameters";
+
 struct Parser {
     tokens: VecDeque<SyntaxToken>,
     errors: Vec<SyntaxError>,
@@ -2113,7 +2117,7 @@ impl Parser {
         children: &mut Vec<SyntaxElement>,
     ) -> bool {
         if self.is_possible_parameter_at(0) {
-            self.expected("expected ','");
+            self.expected(MISSING_LIST_COMMA);
             return true;
         }
         while !self.at_eof() && !self.at(SyntaxKind::Comma) && !self.is_possible_parameter_at(0) {
@@ -2250,7 +2254,7 @@ impl Parser {
     /// or another terminator (the closer is then missing).
     fn recover_argument_separator(&mut self, children: &mut Vec<SyntaxElement>) -> bool {
         if self.is_possible_argument_at(0) {
-            self.expected("expected ','");
+            self.expected(MISSING_LIST_COMMA);
             return true;
         }
         let mut skipped = false;

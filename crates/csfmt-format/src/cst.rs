@@ -586,11 +586,16 @@ pub(crate) struct MissingTokens {
     /// Indexed by token index in `CstIndex::tokens`, `tokens.len()` standing for end of file.
     /// Empty when the tree has no missing token.
     before: Vec<bool>,
+    /// Same indexing: the missing token is a `,` between two arguments or parameters
+    /// (`csfmt_syntax::MISSING_LIST_COMMA`), after which no formatting rule gives the next
+    /// token a line operation.
+    list_comma_before: Vec<bool>,
 }
 
 impl MissingTokens {
     pub(crate) fn build(cst: &CstIndex<'_>, errors: &[csfmt_syntax::SyntaxError]) -> Self {
         let mut before = Vec::new();
+        let mut list_comma_before = Vec::new();
         for error in errors.iter().filter(|e| e.recovery == csfmt_syntax::Recovery::MissingToken) {
             let offset = error.range.start;
             let idx = cst.tokens.partition_point(|t| t.token.range.start < offset);
@@ -604,9 +609,21 @@ impl MissingTokens {
                     before = vec![false; cst.tokens.len() + 1];
                 }
                 before[idx] = true;
+                if error.message == csfmt_syntax::MISSING_LIST_COMMA {
+                    if list_comma_before.is_empty() {
+                        list_comma_before = vec![false; cst.tokens.len() + 1];
+                    }
+                    list_comma_before[idx] = true;
+                }
             }
         }
-        Self { before }
+        Self { before, list_comma_before }
+    }
+
+    /// Whether the missing token before token `idx` is a `,` between two arguments or
+    /// parameters.
+    pub(crate) fn list_comma_before(&self, idx: usize) -> bool {
+        self.list_comma_before.get(idx).copied().unwrap_or(false)
     }
 
     /// Whether a missing token sits between token `idx - 1` and token `idx`.

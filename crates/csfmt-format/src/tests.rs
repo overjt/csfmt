@@ -6567,6 +6567,47 @@ fn assignment_before_a_brace_has_a_missing_right_operand() {
 }
 
 #[test]
+fn lines_after_a_missing_argument_comma_move_with_their_anchor() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401). A `,` missing between two
+    // arguments or parameters gets no operation, nor does the token after it, but no rule gives
+    // either a line operation, so the anchor phase moves them: the `,` (first on its line when
+    // the token before ends its line) gets the anchor's delta as indentation, and the next
+    // token keeps its column plus that delta. When only whitespace separated them, the token's
+    // new indentation comes with the line break the gap lacks: a blank line holding the `,`'s
+    // indentation (none after a comment). A comment or column-0 token right after the `,`
+    // follows its indentation. (dotnet format is not idempotent there: the second pass moves
+    // what the first one left after the blank lines.)
+    let mut options = test_options();
+    options.indent_size = 8;
+    assert_ws_twice(
+        "class Build\n{\n    Target Push => _ => _\n        .Executes(() =>\n        {\n            DotNetNuGetPush(s => s   // A\n            NuGetPush(s => s         // B\n                    .SetSource(Source)\n                    .CombineWith(\n                        Out.Glob(\"*\"), (cs, v) => cs   // C\n                        Art.Glob(\"*\"), (cs, v) => cs   // D\n                            .SetTargetPath(v)),\n                degreeOfParallelism: 5);\n        });\n    void M(int a\n           int b,\n        int c\nint d)\n    {\n        F(a\n          b, c\n// x\n          d\ne);\n    }\n}\n",
+        "class Build\n{\n        Target Push => _ => _\n            .Executes(() =>\n            {\n                    DotNetNuGetPush(s => s   // A\n\n                NuGetPush(s => s         // B\n                        .SetSource(Source)\n                        .CombineWith(\n                            Out.Glob(\"*\"), (cs, v) => cs   // C\n\n                            Art.Glob(\"*\"), (cs, v) => cs   // D\n                                .SetTargetPath(v)),\n                    degreeOfParallelism: 5);\n            });\n        void M(int a\n    \n               int b,\n            int c\n    int d)\n        {\n                F(a\n        \n                  b, c\n        // x\n                  d\n        e);\n        }\n}\n",
+        "class Build\n{\n        Target Push => _ => _\n            .Executes(() =>\n            {\n                    DotNetNuGetPush(s => s   // A\n\n                NuGetPush(s => s         // B\n                        .SetSource(Source)\n                        .CombineWith(\n                            Out.Glob(\"*\"), (cs, v) => cs   // C\n\n                            Art.Glob(\"*\"), (cs, v) => cs   // D\n                                .SetTargetPath(v)),\n                    degreeOfParallelism: 5);\n            });\n        void M(int a\n\n\n               int b,\n            int c\n    int d)\n        {\n                F(a\n\n\n                  b, c\n        // x\n                  d\n        e);\n        }\n}\n",
+        &options,
+    );
+    assert_ws_twice(
+        "class C\n{\n    void M()\n    {\n        F(a\n// x\n          d,\n          c\n    // y\n          d,\n          c\n\n// z\n          d,\n          c\ne,\n          c\n            /* w */ d,\n          c\n\t    t);\n    }\n}\n",
+        "class C\n{\n        void M()\n        {\n                F(a\n        // x\n                  d,\n                  c\n            // y\n                  d,\n                  c\n        \n// z\n                  d,\n                  c\n        e,\n                  c\n                    /* w */ d,\n                  c\n        \n                t);\n        }\n}\n",
+        "class C\n{\n        void M()\n        {\n                F(a\n        // x\n                  d,\n                  c\n            // y\n                  d,\n                  c\n\n// z\n                  d,\n                  c\n        e,\n                  c\n                    /* w */ d,\n                  c\n\n\n                t);\n        }\n}\n",
+        &options,
+    );
+    assert_ws_twice(
+        "class C\n{\n    void M(int a /* p */\n           int b,\n        int c)\n    {\n        F(a  // q\n          b, c\n// x\n          d,\n          c   /* r */\ne,\n          c\n // y\n  g);\n        G(x\n            y);\n        H(\n            x\n        y);\n    }\n}\n",
+        "class C\n{\n        void M(int a /* p */\n\n               int b,\n            int c)\n        {\n                F(a  // q\n\n                  b, c\n        // x\n                  d,\n                  c   /* r */\ne,\n                  c\n         // y\n          g);\n                G(x\n        \n                    y);\n                H(\n                    x\n        \n                y);\n        }\n}\n",
+        "class C\n{\n        void M(int a /* p */\n\n               int b,\n            int c)\n        {\n                F(a  // q\n\n                  b, c\n        // x\n                  d,\n                  c   /* r */\ne,\n                  c\n         // y\n          g);\n                G(x\n\n\n                    y);\n                H(\n                    x\n\n\n                y);\n        }\n}\n",
+        &options,
+    );
+    let mut tabs = test_options();
+    tabs.indent_style = IndentStyle::Tab;
+    tabs.indent_size = 2;
+    assert_ws(
+        "class Build\n{\n    Target Push => _ => _\n        .Executes(() =>\n        {\n            DotNetNuGetPush(s => s   // A\n            NuGetPush(s => s         // B\n                    .SetSource(Source)\n                    .CombineWith(\n                        Out.Glob(\"*\"), (cs, v) => cs   // C\n                        Art.Glob(\"*\"), (cs, v) => cs   // D\n                            .SetTargetPath(v)),\n                degreeOfParallelism: 5);\n        });\n    void M(int a\n           int b,\n        int c\nint d)\n    {\n        F(a\n          b, c\n// x\n          d\ne);\n    }\n}\n",
+        "class Build\n{\n  Target Push => _ => _\n\t  .Executes(() =>\n\t  {\n\t\tDotNetNuGetPush(s => s   // A\n\n\t\t  NuGetPush(s => s         // B\n\t\t\t\t  .SetSource(Source)\n\t\t\t\t  .CombineWith(\n\t\t\t\t\t  Out.Glob(\"*\"), (cs, v) => cs   // C\n\n\t\t\t\t\t  Art.Glob(\"*\"), (cs, v) => cs   // D\n\t\t\t\t\t\t  .SetTargetPath(v)),\n\t\t\t  degreeOfParallelism: 5);\n\t  });\n  void M(int a\n\n\t\t int b,\n\t  int c\nint d)\n  {\n\tF(a\n\n\t  b, c\n// x\n\t  d\ne);\n  }\n}\n",
+        &tabs,
+    );
+}
+
+#[test]
 fn switch_expression_arms_continue_past_a_missing_comma() {
     // Verified with `dotnet format whitespace` (SDK 10.0.401). Roslyn's switch expression
     // keeps reading arms until `}`: after `1 => 2,` the statement `F();` is an arm (`F()`, a
