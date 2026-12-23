@@ -1129,6 +1129,29 @@ impl<'a> IndentCtx<'a> {
             && !cst
                 .direct_child_nodes_iter(parent)
                 .any(|id| cst.nodes[id].kind == SyntaxKind::ArrayType);
+        // An initializer item gets a line operation after `{` or `,`: it is placed before
+        // anchors apply.
+        let item_line = |first: usize| {
+            first.checked_sub(1).is_some_and(|prev| {
+                matches!(
+                    cst.tokens[prev].token.kind,
+                    SyntaxKind::OpenBrace | SyntaxKind::Comma
+                ) && matches!(
+                    cst.nodes[cst.tokens[prev].parent].kind,
+                    SyntaxKind::InitializerExpression
+                        | SyntaxKind::AnonymousObjectCreationExpression
+                )
+            })
+        };
+        // When the line of `new` is such an item, it did not move in the anchor phase: an
+        // array initializer's `{` (no line operation) moves by its own anchor's delta, an
+        // explicit array's `}` with it (the alignment block relative to `{`), and an implicit
+        // array's `}` stays.
+        if cst.nodes[parent].kind == SyntaxKind::ArrayCreationExpression
+            && self.first_tok_on_line[new_line].is_some_and(item_line)
+        {
+            return if implicit_array_close { None } else { self.anchor_line(open) };
+        }
         match cst.nodes[parent].kind {
             // (It stays when the line of `new` starts a statement or member: that line is
             // placed by a line operation, before the anchors.)
@@ -1138,20 +1161,7 @@ impl<'a> IndentCtx<'a> {
                 .map(|_| new_line),
             SyntaxKind::ArrayCreationExpression => Some(new_line),
             SyntaxKind::ObjectCreationExpression => self.first_tok_on_line[new_line]
-                .filter(|&first| {
-                    // (An initializer item gets a line operation after `{` or `,`: it is
-                    // placed before anchors apply.)
-                    !first.checked_sub(1).is_some_and(|prev| {
-                        matches!(
-                            cst.tokens[prev].token.kind,
-                            SyntaxKind::OpenBrace | SyntaxKind::Comma
-                        ) && matches!(
-                            cst.nodes[cst.tokens[prev].parent].kind,
-                            SyntaxKind::InitializerExpression
-                                | SyntaxKind::AnonymousObjectCreationExpression
-                        )
-                    })
-                })
+                .filter(|&first| !item_line(first))
                 .and_then(|first| self.continued_construct_start_line(first))
                 .map(|_| new_line),
             _ => None,

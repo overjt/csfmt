@@ -8190,3 +8190,143 @@ fn lambdas_in_initializers_keep_their_lines_like_roslyn() {
         assert_ws(input, input, &opts);
     }
 }
+
+#[test]
+fn array_initializer_braces_in_initializer_items_move_with_their_anchor() {
+    // Verified with dotnet format: an array initializer's `{` has no line operation and moves by
+    // its anchor's delta; an explicit array's `}` follows `{`; an implicit array's `}` stays when
+    // the line of `new` is an initializer item (placed by a line operation, not by an anchor).
+    let input = r#"class C
+{
+    void M()
+    {
+        var dto = new MasterDto
+        {
+            Id = 1,
+            Details = new[]
+            {
+                new DetailDto {Id = 2},
+                new DetailDto {Id = 3},
+            },
+            D2 = new[]
+            {
+                1
+            },
+            D3 = new int[]
+            {
+                1,
+            },
+            D4 = new List<int>
+            {
+                1,
+            },
+            D5 = new List<int>
+            {
+                1
+            }
+        };
+        var x = new[]
+        {
+            1,
+        };
+        F(1,
+            new[]
+            {
+                1,
+            });
+    }
+}
+"#;
+    {
+        let mut opts = test_options();
+        opts.indent_size = 2;
+        let expected = r#"class C
+{
+  void M()
+  {
+    var dto = new MasterDto
+    {
+      Id = 1,
+      Details = new[]
+        {
+                new DetailDto {Id = 2},
+                new DetailDto {Id = 3},
+            },
+      D2 = new[]
+        {
+                1
+            },
+      D3 = new int[]
+        {
+                1,
+        },
+      D4 = new List<int>
+            {
+                1,
+            },
+      D5 = new List<int>
+            {
+                1
+            }
+    };
+    var x = new[]
+    {
+            1,
+        };
+    F(1,
+        new[]
+        {
+                1,
+        });
+  }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 8;
+        let expected = r#"class C
+{
+        void M()
+        {
+                var dto = new MasterDto
+                {
+                        Id = 1,
+                        Details = new[]
+                    {
+                new DetailDto {Id = 2},
+                new DetailDto {Id = 3},
+            },
+                        D2 = new[]
+                    {
+                1
+            },
+                        D3 = new int[]
+                    {
+                1,
+                    },
+                        D4 = new List<int>
+            {
+                1,
+            },
+                        D5 = new List<int>
+            {
+                1
+            }
+                };
+                var x = new[]
+                {
+            1,
+        };
+                F(1,
+                    new[]
+                    {
+                1,
+                    });
+        }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}
