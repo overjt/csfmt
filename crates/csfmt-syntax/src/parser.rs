@@ -3099,7 +3099,16 @@ impl Parser {
             self.bump_into(children);
         }
         let ty = self.parse_type();
+        let type_ends_line = match &ty {
+            SyntaxElement::Token(t) => Some(t),
+            SyntaxElement::Node(n) => n.last_token(),
+        }
+        .is_some_and(|t| t.has_trailing_newline());
         children.push(ty);
+        if type_ends_line && self.name_starts_next_statement() {
+            self.expected("expected identifier");
+            return;
+        }
 
         loop {
             if self.at_ident_like() {
@@ -3118,6 +3127,71 @@ impl Parser {
                 break;
             }
         }
+    }
+
+    /// After the type of a declaration that ends its line: whether the name on the next line
+    /// starts the next statement (Roslyn's `ParseVariableDeclarator`, for `int` then
+    /// `Console.WriteLine();`): a `.`, `(`, `->` or binary operator other than `=` follows
+    /// it, and a `(` or `<` does not open the parameters of a local function (followed by
+    /// `{`, `=>` or `where`: `IsLocalFunctionAfterIdentifier`). The declaration then has a
+    /// missing name and `;`.
+    fn name_starts_next_statement(&self) -> bool {
+        if !self.at_n(0, SyntaxKind::Identifier) {
+            return false;
+        }
+        let Some(next) = self.peek(1) else {
+            return false;
+        };
+        let starts = next.kind == SyntaxKind::Dot
+            || next.kind == SyntaxKind::OpenParen
+            || (next.kind == SyntaxKind::Keyword && matches!(next.text.as_str(), "is" | "as"))
+            || (next.kind == SyntaxKind::Operator
+                && matches!(
+                    next.text.as_str(),
+                    "." | "->"
+                        | "??"
+                        | "||"
+                        | "&&"
+                        | "|"
+                        | "^"
+                        | "&"
+                        | "=="
+                        | "!="
+                        | "<"
+                        | "<="
+                        | ">"
+                        | ">="
+                        | "<<"
+                        | ">>"
+                        | ">>>"
+                        | "+"
+                        | "-"
+                        | "*"
+                        | "/"
+                        | "%"
+                ));
+        if !starts {
+            return false;
+        }
+        if next.kind == SyntaxKind::OpenParen || next.text == "<" {
+            let mut idx = 1;
+            if next.text == "<" {
+                let Some(after) = self.scan_angle_brackets(idx) else {
+                    return true;
+                };
+                idx = after;
+            }
+            let Some(after_params) =
+                self.scan_balanced_delim(idx, SyntaxKind::OpenParen, SyntaxKind::CloseParen)
+            else {
+                return true;
+            };
+            let local_function = self.at_n(after_params, SyntaxKind::OpenBrace)
+                || self.at_n_text(after_params, "=>")
+                || self.at_n_text(after_params, "where");
+            return !local_function;
+        }
+        true
     }
 
     fn parse_expression_statement(&mut self) -> SyntaxNode {

@@ -7563,3 +7563,13 @@ fn collection_expression_starting_a_statement_aligns_with_the_line_before() {
     let expected = "class C\n{\n    void M()\n    {\n        if (x)\n            [1].ToString();\n            [2].ToString();\n    }\n}\n";
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn type_at_the_end_of_a_line_before_a_call_has_a_missing_name() {
+    // Verified with `dotnet format whitespace`: `ParseVariableDeclarator` gives `int` a
+    // missing name when the next line's name is followed by `(` or `.`, so `F();` is a
+    // statement of its own; `L() { }` is a local function.
+    let input = "class C\n{\n    void M()\n    {\n        int\n        F();\n        Foo\n        x.Y();\n        int\n        L() { }\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        int\n        F();\n        Foo\n        x.Y();\n        int\n        L()\n        { }\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
