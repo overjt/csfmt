@@ -425,6 +425,18 @@ fn desired_spacing(
     {
         return bool_space(options.space_after_keywords_in_control_flow_statements);
     }
+    // ("Parent check not needed": after the `when` of a case label or a switch expression
+    // arm, the `(` starting its expression takes the option too, `case X when(a || b):`.)
+    if next.kind == SyntaxKind::OpenParen
+        && prev.kind.is_keyword()
+        && prev.text == "when"
+        && matches!(
+            prev_pk,
+            SyntaxKind::SwitchLabel | SyntaxKind::SwitchExpressionArm | SyntaxKind::CatchClause
+        )
+    {
+        return bool_space(options.space_after_keywords_in_control_flow_statements);
+    }
 
     // -------------------------------------------------------------------------
     // 2. Cast expressions: `(Type)x` and `( Type )x`

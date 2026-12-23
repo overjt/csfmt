@@ -1138,6 +1138,19 @@ fn token_changing_joins_respect_spacing_suppression() {
     assert_eq!(format_str(input, &opts).formatted, expected);
 }
 
+/// `csharp_space_after_keywords_in_control_flow_statements` applies between `when` and any
+/// `(` after it (`SpacingFormattingRule`: "Parent check not needed"), also when the `(`
+/// starts a parenthesized expression, a cast or a tuple of a case label or a switch arm.
+/// Verified with `dotnet format whitespace`.
+#[test]
+fn when_keyword_paren_takes_the_control_flow_keyword_option() {
+    let input = "class C\n{\n    int M(object o, int a)\n    {\n        switch (o)\n        {\n            case int i when (i > 0):\n            case long l when ((int)l).ToString() is \"1\":\n            case short t when (a, a) is (1, 1):\n                break;\n        }\n        try { } catch when (a > 0) { }\n        return o switch\n        {\n            string b when (b as string)==null => 2,\n            _ => 0,\n        };\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_after_keywords_in_control_flow_statements = false;
+    let expected = "class C\n{\n    int M(object o, int a)\n    {\n        switch(o)\n        {\n            case int i when(i > 0):\n            case long l when((int)l).ToString() is \"1\":\n            case short t when(a, a) is (1, 1):\n                break;\n        }\n        try { } catch when(a > 0) { }\n        return o switch\n        {\n            string b when(b as string) == null => 2,\n            _ => 0,\n        };\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+}
+
 /// `csharp_space_around_declaration_statements = ignore`: Spacing is suppressed from the first to the last token of fields, events, local
 /// declarations (using declarations too) and enum members; properties, assignments and `for`
 /// headers are spaced as usual.
