@@ -2280,6 +2280,34 @@ impl<'a> IndentCtx<'a> {
                 }
             }
         }
+        if !open_starts_line
+            && !unclosed
+            && self.pattern_braces.enclosing(open_idx).is_none()
+            && (self.in_list_pattern(open_idx) || self.in_pattern_parens(open_idx))
+            && let Some(cols) = self.original.base_indentation_at(
+                tok_idx,
+                cst.tokens.len(),
+                &FormattedColumns {
+                    cst,
+                    line_map,
+                    line_target_cols: computed,
+                    first_tok_on_line: self.first_tok_on_line,
+                    tab_width: self.options.tab_width,
+                },
+            )
+        {
+            // In a list pattern, the contents of a property pattern whose `{` follows its
+            // type (`_, C {`) are relative to the first token on the line of `{` (its
+            // `AddAlignmentBlockOperationRelativeToFirstTokenOnBaseTokenLine`), and its `}` to
+            // the line of the list's `[` (the alignment block of the braces): ask the emulated
+            // interval tree, like for the `{`. (`csharp_indent_braces` adds a level to `}`.)
+            let braces = if tok_idx == close_idx && self.options.indent_braces {
+                self.unit_cols
+            } else {
+                0
+            };
+            return Some(cols + braces);
+        }
         if !open_starts_line && !unclosed {
             // The `}` of a top-level pattern whose `{` ends a line: the braces are an
             // alignment block relative to the first token on the line where the pattern's
@@ -2342,6 +2370,51 @@ impl<'a> IndentCtx<'a> {
     }
 
     /// Whether the token at `idx` is inside the brackets of a list pattern.
+    /// Whether the innermost group open before `idx` is the `(` of a positional or
+    /// parenthesized pattern (a `(` of the pattern holder itself, after `is` or `case`).
+    fn in_pattern_parens(&self, idx: usize) -> bool {
+        let cst = self.cst;
+        let holder = cst.tokens[idx].parent;
+        if !matches!(
+            cst.nodes[holder].kind,
+            SyntaxKind::BinaryExpression | SyntaxKind::SwitchLabel | SyntaxKind::SwitchExpressionArm
+        ) {
+            return false;
+        }
+        let start = cst.nodes[holder].first_tok;
+        let mut depth = 0i32;
+        let mut i = idx;
+        while i > start {
+            i -= 1;
+            match cst.tokens[i].token.kind {
+                SyntaxKind::CloseBrace | SyntaxKind::CloseParen | SyntaxKind::CloseBracket => {
+                    depth += 1;
+                }
+                SyntaxKind::OpenBrace | SyntaxKind::OpenBracket => {
+                    if depth == 0 {
+                        return false;
+                    }
+                    depth -= 1;
+                }
+                SyntaxKind::OpenParen => {
+                    if depth == 0 {
+                        return cst.tokens[i].parent == holder
+                            && (start..i).any(|t| {
+                                let token = cst.tokens[t].token;
+                                cst.tokens[t].parent == holder
+                                    && (token.is_keyword("is") || token.is_keyword("case"))
+                            })
+                            || cst.nodes[holder].kind == SyntaxKind::SwitchExpressionArm
+                                && cst.tokens[i].parent == holder;
+                    }
+                    depth -= 1;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     fn in_list_pattern(&self, idx: usize) -> bool {
         let tokens = &self.cst.tokens;
         let mut depth = 0i32;
