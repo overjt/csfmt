@@ -7396,3 +7396,51 @@ fn conditional_element_access_keeps_its_spacing_in_an_ignored_declaration() {
     let expected = "class C\n{\n    void M()\n    {\n        var v = x?[0];\n        _ = x? [0];\n    }\n}\n";
     assert_ws(input, expected, &opts);
 }
+
+#[test]
+fn kr_case_label_block_brace_stays_on_label_line_without_single_line_statements() {
+    // Verified with `dotnet format whitespace`: `NewLineUserSettingFormattingRule` replaces the
+    // `: *` line operation of a `case` label's block with `control_blocks`'s (none when off),
+    // even with `csharp_preserve_single_line_statements = false`.
+    let input = r#"class C {
+    void M(int x) {
+        switch (x) {
+            case 1: {
+                Foo();
+                break;
+            }
+            case 2:
+            case 3:
+            {
+                Bar();
+                break;
+            }
+            default: Baz(); break;
+        }
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    opts.preserve_single_line_statements = false;
+    let expected = r#"class C {
+    void M(int x) {
+        switch (x) {
+            case 1: {
+                    Foo();
+                    break;
+                }
+            case 2:
+            case 3: {
+                    Bar();
+                    break;
+                }
+            default:
+                Baz();
+                break;
+        }
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}

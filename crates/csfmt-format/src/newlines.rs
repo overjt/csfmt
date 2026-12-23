@@ -1136,6 +1136,12 @@ fn handle_single_line_statements(
                 let second_k = cst.nodes[window[1]].kind;
                 let is_stmt_pair = (first_k.is_statement() || first_k == SyntaxKind::SwitchLabel)
                     && (second_k.is_statement() || second_k == SyntaxKind::SwitchLabel);
+                // `case X: {`: `NewLineUserSettingFormattingRule` replaces the `: *` line
+                // operation of a block's `{` (a control block) with `control_blocks`'s, which
+                // the brace rules apply.
+                if first_k == SyntaxKind::SwitchLabel && second_k == SyntaxKind::Block {
+                    continue;
+                }
                 if is_stmt_pair {
                     let next_tok = cst.nodes[window[1]].first_tok;
                     // After a block's `}`, the `} *` line operation decides alone
