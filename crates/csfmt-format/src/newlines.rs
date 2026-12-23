@@ -1637,6 +1637,11 @@ fn apply_clause_shifts(
             }
             let line_start = source[..start].rfind(['\n', '\r']).map_or(0, |i| i + 1);
             let ws = &source[line_start..start];
+            // Nor an embedded statement starting its own line (`else\n    x = F(\n 1);`): it
+            // gets a line operation and anchors its own continuation lines.
+            if ws.bytes().all(|b| b == b' ' || b == b'\t') && starts_statement(cst, idx) {
+                break;
+            }
             if !ws.bytes().all(|b| b == b' ' || b == b'\t')
                 || edits
                     .iter()
@@ -1662,6 +1667,21 @@ fn apply_clause_shifts(
         }
     }
     edits.extend(extra);
+}
+
+/// Whether token `idx` is the first token of a statement.
+fn starts_statement(cst: &CstIndex<'_>, idx: usize) -> bool {
+    let mut node = Some(cst.tokens[idx].parent);
+    while let Some(id) = node {
+        if cst.nodes[id].first_tok != idx {
+            return false;
+        }
+        if cst.nodes[id].kind.is_statement() {
+            return true;
+        }
+        node = cst.nodes[id].parent;
+    }
+    false
 }
 
 /// The leading whitespace of the line holding byte offset `pos`.

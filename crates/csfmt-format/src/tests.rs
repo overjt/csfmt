@@ -12708,3 +12708,18 @@ fn is_pattern_expressions_and_case_pattern_labels_stay_on_one_line() {
         assert_eq!(format_str(input, &options).formatted, expected);
     }
 }
+
+#[test]
+fn joined_else_does_not_shift_an_embedded_statement_on_its_own_line() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): `else` joined to `}` moves
+    // the continuation lines of its header (`else if (c &&\n d)`) with it, not those of an
+    // embedded statement starting its own line: that statement gets a line operation and
+    // anchors them itself.
+    let mut options = test_options();
+    options.new_line_before_open_brace = csfmt_config::NewLineBeforeOpenBrace::none();
+    options.new_line_before_else = false;
+    options.new_line_before_catch = false;
+    options.new_line_before_finally = false;
+    let input = "class C\n{\n    void M()\n    {\n        if (a)\n        {\n            b();\n        }\n        else\n            // c\n            x = F(\n                1,\n                2);\n        if (a)\n        {\n            b();\n        }\n        else if (c &&\n            d)\n            x = F(\n                1);\n        else\n            x = F(1, // e\n                  2); // f\n        // g\n        try\n        {\n        }\n        catch (E e) when (a ||\n                          b)\n        {\n        }\n        if (a)\n        {\n        }\n        else x = F(\n            1);\n    }\n}\n";
+    assert_eq!(format_str(input, &options).formatted, "class C {\n    void M() {\n        if (a) {\n            b();\n        } else\n            // c\n            x = F(\n                1,\n                2);\n        if (a) {\n            b();\n        } else if (c &&\n              d)\n            x = F(\n                1);\n        else\n            x = F(1, // e\n                  2); // f\n        // g\n        try {\n        } catch (E e) when (a ||\n                            b) {\n        }\n        if (a) {\n        } else x = F(\n              1);\n    }\n}\n");
+}
