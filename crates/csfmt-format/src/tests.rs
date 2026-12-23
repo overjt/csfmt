@@ -6178,6 +6178,20 @@ fn nested_query_in_from_clause_is_indented_past_from() {
 }
 
 #[test]
+fn from_clause_expression_other_than_a_query_keeps_its_line() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): `QueryExpressionFormattingRule`
+    // gives `in` / expression a line operation only for a nested query
+    // (`IsNestedQueryExpression`); another expression starting its own line (a parenthesized
+    // query, a member access, a call) has none, so it keeps its column (anchored to the
+    // clause) instead of being indented past `from`.
+    let input = "class C\n{\n    void M()\n    {\n        var s =\n            from p in\n                      db.Parent\n            select p;\n        var s2 =\n            from p in\n          db.Parent\n            select p;\n        var s3 = from p in\n                db.Parent\n            select p;\n        var s4 = from p in\n     db.Parent\n                 select p;\n        var s5 =\n            from p in\n                from x in y\n                select x\n            select p;\n        var s6 =\n            from p in\n            from x in y\n            select x\n            select p;\n        Foo(from p in\n            db.Parent\n            select p);\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var s =\n            from p in\n                      db.Parent\n            select p;\n        var s2 =\n            from p in\n          db.Parent\n            select p;\n        var s3 = from p in\n                db.Parent\n                 select p;\n        var s4 = from p in\n     db.Parent\n                 select p;\n        var s5 =\n            from p in\n                from x in y\n                select x\n            select p;\n        var s6 =\n            from p in\n                from x in y\n                select x\n            select p;\n        Foo(from p in\n            db.Parent\n            select p);\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+    let unchanged = "class C\n{\n    void M()\n    {\n        var q =\n            from p in\n            (\n                from p in db.Parent\n                select p\n            )\n            select p;\n        var r =\n            from p in\n            (\n                from p in db.Parent\n                select p\n            ).AsSubQuery()\n            select p;\n        var s =\n            from p in\n            db.Parent\n            select p;\n        var t =\n            from p in\n            Foo(\n                1)\n            select p;\n    }\n}\n";
+    assert_ws(unchanged, unchanged, &test_options());
+}
+
+#[test]
 fn query_clause_continuation_keeps_the_shift_to_the_original_from_column() {
     // Checked with `dotnet format whitespace` (SDK 10.0.401): the arguments of `select` are
     // anchored to it while it sits at the original column of `from`; moving `from` with

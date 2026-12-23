@@ -3023,9 +3023,14 @@ impl<'a> IndentCtx<'a> {
             // The expression of a `from` clause (`QueryExpressionFormattingRule`'s indent
             // block on `from x in <expr>`, relative to `from`): when it starts its own line,
             // one level past `from` (a nested query, `from c in\n    from b in cs ...`).
+            // Only a nested query gets that line: `GetAdjustNewLinesOperation` gives the pair
+            // `in` / expression a line operation only when `IsNestedQueryExpression` (the
+            // expression is a query expression itself); any other expression on its own line
+            // (`(`, `db.Parent`, a call) just follows the clause's anchor.
             if kind == SyntaxKind::QueryClause
                 && cst.tokens[node.first_tok].token.text == "from"
                 && let Some(expr_id) = next_child_on_path
+                && cst.nodes[expr_id].kind == SyntaxKind::QueryExpression
                 && tok_idx == cst.nodes[expr_id].first_tok
                 && tok_idx > node.first_tok
                 && cst.tokens[tok_idx - 1].token.text == "in"
