@@ -13346,3 +13346,31 @@ fn comments_in_a_block_after_a_multi_line_string_use_the_line_where_the_string_s
         "class C {\n    void M() {\n        var s = Do(@\"a\nb\", x => {\n            // c1\n            x.A();\n        });\n        Do($\"\"\"\n            {a}\n            \"\"\", () => {\n            // c2\n            B();\n        }, y => y switch {\n            // c3\n            1 => 2,\n            _ => 3\n        });\n        if (Check(\"\"\"\n            z\n            \"\"\")) {\n            // c4\n            Q();\n        }\n    }\n}\n"
     );
 }
+#[test]
+fn documentation_comment_then_blank_line_then_directive_is_not_rewritten() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401) on Unix (platform newline `\n`).
+    // `CodeShapeAnalyzer.OnEndOfLine` resets the indentation after a blank line, so a directive
+    // below a `///` comment and a blank line is at column 0: the span keeps its CRLF. Right
+    // below the comment it looks indented and the span is rewritten (platform newline).
+    {
+        let mut options = test_options();
+        options.end_of_line = EndOfLine::Preserve;
+        options.rewritten_whitespace_newline = Some("\n");
+        options.preprocessor_symbols = Some(Vec::new());
+        assert_eq!(
+            format_str("namespace N\r\n{\r\n    class A { }\r\n    /// <summary>x</summary>\r\n#if NET7\r\n    [Obsolete]\r\n#endif\r\n    class B { }\r\n}\r\n", &options).formatted,
+            "namespace N\r\n{\r\n    class A { }\n    /// <summary>x</summary>\r\n#if NET7\r\n    [Obsolete]\r\n#endif\r\n    class B { }\r\n}\r\n"
+        );
+    }
+    {
+        let mut options = test_options();
+        options.end_of_line = EndOfLine::Preserve;
+        options.rewritten_whitespace_newline = Some("\n");
+        options.preprocessor_symbols = Some(Vec::new());
+        assert_eq!(
+            format_str("/// <summary>file</summary>\r\n\r\n#if X\r\nclass Z { }\r\n#endif\r\nclass C\r\n{\r\n    int a;\r\n    /// <summary>x</summary>\r\n\r\n    #region R\r\n    int b;\r\n    #endregion\r\n    /// <summary>x</summary>\r\n    \r\n#pragma warning disable X\r\n    int c;\r\n    /// <summary>x</summary>\r\n    /// <remarks>y</remarks>\r\n\r\n#nullable enable\r\n    int d;\r\n    /// <summary>x</summary>\r\n    // plain\r\n\r\n#if X\r\n    int e;\r\n#endif\r\n    /// <summary>x</summary>\r\n\r\n\r\n#region S\r\n    int f;\r\n#endregion\r\n    /// <summary>x</summary>\r\n\r#if X\r\n    int g;\r\n#endif\r\n}\r\n", &options).formatted,
+            "/// <summary>file</summary>\r\n\r\n#if X\r\nclass Z { }\r\n#endif\r\nclass C\r\n{\r\n    int a;\r\n    /// <summary>x</summary>\r\n\r\n    #region R\r\n    int b;\n    #endregion\r\n    /// <summary>x</summary>\r\n\n#pragma warning disable X\r\n    int c;\r\n    /// <summary>x</summary>\r\n    /// <remarks>y</remarks>\r\n\r\n#nullable enable\r\n    int d;\n    /// <summary>x</summary>\r\n    // plain\n\n#if X\r\n    int e;\r\n#endif\r\n    /// <summary>x</summary>\r\n\n\n    #region S\r\n    int f;\n    #endregion\r\n    /// <summary>x</summary>\r\n\n#if X\r\n    int g;\r\n#endif\r\n}\r\n"
+        );
+    }
+}
+

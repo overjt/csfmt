@@ -646,8 +646,9 @@ fn ends_with_unterminated_line(gap: &[SyntaxTrivia]) -> bool {
 }
 
 /// `CodeShapeAnalyzer` does not reset the line's indentation after a documentation comment
-/// (its line breaks are inside the trivia), so the directive looks indented and the span is
-/// always reformatted. Not when the comment is at column 0.
+/// (its line breaks are inside the trivia), so a directive right below it looks indented and
+/// the span is always reformatted. Not when the comment is at column 0, nor after a blank
+/// line (its `EndOfLine` trivia resets the indentation, `OnEndOfLine`).
 fn has_doc_comment_followed_by_directive(gap: &[SyntaxTrivia]) -> bool {
     (0..gap.len()).any(|i| {
         let first_of_comment = i == 0
@@ -665,16 +666,29 @@ fn has_doc_comment_followed_by_directive(gap: &[SyntaxTrivia]) -> bool {
         gap[i].kind == SyntaxKind::XmlDocComment
             && first_of_comment
             && indented
-            && gap[i + 1..]
-                .iter()
-                .find(|t| {
-                    !matches!(
-                        t.kind,
-                        SyntaxKind::Whitespace | SyntaxKind::EndOfLine | SyntaxKind::XmlDocComment
-                    )
-                })
-                .is_some_and(|t| t.kind == SyntaxKind::PreprocessorDirective)
+            && directive_below_doc_comment(&gap[i + 1..])
     })
+}
+
+/// Whether `rest`, the trivia after a documentation comment, reaches a directive before a
+/// blank line (in csfmt's tree, the comment's last line break is an `EndOfLine` trivia of its
+/// own; Roslyn's comment holds it, so only a second one is a blank line).
+fn directive_below_doc_comment(rest: &[SyntaxTrivia]) -> bool {
+    let mut line_breaks = 0;
+    for t in rest {
+        match t.kind {
+            SyntaxKind::Whitespace => {}
+            SyntaxKind::XmlDocComment => line_breaks = 0,
+            SyntaxKind::EndOfLine => {
+                line_breaks += 1;
+                if line_breaks > 1 {
+                    return false;
+                }
+            }
+            kind => return kind == SyntaxKind::PreprocessorDirective,
+        }
+    }
+    false
 }
 
 /// Token columns of the formatted output.
