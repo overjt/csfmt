@@ -1303,17 +1303,22 @@ fn apply_require_accessibility_modifiers(source: &str, options: &FormatOptions) 
             continue;
         }
 
-        // Defining partial methods without body (`partial void M();`) cannot safely take `private`.
-        if kind == SyntaxKind::MethodDeclaration
-            && has_partial
-            && cst.direct_child_nodes(node_id).into_iter().all(|c| {
-                !matches!(
-                    cst.nodes[c].kind,
-                    SyntaxKind::Block | SyntaxKind::ArrowExpressionClause
-                )
-            })
-        {
+        // Partial members without accessibility are implicitly private, and every part
+        // must agree: Roslyn never adds one (checked: `partial void M() { }` stays).
+        if has_partial && !kind.is_type_declaration() {
             continue;
+        }
+
+        // A partial type takes the accessibility of the type symbol, which another part may
+        // declare (checked: `partial class X` next to `public partial class X` in another
+        // file becomes `public partial class X`).
+        let mut access = default_access.to_string();
+        if has_partial {
+            match partial_type_accessibility(&cst, node_id) {
+                Some(Some(declared)) => access = declared,
+                Some(None) => {}
+                None => continue,
+            }
         }
 
         // Explicit interface implementations (`void IFoo.Bar()`, `int IFoo.Prop`, etc.) cannot have accessibility modifiers.
@@ -1328,11 +1333,87 @@ fn apply_require_accessibility_modifiers(source: &str, options: &FormatOptions) 
 
         edits.push(TextEdit {
             range: TextRange::new(insert_pos, insert_pos),
-            replacement: format!("{default_access} "),
+            replacement: format!("{access} "),
         });
     }
 
     apply_edits(source, edits)
+}
+
+/// The accessibility a partial type declaration without one gets: `Some(Some(keywords))`
+/// when another part in the file declares it, `Some(None)` (the default) when every part
+/// must be in this file (the type is nested in types that are not partial), and `None`
+/// when a part in another file could declare it (not known from this file).
+fn partial_type_accessibility(cst: &CstIndex<'_>, node_id: usize) -> Option<Option<String>> {
+    let identity = type_identity(cst, node_id);
+    for other in 0..cst.nodes.len() {
+        if other != node_id
+            && cst.nodes[other].kind.is_type_declaration()
+            && type_identity(cst, other) == identity
+        {
+            let keywords = accessibility_keywords(cst, other);
+            if !keywords.is_empty() {
+                return Some(Some(keywords.join(" ")));
+            }
+        }
+    }
+    let mut nested = false;
+    let mut parent = cst.nodes[node_id].parent;
+    while let Some(id) = parent {
+        if cst.nodes[id].kind.is_type_declaration() {
+            if cst.direct_child_tokens_iter(id).any(|t| {
+                let tok = cst.tokens[t].token;
+                tok.kind.is_keyword() && tok.text == "partial"
+            }) {
+                return None;
+            }
+            nested = true;
+        }
+        parent = cst.nodes[id].parent;
+    }
+    nested.then_some(None)
+}
+
+fn accessibility_keywords<'a>(cst: &CstIndex<'a>, node_id: usize) -> Vec<&'a str> {
+    cst.direct_child_tokens_iter(node_id)
+        .map(|t| cst.tokens[t].token)
+        .filter(|t| {
+            t.kind.is_keyword() && matches!(t.text.as_str(), "public" | "private" | "protected" | "internal" | "file")
+        })
+        .map(|t| t.text.as_str())
+        .collect()
+}
+
+/// The qualified name and arity of a type declaration (the parts of a partial type share it).
+fn type_identity(cst: &CstIndex<'_>, node_id: usize) -> String {
+    let mut parts = Vec::new();
+    let mut current = Some(node_id);
+    while let Some(id) = current {
+        let kind = cst.nodes[id].kind;
+        if kind.is_type_declaration() {
+            let name = cst
+                .direct_child_tokens_iter(id)
+                .map(|t| cst.tokens[t].token)
+                .find(|t| t.kind == SyntaxKind::Identifier)
+                .map_or("", |t| t.text.as_str());
+            let arity = cst
+                .direct_child_nodes_iter(id)
+                .find(|&c| cst.nodes[c].kind == SyntaxKind::TypeParameterList)
+                .map_or(0, |c| cst.direct_child_tokens_of_kind(c, SyntaxKind::Comma).len() + 1);
+            parts.push(format!("{name}`{arity}"));
+        } else if matches!(
+            kind,
+            SyntaxKind::NamespaceDeclaration | SyntaxKind::FileScopedNamespaceDeclaration
+        ) {
+            let text = cst.nodes[id].node.trimmed_text();
+            let head = text.split(['{', ';']).next().unwrap_or("");
+            let name: String = head.trim_start().trim_start_matches("namespace").chars().filter(|c| !c.is_whitespace()).collect();
+            parts.push(name);
+        }
+        current = cst.nodes[id].parent;
+    }
+    parts.reverse();
+    parts.join(".")
 }
 
 fn is_explicit_interface_member(cst: &CstIndex<'_>, node_id: usize) -> bool {

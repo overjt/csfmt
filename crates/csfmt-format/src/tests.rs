@@ -14763,3 +14763,25 @@ fn code_style_reindents_using_directives_moved_into_a_namespace() {
         "csharp_using_directive_placement = inside_namespace:warning",
     );
 }
+
+#[test]
+fn code_style_accessibility_of_partial_types_comes_from_their_other_parts() {
+    // dotnet format style output: the second part of `X` takes `public` from the first,
+    // `Z` (no part declares one) gets `internal`, nested `Q` `private`, and partial methods
+    // are never touched.
+    let options = code_style_options("dotnet_style_require_accessibility_modifiers = always:warning");
+    let input = "public partial class X { }\npartial class X { }\npartial class Z { }\nclass Y\n{\n    partial void M();\n    partial void M() { }\n    partial class Q { }\n}\n";
+    let res = format_str_with_mode(input, &options, FormatMode::CodeStyle);
+    // `Z` could have a part with another accessibility in another file: csfmt leaves it.
+    assert_eq!(res.formatted, "public partial class X { }\npublic partial class X { }\ninternal partial class Z { }\ninternal class Y\n{\n    partial void M();\n    partial void M() { }\n    private partial class Q { }\n}\n".replace("internal partial class Z", "partial class Z"));
+}
+
+#[test]
+fn code_style_leaves_top_level_partial_types_another_file_may_declare() {
+    // `partial class X` next to `public partial class X` in another file: dotnet format
+    // style writes `public` (the merged symbol's accessibility), never `internal`, which
+    // would not compile (CS0262). Without that file csfmt cannot know it, and leaves it.
+    let options = code_style_options("dotnet_style_require_accessibility_modifiers = always:warning");
+    let input = "partial class X { }\nnamespace N\n{\n    partial class Y { partial class Z { } }\n}\n";
+    assert_eq!(format_str_with_mode(input, &options, FormatMode::CodeStyle).formatted, input);
+}
