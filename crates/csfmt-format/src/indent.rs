@@ -1756,6 +1756,32 @@ impl<'a> IndentCtx<'a> {
         for (pos, &id) in outer.iter().enumerate() {
             let node = &cst.nodes[id];
             let braces = match node.kind {
+                // A collection expression is an alignment block from `[` to `]` relative to the
+                // first token on the line of the token before `[`
+                // (`AddBracketIndentationOperation`). Of a multi-line one, only its `]` can
+                // still move then: its pair is not spacing-suppressed (edge-exclusive lookup)
+                // and has a line operation that is (after a trailing `,`), so it was not
+                // anchored.
+                SyntaxKind::CollectionExpression => {
+                    if tok_idx + 1 != node.last_tok
+                        || node.first_tok == 0
+                        || cst.tokens[node.first_tok].token.kind != SyntaxKind::OpenBracket
+                        || cst.tokens[tok_idx].token.kind != SyntaxKind::CloseBracket
+                    {
+                        continue;
+                    }
+                    let base = node.first_tok - 1;
+                    let base_line = self.string_owner_line(
+                        self.line_map.line_of(cst.tokens[base].token.range.start),
+                    );
+                    if self.anchored_line(base_line) {
+                        let delta = self.line_delta(base_line, computed);
+                        if delta != 0 {
+                            return Some(delta);
+                        }
+                    }
+                    continue;
+                }
                 SyntaxKind::AnonymousObjectCreationExpression
                 | SyntaxKind::ObjectCreationExpression
                 | SyntaxKind::ArrayCreationExpression
