@@ -11409,3 +11409,99 @@ fn close_brace_of_a_body_breaks_before_the_comma_of_a_switch_expression_arm() {
 "#;
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn leading_comma_in_object_initializer_keeps_its_column_with_the_creation_line() {
+    // A `,` that starts a line in an object initializer or anonymous type has no line
+    // operation in Roslyn: it stays where it is, shifted only with the line of its alignment
+    // block's base token (checked with dotnet format).
+    let input = r#"class C
+{
+    object M()
+    {
+            var a = new P
+            {
+                Inner =
+                {
+                    A = 1
+                        ,
+                    B = 2
+                },
+                X = new Q { A = 1
+                    , B = 2 }
+            };
+            F(new P
+            {
+                A = 1
+                      ,
+                B = 2
+            });
+            var b = x with
+            {
+                A = 1
+                      ,
+                B = 2
+            };
+            var c = new
+            {
+                A = 1
+                      ,
+                B = 2
+            };
+        var d = new P()
+        {
+            A = 1
+                  ,
+            B = 2
+        };
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    object M()
+    {
+        var a = new P
+        {
+            Inner =
+                {
+                    A = 1
+                        ,
+                    B = 2
+                },
+            X = new Q
+            {
+                A = 1
+                ,
+                B = 2
+            }
+        };
+        F(new P
+        {
+            A = 1
+                  ,
+            B = 2
+        });
+        var b = x with
+        {
+            A = 1
+                  ,
+            B = 2
+        };
+        var c = new
+        {
+            A = 1
+                  ,
+            B = 2
+        };
+        var d = new P()
+        {
+            A = 1
+                  ,
+            B = 2
+        };
+    }
+}
+"#;
+    assert_ws(input, expected, &test_options());
+}

@@ -2615,6 +2615,23 @@ impl<'a> IndentCtx<'a> {
                 }
 
                 if tok_idx > open_idx && tok_idx < close_idx {
+                    // A `,` that starts a line between the members of an object initializer or
+                    // an anonymous type: no rule gives the pair before it a line operation, so
+                    // Roslyn leaves it where it is, moved only with its alignment block's base
+                    // token (the creation expression's line).
+                    if tok.kind == SyntaxKind::Comma
+                        && cst.tokens[tok_idx].parent == node_id
+                        && self.original.starts_line(tok_idx, cst.tokens.len()) == Some(true)
+                        && let Some(base) = if kind == SyntaxKind::AnonymousObjectCreationExpression {
+                            Some(node.first_tok)
+                        } else {
+                            self.initializer_alignment_base(node_id)
+                        }
+                    {
+                        let base_line = line_map.line_of(cst.tokens[base].token.range.start);
+                        return (orig_tok_cols as isize + self.line_delta(base_line, computed))
+                            .max(0) as usize;
+                    }
                     // K&R lambda body (`}, y => {`, `.Then(() => {`) or braces on a line that
                     // starts by closing an earlier argument (`}, n => new {`): one level past
                     // the line holding `{`, like Roslyn.
