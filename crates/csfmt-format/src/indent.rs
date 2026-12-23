@@ -10,6 +10,7 @@ use csfmt_syntax::{SyntaxError, SyntaxKind, SyntaxNode, SyntaxToken, SyntaxTrivi
 use crate::indentation_tree::{OriginalLayout, TokenColumns};
 use crate::cst::{
     CstIndex, FrozenInitializers, LineMap, MissingTokens, PatternBraces, SkippedTokens,
+    SuppressedParameters,
     is_collection_initializer,
     overlaps_any_error,
 };
@@ -285,6 +286,7 @@ pub(crate) fn format_indent_with_cst<'a>(
     };
     let declarations = crate::spacing::suppressed_declaration_gaps(cst, options, false);
     let declaration_pairs = crate::spacing::suppressed_declaration_gaps(cst, options, true);
+    let parameters = SuppressedParameters::build(cst);
     let mut path_buf: Vec<usize> = Vec::with_capacity(32);
     let mut cont_lines_buf: Vec<usize> = Vec::with_capacity(16);
     let mut regions: Option<RegionRules> = None;
@@ -397,6 +399,33 @@ pub(crate) fn format_indent_with_cst<'a>(
                     continue;
                 }
             }
+            // Inside a parameter whose attributes span several lines, no line operation
+            // applies: a line keeps its column, unless it starts one of the two edge pairs,
+            // which have no spacing suppression for anchors (`IsSpacingSuppressed(pairIndex)`)
+            // and then move with their anchor, when no rule gives them a line operation
+            // (`AnchorOperationCandidate`; `TokenBasedFormattingRule` gives the token after
+            // an attribute list's `]` one).
+            LineAnchor::Token(tok_idx) if parameters.suppresses_gap_before(*tok_idx) => {
+                let tok = *tok_idx;
+                if cst.has_comment_or_directive_between(tok - 1, tok) {
+                    continue;
+                }
+                let after_attributes = cst.tokens[tok - 1].token.kind == SyntaxKind::CloseBracket
+                    && cst.nodes[cst.tokens[tok - 1].parent].kind == SyntaxKind::AttributeList;
+                let delta = (!parameters.suppresses_pair_before(tok) && !after_attributes)
+                    .then(|| ctx.anchor_line(tok))
+                    .flatten()
+                    .map(|anchor| ctx.line_delta(anchor, &line_target_cols))
+                    .filter(|&delta| delta != 0);
+                match delta {
+                    Some(delta) => (orig_cols[line] as isize + delta).max(0) as usize,
+                    None => leading_ws_cols(content, options.tab_width),
+                }
+            }
+            LineAnchor::LeadingTrivia {
+                owner_tok: Some(owner),
+                ..
+            } if parameters.suppresses_gap_before(*owner) => continue,
             // Spacing is suppressed from the gap before a frozen brace initializer's `{`
             // (`ComplexTrivia.ShouldFormat`): its comment lines stay as written.
             LineAnchor::LeadingTrivia {

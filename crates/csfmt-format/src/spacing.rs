@@ -5,7 +5,7 @@ use csfmt_syntax::{SyntaxElement, SyntaxError, SyntaxKind, SyntaxToken, TextRang
 
 use crate::TextEdit;
 use crate::cst::{
-    CstIndex, FrozenInitializers, MissingTokens, SkippedTokens, apply_edits,
+    CstIndex, FrozenInitializers, MissingTokens, SkippedTokens, SuppressedParameters, apply_edits,
     is_collection_initializer, overlaps_any_error,
 };
 use crate::patterns::{PatternRole, PatternRoles};
@@ -72,6 +72,7 @@ pub(crate) fn format_spacing_with_cst(
     let missing = MissingTokens::build(cst, errors);
     let skipped = SkippedTokens::build(cst, errors);
     let declarations = suppressed_declaration_gaps(cst, options, false);
+    let parameters = SuppressedParameters::build(cst);
 
     for i in 0..cst.tokens.len() {
         // Roslyn always strips trailing horizontal whitespace immediately after a code token
@@ -88,7 +89,8 @@ pub(crate) fn format_spacing_with_cst(
             });
         // (Inside a declaration whose spacing is suppressed, Roslyn leaves trivia holding a
         // comment or a directive alone: `ComplexTrivia.ShouldFormat`.)
-        let suppressed_complex = declarations.get(i + 1).copied().unwrap_or(false)
+        let suppressed_complex = (declarations.get(i + 1).copied().unwrap_or(false)
+            || parameters.suppresses_gap_before(i + 1))
             && crate::indent::complex_gap(cst, i + 1);
         if !cst.is_in_error_node(i)
             && !frozen_before_comment
@@ -195,7 +197,7 @@ pub(crate) fn format_spacing_with_cst(
             continue;
         }
 
-        if declarations.get(j).copied().unwrap_or(false) {
+        if declarations.get(j).copied().unwrap_or(false) || parameters.suppresses_gap_before(j) {
             if let Some(edit) =
                 unusable_whitespace_rewrite(source, cst.tokens[i].token, cst.tokens[j].token, options.tab_width)
             {

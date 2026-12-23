@@ -832,6 +832,79 @@ impl FrozenInitializers {
     }
 }
 
+/// Parameters with attributes that span several lines (`[Foo(1)]\n int x`):
+/// `SuppressFormattingRule` adds `AddSuppressAllOperationIfOnMultipleLine` from the first
+/// attribute's `[` to the parameter's last token, so neither spacing nor line operations touch
+/// the gaps inside (`FormattingContext.IsSpacingSuppressed` / `IsWrappingSuppressed` on the
+/// span between two tokens, edge-exclusive: the gap before `[` is formatted). Anchor and base
+/// token deltas look at the token pair instead (`IsSpacingSuppressed(pairIndex)`), which is
+/// not suppressed for the pair after `[` nor the one before the last token: such a line still
+/// moves with its anchor.
+#[derive(Default)]
+pub(crate) struct SuppressedParameters {
+    /// `(open bracket, last token)` index pairs, sorted, outermost only.
+    ranges: Vec<(usize, usize)>,
+}
+
+impl SuppressedParameters {
+    pub(crate) fn build(cst: &CstIndex<'_>) -> Self {
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        for (id, node) in cst.nodes.iter().enumerate() {
+            if node.kind != SyntaxKind::Parameter || node.in_error || node.last_tok <= node.first_tok {
+                continue;
+            }
+            let Some(attributes) = cst
+                .direct_child_nodes_iter(id)
+                .find(|&c| cst.nodes[c].kind == SyntaxKind::AttributeList)
+            else {
+                continue;
+            };
+            let open = cst.nodes[attributes].first_tok;
+            let last = node.last_tok - 1;
+            // (Not across a directive: without the project's symbols, the attributes may be
+            // in a branch Roslyn reads as disabled text.)
+            if cst.tokens[open].token.kind == SyntaxKind::OpenBracket
+                && cst.has_newline_within(open, last)
+                && !(open..last).any(|t| {
+                    cst.tokens[t + 1]
+                        .token
+                        .leading_trivia
+                        .iter()
+                        .any(|tr| tr.kind == SyntaxKind::PreprocessorDirective)
+                })
+            {
+                ranges.push((open, last));
+            }
+        }
+        ranges.sort_unstable();
+        let mut outer: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+        for r in ranges {
+            if outer.last().is_none_or(|&(_, last)| r.0 > last) {
+                outer.push(r);
+            }
+        }
+        Self { ranges: outer }
+    }
+
+    fn range_of(&self, tok_idx: usize) -> Option<(usize, usize)> {
+        let end = self.ranges.partition_point(|&(open, _)| open <= tok_idx);
+        end.checked_sub(1)
+            .map(|i| self.ranges[i])
+            .filter(|&(_, last)| tok_idx <= last)
+    }
+
+    /// Whether the gap before token `next_idx` is suppressed (spacing and line operations).
+    pub(crate) fn suppresses_gap_before(&self, next_idx: usize) -> bool {
+        self.range_of(next_idx).is_some_and(|(open, _)| next_idx > open)
+    }
+
+    /// Whether the token pair ending at `next_idx` is suppressed for anchors and deltas.
+    pub(crate) fn suppresses_pair_before(&self, next_idx: usize) -> bool {
+        self.range_of(next_idx)
+            .is_some_and(|(open, last)| next_idx > open + 1 && next_idx < last)
+    }
+}
+
 /// `true` for an `InitializerExpression` that Roslyn classifies as a collection, array or
 /// complex-element initializer (not an object initializer or anonymous type).
 pub(crate) fn is_collection_initializer(cst: &CstIndex<'_>, node_id: usize) -> bool {

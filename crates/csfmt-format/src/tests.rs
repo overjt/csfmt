@@ -1099,6 +1099,31 @@ fn unterminated_last_line_rewrites_the_span_before_end_of_file() {
     assert_ws(input, input, &opts);
 }
 
+/// A parameter whose attributes span several lines is not formatted from its first `[` to
+/// its last token (`SuppressFormattingRule`: `AddSuppressAllOperationIfOnMultipleLine`): no
+/// spacing, no line operation, no anchor delta for the lines inside; a line starting at the
+/// token after `[` or at the last token still moves with its anchor, unless it follows the
+/// `]` of an attribute list (that pair has a line operation). Trailing whitespace and tabs
+/// are still rewritten. Verified with `dotnet format whitespace`.
+#[test]
+fn multi_line_parameter_attributes_suppress_formatting() {
+    let input = "class C\n{\n    void M1(\n        [Foo(1,2)]   \n\t\tint  x,\n        [Bar]  // c  \n          int y, [Baz(1,2)] int z)\n    {\n    }\n    void M2([Foo]\n      int\n     x, [A] int\n  z)\n    {\n    }\n    void M3(\n        [Foo(\n            1,\n         2)] int y,\n        [\n  Foo] int w)\n    {\n    }\n    Action<int> a = ([Foo]\n        x) => { };\n    Action<int> b = ([Foo] int\n        x) => { };\n}\n";
+    let mut opts = test_options();
+    opts.indent_size = 2;
+    opts.space_after_comma = false;
+    let expected = "class C\n{\n  void M1(\n      [Foo(1,2)]\n        int  x,\n      [Bar]  // c  \n          int y,[Baz(1,2)] int z)\n  {\n  }\n  void M2([Foo]\n      int\n   x,[A] int\nz)\n  {\n  }\n  void M3(\n      [Foo(\n            1,\n         2)] int y,\n      [\nFoo] int w)\n  {\n  }\n  Action<int> a = ([Foo]\n        x) =>\n  { };\n  Action<int> b = ([Foo] int\n      x) =>\n  { };\n}\n";
+    assert_ws(input, expected, &opts);
+    // Every spacing option is suppressed inside; the gap before `[` is formatted.
+    let input = "class C\n{\n    internal C(\n        [Foo(A.B | A.C, 2)]\n        Type t, [Bar(A.B | A.C, 2)] int x)\n    {\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_before_dot = true;
+    opts.space_after_dot = true;
+    opts.space_around_binary_operators = BinaryOperatorSpacing::None;
+    opts.space_between_method_declaration_parameter_list_parentheses = true;
+    let expected = "class C\n{\n    internal C(\n        [Foo(A.B | A.C, 2)]\n        Type t, [Bar(A . B|A . C, 2)] int x )\n    {\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+}
+
 /// `csharp_space_around_declaration_statements = ignore`: Spacing is suppressed from the first to the last token of fields, events, local
 /// declarations (using declarations too) and enum members; properties, assignments and `for`
 /// headers are spaced as usual.
