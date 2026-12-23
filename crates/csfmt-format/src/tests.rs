@@ -12616,3 +12616,13 @@ fn switch_on_a_tuple_takes_the_control_flow_keyword_space_option() {
     options.space_after_keywords_in_control_flow_statements = false;
     assert_ws("class C\n{\n    void M()\n    {\n        switch (a, b)\n        {\n            default: break;\n        }\n        switch ((a, b)) { default: break; }\n        if ((a, b) == (1, 2)) { }\n    }\n}\n", "class C\n{\n    void M()\n    {\n        switch(a, b)\n        {\n            default: break;\n        }\n        switch((a, b)) { default: break; }\n        if((a, b) == (1, 2)) { }\n    }\n}\n", &options);
 }
+
+#[test]
+fn interpolation_holes_keep_only_edge_gaps_holding_a_comment() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): a hole is formatted even when
+    // it holds `//` or `/*` in a string literal or a comment between its tokens; the gap
+    // after `{` or before the hole's end is removed unless it holds a comment, which Roslyn
+    // leaves as written (with the line break that ends a `//` comment).
+    let options = test_options();
+    assert_ws("class C\n{\n    void M()\n    {\n        var a = $\"{( !x.A ? \" // b\" : null )}\";\n        var b = $\"{F( \"/* x */\" ,1 )}\";\n        var c = $\"{F( 1 /* c */ ,2 )}\";\n        var d = $\"{ /* c */x+1 }\";\n        var e = $@\"{x+1 // c\n}\";\n        var f = $@\"{ // c\n            x+1}\";\n        var g = $\"{x+1/* c */,5}\";\n        var h = $@\"{\n            // c\n            F( 1 ,2 )\n        }\";\n    }\n}\n", "class C\n{\n    void M()\n    {\n        var a = $\"{(!x.A ? \" // b\" : null)}\";\n        var b = $\"{F(\"/* x */\", 1)}\";\n        var c = $\"{F(1 /* c */ , 2)}\";\n        var d = $\"{ /* c */x + 1}\";\n        var e = $@\"{x + 1 // c\n}\";\n        var f = $@\"{ // c\n            x + 1}\";\n        var g = $\"{x + 1/* c */,5}\";\n        var h = $@\"{\n            // c\n            F(1, 2)}\";\n    }\n}\n", &options);
+}

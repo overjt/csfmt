@@ -132,9 +132,14 @@ fn format_expression(
     newline: &str,
     options: &FormatOptions,
 ) -> Option<String> {
-    let trimmed = expression.trim();
-    // Comments (and anything that could hide one) are left alone, like empty holes.
-    if trimmed.is_empty() || trimmed.contains("//") || trimmed.contains("/*") {
+    // The gaps between the hole's `{` and the expression's first token, and between its
+    // last token and the hole's end, are trivia of those tokens: Roslyn removes their
+    // whitespace but leaves a gap holding a comment as written (`{ /* c */x}`, `{x // c\n}`).
+    let (lead, trimmed, trail) = split_edge_trivia(expression)?;
+    let lead = if lead.trim().is_empty() { "" } else { lead };
+    let edge_trail = if trail.trim().is_empty() { "" } else { trail };
+    // (A first token on its own line after a comment would need the hole's layout.)
+    if lead.contains('\n') && trimmed.contains('\n') {
         return None;
     }
     let single_line = !trimmed.contains('\n');
@@ -165,11 +170,7 @@ fn format_expression(
         (e.recovery == Recovery::MissingToken && e.range.start == body_end)
             || (e.recovery == Recovery::SkippedToken && e.range.end == body_end)
     });
-    let trailing = if keeps_trailing {
-        &expression[expression.trim_end().len()..]
-    } else {
-        ""
-    };
+    let trailing = if keeps_trailing { trail } else { edge_trail };
     let formatted = format_impl(&wrapped, &inner, FormatMode::Whitespace, false).formatted;
     if !non_trivia_tokens_match(&wrapped, &formatted) {
         return None;
@@ -186,9 +187,26 @@ fn format_expression(
         .strip_suffix(suffix.as_str())?;
     if single_line {
         // A one-line expression stays on one line.
-        return (!body.contains('\n')).then(|| format!("{body}{trailing}"));
+        return (!body.contains('\n')).then(|| format!("{lead}{body}{trailing}"));
     }
-    shift_lines(body, -delta, newline, &inner).map(|body| format!("{body}{trailing}"))
+    shift_lines(body, -delta, newline, &inner).map(|body| format!("{lead}{body}{trailing}"))
+}
+
+/// Splits a hole expression into the trivia before its first token, the text from its first
+/// token to the end of its last one, and the trivia after it (`None` without tokens).
+fn split_edge_trivia(expression: &str) -> Option<(&str, &str, &str)> {
+    let wrapper = format!("{PREFIX}{expression}{SUFFIX}");
+    let parsed = csfmt_syntax::parse(&wrapper);
+    let end = PREFIX.len() + expression.len();
+    let tokens: Vec<_> = parsed
+        .syntax()
+        .tokens()
+        .filter(|t| t.range.start >= PREFIX.len() && t.range.end <= end && !t.range.is_empty())
+        .map(|t| t.range)
+        .collect();
+    let first = tokens.first()?.start - PREFIX.len();
+    let last = tokens.last()?.end - PREFIX.len();
+    Some((&expression[..first], &expression[first..last], &expression[last..]))
 }
 
 /// `true` when a `;` outside any brackets lies in `start..end` of the parsed wrapper.
