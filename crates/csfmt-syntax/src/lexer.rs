@@ -587,6 +587,14 @@ impl<'a> Lexer<'a> {
             return Some(self.make_trivia(SyntaxKind::PreprocessorDirective, start));
         }
 
+        // A `#` after other text on its line (`F(a #, b);`): Roslyn's lexer still reads a
+        // directive there (`LexDirectiveAndExcludedTrivia` with `isAfterNonWhitespaceOnLine`),
+        // a bad directive that takes the rest of the line, in leading or trailing trivia.
+        if b == b'#' && !self.at_line_start {
+            self.skip_to_eol();
+            return Some(self.make_trivia(SyntaxKind::PreprocessorDirective, start));
+        }
+
         None
     }
 

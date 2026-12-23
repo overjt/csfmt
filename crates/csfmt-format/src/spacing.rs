@@ -72,7 +72,7 @@ pub(crate) fn format_spacing_with_cst(
     let missing = MissingTokens::build(cst, errors);
     let skipped = SkippedTokens::build(cst, errors);
     let declarations = suppressed_declaration_gaps(cst, options, false);
-    let parameters = SuppressedParameters::build(cst);
+    let parameters = SuppressedParameters::build(cst, options.preprocessor_symbols.is_some());
 
     for i in 0..cst.tokens.len() {
         // Roslyn always strips trailing horizontal whitespace immediately after a code token
@@ -261,7 +261,7 @@ pub(crate) fn token_changing_operator_joins(
     let skipped = SkippedTokens::build(cst, errors);
     // (Not where spacing is suppressed: `ignore`d declarations, multi-line parameters.)
     let declarations = suppressed_declaration_gaps(cst, options, false);
-    let parameters = SuppressedParameters::build(cst);
+    let parameters = SuppressedParameters::build(cst, options.preprocessor_symbols.is_some());
     for i in 0..cst.tokens.len() - 1 {
         let j = i + 1;
         if !(is_binary_or_assignment_operator_token(cst, i)
@@ -311,7 +311,7 @@ fn wrapped_initializer_ranges(cst: &CstIndex<'_>) -> Vec<(usize, usize)> {
         };
         if open > 0
             && !cst.tokens_on_same_line(open - 1, open)
-            && !cst.has_newline_within(open, close)
+            && !cst.has_line_break_between(open, close)
         {
             ranges.push((open, close));
         }
@@ -474,6 +474,17 @@ fn desired_spacing(
                 | "fixed"
                 | "when"
         )
+    {
+        return bool_space(options.space_after_keywords_in_control_flow_statements);
+    }
+    // A switch statement on a tuple, `switch (a, b)`, has no parentheses of its own: the `(`
+    // is the tuple's. The rule checks only the keyword before `(` ("Parent check not
+    // needed"), so the option applies to it too.
+    if next.kind == SyntaxKind::OpenParen
+        && next_pk == SyntaxKind::TupleExpression
+        && prev_pk == SyntaxKind::SwitchStatement
+        && cst.nodes[next_parent].parent == Some(prev_parent)
+        && prev.is_keyword("switch")
     {
         return bool_space(options.space_after_keywords_in_control_flow_statements);
     }
@@ -1222,7 +1233,7 @@ fn is_compact_element_of_multi_line_initializer(cst: &CstIndex<'_>, node_id: usi
     cst.nodes[outer].kind == SyntaxKind::InitializerExpression
         && cst
             .brace_pair(outer)
-            .is_some_and(|(open, close)| cst.has_newline_within(open, close))
+            .is_some_and(|(open, close)| cst.has_line_break_between(open, close))
         && is_compact_brace_initializer(cst, node_id)
 }
 
@@ -1373,7 +1384,7 @@ fn is_compact_brace_initializer(cst: &CstIndex<'_>, init_node_id: usize) -> bool
     let Some((open_idx, close_idx)) = cst.brace_pair(init_node_id) else {
         return false;
     };
-    if open_idx + 1 >= close_idx || cst.has_newline_within(open_idx, close_idx) {
+    if open_idx + 1 >= close_idx || cst.has_line_break_between(open_idx, close_idx) {
         return false;
     }
     let open_end = cst.tokens[open_idx].token.range.end;

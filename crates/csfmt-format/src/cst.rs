@@ -622,13 +622,36 @@ impl MissingTokens {
 /// (`ContainsSkippedTokensOrText` makes `ComplexTrivia` refuse every change): the gaps on both
 /// sides of a skipped token keep their text, trailing whitespace included, and so does the
 /// indentation of a line that starts with one or right after one.
+///
+/// A gap holding a directive after other text on its line (`F(a #, b);`, a bad directive
+/// that takes the rest of the line) is left as written the same way.
 pub(crate) struct SkippedTokens {
     /// Indexed by token index in `CstIndex::tokens`; empty when no token was skipped.
     skipped: Vec<bool>,
+    /// Indexed by the index of the token after the gap (`tokens.len()`: end of file); empty
+    /// when no gap holds a mid-line directive.
+    mid_line_directive: Vec<bool>,
 }
 
 impl SkippedTokens {
     pub(crate) fn build(cst: &CstIndex<'_>, errors: &[csfmt_syntax::SyntaxError]) -> Self {
+        let mut mid_line_directive = Vec::new();
+        for idx in 0..=cst.tokens.len() {
+            let leading = match cst.tokens.get(idx) {
+                Some(entry) => &entry.token.leading_trivia,
+                None => match cst.eof {
+                    Some(eof) => &eof.leading_trivia,
+                    None => continue,
+                },
+            };
+            let trailing = idx.checked_sub(1).map(|i| &cst.tokens[i].token.trailing_trivia);
+            if gap_has_mid_line_directive(idx == 0, trailing.into_iter().flatten().chain(leading)) {
+                if mid_line_directive.is_empty() {
+                    mid_line_directive = vec![false; cst.tokens.len() + 1];
+                }
+                mid_line_directive[idx] = true;
+            }
+        }
         let mut skipped = Vec::new();
         for error in errors.iter().filter(|e| e.recovery == csfmt_syntax::Recovery::SkippedToken) {
             let offset = error.range.start;
@@ -640,17 +663,42 @@ impl SkippedTokens {
                 skipped[idx] = true;
             }
         }
-        Self { skipped }
+        Self {
+            skipped,
+            mid_line_directive,
+        }
     }
 
     pub(crate) fn is_skipped(&self, idx: usize) -> bool {
         self.skipped.get(idx).copied().unwrap_or(false)
     }
 
-    /// Whether the gap between token `idx - 1` and token `idx` is skipped-tokens trivia.
+    /// Whether the gap between token `idx - 1` and token `idx` is skipped-tokens trivia (or
+    /// holds a mid-line directive).
     pub(crate) fn keeps_gap_before(&self, idx: usize) -> bool {
-        self.is_skipped(idx) || (idx > 0 && self.is_skipped(idx - 1))
+        self.is_skipped(idx)
+            || (idx > 0 && self.is_skipped(idx - 1))
+            || self.mid_line_directive.get(idx).copied().unwrap_or(false)
     }
+}
+
+/// Whether a gap's trivia holds a directive that does not start its line (only whitespace
+/// before it since the last line break, or the start of the file).
+fn gap_has_mid_line_directive<'t>(
+    at_file_start: bool,
+    trivia: impl Iterator<Item = &'t csfmt_syntax::SyntaxTrivia>,
+) -> bool {
+    let mut line_start = at_file_start;
+    for t in trivia {
+        match t.kind {
+            SyntaxKind::EndOfLine => line_start = true,
+            SyntaxKind::Whitespace => {}
+            SyntaxKind::DisabledText => line_start = t.text.ends_with(['\n', '\r']),
+            SyntaxKind::PreprocessorDirective if !line_start => return true,
+            _ => line_start = false,
+        }
+    }
+    false
 }
 
 /// Returns `true` if `range` overlaps any `SyntaxError` range.
@@ -788,7 +836,7 @@ impl FrozenInitializers {
             } else {
                 open.saturating_sub(1)
             };
-            if cst.has_newline_within(first, close) {
+            if cst.has_line_break_between(first, close) {
                 ranges.push((open, close));
             }
         }
@@ -878,7 +926,9 @@ pub(crate) struct SuppressedParameters {
 }
 
 impl SuppressedParameters {
-    pub(crate) fn build(cst: &CstIndex<'_>) -> Self {
+    /// `symbols_known`: the parse evaluated the conditional directives with the project's
+    /// symbols, as Roslyn does (otherwise every `#if` branch was read as code).
+    pub(crate) fn build(cst: &CstIndex<'_>, symbols_known: bool) -> Self {
         let mut ranges: Vec<(usize, usize)> = Vec::new();
         for (id, node) in cst.nodes.iter().enumerate() {
             if node.kind != SyntaxKind::Parameter || node.in_error || node.last_tok <= node.first_tok {
@@ -892,22 +942,13 @@ impl SuppressedParameters {
             };
             let open = cst.nodes[attributes].first_tok;
             let last = node.last_tok - 1;
-            // (Not across a conditional directive: without the project's symbols, the
-            // attributes may be in a branch Roslyn reads as disabled text. Other directives
-            // (`#pragma`, `#nullable`, `#region`) change nothing. Only line breaks between
-            // tokens count, `TwoTokensOriginallyOnSameLine`: not those inside a multi-line raw
-            // string.)
+            // (Without the project's symbols, not when the `[` is inside a conditional branch
+            // that ends within the parameter: the attributes may be in a branch Roslyn reads
+            // as disabled text. Only line breaks between tokens count,
+            // `TwoTokensOriginallyOnSameLine`: not those inside a multi-line raw string.)
             if cst.tokens[open].token.kind == SyntaxKind::OpenBracket
                 && cst.has_line_break_between(open, last)
-                && !(open..last).any(|t| {
-                    cst.tokens[t + 1].token.leading_trivia.iter().any(|tr| {
-                        tr.kind == SyntaxKind::PreprocessorDirective
-                            && matches!(
-                                tr.text.trim_start_matches('#').split_whitespace().next(),
-                                Some("if" | "elif" | "else" | "endif")
-                            )
-                    })
-                })
+                && (symbols_known || !leaves_conditional_branch(cst, open, last))
             {
                 ranges.push((open, last));
             }
@@ -939,6 +980,28 @@ impl SuppressedParameters {
         self.range_of(next_idx)
             .is_some_and(|(open, last)| next_idx > open + 1 && next_idx < last)
     }
+}
+
+/// Whether a conditional directive between tokens `open` and `last` closes or switches a
+/// branch opened before `open` (`#endif`, `#else` or `#elif` without its `#if` in between).
+fn leaves_conditional_branch(cst: &CstIndex<'_>, open: usize, last: usize) -> bool {
+    let mut depth = 0usize;
+    for entry in &cst.tokens[open + 1..=last] {
+        for trivia in &entry.token.leading_trivia {
+            if trivia.kind != SyntaxKind::PreprocessorDirective {
+                continue;
+            }
+            let body = trivia.text.trim_start().trim_start_matches('#').trim_start();
+            let keyword = &body[..body.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(body.len())];
+            match keyword {
+                "if" => depth += 1,
+                "endif" if depth > 0 => depth -= 1,
+                "endif" | "else" | "elif" if depth == 0 => return true,
+                _ => {}
+            }
+        }
+    }
+    false
 }
 
 /// `true` for an `InitializerExpression` that Roslyn classifies as a collection, array or

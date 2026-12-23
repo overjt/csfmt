@@ -4129,7 +4129,11 @@ impl Parser {
                     ));
                     continue;
                 }
-                if self.at_kw("switch") && self.at_n(1, SyntaxKind::OpenBrace) {
+                // Roslyn's switch expression binds looser than unary operators and casts
+                // (`Precedence.Switch`, between multiplicative and range): `-x switch {}` and
+                // `await x switch {}` switch on `-x` and `await x`, whose operands are parsed
+                // at 27.
+                if min_bp <= 26 && self.at_kw("switch") && self.at_n(1, SyntaxKind::OpenBrace) {
                     lhs = SyntaxElement::Node(self.parse_switch_expression(lhs));
                     continue;
                 }

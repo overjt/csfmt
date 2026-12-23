@@ -57,7 +57,7 @@ pub(crate) fn format_newlines_with_cst(
         if open_idx == 0 {
             continue;
         }
-        if !cst.has_newline_within(open_idx, close_idx) {
+        if !cst.has_line_break_between(open_idx, close_idx) {
             // With the option off, `NewLineUserSettingFormattingRule` forces the space before
             // a one-line pattern's `{` too (`x is\n{ A: 1 }` joins), except at the start of a
             // switch expression arm (after `,` or `{`: `ForceSpacesIfOnSingleLine`).
@@ -89,7 +89,9 @@ pub(crate) fn format_newlines_with_cst(
     // `x is int[]\n    ? a : b`: the `ForceSpaces` of "no space between an array type and ?"
     // joins the lines, like those of ranges and indexes (`a..\n b`, `^\n 1`).
     for j in 1..cst.tokens.len() {
-        if (crate::spacing::question_after_array_type(cst, j) || range_or_index_gap(cst, j))
+        if (crate::spacing::question_after_array_type(cst, j)
+            || range_or_index_gap(cst, j)
+            || is_var_deconstruction_paren(cst, j))
             && !cst.is_in_error_node(j)
             && !missing.before(j)
         {
@@ -200,7 +202,7 @@ pub(crate) fn format_newlines_with_cst(
         {
             let info = &cst.nodes[node_id];
             let is_multiline = info.last_tok > info.first_tok
-                && (cst.has_newline_within(info.first_tok, info.last_tok - 1)
+                && (cst.has_line_break_between(info.first_tok, info.last_tok - 1)
                     || cst.ends_with_missing_token_on_a_later_line(node_id));
             // Roslyn never splits a query written on one line (whatever
             // `csharp_preserve_single_line_statements` says).
@@ -832,7 +834,7 @@ fn handle_brace_container(
             && cst.parent_kind(node_id) == Some(SyntaxKind::ObjectCreationExpression)
             && is_object_initializer(cst, node_id)
             && let Some(parent) = cst.nodes[node_id].parent
-            && cst.has_newline_within(cst.nodes[parent].first_tok, open_idx)
+            && cst.has_line_break_between(cst.nodes[parent].first_tok, open_idx)
         {
             set_directive(directives, open_idx, GapDirective::EnsureNewline);
             return;
@@ -1015,6 +1017,25 @@ pub(crate) fn brace_newline_setting(
     }
 }
 
+/// Whether token `j` is the `(` of a deconstruction declaration's designation after `var`
+/// (`var (a, b) = F()`, `foreach (var (a, b) in x)`; not a `var (a, b)` pattern):
+/// `IsOpenParenInVarDeconstructionDeclaration`, one space with `ForceSpaces`, which joins
+/// the lines.
+fn is_var_deconstruction_paren(cst: &CstIndex<'_>, j: usize) -> bool {
+    let entry = &cst.tokens[j];
+    let before = &cst.tokens[j - 1];
+    entry.token.kind == SyntaxKind::OpenParen
+        && cst.nodes[entry.parent].kind == SyntaxKind::TupleExpression
+        && cst.nodes[entry.parent].first_tok == j
+        && before.token.text == "var"
+        && cst.nodes[entry.parent].parent == Some(before.parent)
+        && match cst.nodes[before.parent].kind {
+            SyntaxKind::TupleExpression => cst.nodes[before.parent].first_tok == j - 1,
+            SyntaxKind::ForEachStatement => true,
+            _ => false,
+        }
+}
+
 /// Whether the gap before token `j` is one `SpacingFormattingRule` gives no space with
 /// `ForceSpaces`, which joins the lines: around the `..` of a range expression on the side of
 /// an operand (`a..b`, `a..`, `..b`; not a spread `[.. a]` nor a slice pattern) and after
@@ -1071,7 +1092,7 @@ fn clause_line_break(exact: bool) -> GapDirective {
 fn inside_single_line_brace_container(cst: &CstIndex<'_>, mut node_id: usize) -> bool {
     while let Some(parent) = cst.nodes[node_id].parent {
         if let Some((open_idx, close_idx)) = cst.brace_pair(parent)
-            && !cst.has_newline_within(open_idx, close_idx)
+            && !cst.has_line_break_between(open_idx, close_idx)
         {
             return true;
         }
@@ -1156,7 +1177,7 @@ fn should_expand_initializer_members(
     let Some((open_idx, close_idx)) = cst.brace_pair(node_id) else {
         return false;
     };
-    let already_multiline = cst.has_newline_within(open_idx, close_idx);
+    let already_multiline = cst.has_line_break_between(open_idx, close_idx);
 
     // Roslyn preserves single-line object/anonymous initializers when `preserve_single_line_blocks`
     // is enabled (and expands their members when already multiline or when single-line blocks are disabled).
@@ -1203,7 +1224,7 @@ fn handle_single_line_statements(
                     && options.preserve_single_line_blocks
                     && cst
                         .brace_pair(parent)
-                        .is_some_and(|(open, close)| !cst.has_newline_within(open, close))
+                        .is_some_and(|(open, close)| !cst.has_line_break_between(open, close))
             });
             if let Some(stmt) = cst
                 .direct_child_nodes_iter(node_id)
@@ -1234,7 +1255,7 @@ fn handle_single_line_statements(
                 && options.preserve_single_line_blocks
                 && cst
                     .brace_pair(node_id)
-                    .is_some_and(|(open, close)| !cst.has_newline_within(open, close))
+                    .is_some_and(|(open, close)| !cst.has_line_break_between(open, close))
             {
                 return;
             }
