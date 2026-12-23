@@ -3229,6 +3229,19 @@ impl<'a> IndentCtx<'a> {
                 let open_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
                 return self.line_target(open_line, computed);
             }
+            // An arm whose pattern starts with a property pattern's `{` inside a combinator
+            // (`{ A: 1 } or { B: 2 } =>`) starts with that brace too: `csharp_indent_braces`
+            // indents it like the `{` of an arm that is a property pattern (an indent block
+            // over the brace's own span).
+            if kind == SyntaxKind::SwitchExpressionArm
+                && tok_idx == node.first_tok
+                && tok.kind == SyntaxKind::OpenBrace
+                && cst.brace_pair(node_id).is_none()
+                && self.braces_indented(node_id)
+                && self.pattern_braces.innermost(tok_idx).is_some_and(|(open, _)| open == tok_idx)
+            {
+                return cols + unit;
+            }
             if let Some((open_idx, close_idx)) = brace_pair_or_unclosed(cst, node_id) {
                 let open_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
                 // (A `{` left to its anchor does not place its block's contents or `}`.)

@@ -14028,3 +14028,28 @@ fn collection_expression_edge_trivia_with_directives_and_comments_is_rewritten()
         &options,
     );
 }
+
+#[test]
+fn switch_arms_starting_with_a_property_pattern_in_a_combinator_get_indented_braces() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401). With `csharp_indent_braces`, an
+    // arm whose first token is a property pattern's `{` is a level deeper, also when that
+    // pattern is the left operand of `or` / `and` (not after `not` or `(`).
+    let mut options = test_options();
+    options.indent_braces = true;
+    assert_ws(
+        "class C\n{\n    int M(V v)\n    {\n        return v switch\n        {\n            { Major: 1 } => 1,\n            { Major: > 9 } or { Major: 9 } => 2,\n            ({ Major: 3 }) => 3,\n            not { Major: 4 } => 4,\n            { Major: 5 } and { Minor: 2 } => 5,\n            { } x when x.A => 6,\n            _ => 0,\n        };\n    }\n}\n",
+        "class C\n    {\n    int M(V v)\n        {\n        return v switch\n            {\n                    { Major: 1 } => 1,\n                    { Major: > 9 } or { Major: 9 } => 2,\n                ({ Major: 3 }) => 3,\n                not { Major: 4 } => 4,\n                    { Major: 5 } and { Minor: 2 } => 5,\n                    { } x when x.A => 6,\n                _ => 0,\n                };\n        }\n    }\n",
+        &options,
+    );
+    assert_ws(
+        "class C\n{\n    int M(V v)\n    {\n        return v switch\n        {\n            // c\n            { Major: > 9 } or { Major: 9 } => 2,\n            { Major: > 9 } or\n                { Major: 9 } => 3,\n            { Major: > 9,\n              Minor: 1 } or { Major: 9 } => 4,\n            { Major: > 9 } and not { Minor: 3 } when v.X =>\n                5,\n            { A: { B: 1 } or { B: 2 } } or null => 6,\n            ({ Major: 3 }) or { Major: 4 } => 7,\n            _ => 0,\n        };\n    }\n    bool N(V v) => v is { Major: > 9 } or { Major: 9 };\n}\n",
+        "class C\n    {\n    int M(V v)\n        {\n        return v switch\n            {\n                // c\n                    { Major: > 9 } or { Major: 9 } => 2,\n                    { Major: > 9 } or\n                        { Major: 9 } => 3,\n                    {\n                        Major: > 9,\n                        Minor: 1\n                        } or { Major: 9 } => 4,\n                    { Major: > 9 } and not { Minor: 3 } when v.X =>\n                        5,\n                    { A: { B: 1 } or { B: 2 } } or null => 6,\n                ({ Major: 3 }) or { Major: 4 } => 7,\n                _ => 0,\n                };\n        }\n    bool N(V v) => v is { Major: > 9 } or { Major: 9 };\n    }\n",
+        &options,
+    );
+    options.indent_size = 2;
+    assert_ws(
+        "class C\n{\n    int M(V v)\n    {\n        return v switch\n        {\n            // c\n            { Major: > 9 } or { Major: 9 } => 2,\n            { Major: > 9 } or\n                { Major: 9 } => 3,\n            { Major: > 9,\n              Minor: 1 } or { Major: 9 } => 4,\n            { Major: > 9 } and not { Minor: 3 } when v.X =>\n                5,\n            { A: { B: 1 } or { B: 2 } } or null => 6,\n            ({ Major: 3 }) or { Major: 4 } => 7,\n            _ => 0,\n        };\n    }\n    bool N(V v) => v is { Major: > 9 } or { Major: 9 };\n}\n",
+        "class C\n  {\n  int M(V v)\n    {\n    return v switch\n      {\n        // c\n          { Major: > 9 } or { Major: 9 } => 2,\n          { Major: > 9 } or\n            { Major: 9 } => 3,\n          {\n            Major: > 9,\n            Minor: 1\n            } or { Major: 9 } => 4,\n          { Major: > 9 } and not { Minor: 3 } when v.X =>\n              5,\n          { A: { B: 1 } or { B: 2 } } or null => 6,\n        ({ Major: 3 }) or { Major: 4 } => 7,\n        _ => 0,\n        };\n    }\n  bool N(V v) => v is { Major: > 9 } or { Major: 9 };\n  }\n",
+        &options,
+    );
+}
