@@ -897,17 +897,21 @@ impl SuppressedParameters {
             };
             let open = cst.nodes[attributes].first_tok;
             let last = node.last_tok - 1;
-            // (Not across a directive: without the project's symbols, the attributes may be
-            // in a branch Roslyn reads as disabled text. Only line breaks between tokens count,
-            // `TwoTokensOriginallyOnSameLine`: not those inside a multi-line raw string.)
+            // (Not across a conditional directive: without the project's symbols, the
+            // attributes may be in a branch Roslyn reads as disabled text. Other directives
+            // (`#pragma`, `#nullable`, `#region`) change nothing. Only line breaks between
+            // tokens count, `TwoTokensOriginallyOnSameLine`: not those inside a multi-line raw
+            // string.)
             if cst.tokens[open].token.kind == SyntaxKind::OpenBracket
                 && cst.has_line_break_between(open, last)
                 && !(open..last).any(|t| {
-                    cst.tokens[t + 1]
-                        .token
-                        .leading_trivia
-                        .iter()
-                        .any(|tr| tr.kind == SyntaxKind::PreprocessorDirective)
+                    cst.tokens[t + 1].token.leading_trivia.iter().any(|tr| {
+                        tr.kind == SyntaxKind::PreprocessorDirective
+                            && matches!(
+                                tr.text.trim_start_matches('#').split_whitespace().next(),
+                                Some("if" | "elif" | "else" | "endif")
+                            )
+                    })
                 })
             {
                 ranges.push((open, last));
