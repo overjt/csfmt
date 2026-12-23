@@ -7592,3 +7592,12 @@ fn rewritten_indentation_after_a_missing_token_gets_a_blank_line() {
     opts.indent_style = IndentStyle::Tab;
     assert_ws(input, expected, &opts);
 }
+
+#[test]
+fn extern_alias_directives_are_parsed_before_other_elements() {
+    // Verified with `dotnet format whitespace`: an extern alias after a using directive is
+    // skipped text and keeps its line.
+    let input = "extern   alias A;\nusing System;\n  extern alias B;\nnamespace N\n{\n  extern  alias C;\n    using X;\n    class D { }\n}\n";
+    let expected = "extern alias A;\nusing System;\n  extern alias B;\nnamespace N\n{\n    extern alias C;\n    using X;\n    class D { }\n}\n";
+    assert_ws(input, expected, &test_options());
+}

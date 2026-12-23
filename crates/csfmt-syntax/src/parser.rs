@@ -373,6 +373,27 @@ impl Parser {
     }
 
     fn parse_top_level_item(&mut self, out: &mut Vec<SyntaxElement>) {
+        // `extern alias X;` before any using directive or member (`ScanExternAliasDirective`);
+        // after them, it is skipped text (`ERR_ExternAfterElements`).
+        if self.at_kw("extern")
+            && self.at_n_text(1, "alias")
+            && self.at_n(2, SyntaxKind::Identifier)
+            && self.at_n(3, SyntaxKind::Semicolon)
+        {
+            let seen = out.iter().any(|e| {
+                e.as_node().is_some_and(|n| {
+                    !matches!(n.kind(), SyntaxKind::ExternAliasDirective | SyntaxKind::EmptyStatement)
+                })
+            });
+            if seen {
+                for _ in 0..4 {
+                    self.skip_token("extern alias after other elements", out);
+                }
+            } else {
+                out.push(SyntaxElement::Node(self.parse_extern_alias_directive()));
+            }
+            return;
+        }
         if self.is_using_directive() {
             out.push(SyntaxElement::Node(self.parse_using_directive()));
         } else if self.at_kw("namespace") {
@@ -666,7 +687,29 @@ impl Parser {
         SyntaxNode::new(SyntaxKind::NamespaceDeclaration, children)
     }
 
+    /// `extern alias X;` (Roslyn's `ParseExternAliasDirective`).
+    fn parse_extern_alias_directive(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.bump_into(&mut children); // extern
+        self.bump_into(&mut children); // alias
+        if self.at_ident_like() {
+            self.bump_into(&mut children);
+        } else {
+            self.expected("expected identifier");
+        }
+        self.expect_kind(SyntaxKind::Semicolon, "expected ';'", &mut children);
+        SyntaxNode::new(SyntaxKind::ExternAliasDirective, children)
+    }
+
     fn parse_namespace_member(&mut self, out: &mut Vec<SyntaxElement>, body: &mut NamespaceBody) {
+        if self.at_kw("extern") && self.at_n_text(1, "alias") && !body.seen_past_extern_aliases {
+            self.reduce_incomplete_members(out, body);
+            out.push(SyntaxElement::Node(self.parse_extern_alias_directive()));
+            return;
+        }
+        if !self.at(SyntaxKind::Semicolon) && !(self.at_kw("extern") && self.at_n_text(1, "alias")) {
+            body.seen_past_extern_aliases = true;
+        }
         if self.is_using_directive() {
             self.reduce_incomplete_members(out, body);
             out.push(SyntaxElement::Node(self.parse_using_directive()));
@@ -5678,6 +5721,8 @@ fn preprocessor_directive_name(text: &str) -> &str {
 /// body.
 #[derive(Default)]
 struct NamespaceBody {
+    /// A using directive or a member has been added (`seen > NamespaceParts.ExternAliases`).
+    seen_past_extern_aliases: bool,
     /// A member, type or namespace has been added (`seen >= NamespaceParts.MembersAndStatements`).
     seen_members: bool,
     /// Incomplete members not added yet (`pendingIncompleteMembers`).
