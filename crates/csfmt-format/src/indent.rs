@@ -863,6 +863,22 @@ pub(crate) fn format_indent_with_cst<'a>(
 
         if let Some(ref target_indent) = line_indents[line] {
             let body = content.trim_start_matches(csfmt_syntax::is_horizontal_whitespace);
+            // A missing token at the end of the line above sits after that line's break, in
+            // the gap before this token, which then holds no line break. When Roslyn rewrites
+            // the indentation there (indented with tabs while it uses spaces, or the other
+            // way), it writes the line break the gap needs in front of it: a blank line.
+            if let LineAnchor::Token(tok) = anchors[line]
+                && line > 0
+                && missing.before(tok)
+                && !cst.tokens[tok]
+                    .token
+                    .leading_trivia
+                    .iter()
+                    .any(|t| t.kind == SyntaxKind::EndOfLine)
+                && target_indent.as_str() != &content[..content.len() - body.len()]
+            {
+                out.push_str(line_map.line_eol(line - 1));
+            }
             out.push_str(target_indent);
             out.push_str(body);
         } else {

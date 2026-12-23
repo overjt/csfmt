@@ -7581,3 +7581,14 @@ fn close_brace_ends_an_argument_list() {
     let input = "namespace N\n{\n    class C\n    {\n        void M()\n        {\n            F(\n        }\n    }\n}\n";
     assert_ws(input, input, &test_options());
 }
+
+#[test]
+fn rewritten_indentation_after_a_missing_token_gets_a_blank_line() {
+    // Verified with `dotnet format whitespace`: a missing token at the end of a line sits
+    // after its line break; rewriting the next line's spaces with tabs writes another one.
+    let input = "class C\n{\n    void M()\n    {\n        int\n      F();\n        F(\n    }\n}\n";
+    let expected = "class C\n{\n\tvoid M()\n\t{\n\t\tint\n\n\t  F();\n\t\tF(\n\n\t}\n}\n";
+    let mut opts = test_options();
+    opts.indent_style = IndentStyle::Tab;
+    assert_ws(input, expected, &opts);
+}
