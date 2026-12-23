@@ -11208,3 +11208,66 @@ fn statement_with_blocks_embedded_on_the_header_line_indents_its_later_lines() {
     opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
     assert_ws(input_kr, expected_kr, &opts);
 }
+
+#[test]
+fn clause_after_single_line_block_breaks_unless_the_statement_is_on_one_line() {
+    // `NewLineUserSettingFormattingRule` puts `else`/`catch`/`finally` on a new line unless a
+    // suppress operation on one line holds the gap: the whole if/try statement or an
+    // enclosing brace pair, not the single-line block before the clause (checked with
+    // dotnet format).
+    let input = r#"class C
+{
+    void M()
+    {
+        if (a) { x(); } else { y(); }
+        if (a) { } else if (b) { } else
+        {
+        }
+        if (a) { } else switch (m)
+        {
+        }
+        try { } catch { } finally
+        {
+        }
+        try { } catch
+        { } finally { }
+        Action f = () => { if (a) { } else { } };
+        while (x) if (a) { } else { }
+        if (a)
+        { } else { }
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    void M()
+    {
+        if (a) { x(); } else { y(); }
+        if (a) { }
+        else if (b) { }
+        else
+        {
+        }
+        if (a) { }
+        else switch (m)
+            {
+            }
+        try { }
+        catch { }
+        finally
+        {
+        }
+        try { }
+        catch
+        { }
+        finally { }
+        Action f = () => { if (a) { } else { } };
+        while (x) if (a) { } else { }
+        if (a)
+        { }
+        else { }
+    }
+}
+"#;
+    assert_ws(input, expected, &test_options());
+}

@@ -117,21 +117,12 @@ pub(crate) fn format_newlines_with_cst(
             SyntaxKind::ElseClause => {
                 let first = cst.nodes[node_id].first_tok;
                 if first > 0 && first < cst.tokens.len() {
-                    // `if (a) F(); else G();` written on one line stays on one line.
-                    let single_line_if = options.preserve_single_line_statements
-                        && cst.nodes[node_id].parent.is_some_and(|if_id| {
-                            !cst.has_newline_within(cst.nodes[if_id].first_tok, first)
-                        });
+                    // `NewLineUserSettingFormattingRule`'s line operation, unless a suppress
+                    // operation that was on one line holds the gap: the whole `if` statement
+                    // (`if (a) F(); else G();`) or a construct around it, not the block
+                    // before `else` alone (`if (a) { } else` then `{` breaks).
                     if options.new_line_before_else {
-                        if exact
-                            || !single_line_if
-                            && !(options.preserve_single_line_blocks
-                                && cst.tokens_on_same_line(first - 1, first)
-                                && (preceded_by_single_line_block(cst, first)
-                                    || inside_single_line_brace_container(cst, node_id)))
-                        {
-                            set_directive(&mut directives, first, GapDirective::EnsureNewline);
-                        }
+                        set_directive(&mut directives, first, clause_line_break(exact));
                     } else if cst.tokens[first - 1].token.kind == SyntaxKind::CloseBrace {
                         // `} else` joins only when the `}` is the if's own; the `}` of an
                         // embedded `for` body keeps (or gets) its line break.
@@ -148,14 +139,7 @@ pub(crate) fn format_newlines_with_cst(
                 let first = cst.nodes[node_id].first_tok;
                 if first > 0 && first < cst.tokens.len() {
                     if options.new_line_before_catch {
-                        if exact
-                            || !(options.preserve_single_line_blocks
-                            && cst.tokens_on_same_line(first - 1, first)
-                            && (preceded_by_single_line_block(cst, first)
-                                || inside_single_line_brace_container(cst, node_id)))
-                        {
-                            set_directive(&mut directives, first, GapDirective::EnsureNewline);
-                        }
+                        set_directive(&mut directives, first, clause_line_break(exact));
                     } else if cst.tokens[first - 1].token.kind == SyntaxKind::CloseBrace {
                         set_directive(&mut directives, first, GapDirective::RemoveNewline);
                     }
@@ -165,14 +149,7 @@ pub(crate) fn format_newlines_with_cst(
                 let first = cst.nodes[node_id].first_tok;
                 if first > 0 && first < cst.tokens.len() {
                     if options.new_line_before_finally {
-                        if exact
-                            || !(options.preserve_single_line_blocks
-                            && cst.tokens_on_same_line(first - 1, first)
-                            && (preceded_by_single_line_block(cst, first)
-                                || inside_single_line_brace_container(cst, node_id)))
-                        {
-                            set_directive(&mut directives, first, GapDirective::EnsureNewline);
-                        }
+                        set_directive(&mut directives, first, clause_line_break(exact));
                     } else if cst.tokens[first - 1].token.kind == SyntaxKind::CloseBrace {
                         set_directive(&mut directives, first, GapDirective::RemoveNewline);
                     }
@@ -1014,17 +991,11 @@ pub(crate) fn brace_newline_setting(
     }
 }
 
-fn preceded_by_single_line_block(cst: &CstIndex<'_>, tok_idx: usize) -> bool {
-    if tok_idx == 0 {
-        return false;
-    }
-    let prev = cst.tokens[tok_idx - 1].token;
-    if prev.kind != SyntaxKind::CloseBrace {
-        return false;
-    }
-    let parent_id = cst.tokens[tok_idx - 1].parent;
-    cst.brace_pair(parent_id)
-        .is_some_and(|(open_idx, close_idx)| !cst.has_newline_within(open_idx, close_idx))
+/// The directive for the line break before `else`, `catch` or `finally`: always a Roslyn
+/// line operation that the suppress operations veto (in exact mode, every proposed line
+/// break is vetoed that way anyway).
+fn clause_line_break(exact: bool) -> GapDirective {
+    if exact { GapDirective::EnsureNewline } else { GapDirective::RoslynLineBreak }
 }
 
 fn inside_single_line_brace_container(cst: &CstIndex<'_>, mut node_id: usize) -> bool {
