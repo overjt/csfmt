@@ -2137,6 +2137,124 @@ impl<'a> IndentCtx<'a> {
         start
     }
 
+    /// For the `{` of a property pattern in an element of a list pattern, the base token of
+    /// its alignment block (`IndentBlockFormattingRule`: the first token of the recursive
+    /// pattern's parent): the list's `[` when the recursive pattern is the element itself
+    /// (`[_, Foo\n{`), else the element's first token (`[not Foo\n{`, `[.. Foo\n{`,
+    /// `[A or B\n{`). `None` elsewhere, or when the element is not that simple.
+    fn list_pattern_brace_base(&self, open_idx: usize) -> Option<usize> {
+        let tokens = &self.cst.tokens;
+        // The first token of the recursive pattern: skip its positional clause and type.
+        let mut start = open_idx;
+        loop {
+            let p = start.checked_sub(1)?;
+            let tok = tokens[p].token;
+            let skip_to = |open: SyntaxKind, close: SyntaxKind| -> Option<usize> {
+                let mut depth = 0i32;
+                let mut i = p;
+                loop {
+                    let k = tokens[i].token.kind;
+                    if k == close {
+                        depth += 1;
+                    } else if k == open {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(i);
+                        }
+                    }
+                    i = i.checked_sub(1)?;
+                }
+            };
+            match tok.kind {
+                SyntaxKind::CloseParen if start == open_idx => {
+                    start = skip_to(SyntaxKind::OpenParen, SyntaxKind::CloseParen)?;
+                }
+                SyntaxKind::Operator if tok.text == ">" => {
+                    // A generic type's argument list.
+                    let mut depth = 0i32;
+                    let mut i = p;
+                    loop {
+                        match tokens[i].token.text.as_str() {
+                            ">" => depth += 1,
+                            "<" => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    break;
+                                }
+                            }
+                            ";" | "{" | "}" => return None,
+                            _ => {}
+                        }
+                        i = i.checked_sub(1)?;
+                    }
+                    start = i;
+                }
+                SyntaxKind::Operator if matches!(tok.text.as_str(), "?" | "::") => start = p,
+                SyntaxKind::Dot => start = p,
+                SyntaxKind::Identifier => start = p,
+                SyntaxKind::Keyword | SyntaxKind::ContextualKeyword
+                    if !matches!(tok.text.as_str(), "not" | "and" | "or" | "is" | "case" | "when") =>
+                {
+                    start = p;
+                }
+                _ => break,
+            }
+        }
+        let before = tokens[start.checked_sub(1)?].token;
+        let direct = matches!(before.kind, SyntaxKind::OpenBracket | SyntaxKind::Comma);
+        if !direct && !matches!(before.text.as_str(), "not" | "and" | "or" | "..") {
+            return None;
+        }
+        // The delimiter before the element: the list's `[` or a `,` directly inside it.
+        let mut depth = 0i32;
+        let mut i = start;
+        let delimiter = loop {
+            i = i.checked_sub(1)?;
+            match tokens[i].token.kind {
+                SyntaxKind::CloseBrace | SyntaxKind::CloseParen | SyntaxKind::CloseBracket => {
+                    depth += 1;
+                }
+                SyntaxKind::OpenBrace | SyntaxKind::OpenParen => {
+                    if depth == 0 {
+                        return None;
+                    }
+                    depth -= 1;
+                }
+                SyntaxKind::OpenBracket => {
+                    if depth == 0 {
+                        break i;
+                    }
+                    depth -= 1;
+                }
+                SyntaxKind::Comma if depth == 0 => break i,
+                SyntaxKind::Semicolon => return None,
+                _ => {}
+            }
+        };
+        // (`in_list_pattern` tells a list pattern's `[` from other brackets.)
+        if !self.in_list_pattern(delimiter + 1) {
+            return None;
+        }
+        if !direct {
+            return Some(delimiter + 1);
+        }
+        let mut depth = 0i32;
+        let mut i = delimiter + 1;
+        loop {
+            i = i.checked_sub(1)?;
+            match tokens[i].token.kind {
+                SyntaxKind::CloseBrace | SyntaxKind::CloseParen | SyntaxKind::CloseBracket => {
+                    depth += 1;
+                }
+                SyntaxKind::OpenBracket if depth == 0 => return Some(i),
+                SyntaxKind::OpenBrace | SyntaxKind::OpenParen | SyntaxKind::OpenBracket => {
+                    depth -= 1;
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn pattern_open_brace_cols(
         &self,
         open_idx: usize,
@@ -2146,8 +2264,46 @@ impl<'a> IndentCtx<'a> {
         let cst = self.cst;
         let line_map = self.line_map;
         let unit = self.unit_cols;
-        // Inside a list pattern (`is [..., T\n{`), Roslyn has no rule for a `{` that was
-        // already on its own line: it keeps its column relative to its anchor line.
+        // In an element of a list pattern, the brace aligns with the first token on the line
+        // of its alignment block's base token (`RelativeToFirstTokenOnBaseTokenLine`), one
+        // level deeper when that token starts an `if` or `while` statement whose condition
+        // holds the base (`IndentIfConditionOfAnchorToken`).
+        // The `{` has a line operation, so its column is `GetBaseIndentation` at its position,
+        // which Roslyn's interval tree search may take from another block than this one
+        // (`&& xs is\n[\n    {` keeps the `{` where it is): ask the emulated tree first.
+        if let Some(base) = self.list_pattern_brace_base(open_idx) {
+            let base_line = line_map.line_of(cst.tokens[base].token.range.start);
+            let open_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
+            if let Some(cols) = self.original.base_indentation_at(
+                open_idx,
+                cst.tokens.len(),
+                &FormattedColumns {
+                    cst,
+                    line_map,
+                    line_target_cols: computed,
+                    first_tok_on_line: self.first_tok_on_line,
+                    tab_width: self.options.tab_width,
+                },
+            ) {
+                return cols;
+            }
+            if base_line < open_line {
+                let first = self.first_tok_on_line[base_line];
+                let in_condition = path.iter().any(|&id| {
+                    matches!(
+                        cst.nodes[id].kind,
+                        SyntaxKind::IfStatement | SyntaxKind::WhileStatement
+                    ) && Some(cst.nodes[id].first_tok) == first
+                        && cst
+                            .delim_pair(id, SyntaxKind::OpenParen, SyntaxKind::CloseParen)
+                            .is_some_and(|(open_p, close_p)| open_p < base && base < close_p)
+                });
+                let extra = if in_condition { unit } else { 0 };
+                return self.line_target(base_line, computed) + extra;
+            }
+        }
+        // Inside a list pattern, a `{` whose base token `list_pattern_brace_base` does not
+        // find (a parenthesized element) keeps its column relative to its anchor line.
         let own_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
         let orig_open = self.orig_cols[own_line];
         let in_list_pattern = self.in_list_pattern(open_idx);
