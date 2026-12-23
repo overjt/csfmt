@@ -849,8 +849,8 @@ impl FormatOptions {
                 "lf" => self.end_of_line = EndOfLine::Lf,
                 "crlf" => self.end_of_line = EndOfLine::CrLf,
                 "cr" => self.end_of_line = EndOfLine::Cr,
-                "unset" => self.end_of_line = EndOfLine::Preserve,
-                // `dotnet format` treats any other value (`native`, typos, ...) as
+                // `dotnet format` treats any other value (`native`, typos, an empty value,
+                // and `unset` too: the key is set, `EndOfLineFormatter.TryGetEndOfLine`) as
                 // `Environment.NewLine` of the machine running the formatter.
                 _ => {
                     self.end_of_line = if cfg!(windows) {

@@ -975,6 +975,10 @@ impl SuppressedParameters {
             .filter(|&(_, last)| tok_idx <= last)
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.ranges.is_empty()
+    }
+
     /// Whether the gap before token `next_idx` is suppressed (spacing and line operations).
     pub(crate) fn suppresses_gap_before(&self, next_idx: usize) -> bool {
         self.range_of(next_idx).is_some_and(|(open, _)| next_idx > open)

@@ -1089,28 +1089,34 @@ pub(crate) fn format_indent_with_cst<'a>(
         }
     }
 
-    // Lines of the trivia before a token of a frozen initializer when it holds a comment, and
-    // of the trivia holding a comment or directive before a token of a declaration whose
-    // spacing is suppressed, when that token's line does not move: Roslyn leaves such trivia
-    // alone (`ComplexTrivia.ShouldFormat`), whitespace-only lines included.
-    let frozen_comment_lines = (!frozen.is_empty() || declarations.iter().any(|&d| d)).then(|| {
+    // Lines of the complex trivia (holding a comment or a directive) before a token of a
+    // frozen initializer or of a parameter with multi-line attributes, and before a token of
+    // a declaration whose spacing is suppressed when that token's line does not move: Roslyn
+    // leaves such trivia alone (`ComplexTrivia.ShouldFormat`), whitespace-only lines
+    // included.
+    let frozen_comment_lines = (!frozen.is_empty()
+        || !parameters.is_empty()
+        || declarations.iter().any(|&d| d))
+    .then(|| {
         let mut lines = vec![false; num_lines];
         for idx in 1..cst.tokens.len() {
             let token = cst.tokens[idx].token;
-            let has_comment = cst.tokens[idx - 1]
-                .token
-                .trailing_trivia
-                .iter()
-                .chain(&token.leading_trivia)
-                .any(|t| matches!(t.kind, SyntaxKind::SingleLineComment | SyntaxKind::MultiLineComment));
-            let declaration_kept = declarations.get(idx) == Some(&true) && complex_gap(cst, idx) && {
+            // (Any trivia but whitespace and line breaks makes it complex: a comment, a
+            // directive, disabled text.)
+            let complex = complex_gap(cst, idx);
+            let declaration_kept = declarations.get(idx) == Some(&true) && complex && {
                 let owner_line = line_map.line_of(token.range.start);
                 first_tok_on_line[owner_line] == Some(idx)
                     && line_target_cols[owner_line].is_some_and(|target| {
                         target == leading_ws_cols(line_map.line_content(owner_line), options.tab_width)
                     })
             };
-            if (has_comment && frozen.freezes_gap_before(idx) && !reformatted_closes.contains(&idx))
+            // (A collection expression's suppression starts at its `[`: not the gap before it.)
+            if (complex
+                && frozen.freezes_gap_before(idx)
+                && !frozen.is_collection_expression_open(cst, idx)
+                && !reformatted_closes.contains(&idx))
+                || (complex && parameters.suppresses_gap_before(idx))
                 || declaration_kept
             {
                 let first = line_map.line_of(cst.tokens[idx - 1].token.range.end);
@@ -1143,8 +1149,8 @@ pub(crate) fn format_indent_with_cst<'a>(
 
         if is_blank(content) {
             // Whitespace-only lines inside a `/* */` comment are comment text: kept. So are
-            // those of a frozen initializer's trivia that holds a comment: Roslyn suppresses
-            // spacing there and leaves such trivia alone (`ComplexTrivia.ShouldFormat`).
+            // those of complex trivia where Roslyn suppresses spacing (`frozen_comment_lines`):
+            // it leaves such trivia alone (`ComplexTrivia.ShouldFormat`).
             // When the comment moves, Roslyn (`ReindentStartOfXmlDocumentationComment`)
             // empties them.
             let comment_stays = match anchors[line] {

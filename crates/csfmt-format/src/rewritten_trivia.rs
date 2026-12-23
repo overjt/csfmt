@@ -45,6 +45,10 @@ pub(crate) fn apply(
     }
 
     let cst = crate::cst::CstIndex::build(after_parse.syntax());
+    let frozen = crate::cst::FrozenInitializers::build(&cst);
+    let parameters =
+        crate::cst::SuppressedParameters::build(&cst, options.preprocessor_symbols.is_some());
+    let declarations = crate::spacing::suppressed_declaration_gaps(&cst, options, false);
     let original = OriginalLayout::new(before, options);
     let columns = OutputColumns {
         cst: &cst,
@@ -90,27 +94,40 @@ pub(crate) fn apply(
                 .get_or_insert_with(|| csfmt_syntax::branch_directives(before, symbols).bad),
             _ => &[],
         };
+        // `ComplexTrivia.ShouldFormat`: no shape check (nor `OnRegion`) in a span whose spacing
+        // is suppressed (edge-exclusive): inside a multi-line initializer or a parameter with
+        // multi-line attributes (`AddSuppressAllOperationIfOnMultipleLine`: from the gap
+        // after the token before `{`, or after `[`, to the gap before the closing delimiter
+        // or the parameter's last token), or a declaration under
+        // `csharp_space_around_declaration_statements = ignore`
+        // (`SuppressVariableDeclaration`).
+        let spacing_suppressed = (frozen.freezes_gap_before(i)
+            && !frozen.is_collection_expression_open(&cst, i))
+            || parameters.suppresses_gap_before(i)
+            || declarations.get(i) == Some(&true);
         let rewritten = comparable(&old_gap, at_eof) != comparable(&new_gap, at_eof)
             || (at_eof && ends_with_unterminated_line(&old_gap))
-            || has_doc_comment_followed_by_directive(&new_gap)
-            || (options.indent_style == IndentStyle::Tab && is_complex_before_line_start(&old_gap))
-            || continues_trailing_comment(&new_gap, after, after_tokens[i], options.tab_width)
-            || lone_cr_mismeasures_indentation(
-                &old_gap,
-                visual_column(after, after_tokens[i].range.start, options.tab_width),
-                options.tab_width,
-            )
-            || (comment_before_continuation(&cst, i, &new_gap, after, options.tab_width)
-                && !original.keeps_comments(i, cst.tokens.len(), &columns))
-            || (has_region
-                && region_off_base_indentation(&old_gap, i == 0, options.tab_width, |offset| {
-                    if bad_directives.binary_search(&offset).is_ok() {
-                        return None;
-                    }
-                    original
-                        .base_indentation_at_offset(offset, cst.tokens.len(), &columns)
-                        .or(at_eof.then_some(0))
-                }));
+            || (!spacing_suppressed
+                && (has_doc_comment_followed_by_directive(&new_gap)
+                    || (options.indent_style == IndentStyle::Tab
+                        && is_complex_before_line_start(&old_gap))
+                    || continues_trailing_comment(&new_gap, after, after_tokens[i], options.tab_width)
+                    || lone_cr_mismeasures_indentation(
+                        &old_gap,
+                        visual_column(after, after_tokens[i].range.start, options.tab_width),
+                        options.tab_width,
+                    )
+                    || (comment_before_continuation(&cst, i, &new_gap, after, options.tab_width)
+                        && !original.keeps_comments(i, cst.tokens.len(), &columns))
+                    || (has_region
+                        && region_off_base_indentation(&old_gap, i == 0, options.tab_width, |offset| {
+                            if bad_directives.binary_search(&offset).is_ok() {
+                                return None;
+                            }
+                            original
+                                .base_indentation_at_offset(offset, cst.tokens.len(), &columns)
+                                .or(at_eof.then_some(0))
+                        }))));
         if !rewritten {
             continue;
         }
@@ -646,8 +663,9 @@ fn ends_with_unterminated_line(gap: &[SyntaxTrivia]) -> bool {
 }
 
 /// `CodeShapeAnalyzer` does not reset the line's indentation after a documentation comment
-/// (its line breaks are inside the trivia), so the directive looks indented and the span is
-/// always reformatted. Not when the comment is at column 0.
+/// (its line breaks are inside the trivia), so a directive right below it looks indented and
+/// the span is always reformatted. Not when the comment is at column 0, nor after a blank
+/// line (its `EndOfLine` trivia resets the indentation, `OnEndOfLine`).
 fn has_doc_comment_followed_by_directive(gap: &[SyntaxTrivia]) -> bool {
     (0..gap.len()).any(|i| {
         let first_of_comment = i == 0
@@ -665,16 +683,29 @@ fn has_doc_comment_followed_by_directive(gap: &[SyntaxTrivia]) -> bool {
         gap[i].kind == SyntaxKind::XmlDocComment
             && first_of_comment
             && indented
-            && gap[i + 1..]
-                .iter()
-                .find(|t| {
-                    !matches!(
-                        t.kind,
-                        SyntaxKind::Whitespace | SyntaxKind::EndOfLine | SyntaxKind::XmlDocComment
-                    )
-                })
-                .is_some_and(|t| t.kind == SyntaxKind::PreprocessorDirective)
+            && directive_below_doc_comment(&gap[i + 1..])
     })
+}
+
+/// Whether `rest`, the trivia after a documentation comment, reaches a directive before a
+/// blank line (in csfmt's tree, the comment's last line break is an `EndOfLine` trivia of its
+/// own; Roslyn's comment holds it, so only a second one is a blank line).
+fn directive_below_doc_comment(rest: &[SyntaxTrivia]) -> bool {
+    let mut line_breaks = 0;
+    for t in rest {
+        match t.kind {
+            SyntaxKind::Whitespace => {}
+            SyntaxKind::XmlDocComment => line_breaks = 0,
+            SyntaxKind::EndOfLine => {
+                line_breaks += 1;
+                if line_breaks > 1 {
+                    return false;
+                }
+            }
+            kind => return kind == SyntaxKind::PreprocessorDirective,
+        }
+    }
+    false
 }
 
 /// Token columns of the formatted output.
