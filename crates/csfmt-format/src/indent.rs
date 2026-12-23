@@ -1591,11 +1591,14 @@ impl<'a> IndentCtx<'a> {
             // placed by a line operation, before the anchors.)
             SyntaxKind::ArrayCreationExpression if implicit_array_close => self.first_tok_on_line
                 [new_line]
-                .filter(|&first| self.enclosing_construct_start_line(first).is_some())
+                .filter(|&first| {
+                    self.enclosing_construct_start_line(first).is_some()
+                        && !follows_member_attributes(cst, first)
+                })
                 .map(|_| new_line),
             SyntaxKind::ArrayCreationExpression => Some(new_line),
             SyntaxKind::ObjectCreationExpression => self.first_tok_on_line[new_line]
-                .filter(|&first| !item_line(first))
+                .filter(|&first| !item_line(first) && !follows_member_attributes(cst, first))
                 .and_then(|first| self.continued_construct_start_line(first))
                 .map(|_| new_line),
             _ => None,
@@ -1788,24 +1791,9 @@ impl<'a> IndentCtx<'a> {
             && cst.nodes[cst.tokens[first].parent].first_tok == first)
             || query_clause_line_operation(cst, first)
             || nested_query_start(cst, first);
-        // (After the `]` of a member's or accessor's attribute list, `TokenBasedFormattingRule`
-        // gives the next token a line operation.)
-        let after_member_attributes = first.checked_sub(1).is_some_and(|prev| {
-            let list = cst.tokens[prev].parent;
-            cst.tokens[prev].token.kind == SyntaxKind::CloseBracket
-                && cst.nodes[list].kind == SyntaxKind::AttributeList
-                && cst.nodes[list].parent.is_some_and(|owner| {
-                    let kind = cst.nodes[owner].kind;
-                    kind.is_member_declaration()
-                        || matches!(
-                            kind,
-                            SyntaxKind::AccessorDeclaration | SyntaxKind::CompilationUnit
-                        )
-                })
-        });
         !item
             && !label
-            && !after_member_attributes
+            && !follows_member_attributes(cst, first)
             && !follows_lambda_body(cst, first)
             && (lambda_open || self.continued_construct_start_line(first).is_some())
             && self.original.starts_line(first, cst.tokens.len()).unwrap_or(true)
@@ -4488,6 +4476,22 @@ fn query_clause_line_operation(cst: &CstIndex<'_>, idx: usize) -> bool {
         return false;
     };
     cst.nodes[query].kind == SyntaxKind::QueryExpression && cst.nodes[query].first_tok != idx
+}
+
+/// Whether `tok` follows the `]` of a member's, accessor's or compilation unit's attribute
+/// list: `TokenBasedFormattingRule` gives it a line operation, so a line it starts is placed
+/// in the first pass and is no continuation of the declaration starting at `[`.
+fn follows_member_attributes(cst: &CstIndex<'_>, tok: usize) -> bool {
+    tok.checked_sub(1).is_some_and(|prev| {
+        let list = cst.tokens[prev].parent;
+        cst.tokens[prev].token.kind == SyntaxKind::CloseBracket
+            && cst.nodes[list].kind == SyntaxKind::AttributeList
+            && cst.nodes[list].parent.is_some_and(|owner| {
+                let kind = cst.nodes[owner].kind;
+                kind.is_member_declaration()
+                    || matches!(kind, SyntaxKind::AccessorDeclaration | SyntaxKind::CompilationUnit)
+            })
+    })
 }
 
 /// Whether `idx` starts a query expression that is the expression of an outer `from ... in`
