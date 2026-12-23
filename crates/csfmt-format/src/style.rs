@@ -77,7 +77,18 @@ pub(crate) fn apply_style_rules(
     }
 
     // 1. Namespace declaration style (block-scoped <-> file-scoped)
-    step!(apply_namespace_declaration_style, "IDE0161", "Convert namespace declaration style.");
+    if after_fix.is_some() && options.namespace_declarations != NamespaceDeclarationPreference::Preserve {
+        // `dotnet format style`: Roslyn's text-level conversion, with no formatting pass.
+        let next = apply_namespace_declaration_style_text(&current, options);
+        if next != current {
+            if let Some(t) = tracker.as_deref_mut() {
+                t.record_rule(&current, &next, "IDE0161", "Convert namespace declaration style.");
+            }
+            current = next;
+        }
+    } else {
+        step!(apply_namespace_declaration_style, "IDE0161", "Convert namespace declaration style.");
+    }
 
     // 2. Using directive placement (outside <-> inside namespace)
     step!(apply_using_directive_placement, "IDE0065", "Fix using directive placement.");
@@ -191,6 +202,26 @@ pub(crate) const SEMANTIC_RULES: &[&str] = &[
 // 1. `csharp_style_namespace_declarations`
 // =============================================================================
 
+fn apply_namespace_declaration_style_text(source: &str, options: &FormatOptions) -> String {
+    match options.namespace_declarations {
+        NamespaceDeclarationPreference::Preserve => source.to_string(),
+        NamespaceDeclarationPreference::FileScoped => {
+            if options.is_rule_disabled("IDE0161", Some("csharp_style_namespace_declarations"))
+                || !options.language_at_least(100)
+            {
+                return source.to_string();
+            }
+            convert_to_file_scoped_namespace_text(source, options)
+        }
+        NamespaceDeclarationPreference::BlockScoped => {
+            if options.is_rule_disabled("IDE0160", Some("csharp_style_namespace_declarations")) {
+                return source.to_string();
+            }
+            convert_to_block_scoped_namespace_text(source, options)
+        }
+    }
+}
+
 fn apply_namespace_declaration_style(source: &str, options: &FormatOptions) -> String {
     match options.namespace_declarations {
         NamespaceDeclarationPreference::Preserve => source.to_string(),
@@ -212,31 +243,35 @@ fn apply_namespace_declaration_style(source: &str, options: &FormatOptions) -> S
     }
 }
 
-fn convert_to_file_scoped_namespace(source: &str, options: &FormatOptions) -> String {
-    let parsed = crate::parse_source(source, options);
-    if !parsed.ok() {
-        return source.to_string();
-    }
-    let root = parsed.syntax();
-    let eol = target_eol(source, options);
+/// The block namespace a file-scoped conversion (IDE0161) applies to: the only namespace
+/// of the file, at the top level, without nested namespaces or other top-level members,
+/// with no comment or directive before its `{`.
+struct FileScopedCandidate<'a> {
+    ns: &'a SyntaxNode,
+    /// End of the namespace name (without its trivia).
+    name_end: usize,
+    open_brace: &'a SyntaxToken,
+    close_brace: &'a SyntaxToken,
+    /// A `;` after the `}`.
+    trailing_semi: Option<&'a SyntaxToken>,
+}
 
+fn file_scoped_candidate(root: &SyntaxNode) -> Option<FileScopedCandidate<'_>> {
     let mut block_ns: Option<&SyntaxNode> = None;
     for child in root.child_nodes() {
         match child.kind() {
             SyntaxKind::UsingDirective | SyntaxKind::AttributeList => {}
             SyntaxKind::NamespaceDeclaration => {
                 if block_ns.is_some() {
-                    return source.to_string(); // Multiple top-level namespaces -> cannot convert
+                    return None; // Multiple top-level namespaces -> cannot convert
                 }
                 block_ns = Some(child);
             }
-            _ => return source.to_string(), // Top-level types/statements/file-scoped ns present
+            _ => return None, // Top-level types/statements/file-scoped ns present
         }
     }
 
-    let Some(ns) = block_ns else {
-        return source.to_string();
-    };
+    let ns = block_ns?;
 
     // C# forbids nested namespaces inside a file-scoped namespace.
     if ns.child_nodes().any(|c| {
@@ -245,7 +280,7 @@ fn convert_to_file_scoped_namespace(source: &str, options: &FormatOptions) -> St
             SyntaxKind::NamespaceDeclaration | SyntaxKind::FileScopedNamespaceDeclaration
         )
     }) {
-        return source.to_string();
+        return None;
     }
 
     // Find direct `{`, `}`, and optional trailing `;` of the namespace.
@@ -272,7 +307,7 @@ fn convert_to_file_scoped_namespace(source: &str, options: &FormatOptions) -> St
 
     let (Some(name_end), Some(open_brace), Some(close_brace)) = (name_end, open_brace, close_brace)
     else {
-        return source.to_string();
+        return None;
     };
 
     // Preserve comments between namespace name and `{` by aborting conversion if present.
@@ -285,8 +320,302 @@ fn convert_to_file_scoped_namespace(source: &str, options: &FormatOptions) -> St
                 | SyntaxKind::PreprocessorDirective
         )
     }) {
+        return None;
+    }
+
+    Some(FileScopedCandidate { ns, name_end, open_brace, close_brace, trailing_semi })
+}
+
+/// IDE0161 as `dotnet format style` writes it: Roslyn's
+/// `ConvertNamespaceTransform.ConvertNamespaceDeclarationAsync` edits the text and returns
+/// it without a formatting pass.
+///
+/// - The `;` keeps the name's trailing trivia and the `{`'s leading trivia, plus the `{`'s
+///   trailing trivia unless that is only spaces (so `namespace N\n{\n` gives
+///   `namespace N;\n\n`).
+/// - The trivia of the `}` moves after the last member. The trailing line breaks are then
+///   trimmed so that the namespace ends with a line break only if it did before.
+/// - Every line after the `;` loses the part of its indentation it shares with the
+///   indentation of the namespace body (`DedentNamespace`). Lines that start inside a
+///   string literal are kept, except in a multi-line raw string whose closing `"""` can
+///   be dedented that much.
+fn convert_to_file_scoped_namespace_text(source: &str, options: &FormatOptions) -> String {
+    let parsed = crate::parse_source(source, options);
+    if !parsed.ok() {
         return source.to_string();
     }
+    let root = parsed.syntax();
+    let Some(c) = file_scoped_candidate(root) else {
+        return source.to_string();
+    };
+    let tokens: Vec<&SyntaxToken> =
+        c.ns.tokens().filter(|t| t.range.start != t.range.end).collect();
+    let Some(name_token) = tokens.iter().find(|t| t.range.end == c.name_end) else {
+        return source.to_string();
+    };
+    let Some(prev) = tokens.iter().rev().find(|t| t.range.end <= c.close_brace.range.start)
+    else {
+        return source.to_string();
+    };
+    let last = c.trailing_semi.unwrap_or(c.close_brace);
+    let original_had_newline =
+        last.trailing_trivia.last().is_some_and(|t| t.kind == SyntaxKind::EndOfLine);
+
+    let keep_brace_trailing =
+        c.open_brace.trailing_trivia.iter().any(|t| t.kind != SyntaxKind::Whitespace);
+    let mut semicolon_trivia: Vec<&csfmt_syntax::SyntaxTrivia> = name_token.trailing_trivia.iter().collect();
+    semicolon_trivia.extend(&c.open_brace.leading_trivia);
+    if keep_brace_trailing {
+        semicolon_trivia.extend(&c.open_brace.trailing_trivia);
+    }
+    let mut moved: Vec<&csfmt_syntax::SyntaxTrivia> = c.close_brace.leading_trivia.iter().collect();
+    moved.extend(&c.close_brace.trailing_trivia);
+    if let Some(semi) = c.trailing_semi {
+        moved.extend(&semi.leading_trivia);
+        moved.extend(&semi.trailing_trivia);
+    }
+
+    let mut out = String::with_capacity(source.len());
+    out.push_str(&source[..c.name_end]);
+    out.push(';');
+    let semicolon = c.name_end;
+    if std::ptr::eq(*prev, c.open_brace) {
+        // Empty namespace: the `;` is the last token and takes the `}`'s trivia.
+        semicolon_trivia.extend(moved);
+        out.push_str(&trim_namespace_trailing_trivia(&semicolon_trivia, original_had_newline));
+    } else {
+        semicolon_trivia.iter().for_each(|t| out.push_str(&t.text));
+        out.push_str(&source[c.open_brace.full_range().end..prev.range.end]);
+        let mut tail: Vec<&csfmt_syntax::SyntaxTrivia> = prev.trailing_trivia.iter().collect();
+        tail.extend(moved);
+        out.push_str(&trim_namespace_trailing_trivia(&tail, original_had_newline));
+    }
+    out.push_str(&source[last.full_range().end..]);
+
+    let open_line = line_number_at(source, c.open_brace.range.start);
+    if open_line == line_number_at(source, c.close_brace.range.start) {
+        return out;
+    }
+    // The smart indenter's indentation of the first line of the body: one level, wherever
+    // the namespace is (checked with an indented namespace).
+    dedent_after(&out, semicolon, &indentation_unit(options), options)
+}
+
+/// The trivia as Roslyn holds it: a directive owns the line break after it.
+enum RoslynTrivia {
+    EndOfLine,
+    /// `#endif` or `#endregion` (with its line break).
+    EndDirective,
+    Other,
+}
+
+/// `ConvertNamespaceDeclaration`'s loop: while the trivia ends with a line break, drop it,
+/// unless the namespace ended with a line break and the trivia before that break is not
+/// a line break, `#endif` or `#endregion`.
+fn trim_namespace_trailing_trivia(trivia: &[&csfmt_syntax::SyntaxTrivia], had_newline: bool) -> String {
+    let mut items: Vec<(RoslynTrivia, String)> = Vec::new();
+    let mut i = 0;
+    while i < trivia.len() {
+        let t = trivia[i];
+        match t.kind {
+            SyntaxKind::EndOfLine => items.push((RoslynTrivia::EndOfLine, t.text.clone())),
+            SyntaxKind::PreprocessorDirective => {
+                let mut text = t.text.clone();
+                if trivia.get(i + 1).is_some_and(|n| n.kind == SyntaxKind::EndOfLine) {
+                    i += 1;
+                    text.push_str(&trivia[i].text);
+                }
+                let word = t.text.trim_start().trim_start_matches('#').trim_start();
+                let end = word.starts_with("endif") || word.starts_with("endregion");
+                items.push((if end { RoslynTrivia::EndDirective } else { RoslynTrivia::Other }, text));
+            }
+            _ => items.push((RoslynTrivia::Other, t.text.clone())),
+        }
+        i += 1;
+    }
+    while let Some((RoslynTrivia::EndOfLine, _)) = items.last() {
+        let before_is_break = matches!(
+            items.len().checked_sub(2).map(|k| &items[k].0),
+            Some(RoslynTrivia::EndOfLine | RoslynTrivia::EndDirective)
+        );
+        if had_newline && !before_is_break {
+            break;
+        }
+        items.pop();
+    }
+    items.into_iter().map(|(_, text)| text).collect()
+}
+
+fn line_number_at(text: &str, pos: usize) -> usize {
+    line_starts(text).iter().take_while(|&&s| s <= pos).count()
+}
+
+/// Line starts as `SourceText` sees them (`\r\n`, `\r`, `\n`, U+0085, U+2028, U+2029).
+fn line_starts(text: &str) -> Vec<usize> {
+    let mut starts = vec![0];
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, ch)) = chars.next() {
+        match ch {
+            '\r' => {
+                if let Some(&(_, '\n')) = chars.peek() {
+                    chars.next();
+                    starts.push(i + 2);
+                } else {
+                    starts.push(i + 1);
+                }
+            }
+            '\n' | '\u{85}' | '\u{2028}' | '\u{2029}' => starts.push(i + ch.len_utf8()),
+            _ => {}
+        }
+    }
+    starts
+}
+
+/// One indentation level as Roslyn writes it (`CreateIndentationString`): tabs and spaces
+/// when `indent_style = tab`.
+fn indentation_unit(options: &FormatOptions) -> String {
+    let size = options.indent_size;
+    if options.indent_style == csfmt_config::IndentStyle::Tab {
+        let tab = options.tab_width.max(1);
+        format!("{}{}", "\t".repeat(size / tab), " ".repeat(size % tab))
+    } else {
+        " ".repeat(size)
+    }
+}
+
+/// The string literals of `text`, to tell whether a line starts inside one
+/// (`SyntaxTree.IsEntirelyWithinStringLiteral`).
+struct StringLiterals {
+    spans: Vec<StringLiteralSpan>,
+}
+
+struct StringLiteralSpan {
+    start: usize,
+    end: usize,
+    raw: bool,
+    /// The interpolation holes, `{` to `}`.
+    holes: Vec<(usize, usize)>,
+}
+
+impl StringLiterals {
+    fn new(root: &SyntaxNode) -> Self {
+        let spans = root
+            .tokens()
+            .filter(|t| t.kind == SyntaxKind::StringLiteral)
+            .map(|t| {
+                let after_prefix = t.text.trim_start_matches(['$', '@']);
+                let raw = after_prefix.starts_with("\"\"\"");
+                let holes = if !raw && t.text.starts_with(['$', '@']) && t.text.contains('$') {
+                    interpolation_holes(&t.text, t.range.start)
+                } else {
+                    Vec::new()
+                };
+                StringLiteralSpan { start: t.range.start, end: t.range.end, raw, holes }
+            })
+            .collect();
+        Self { spans }
+    }
+
+    /// The literal `pos` is strictly inside, outside its interpolation holes: its end and
+    /// whether it is a raw string.
+    fn containing(&self, pos: usize) -> Option<(usize, bool)> {
+        self.spans
+            .iter()
+            .find(|l| l.start < pos && pos < l.end && !l.holes.iter().any(|&(hs, he)| hs <= pos && pos < he))
+            .map(|l| (l.end, l.raw))
+    }
+}
+
+/// The interpolation holes of a non-raw interpolated string token (`$"..."`, `$@"..."`):
+/// byte ranges from each `{` to its `}` (escaped `{{` / `}}` are text).
+fn interpolation_holes(text: &str, offset: usize) -> Vec<(usize, usize)> {
+    let b = text.as_bytes();
+    let prefix = text.len() - text.trim_start_matches(['$', '@']).len();
+    let verbatim = text[..prefix].contains('@');
+    let mut holes = Vec::new();
+    let mut i = prefix + 1;
+    while i < b.len() {
+        match b[i] {
+            b'"' if verbatim && b.get(i + 1) == Some(&b'"') => i += 2,
+            b'"' => break,
+            b'\\' if !verbatim => i += 2,
+            b'{' | b'}' if b.get(i + 1) == Some(&b[i]) => i += 2,
+            b'{' => {
+                let start = i;
+                let mut depth = 0usize;
+                while i < b.len() {
+                    match b[i] {
+                        b'{' => depth += 1,
+                        b'}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        quote @ (b'"' | b'\'') => {
+                            // A nested literal: skip to its closing quote.
+                            i += 1;
+                            while i < b.len() && b[i] != quote {
+                                i += if b[i] == b'\\' { 2 } else { 1 };
+                            }
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                holes.push((offset + start, offset + (i + 1).min(b.len())));
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    holes
+}
+
+/// `DedentNamespace`: removes from each line after the one holding `semicolon` the prefix
+/// it shares with `indentation`.
+fn dedent_after(text: &str, semicolon: usize, indentation: &str, options: &FormatOptions) -> String {
+    let parsed = crate::parse_source(text, options);
+    let strings = StringLiterals::new(parsed.syntax());
+    let starts = line_starts(text);
+    let line_end = |start: usize| {
+        text[start..].find(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}']).map_or(text.len(), |p| start + p)
+    };
+    let common = |start: usize| {
+        let line = &text[start..line_end(start)];
+        line.bytes().zip(indentation.bytes()).take_while(|(a, b)| a == b).count()
+    };
+    let first = line_number_at(text, semicolon);
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    for &start in starts.iter().skip(first) {
+        if let Some((end, raw)) = strings.containing(start) {
+            // Only a multi-line raw string whose closing line can be dedented that much.
+            let closing_line = starts.iter().rev().find(|&&s| s <= end).copied().unwrap_or(0);
+            if !raw || common(closing_line) != indentation.len() {
+                continue;
+            }
+        }
+        let remove = common(start);
+        out.push_str(&text[copied..start]);
+        copied = start + remove;
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
+fn convert_to_file_scoped_namespace(source: &str, options: &FormatOptions) -> String {
+    let parsed = crate::parse_source(source, options);
+    if !parsed.ok() {
+        return source.to_string();
+    }
+    let root = parsed.syntax();
+    let eol = target_eol(source, options);
+    let Some(FileScopedCandidate { ns, name_end, open_brace, close_brace, trailing_semi }) =
+        file_scoped_candidate(root)
+    else {
+        return source.to_string();
+    };
 
     // Determine end of `{` edit: ensure a clean blank line separates `namespace Foo;`
     // from following members when the namespace body is non-empty and didn't already have one.
@@ -342,6 +671,161 @@ fn convert_to_file_scoped_namespace(source: &str, options: &FormatOptions) -> St
     ];
 
     apply_edits(source, edits)
+}
+
+/// IDE0160 as `dotnet format style` writes it: Roslyn's
+/// `ConvertNamespaceTransform.ConvertFileScopedNamespaceAsync`, a text edit with no
+/// formatting pass.
+///
+/// - The name keeps its trivia and the `;`'s leading trivia, then a line break (with the
+///   namespace's line indentation) before `{` when `csharp_new_line_before_open_brace`
+///   covers types, else a space. The `{` takes the `;`'s trailing trivia and ends its line.
+/// - One blank line at the start of the body is removed.
+/// - The `}` goes on its own line after the last member, with the namespace's line
+///   indentation. Comments on the lines after the namespace move before it. A line break
+///   follows it unless the file ended without one.
+/// - Every line between the braces gets one indentation level, except blank lines, lines
+///   that start inside a string literal and directives other than `#region` / `#endregion`
+///   (`IndentNamespace`).
+fn convert_to_block_scoped_namespace_text(source: &str, options: &FormatOptions) -> String {
+    let parsed = crate::parse_source(source, options);
+    if !parsed.ok() {
+        return source.to_string();
+    }
+    let root = parsed.syntax();
+    let Some(fs_ns) = root.child_nodes().find(|c| c.kind() == SyntaxKind::FileScopedNamespaceDeclaration)
+    else {
+        return source.to_string();
+    };
+    let Some(semi) = fs_ns.child_tokens().find(|t| t.kind == SyntaxKind::Semicolon) else {
+        return source.to_string();
+    };
+    let Some(last_tok) = fs_ns.tokens().filter(|t| t.range.start != t.range.end).last() else {
+        return source.to_string();
+    };
+    let ns_end = last_tok.full_range().end;
+    let Some(next) = root.tokens().find(|t| t.range.start >= ns_end && t.full_range().start >= ns_end) else {
+        return source.to_string();
+    };
+    let newline = crate::code_style::fallback_newline(options);
+    let ns_start = fs_ns.first_token().map_or(fs_ns.range().start, |t| t.range.start);
+    let line_start = source[..ns_start].rfind(['\n', '\r']).map_or(0, |p| p + 1);
+    let outer: &str = {
+        let line = &source[line_start..ns_start];
+        &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
+    };
+
+    // Trivia of the next token on the lines before it moves inside the block.
+    let next_line_start = source[..next.range.start].rfind(['\n', '\r']).map_or(0, |p| p + 1);
+    let text_before_next = !source[next_line_start..next.range.start].trim().is_empty();
+    let split = if text_before_next { next.range.start } else { next_line_start };
+    let moved: String = next.leading_trivia.iter().filter(|t| t.range.start < split).map(|t| t.text.as_str()).collect();
+    let kept_start = next.leading_trivia.iter().find(|t| t.range.start >= split).map_or(next.range.start, |t| t.range.start);
+    let mut close_leading = moved.clone();
+    if !moved.is_empty() && text_before_next {
+        close_leading.push_str(newline);
+    }
+    close_leading.push_str(outer);
+
+    let mut out = String::with_capacity(source.len() + 16);
+    out.push_str(&source[..semi.range.start]);
+    if options.new_line_before_open_brace.types {
+        out.push_str(newline);
+        out.push_str(outer);
+    } else {
+        out.push(' ');
+    }
+    out.push('{');
+    let semi_trailing: String = semi.trailing_trivia.iter().map(|t| t.text.as_str()).collect();
+    out.push_str(&semi_trailing);
+    if !semi.trailing_trivia.last().is_some_and(|t| t.kind == SyntaxKind::EndOfLine) {
+        out.push_str(newline);
+    }
+    let open_line_end = out.len();
+
+    let ends_at_line_start = source.is_empty() || source.ends_with(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}']);
+    let close_has_newline = next.kind != SyntaxKind::Eof || ends_at_line_start;
+    let body_start = semi.full_range().end;
+    let has_body = body_start < ns_end;
+    if has_body {
+        // `HasLeadingBlankLine` on the first token of the body.
+        let first = fs_ns.tokens().find(|t| t.range.start > semi.range.start && t.range.start != t.range.end);
+        let skip = first.map_or(0, |t| leading_blank_line_len(&t.leading_trivia));
+        out.push_str(&source[body_start + skip..ns_end]);
+        if !close_has_newline {
+            out.push_str(newline);
+        }
+        out.push_str(&close_leading);
+    } else {
+        let without_blank = strip_leading_blank_line(&close_leading);
+        out.push_str(without_blank);
+    }
+    let close_line_start = out.rfind(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}']).map_or(0, |p| p + out[p..].chars().next().map_or(1, char::len_utf8));
+    out.push('}');
+    if close_has_newline {
+        out.push_str(newline);
+    }
+    out.push_str(&source[kept_start..]);
+    indent_between(&out, open_line_end, close_line_start, &indentation_unit(options), options)
+}
+
+/// Length of a leading `[EndOfLine]` or `[Whitespace, EndOfLine]` of `trivia`.
+fn leading_blank_line_len(trivia: &[csfmt_syntax::SyntaxTrivia]) -> usize {
+    match trivia {
+        [eol, ..] if eol.kind == SyntaxKind::EndOfLine => eol.text.len(),
+        [ws, eol, ..] if ws.kind == SyntaxKind::Whitespace && eol.kind == SyntaxKind::EndOfLine => {
+            ws.text.len() + eol.text.len()
+        }
+        _ => 0,
+    }
+}
+
+fn strip_leading_blank_line(text: &str) -> &str {
+    let rest = text.trim_start_matches([' ', '\t']);
+    for eol in ["\r\n", "\n", "\r"] {
+        if let Some(r) = text.strip_prefix(eol) {
+            return r;
+        }
+        if let Some(r) = rest.strip_prefix(eol) {
+            return r;
+        }
+    }
+    text
+}
+
+/// `IndentNamespace`: indents the lines starting in `[from, before)` (the lines between
+/// the brace lines).
+fn indent_between(text: &str, from: usize, before: usize, indentation: &str, options: &FormatOptions) -> String {
+    let parsed = crate::parse_source(text, options);
+    let strings = StringLiterals::new(parsed.syntax());
+    let directives: Vec<(usize, bool)> = parsed
+        .syntax()
+        .tokens()
+        .flat_map(|t| t.leading_trivia.iter())
+        .filter(|t| t.kind == SyntaxKind::PreprocessorDirective)
+        .map(|t| {
+            let word = t.text.trim_start().trim_start_matches('#').trim_start();
+            (t.range.start, word.starts_with("region") || word.starts_with("endregion"))
+        })
+        .collect();
+    let mut out = String::with_capacity(text.len() + 256);
+    let mut copied = 0;
+    for start in line_starts(text).into_iter().filter(|&s| s >= from && s < before) {
+        let end = text[start..].find(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}']).map_or(text.len(), |p| start + p);
+        if text[start..end].chars().all(char::is_whitespace) || strings.containing(start).is_some() {
+            continue;
+        }
+        if text[start..].starts_with('#')
+            && directives.iter().any(|&(s, region)| s == start && !region)
+        {
+            continue;
+        }
+        out.push_str(&text[copied..start]);
+        out.push_str(indentation);
+        copied = start;
+    }
+    out.push_str(&text[copied..]);
+    out
 }
 
 fn convert_to_block_scoped_namespace(source: &str, options: &FormatOptions) -> String {

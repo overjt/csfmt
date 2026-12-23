@@ -14619,3 +14619,129 @@ fn code_style_line_end_normalization_covers_every_sourcetext_line_break() {
         "a\r\nb\r\nc\r\nd\r\ne\r\nf\r\n"
     );
 }
+
+#[test]
+fn code_style_file_scoped_namespace_dedents_like_roslyn_and_keeps_verbatim_string_lines() {
+    assert_code_style(
+        "using System;\n\nnamespace N\n{\n    /// <summary>doc</summary>\n    class C\n    {\n        string s = @\"line1\n    line2\";\n          int   x;\n\tint y;\n    }\n\n    #region R\n    class D { }\n    #endregion\n}\n",
+        "using System;\n\nnamespace N;\n\n/// <summary>doc</summary>\nclass C\n{\n    string s = @\"line1\n    line2\";\n      int   x;\n\tint y;\n}\n\n#region R\nclass D { }\n#endregion\n",
+        "csharp_style_namespace_declarations = file_scoped:warning",
+    );
+}
+
+#[test]
+fn code_style_file_scoped_namespace_semicolon_keeps_name_and_brace_trivia() {
+    assert_code_style(
+        "namespace N.M {\r\n  class C\r\n  {\r\n  }\r\n}\r\n",
+        "namespace N.M; \r\nclass C\r\n{\r\n}\r\n",
+        "csharp_style_namespace_declarations = file_scoped:warning",
+    );
+}
+
+#[test]
+fn code_style_file_scoped_namespace_keeps_a_missing_final_newline() {
+    assert_code_style(
+        "namespace N\n{\n    class C { }\n}",
+        "namespace N;\n\nclass C { }",
+        "csharp_style_namespace_declarations = file_scoped:warning",
+    );
+}
+
+#[test]
+fn code_style_file_scoped_namespace_dedents_raw_strings_and_interpolation_holes() {
+    assert_code_style(
+        "namespace N\n{\n    class C\n    {\n        string a = \"\"\"\n            raw\n            \"\"\";\n        string b = \"\"\"\n      raw2\n      \"\"\";\n        string c = $\"x{1\n    }y\";\n    }\n#if DEBUG\n    class D { }\n#endif\n}\n",
+        "namespace N;\n\nclass C\n{\n    string a = \"\"\"\n        raw\n        \"\"\";\n    string b = \"\"\"\n  raw2\n  \"\"\";\n    string c = $\"x{1\n}y\";\n}\n#if DEBUG\nclass D { }\n#endif\n",
+        "csharp_style_namespace_declarations = file_scoped:warning",
+    );
+}
+
+#[test]
+fn code_style_file_scoped_namespace_of_an_empty_namespace() {
+    assert_code_style(
+        "namespace N\n{\n}\n",
+        "namespace N;\n",
+        "csharp_style_namespace_declarations = file_scoped:warning",
+    );
+}
+
+#[test]
+fn code_style_file_scoped_namespace_dedents_one_tab() {
+    assert_code_style(
+        "namespace N\n{\n\tclass C\n\t{\n\t  int x;\n\t}\n}\n",
+        "namespace N;\n\nclass C\n{\n  int x;\n}\n",
+        "indent_style = tab\ncsharp_style_namespace_declarations = file_scoped:warning",
+    );
+}
+
+#[test]
+fn code_style_file_scoped_namespace_dedents_one_level_whatever_the_namespace_column() {
+    assert_code_style(
+        "    namespace N\n    {\n        class C { }\n    }\n",
+        "    namespace N;\n\n    class C { }\n\n",
+        "csharp_style_namespace_declarations = file_scoped:warning",
+    );
+}
+
+#[test]
+fn code_style_block_scoped_namespace_indents_like_roslyn() {
+    assert_code_style(
+        "namespace N;\n\nclass C\n{\n    string s = @\"a\nb\";\n}\n\nclass D { }\n",
+        "namespace N\n{\n    class C\n    {\n        string s = @\"a\nb\";\n    }\n\n    class D { }\n}\n",
+        "csharp_style_namespace_declarations = block_scoped:warning",
+    );
+}
+
+#[test]
+fn code_style_block_scoped_namespace_skips_raw_strings_and_directives_but_regions() {
+    assert_code_style(
+        "using System;\nnamespace N; // c\nclass C\n{\n    string a = \"\"\"\n        raw\n        \"\"\";\n#if DEBUG\n    int x;\n#endif\n#region R\n    int y;\n#endregion\n\n}\n// trailing comment\n",
+        "using System;\nnamespace N\n{ // c\n    class C\n    {\n        string a = \"\"\"\n        raw\n        \"\"\";\n#if DEBUG\n        int x;\n#endif\n    #region R\n        int y;\n    #endregion\n\n    }\n    // trailing comment\n}\n",
+        "csharp_style_namespace_declarations = block_scoped:warning",
+    );
+}
+
+#[test]
+fn code_style_block_scoped_namespace_keeps_a_missing_final_newline() {
+    assert_code_style(
+        "namespace N;\n\nclass C { }",
+        "namespace N\n{\n    class C { }\n}",
+        "csharp_style_namespace_declarations = block_scoped:warning",
+    );
+}
+
+#[test]
+fn code_style_block_scoped_namespace_moves_trailing_comments_inside_with_the_outer_indentation() {
+    assert_code_style(
+        "  namespace N;\nclass C { }\n/* end */ ",
+        "  namespace N\n  {\n    class C { }\n\n    /* end */ \n  }",
+        "csharp_style_namespace_declarations = block_scoped:warning",
+    );
+}
+
+#[test]
+fn code_style_block_scoped_namespace_indents_interpolation_holes_but_not_string_text() {
+    assert_code_style(
+        "namespace N;\r\n\r\nclass C\r\n{\r\n    string s = $@\"a{1 +\r\n2}b\r\nc\";\r\n}\r\n",
+        "namespace N\n{\r\n    class C\r\n    {\r\n        string s = $@\"a{1 +\r\n    2}b\r\nc\";\r\n    }\r\n}\n",
+        "csharp_style_namespace_declarations = block_scoped:warning",
+    );
+}
+
+#[test]
+fn code_style_block_scoped_namespace_brace_on_the_name_line_and_end_of_line() {
+    assert_code_style(
+        "using System;\nnamespace N; // c\nclass C\n{\n    string a = \"\"\"\n        raw\n        \"\"\";\n#if DEBUG\n    int x;\n#endif\n#region R\n    int y;\n#endregion\n\n}\n// trailing comment\n",
+        "using System;\nnamespace N { // c\n    class C\n    {\n        string a = \"\"\"\n        raw\n        \"\"\";\n#if DEBUG\n        int x;\n#endif\n    #region R\n        int y;\n    #endregion\n\n    }\n    // trailing comment\n}\r\n",
+        "csharp_style_namespace_declarations = block_scoped:warning\ncsharp_new_line_before_open_brace = methods\nend_of_line = crlf",
+    );
+}
+
+#[test]
+fn code_style_block_scoped_namespace_indents_with_tabs_and_spaces() {
+    assert_code_style(
+        "namespace N;\r\n\r\nclass C\r\n{\r\n    string s = $@\"a{1 +\r\n2}b\r\nc\";\r\n}\r\n",
+        "namespace N\n{\r\n\t  class C\r\n\t  {\r\n\t      string s = $@\"a{1 +\r\n\t  2}b\r\nc\";\r\n\t  }\r\n}\n",
+        "csharp_style_namespace_declarations = block_scoped:warning\nindent_style = tab\nindent_size = 6\ntab_width = 4",
+    );
+}
