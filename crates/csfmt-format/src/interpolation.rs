@@ -24,6 +24,13 @@ fn wrapper(options: &FormatOptions) -> (String, String) {
     let level = options.indent_size.max(1);
     let one = crate::indent::render_indent(level, options);
     let two = crate::indent::render_indent(2 * level, options);
+    if options.indent_braces {
+        // (`csharp_indent_braces` indents each brace one level past its owner.)
+        return (
+            format!("class __C\n{one}{{\n{one}void __M()\n{two}{{\n{two}__h = "),
+            format!(";\n{two}}}\n{one}}}\n"),
+        );
+    }
     (
         format!("class __C\n{{\n{one}void __M()\n{one}{{\n{two}__h = "),
         format!(";\n{one}}}\n}}\n"),
