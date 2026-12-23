@@ -455,6 +455,27 @@ pub(crate) fn format_indent_with_cst<'a>(
                     None => continue,
                 }
             }
+            // An `else` left to its anchor that does not move keeps its column (its whitespace
+            // is still rewritten when Roslyn cannot use it as it is) and its comments their
+            // text, unless the trivia is formatted anyway (always with tabs, or for a tab in
+            // its indentation): then they go to the `else`'s column. (`indent_cols_of_token`
+            // places an `else` that moves.)
+            LineAnchor::Token(owner)
+            | LineAnchor::LeadingTrivia {
+                owner_tok: Some(owner),
+                ..
+            } if ctx
+                .unjoined_else_delta(*owner, &line_target_cols)
+                .is_some_and(|(_, delta)| delta == 0) =>
+            {
+                if matches!(anchors[line], LineAnchor::Token(_)) {
+                    leading_ws_cols(content, options.tab_width)
+                } else if tabs || ctx.gap_indentation_has_tab(Some(*owner)) {
+                    ctx.unjoined_else_delta(*owner, &line_target_cols).map_or(0, |(col, _)| col)
+                } else {
+                    continue;
+                }
+            }
             LineAnchor::Token(tok_idx) => {
                 if cst.is_in_error_node(*tok_idx)
                     || cst.is_in_preprocessor_token_tree(cst.tokens[*tok_idx].parent)
@@ -644,7 +665,9 @@ pub(crate) fn format_indent_with_cst<'a>(
                         .then_some(*owner_tok)
                         .flatten()
                         .filter(|&owner| {
-                            !tabs
+                            // (An `else` moved by its anchor gets its trivia rewritten.)
+                            ctx.unjoined_else_delta(owner, &line_target_cols).is_none()
+                                && !tabs
                                 && !ctx.gap_indentation_has_tab(Some(owner))
                                 && original.gap_has_whitespace_before_line_break(owner, cst.tokens.len())
                                     != Some(true)
@@ -1048,6 +1071,46 @@ impl<'a> IndentCtx<'a> {
 
     fn line_target(&self, line: usize, computed: &[Option<usize>]) -> usize {
         computed[line].unwrap_or(self.orig_cols[line])
+    }
+
+    /// An `else` starting a line with `csharp_new_line_before_else = false` after the `}` of
+    /// its `if` (a comment or a directive kept it from joining the `}`; after `;` or another
+    /// construct's `}` Roslyn gives it a line break): no rule gives it a line operation, so it moves
+    /// with the anchor of its `if` statement (`ApplyAnchorIndentation`), whose anchor token is
+    /// the first token on the `if`'s original line (`FirstTokenOfBaseTokenLine`): for an
+    /// `else if`, the outer `else`, which moves when it joins its `}` (`} else if`).
+    /// Returns the `else`'s original column and that delta.
+    fn unjoined_else_delta(&self, tok_idx: usize, computed: &[Option<usize>]) -> Option<(usize, isize)> {
+        let cst = self.cst;
+        let count = cst.tokens.len();
+        let clause = cst.tokens[tok_idx].parent;
+        if self.options.new_line_before_else
+            || !cst.tokens[tok_idx].token.is_keyword("else")
+            || cst.nodes[clause].kind != SyntaxKind::ElseClause
+            || cst.nodes[clause].first_tok != tok_idx
+            || tok_idx == 0
+            || cst.tokens[tok_idx - 1].token.kind != SyntaxKind::CloseBrace
+            || !crate::newlines::close_brace_belongs_to_if(cst, clause)
+        {
+            return None;
+        }
+        let if_statement = cst.nodes[clause].parent?;
+        let mut anchor = cst.nodes[if_statement].first_tok;
+        while anchor > 0 && !self.original.starts_line(anchor, count)? {
+            anchor -= 1;
+        }
+        let anchor_line = self.line_map.line_of(cst.tokens[anchor].token.range.start);
+        let first = self.first_tok_on_line[anchor_line]?;
+        // Its formatted column: its line's target plus its offset in that line.
+        let offset = cst.tokens[anchor].token.range.start - cst.tokens[first].token.range.start;
+        let line_text = &self.line_map.line_content(anchor_line);
+        let offset_text = line_text.trim_start().get(..offset)?;
+        if offset_text.contains('\t') {
+            return None;
+        }
+        let new_col = self.line_target(anchor_line, computed) + offset_text.chars().count();
+        let delta = new_col as isize - self.original.column(anchor, count)? as isize;
+        Some((self.original.column(tok_idx, count)?, delta))
     }
 
     /// Whether `tok` is a `)` or `]` that starts its line and keeps its column: Roslyn then
@@ -1816,6 +1879,15 @@ impl<'a> IndentCtx<'a> {
         let tok = cst.tokens[tok_idx].token;
         let tok_line = line_map.line_of(tok.range.start);
         let orig_tok_cols = self.orig_cols[tok_line];
+        if let Some((col, delta)) = self.unjoined_else_delta(tok_idx, computed) {
+            // (The whole line moves, also a `/* */` comment before the `else` on it.)
+            let col = if self.first_tok_on_line[tok_line] == Some(tok_idx) {
+                orig_tok_cols.min(col)
+            } else {
+                col
+            };
+            return (col as isize + delta).max(0) as usize;
+        }
         cst.fill_path_from_root(cst.tokens[tok_idx].parent, path);
 
         // Roslyn keeps the original indentation of every continuation line of a `case`

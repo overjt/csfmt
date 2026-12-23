@@ -733,7 +733,7 @@ fn is_last_token_of_statement(cst: &CstIndex<'_>, tok_idx: usize) -> bool {
 
 /// Whether the `}` before an `else` closes a node that hangs directly off the `if` (its own
 /// block, or a `switch`): Roslyn compares `}.Parent.Parent` with `else.Parent.Parent`.
-fn close_brace_belongs_to_if(cst: &CstIndex<'_>, else_clause: usize) -> bool {
+pub(crate) fn close_brace_belongs_to_if(cst: &CstIndex<'_>, else_clause: usize) -> bool {
     let first = cst.nodes[else_clause].first_tok;
     let brace_owner = cst.tokens[first - 1].parent;
     cst.nodes[brace_owner].parent == cst.nodes[else_clause].parent

@@ -1808,6 +1808,8 @@ pub(crate) struct OriginalLayout<'s> {
     whitespace_before_line_breaks: std::cell::OnceCell<Vec<bool>>,
     /// Per token: whether it starts a line (after a line break in the trivia before it).
     line_starts: std::cell::OnceCell<Vec<bool>>,
+    /// Per token: its column (tabs to the next tab stop).
+    columns: std::cell::OnceCell<Vec<usize>>,
 }
 
 struct Layout {
@@ -1832,7 +1834,29 @@ impl<'s> OriginalLayout<'s> {
             built: std::cell::OnceCell::new(),
             whitespace_before_line_breaks: std::cell::OnceCell::new(),
             line_starts: std::cell::OnceCell::new(),
+            columns: std::cell::OnceCell::new(),
         }
+    }
+
+    /// The column of token `tok` before formatting (`TokenStream.GetOriginalColumn`). `None`
+    /// when `token_count` does not match the document's tokens.
+    pub(crate) fn column(&self, tok: usize, token_count: usize) -> Option<usize> {
+        let columns = self.columns.get_or_init(|| {
+            let parse = crate::parse_source(self.source, self.options);
+            let cst = CstIndex::build(parse.syntax());
+            let tab = self.options.tab_width.max(1);
+            cst.tokens
+                .iter()
+                .map(|e| {
+                    let start = e.token.range.start;
+                    let line_start = self.source[..start].rfind('\n').map_or(0, |i| i + 1);
+                    self.source[line_start..start].chars().fold(0, |col, c| {
+                        if c == '\t' { col + tab - col % tab } else { col + 1 }
+                    })
+                })
+                .collect()
+        });
+        (columns.len() == token_count).then(|| columns[tok])
     }
 
     /// Whether a line of the trivia before token `tok` (the previous token's trailing trivia

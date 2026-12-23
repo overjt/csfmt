@@ -1195,6 +1195,22 @@ fn empty_with_initializer_takes_the_object_initializer_brace_rule() {
     assert_ws(input, expected, &opts);
 }
 
+/// With `csharp_new_line_before_else = false`, an `else` kept on its own line after its `if`'s
+/// `}` (by a comment or a directive) gets no line operation: it moves with the anchor of its
+/// `if` statement, the first token on the `if`'s line. For an `else if`, that is the outer
+/// `else`, which moves 2 columns when it joins its `}`; an `else` after `;` keeps its line
+/// break. The comments before a moving `else` follow it. Verified with
+/// `dotnet format whitespace`.
+#[test]
+fn unjoined_else_moves_with_the_anchor_of_its_if() {
+    let input = "class C\n{\n    void M()\n    {\n        if (a)\n        {\n        }\n#if FOO\n        else if (b)\n        {\n        }\n#endif\n        else\n        {\n        }\n        if (a)\n        {\n        }\n        else if (b)\n        {\n        }\n        // c\n        else\n        {\n        }\n        if (a)\n        {\n        }\n        // c\n      else\n        {\n        }\n        if (a)\n        {\n        }\n        else if (b)\n        {\n        }\n#if FOO\n        else if (c)\n        {\n        }\n#endif\n        else\n        {\n        }\n        if (a)\n            x();\n        else\n            y();\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        if (a)\n        {\n        }\n#if FOO\n        else if (b)\n        {\n        }\n#endif\n        else\n        {\n        }\n        if (a)\n        {\n        } else if (b)\n        {\n        }\n          // c\n          else\n        {\n        }\n        if (a)\n        {\n        }\n        // c\n      else\n        {\n        }\n        if (a)\n        {\n        } else if (b)\n        {\n        }\n#if FOO\n        else if (c)\n        {\n        }\n#endif\n          else\n        {\n        }\n        if (a)\n            x();\n        else\n            y();\n    }\n}\n";
+    let mut opts = test_options();
+    opts.preprocessor_symbols = Some(Vec::new());
+    opts.new_line_before_else = false;
+    assert_ws(input, expected, &opts);
+}
+
 /// `csharp_space_around_declaration_statements = ignore`: Spacing is suppressed from the first to the last token of fields, events, local
 /// declarations (using declarations too) and enum members; properties, assignments and `for`
 /// headers are spaced as usual.
