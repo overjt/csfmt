@@ -12876,3 +12876,111 @@ fn a_comment_between_a_switch_label_and_its_section_block_follows_the_brace_opti
         &options,
     );
 }
+
+#[test]
+fn line_breaks_inside_string_literals_do_not_make_an_initializer_multi_line() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): Roslyn decides whether an
+    // initializer is on several lines (`AddSuppressAllOperationIfOnMultipleLine`,
+    // `AddSuppressWrappingIfOnSingleLineOperation`) with `TwoTokensOriginallyOnSameLine`,
+    // which only looks at the trivia between tokens: a multi-line verbatim or raw string
+    // inside leaves the initializer one-line, so it is spaced and not wrapped.
+    let options = test_options();
+    assert_ws("class C\n{\n    void M()\n    {\n        F(new[] { A,B, G(@\"\n  x\n\") });\n        F(new() { A = G(\"\"\"\n            y\n            \"\"\") });\n        var y = new { A = 1,B = @\"\nx\"  };\n        int[] w = { 1,2,F(@\"\n\") };\n    }\n}\n", "class C\n{\n    void M()\n    {\n        F(new[] { A, B, G(@\"\n  x\n\") });\n        F(new() { A = G(\"\"\"\n            y\n            \"\"\") });\n        var y = new { A = 1, B = @\"\nx\" };\n        int[] w = { 1, 2, F(@\"\n\") };\n    }\n}\n", &options);
+}
+
+#[test]
+fn switch_on_a_tuple_takes_the_control_flow_keyword_space_option() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): `switch (a, b)` has no
+    // parentheses of its own (the `(` is the tuple's), and SpacingFormattingRule's rule for
+    // a control flow keyword before `(` does not check the parent.
+    let mut options = test_options();
+    options.space_after_keywords_in_control_flow_statements = false;
+    assert_ws("class C\n{\n    void M()\n    {\n        switch (a, b)\n        {\n            default: break;\n        }\n        switch ((a, b)) { default: break; }\n        if ((a, b) == (1, 2)) { }\n    }\n}\n", "class C\n{\n    void M()\n    {\n        switch(a, b)\n        {\n            default: break;\n        }\n        switch((a, b)) { default: break; }\n        if((a, b) == (1, 2)) { }\n    }\n}\n", &options);
+}
+
+#[test]
+fn interpolation_holes_keep_only_edge_gaps_holding_a_comment() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): a hole is formatted even when
+    // it holds `//` or `/*` in a string literal or a comment between its tokens; the gap
+    // after `{` or before the hole's end is removed unless it holds a comment, which Roslyn
+    // leaves as written (with the line break that ends a `//` comment).
+    let options = test_options();
+    assert_ws("class C\n{\n    void M()\n    {\n        var a = $\"{( !x.A ? \" // b\" : null )}\";\n        var b = $\"{F( \"/* x */\" ,1 )}\";\n        var c = $\"{F( 1 /* c */ ,2 )}\";\n        var d = $\"{ /* c */x+1 }\";\n        var e = $@\"{x+1 // c\n}\";\n        var f = $@\"{ // c\n            x+1}\";\n        var g = $\"{x+1/* c */,5}\";\n        var h = $@\"{\n            // c\n            F( 1 ,2 )\n        }\";\n    }\n}\n", "class C\n{\n    void M()\n    {\n        var a = $\"{(!x.A ? \" // b\" : null)}\";\n        var b = $\"{F(\"/* x */\", 1)}\";\n        var c = $\"{F(1 /* c */ , 2)}\";\n        var d = $\"{ /* c */x + 1}\";\n        var e = $@\"{x + 1 // c\n}\";\n        var f = $@\"{ // c\n            x + 1}\";\n        var g = $\"{x + 1/* c */,5}\";\n        var h = $@\"{\n            // c\n            F(1, 2)}\";\n    }\n}\n", &options);
+}
+
+#[test]
+fn multi_line_parameter_attributes_with_directives_are_suppressed_when_symbols_are_known() {
+    // Checked with `dotnet format whitespace --folder` (SDK 10.0.401, no symbols): the
+    // parameter's suppress operation spans from its first attribute's `[` to its last token
+    // whatever directives lie inside (a `#pragma`, a disabled branch in the arguments, or an
+    // `#else` branch holding the attribute); with the symbols known, csfmt's tree matches.
+    let mut options = test_options();
+    options.preprocessor_symbols = Some(Vec::new());
+    assert_ws("class C\n{\n    void M1([A(\n#if X\n        1 ,2\n#endif\n            )] int x , int y ) { }\n    void M2([A( 1 ,2 )]\n#pragma warning disable CA1\n        int x , int y ) { }\n    void M3(\n#if X\n        [A( 1 ,2 )]\n#else\n        [B( 1 ,2 )]\n#endif\n        int x , int y ) { }\n}\n", "class C\n{\n    void M1([A(\n#if X\n        1 ,2\n#endif\n            )] int x, int y)\n    { }\n    void M2([A( 1 ,2 )]\n#pragma warning disable CA1\n        int x, int y)\n    { }\n    void M3(\n#if X\n        [A( 1 ,2 )]\n#else\n        [B( 1 ,2 )]\n#endif\n        int x, int y)\n    { }\n}\n", &options);
+}
+
+#[test]
+fn var_deconstruction_paren_joins_the_line_of_var() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): SpacingFormattingRule gives the
+    // `(` of a deconstruction declaration's designation after `var`
+    // (`IsOpenParenInVarDeconstructionDeclaration`) one space with `ForceSpaces`, which joins
+    // the lines (not across a comment); a `var (e, f)` pattern has no such rule.
+    let options = test_options();
+    assert_ws("class C\n{\n    void M()\n    {\n        var\n            (a, b) = F();\n        if (o is var\n            (e, f)) { }\n        foreach (var\n            (g, h) in x) { }\n        var // c\n            (m, n) = F();\n        var\n            (o, (p, q)) = F();\n    }\n}\n", "class C\n{\n    void M()\n    {\n        var (a, b) = F();\n        if (o is var\n            (e, f)) { }\n        foreach (var (g, h) in x) { }\n        var // c\n            (m, n) = F();\n        var (o, (p, q)) = F();\n    }\n}\n", &options);
+}
+
+#[test]
+fn switch_expression_binds_looser_than_await_and_unary_operators() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): Roslyn parses
+    // `await y switch {}` and `-y switch {}` as a switch on `await y` / `-y`
+    // (`Precedence.Switch` is below unary), so in a lambda body the switch expression is the
+    // body itself and its `{` follows `lambdas` (NewLineUserSettingFormattingRule's lambda
+    // rule, on the `{`'s grandparent), not `object_collection_array_initializers`.
+    let mut options = test_options();
+    options.new_line_before_open_brace = NewLineBeforeOpenBrace {
+        object_collection_array_initializers: true,
+        ..NewLineBeforeOpenBrace::none()
+    };
+    assert_ws("class C\n{\n    void M()\n    {\n        G(async y => await y switch {\n            1 => 2,\n            _ => 3\n        });\n        var z = await y switch {\n            1 => 2,\n            _ => 3\n        };\n        G(async y => -y switch {\n            _ => 3\n        });\n    }\n}\n", "class C {\n    void M() {\n        G(async y => await y switch {\n            1 => 2,\n            _ => 3\n        });\n        var z = await y switch\n        {\n            1 => 2,\n            _ => 3\n        };\n        G(async y => -y switch {\n            _ => 3\n        });\n    }\n}\n", &options);
+}
+
+#[test]
+fn gap_holding_a_mid_line_directive_is_left_as_written() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): Roslyn's lexer reads a `#`
+    // after other text on its line as a bad directive that takes the rest of the line
+    // (`F(a #, b);` is `F(a` with missing tokens before `G`), and the trivia holding it is
+    // not formatted: the next line keeps its indentation, the comment line before a
+    // `/* c */ #if X` too.
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    assert_ws("class C\n{\n    void M()\n    {\n        F(a #, b);\n   G( 1 ,2 );\n        F(a); #x\n   I( 1 ,2 );\n        /* c */ #if X\n        L();\n    }\n}\n", "class C\n{\n\tvoid M()\n\t{\n\t\tF(a #, b);\n   G(1, 2);\n\t\tF(a); #x\n   I(1, 2);\n        /* c */ #if X\n        L();\n\t}\n}\n", &options);
+}
+
+#[test]
+fn region_in_disabled_code_off_its_base_indentation_rewrites_the_trivia() {
+    // Checked with `dotnet format whitespace --folder` (SDK 10.0.401, no symbols): a
+    // `#region` in disabled code keeps its column (`LineColumnRule.Preserve`), but
+    // `CodeShapeAnalyzer.OnRegion` still has the trivia formatted when that column is not
+    // `GetBaseIndentation` of its position (0 at the end of the file), so the span's other
+    // directives are formatted (`#if DEBUG||TESTING` under `none`, `#if A || B`); a region at
+    // its base indentation leaves the span alone.
+    let mut options = test_options();
+    options.preprocessor_symbols = Some(Vec::new());
+    assert_ws("class C\n{\n    int a;\n#if X\n        #region R\n    int b;\n        #endregion\n#endif\n#if A||B\n#endif\n    int c;\n}\n", "class C\n{\n    int a;\n#if X\n        #region R\n    int b;\n        #endregion\n#endif\n#if A || B\n#endif\n    int c;\n}\n", &options);
+    assert_ws("class C\n{\n    int a;\n#if X\n    #region R\n    int b;\n    #endregion\n#endif\n#if A||B\n#endif\n    int c;\n}\n", "class C\n{\n    int a;\n#if X\n    #region R\n    int b;\n    #endregion\n#endif\n#if A||B\n#endif\n    int c;\n}\n", &options);
+    options.space_around_binary_operators = BinaryOperatorSpacing::None;
+    assert_ws("#if X\nnamespace N\n{\n    class C\n    {\n#if DEBUG || TESTING\n        int a;\n#endif\n\n        #region Role\n\n        #endregion\n    }\n}\n#endif\n", "#if X\nnamespace N\n{\n    class C\n    {\n#if DEBUG||TESTING\n        int a;\n#endif\n\n        #region Role\n\n        #endregion\n    }\n}\n#endif\n", &options);
+}
+
+#[test]
+fn comment_lines_in_interpolation_hole_edges_align_to_the_next_token() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): in the gap after a hole's `{`
+    // or before its end, a comment starting a line moves to the column of the token after
+    // the gap (the first expression token, the hole's `}`), which keeps its own column; with
+    // tabs, those columns are written with tabs.
+    let mut options = test_options();
+    let input = "class C\n{\n    void M()\n    {\n        var a = $@\"{x+1\n      // c\n  }\";\n        var c = $@\"{\n   /* c */\n         x+1}\";\n        var f = $\"\"\"\n            {F( 1 ,2 ) // c\n     }\n            \"\"\";\n    }\n}\n";
+    assert_ws(input, "class C\n{\n    void M()\n    {\n        var a = $@\"{x + 1\n  // c\n  }\";\n        var c = $@\"{\n         /* c */\n         x + 1}\";\n        var f = $\"\"\"\n            {F(1, 2) // c\n     }\n            \"\"\";\n    }\n}\n", &options);
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(input, "class C\n{\n\tvoid M()\n\t{\n\t\tvar a = $@\"{x + 1\n  // c\n  }\";\n\t\tvar c = $@\"{\n\t\t /* c */\n\t\t x + 1}\";\n\t\tvar f = $\"\"\"\n            {F(1, 2) // c\n\t }\n            \"\"\";\n\t}\n}\n", &options);
+}
