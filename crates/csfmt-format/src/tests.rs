@@ -7511,3 +7511,12 @@ fn semicolon_after_a_member_body_belongs_to_the_member() {
     let expected = "class C\n{\n    void M()\n    {\n        var x = new { A = 1; B = 2 };\n}\n}\n";
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn accessor_list_with_missing_close_brace_stops_at_a_member() {
+    // Verified with `dotnet format whitespace`: `SkipBadAccessorListTokens` stops at a token
+    // that can start a member, and the accessor list misses its `}`.
+    let input = "class C\n{\n    int P { get; set;\n    void M() { }\n}\n";
+    let expected = "class C\n{\n    int P\n    {\n        get; set;\n    void M() { }\n}\n";
+    assert_ws(input, expected, &test_options());
+}

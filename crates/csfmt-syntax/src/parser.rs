@@ -1748,12 +1748,18 @@ impl Parser {
     fn parse_accessor_list(&mut self) -> SyntaxNode {
         let mut children = Vec::new();
         self.expect_kind(SyntaxKind::OpenBrace, "expected '{'", &mut children);
+        // Roslyn's `ParseAccessorList`: what cannot start an accessor is skipped
+        // (`SkipBadAccessorListTokens`) up to a token that ends the list with a missing `}`
+        // (`IsTerminator`): the start of a type member or of a namespace member.
         while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
-            // A member start that is no accessor modifier ends the list (missing `}`).
-            if self.ends_statement_list()
-                && !matches!(self.current_text(), "private" | "protected" | "internal")
-            {
-                break;
+            if !self.is_possible_accessor() {
+                if self.at_namespace_member_start_or_stop()
+                    || (self.in_type_member && self.can_start_member())
+                {
+                    break;
+                }
+                self.skip_token("unexpected token in accessor list", &mut children);
+                continue;
             }
             let before = self.steps;
             children.push(SyntaxElement::Node(self.parse_accessor_declaration()));
@@ -1767,6 +1773,114 @@ impl Parser {
             &mut children,
         );
         SyntaxNode::new(SyntaxKind::AccessorList, children)
+    }
+
+    /// Roslyn's `IsPossibleAccessor`: an identifier (`get`...), `[`, `{`, `;`, or modifiers
+    /// followed by an accessor keyword, a `}` or the end of the file
+    /// (`IsPossibleAccessorModifier`).
+    fn is_possible_accessor(&self) -> bool {
+        if self.at_ident_like()
+            || matches!(
+                self.current(),
+                SyntaxKind::OpenBracket | SyntaxKind::OpenBrace | SyntaxKind::Semicolon
+            )
+        {
+            return true;
+        }
+        let is_modifier = |idx: usize| {
+            self.peek(idx).is_some_and(|t| {
+                t.kind.is_keyword()
+                    && matches!(
+                        t.text.as_str(),
+                        "public"
+                            | "private"
+                            | "protected"
+                            | "internal"
+                            | "static"
+                            | "abstract"
+                            | "sealed"
+                            | "virtual"
+                            | "override"
+                            | "extern"
+                            | "new"
+                            | "readonly"
+                            | "volatile"
+                            | "unsafe"
+                            | "async"
+                            | "ref"
+                            | "required"
+                    )
+            })
+        };
+        if !is_modifier(0) {
+            return false;
+        }
+        let mut idx = 1;
+        while is_modifier(idx) {
+            idx += 1;
+        }
+        self.peek(idx).is_none_or(|t| {
+            matches!(t.kind, SyntaxKind::CloseBrace | SyntaxKind::Eof)
+                || matches!(t.text.as_str(), "get" | "set" | "init" | "add" | "remove")
+        })
+    }
+
+    /// Roslyn's `CanStartMember`.
+    fn can_start_member(&self) -> bool {
+        let Some(t) = self.peek(0) else {
+            return false;
+        };
+        match t.kind {
+            SyntaxKind::Identifier
+            | SyntaxKind::OpenBracket
+            | SyntaxKind::OpenParen => true,
+            SyntaxKind::Operator => t.text == "~",
+            _ if t.kind.is_keyword() => matches!(
+                t.text.as_str(),
+                "abstract"
+                    | "bool"
+                    | "byte"
+                    | "char"
+                    | "class"
+                    | "const"
+                    | "decimal"
+                    | "delegate"
+                    | "double"
+                    | "enum"
+                    | "event"
+                    | "extern"
+                    | "fixed"
+                    | "float"
+                    | "int"
+                    | "interface"
+                    | "internal"
+                    | "long"
+                    | "new"
+                    | "object"
+                    | "override"
+                    | "private"
+                    | "protected"
+                    | "public"
+                    | "readonly"
+                    | "sbyte"
+                    | "sealed"
+                    | "short"
+                    | "static"
+                    | "string"
+                    | "struct"
+                    | "uint"
+                    | "ulong"
+                    | "unsafe"
+                    | "ushort"
+                    | "virtual"
+                    | "void"
+                    | "volatile"
+                    | "implicit"
+                    | "explicit"
+                    | "ref"
+            ),
+            _ => false,
+        }
     }
 
     fn parse_accessor_declaration(&mut self) -> SyntaxNode {
