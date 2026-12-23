@@ -7895,3 +7895,175 @@ fn kr_empty_for_statement_keeps_its_body_brace_on_its_own_line() {
 "#;
     assert_ws(input, expected, &opts);
 }
+
+#[test]
+fn kr_object_initializer_contents_follow_the_line_of_new() {
+    // Verified with `dotnet format whitespace`: an object initializer whose `{` ends a line is
+    // indented by its alignment block, one level past the first token on the line of `new`
+    // (after `=>` on its own line, in a nested argument, or on a line that begins inside a
+    // verbatim string, which belongs to the line where the string starts).
+    let input = r#"class C
+{
+    private static Options GetRetryOptions() =>
+    new()
+    {
+        Max = 3,
+        Delay = 2
+    };
+    private static Options Get2() =>
+        new Options
+        {
+            Max = 3
+        };
+    void M()
+    {
+        var x = JsonConvert.DeserializeObject<Foo>(@"{
+  ""a"": 1
+}", new JsonSerializerSettings
+            {
+                ContractResolver = new Resolver { A = 1 }
+            });
+        Run(
+            new Panel(
+                    dex.GetRenderable(new ExceptionSettings
+                    {
+                        Format = 1,
+                        Resolver = 2,
+                    }))
+                .Expand());
+        var y = a
+            ? new Foo
+            {
+                A = 1
+            }
+            : null;
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    let expected = r#"class C {
+    private static Options GetRetryOptions() =>
+    new() {
+        Max = 3,
+        Delay = 2
+    };
+    private static Options Get2() =>
+        new Options {
+            Max = 3
+        };
+    void M() {
+        var x = JsonConvert.DeserializeObject<Foo>(@"{
+  ""a"": 1
+}", new JsonSerializerSettings {
+            ContractResolver = new Resolver { A = 1 }
+        });
+        Run(
+            new Panel(
+                    dex.GetRenderable(new ExceptionSettings {
+                        Format = 1,
+                        Resolver = 2,
+                    }))
+                .Expand());
+        var y = a
+            ? new Foo {
+                A = 1
+            }
+            : null;
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn kr_anonymous_type_and_with_initializer_contents_follow_their_base_line() {
+    // Verified with `dotnet format whitespace`: the same holds for anonymous types and `with`
+    // expressions (base token `new` or the expression's first token).
+    let input = r#"class C
+{
+    private static List<int> Get() =>
+    new List<int>
+    {
+        1,
+        2
+    };
+    private static object Get2() =>
+        new
+        {
+            A = 1
+        };
+    private static R Get3() =>
+        r with
+        {
+            A = 1
+        };
+    void M()
+    {
+        Run(
+            new Panel(
+                    dex.GetRenderable(new List<int>
+                    {
+                        1,
+                        2,
+                    }))
+                .Expand());
+        Run(
+            new Panel(
+                    dex.GetRenderable(new
+                    {
+                        A = 1,
+                    }))
+                .Expand());
+        var d = Foo(a,
+            new Dictionary<int, int>
+            {
+                { 1, 2 },
+                { 3, 4 }
+            });
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    let expected = r#"class C {
+    private static List<int> Get() =>
+    new List<int>
+    {
+        1,
+        2
+    };
+    private static object Get2() =>
+        new {
+            A = 1
+        };
+    private static R Get3() =>
+        r with {
+            A = 1
+        };
+    void M() {
+        Run(
+            new Panel(
+                    dex.GetRenderable(new List<int>
+                    {
+                        1,
+                        2,
+                    }))
+                .Expand());
+        Run(
+            new Panel(
+                    dex.GetRenderable(new {
+                        A = 1,
+                    }))
+                .Expand());
+        var d = Foo(a,
+            new Dictionary<int, int>
+            {
+                { 1, 2 },
+                { 3, 4 }
+            });
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}

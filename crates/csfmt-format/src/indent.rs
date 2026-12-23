@@ -1149,6 +1149,44 @@ impl<'a> IndentCtx<'a> {
         Some((own as isize + delta).max(0) as usize)
     }
 
+    /// The line a line belongs to for Roslyn's "first token on the line": a line that begins
+    /// inside a multi-line string belongs to the line where that string starts.
+    fn string_owner_line(&self, mut line: usize) -> usize {
+        let cst = self.cst;
+        while let Some(first) = self.first_tok_on_line[line]
+            && first > 0
+            && cst.tokens[first - 1].token.range.end > self.line_map.starts[line]
+        {
+            let owner = self.line_map.line_of(cst.tokens[first - 1].token.range.start);
+            if owner >= line {
+                break;
+            }
+            line = owner;
+        }
+        line
+    }
+
+    /// The base token of the alignment block (`AddAlignmentBlockOperation`) of an object
+    /// creation's, `with` expression's or anonymous type's initializer braces: the first token
+    /// of the expression (`new`).
+    fn initializer_alignment_base(&self, node_id: usize) -> Option<usize> {
+        let cst = self.cst;
+        // (Collection initializers keep their contents in more cases: not handled here.)
+        if cst.nodes[node_id].kind != SyntaxKind::InitializerExpression
+            || is_collection_initializer(cst, node_id)
+        {
+            return None;
+        }
+        let parent = cst.nodes[node_id].parent?;
+        matches!(
+            cst.nodes[parent].kind,
+            SyntaxKind::ObjectCreationExpression
+                | SyntaxKind::AnonymousObjectCreationExpression
+                | SyntaxKind::WithExpression
+        )
+        .then(|| cst.nodes[parent].first_tok)
+    }
+
     fn line_target(&self, line: usize, computed: &[Option<usize>]) -> usize {
         computed[line].unwrap_or(self.orig_cols[line])
     }
@@ -2161,7 +2199,8 @@ impl<'a> IndentCtx<'a> {
                         None
                     };
                     if let Some(base) = alignment_base {
-                        let base_line = line_map.line_of(cst.tokens[base].token.range.start);
+                        let base_line =
+                            self.string_owner_line(line_map.line_of(cst.tokens[base].token.range.start));
                         let mut cols = if lambda_body {
                             self.lambda_brace_line_cols(path, pos, base_line, tok_idx, computed)
                         } else {
@@ -2223,6 +2262,22 @@ impl<'a> IndentCtx<'a> {
                             )
                         }) && aligned_to_open_line()
                     };
+                    // The contents of an initializer whose `{` ends a line: one level past
+                    // the first token on the line of the expression's first token (its
+                    // alignment block), wherever the enclosing constructs put that line.
+                    if open_line < tok_line
+                        && !open_starts_line
+                        && let Some(base) = self.initializer_alignment_base(node_id)
+                        && let base_line = self.string_owner_line(
+                            line_map.line_of(cst.tokens[base].token.range.start),
+                        )
+                        && base_line < tok_line
+                    {
+                        cols = self.line_target(base_line, computed) + unit;
+                        active_stmt_anchor_line = None;
+                        cont_lines.clear();
+                        continue;
+                    }
                     if open_line < tok_line
                         && !open_starts_line
                         && ((kind == SyntaxKind::Block
