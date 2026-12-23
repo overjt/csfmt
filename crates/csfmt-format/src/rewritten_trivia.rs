@@ -45,6 +45,10 @@ pub(crate) fn apply(
     }
 
     let cst = crate::cst::CstIndex::build(after_parse.syntax());
+    let frozen = crate::cst::FrozenInitializers::build(&cst);
+    let parameters =
+        crate::cst::SuppressedParameters::build(&cst, options.preprocessor_symbols.is_some());
+    let declarations = crate::spacing::suppressed_declaration_gaps(&cst, options, false);
     let original = OriginalLayout::new(before, options);
     let columns = OutputColumns {
         cst: &cst,
@@ -90,27 +94,40 @@ pub(crate) fn apply(
                 .get_or_insert_with(|| csfmt_syntax::branch_directives(before, symbols).bad),
             _ => &[],
         };
+        // `ComplexTrivia.ShouldFormat`: no shape check (nor `OnRegion`) in a span whose spacing
+        // is suppressed (edge-exclusive): inside a multi-line initializer or a parameter with
+        // multi-line attributes (`AddSuppressAllOperationIfOnMultipleLine`: from the gap
+        // after the token before `{`, or after `[`, to the gap before the closing delimiter
+        // or the parameter's last token), or a declaration under
+        // `csharp_space_around_declaration_statements = ignore`
+        // (`SuppressVariableDeclaration`).
+        let spacing_suppressed = (frozen.freezes_gap_before(i)
+            && !frozen.is_collection_expression_open(&cst, i))
+            || parameters.suppresses_gap_before(i)
+            || declarations.get(i) == Some(&true);
         let rewritten = comparable(&old_gap, at_eof) != comparable(&new_gap, at_eof)
             || (at_eof && ends_with_unterminated_line(&old_gap))
-            || has_doc_comment_followed_by_directive(&new_gap)
-            || (options.indent_style == IndentStyle::Tab && is_complex_before_line_start(&old_gap))
-            || continues_trailing_comment(&new_gap, after, after_tokens[i], options.tab_width)
-            || lone_cr_mismeasures_indentation(
-                &old_gap,
-                visual_column(after, after_tokens[i].range.start, options.tab_width),
-                options.tab_width,
-            )
-            || (comment_before_continuation(&cst, i, &new_gap, after, options.tab_width)
-                && !original.keeps_comments(i, cst.tokens.len(), &columns))
-            || (has_region
-                && region_off_base_indentation(&old_gap, i == 0, options.tab_width, |offset| {
-                    if bad_directives.binary_search(&offset).is_ok() {
-                        return None;
-                    }
-                    original
-                        .base_indentation_at_offset(offset, cst.tokens.len(), &columns)
-                        .or(at_eof.then_some(0))
-                }));
+            || (!spacing_suppressed
+                && (has_doc_comment_followed_by_directive(&new_gap)
+                    || (options.indent_style == IndentStyle::Tab
+                        && is_complex_before_line_start(&old_gap))
+                    || continues_trailing_comment(&new_gap, after, after_tokens[i], options.tab_width)
+                    || lone_cr_mismeasures_indentation(
+                        &old_gap,
+                        visual_column(after, after_tokens[i].range.start, options.tab_width),
+                        options.tab_width,
+                    )
+                    || (comment_before_continuation(&cst, i, &new_gap, after, options.tab_width)
+                        && !original.keeps_comments(i, cst.tokens.len(), &columns))
+                    || (has_region
+                        && region_off_base_indentation(&old_gap, i == 0, options.tab_width, |offset| {
+                            if bad_directives.binary_search(&offset).is_ok() {
+                                return None;
+                            }
+                            original
+                                .base_indentation_at_offset(offset, cst.tokens.len(), &columns)
+                                .or(at_eof.then_some(0))
+                        }))));
         if !rewritten {
             continue;
         }
