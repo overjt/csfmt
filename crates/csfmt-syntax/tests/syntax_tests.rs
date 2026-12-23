@@ -1480,3 +1480,25 @@ fn branch_directives_follow_roslyns_directive_nesting() {
     let branches = csfmt_syntax::branch_directives(&source[offset(6)..], &[]);
     assert_eq!(branches.taken, vec![0, offset(15) - offset(6)]);
 }
+
+#[test]
+fn a_cast_operand_can_be_a_whole_query() {
+    // Roslyn's `ParseSubExpressionCore` reads a query at any precedence (a precedence
+    // inversion is only a warning): the cast applies to the whole query, all its clauses.
+    for src in [
+        "class C { object M() => (T<U>)\n    from a in xs\n    from b in ys\n    select b; }",
+        "class C { void M() { var q = (int)from x in xs let y = x group y by x into g select g; } }",
+    ] {
+        let parsed = assert_clean_parse(src);
+        let cast = parsed
+            .syntax()
+            .descendants()
+            .find(|n| n.kind() == SyntaxKind::CastExpression)
+            .expect("cast");
+        let query = cast
+            .children_by_kind(SyntaxKind::QueryExpression)
+            .next()
+            .expect("query operand");
+        assert!(query.text().ends_with("select b") || query.text().ends_with("select g"));
+    }
+}

@@ -13949,3 +13949,15 @@ fn trailing_whitespace_before_complex_trivia_in_multi_line_initializers_stays() 
     }
 }
 
+
+#[test]
+fn a_query_cast_on_the_line_before_keeps_its_clauses_together() {
+    // Verified with `dotnet format whitespace`: `(T)` then a query on the next lines is a cast
+    // of the whole query (no missing token before its second clause, so no blank line when
+    // the indentation changes).
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    let input = "class C\n{\n    void M()\n    {\n        var app = (T<int>)\n            from _1 in reset()\n            from _2 in innerLoop(3)\n            select r;\n    }\n}\n";
+    let expected = "class C\n{\n\tvoid M()\n\t{\n\t\tvar app = (T<int>)\n\t\t\tfrom _1 in reset()\n\t\t\tfrom _2 in innerLoop(3)\n\t\t\tselect r;\n\t}\n}\n";
+    assert_ws(input, expected, &options);
+}

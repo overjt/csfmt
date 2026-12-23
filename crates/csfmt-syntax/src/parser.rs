@@ -4339,7 +4339,13 @@ impl Parser {
             let ty = self.parse_type();
             children.push(ty);
             self.expect_kind(SyntaxKind::CloseParen, "expected ')' in cast", &mut children);
-            let operand = self.parse_expr_bp(27);
+            // Roslyn's `ParseSubExpressionCore` reads a query at any precedence (only warning
+            // about it), so `(T)from x in xs ... select x` casts the whole query.
+            let operand = if self.looks_like_query_expression() {
+                SyntaxElement::Node(self.parse_query_expression())
+            } else {
+                self.parse_expr_bp(27)
+            };
             children.push(operand);
             return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::CastExpression, children));
         }
