@@ -373,8 +373,9 @@ pub(crate) fn format_indent_with_cst<'a>(
                 {
                     continue;
                 }
-                let edge_anchor = start
-                    .is_none()
+                // (Not inside a parameter whose attributes span several lines: its suppress
+                // operation covers the pair, which `IsSpacingSuppressed(pairIndex)` finds.)
+                let edge_anchor = (start.is_none() && !parameters.suppresses_pair_before(*tok_idx))
                     .then(|| frozen.is_collection_expression_edge(cst, *tok_idx))
                     .filter(|&edge| edge)
                     .and_then(|_| ctx.anchor_line(*tok_idx))

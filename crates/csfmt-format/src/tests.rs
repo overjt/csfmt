@@ -13376,3 +13376,17 @@ fn collection_close_bracket_follows_the_close_bracket_before_its_base_token() {
     let expected = "class C\n{\n  static (A[] a, B[] b, B[] c) G1() =>\n  (\n      [\n          1,\n            2,\n      ],\n      [\n          3,\n            4,\n      ],\n      [\n          5,\n            6,\n      ]\n  );\n}\n";
     assert_ws(input, expected, &options);
 }
+
+#[test]
+fn collection_edges_in_a_multi_line_attributed_parameter_keep_their_column() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401; linq2db ConversionTypeTests under
+    // `indent_size = 2`): the first element and the `]` of a multi-line collection expression
+    // move with their anchor because the collection's suppress operation is looked up
+    // edge-exclusively, but inside a parameter whose attributes span several lines the
+    // parameter's own suppress operation covers those pairs: they keep their column.
+    let mut options = test_options();
+    options.indent_size = 8;
+    let input = "class C\n{\n    [Test]\n    public void T([DataSources([\n            A.B,\n            A.C\n        ])] string context,\n        [Values] bool x)\n    {\n    }\n\n    [DataSources([\n            A.B,\n            A.C\n        ])]\n    public void U() { }\n}\n";
+    let expected = "class C\n{\n        [Test]\n        public void T([DataSources([\n            A.B,\n            A.C\n        ])] string context,\n            [Values] bool x)\n        {\n        }\n\n        [DataSources([\n                A.B,\n            A.C\n            ])]\n        public void U() { }\n}\n";
+    assert_ws(input, expected, &options);
+}
