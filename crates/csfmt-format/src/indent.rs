@@ -1589,7 +1589,8 @@ impl<'a> IndentCtx<'a> {
     /// The delta a continuation line with no line operation (`tok_idx` first on it) moves by
     /// with its anchor, the statement or member starting on `stmt_line`: that line's delta
     /// when the anchors apply. With `item_outer_anchor_line` (an initializer item starting on
-    /// `stmt_line`, and the line of the anchor around it), the item is no anchor.
+    /// `stmt_line`, and the line of the anchor around it), the item is no anchor, also for a
+    /// closing `)` or `]`.
     fn anchored_stmt_delta(
         &self,
         stmt_line: usize,
@@ -1598,11 +1599,9 @@ impl<'a> IndentCtx<'a> {
         path: &[usize],
         computed: &[Option<usize>],
     ) -> isize {
-        let cst = self.cst;
         let mut stmt_delta = self.anchor_line_delta(stmt_line, computed);
         if let Some((item_line, outer)) = item_outer_anchor_line
             && item_line == stmt_line
-            && !is_non_continuation_token(cst, tok_idx)
         {
             // (A lambda inside the item is the innermost anchor of its body.)
             let anchor = self.anchor_line(tok_idx).filter(|&l| l >= item_line).unwrap_or(outer);
