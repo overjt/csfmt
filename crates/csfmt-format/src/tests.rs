@@ -5915,6 +5915,19 @@ fn modifiers_starting_a_statement_make_a_local_declaration_or_function() {
 }
 
 #[test]
+fn closed_is_a_type_modifier() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): Roslyn reads C# 15's `closed`
+    // as a modifier before a type declaration (`parseAsModifier`, like `file`); elsewhere it
+    // stays an identifier.
+    for (input, expected) in [
+        ("namespace N;\n\npublic class Before\n{\n}\n\n[GenerateSerializer]\npublic closed record Sensor\n{\n    [Id(0)]\n    public string? Location { get; init; }\n}\n\n[GenerateSerializer, Case(2)]\npublic closed record Environmental : Sensor;\n\n[GenerateSerializer, CaseIds(0, 1, 2, 9)]\npublic union SensorUnion(Temperature, Humidity, Environmental, Contact);\n\n[GenerateSerializer]\npublic closed record RefHolder<T> where T : class;\n\npublic sealed class After\n{\n}\n", "namespace N;\n\npublic class Before\n{\n}\n\n[GenerateSerializer]\npublic closed record Sensor\n{\n    [Id(0)]\n    public string? Location { get; init; }\n}\n\n[GenerateSerializer, Case(2)]\npublic closed record Environmental : Sensor;\n\n[GenerateSerializer, CaseIds(0, 1, 2, 9)]\npublic union SensorUnion(Temperature, Humidity, Environmental, Contact);\n\n[GenerateSerializer]\npublic closed record RefHolder<T> where T : class;\n\npublic sealed class After\n{\n}\n"),
+        ("namespace N\n{\n    public abstract closed class Shape\n    {\n        public closed record Inner(int X) : Shape;\n        private bool closed;\n        public bool Closed => closed;\n        void M()\n        {\n            var closed = true;\n            closed = false;\n            closed record x;\n            if (closed) { }\n        }\n    }\n    closed partial class P<T>where T:class{ }\n    internal closed record struct S(int A);\n    closed interface I { }\n    public closed class Q:Shape{}\n}\n", "namespace N\n{\n    public abstract closed class Shape\n    {\n        public closed record Inner(int X) : Shape;\n        private bool closed;\n        public bool Closed => closed;\n        void M()\n        {\n            var closed = true;\n            closed = false;\n            closed record x;\n            if (closed) { }\n        }\n    }\n    closed partial class P<T> where T : class { }\n    internal closed record struct S(int A);\n    closed interface I { }\n    public closed class Q : Shape { }\n}\n"),
+    ] {
+        assert_ws(input, expected, &test_options());
+    }
+}
+
+#[test]
 fn opening_bracket_of_a_multi_line_collection_expression_is_spaced() {
     // Verified with `dotnet format whitespace` (SDK 10.0.401): Roslyn keeps the inside of a
     // multi-line collection expression, but spaces its `[` from the token before (after a

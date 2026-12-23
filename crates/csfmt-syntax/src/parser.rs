@@ -962,7 +962,10 @@ impl Parser {
 
     fn is_type_modifier_at(&self, idx: usize) -> bool {
         self.peek(idx).is_some_and(|t| {
-            t.kind.is_keyword()
+            // C# 15's `closed` (Roslyn's contextual `ClosedKeyword`, read as a modifier before
+            // a type declaration whatever the language version, like `file`).
+            (t.kind == SyntaxKind::Identifier && t.text == "closed")
+                || t.kind.is_keyword()
                 && matches!(
                     t.text.as_str(),
                     "public"
