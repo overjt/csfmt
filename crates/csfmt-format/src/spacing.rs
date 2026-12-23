@@ -311,7 +311,7 @@ fn wrapped_initializer_ranges(cst: &CstIndex<'_>) -> Vec<(usize, usize)> {
         };
         if open > 0
             && !cst.tokens_on_same_line(open - 1, open)
-            && !cst.has_newline_within(open, close)
+            && !cst.has_line_break_between(open, close)
         {
             ranges.push((open, close));
         }
@@ -1222,7 +1222,7 @@ fn is_compact_element_of_multi_line_initializer(cst: &CstIndex<'_>, node_id: usi
     cst.nodes[outer].kind == SyntaxKind::InitializerExpression
         && cst
             .brace_pair(outer)
-            .is_some_and(|(open, close)| cst.has_newline_within(open, close))
+            .is_some_and(|(open, close)| cst.has_line_break_between(open, close))
         && is_compact_brace_initializer(cst, node_id)
 }
 
@@ -1373,7 +1373,7 @@ fn is_compact_brace_initializer(cst: &CstIndex<'_>, init_node_id: usize) -> bool
     let Some((open_idx, close_idx)) = cst.brace_pair(init_node_id) else {
         return false;
     };
-    if open_idx + 1 >= close_idx || cst.has_newline_within(open_idx, close_idx) {
+    if open_idx + 1 >= close_idx || cst.has_line_break_between(open_idx, close_idx) {
         return false;
     }
     let open_end = cst.tokens[open_idx].token.range.end;

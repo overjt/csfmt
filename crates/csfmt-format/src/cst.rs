@@ -788,7 +788,7 @@ impl FrozenInitializers {
             } else {
                 open.saturating_sub(1)
             };
-            if cst.has_newline_within(first, close) {
+            if cst.has_line_break_between(first, close) {
                 ranges.push((open, close));
             }
         }

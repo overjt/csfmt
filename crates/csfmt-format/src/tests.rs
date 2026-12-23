@@ -12595,3 +12595,14 @@ fn initializer_brace_inside_an_ignored_declaration_keeps_its_line_target() {
     options.space_around_declaration_statements = DeclarationStatementSpacing::Ignore;
     assert_ws("class C\n{\n\tvoid M()\n\t{\n\t\t{\n\t\t\tvar query = from e in db.GetTable<SomeEntity>()\n\t\t\t\tselect new\n\t\t\t\t{\n\t\t\t\t\tV1 = e.Other!.StrValue + \"_B\",\n\t\t\t\t\te.Other,\n\t\t\t\t\tInner = new\n\t\t\t\t\t{\n\t\t\t\t\t\te.Other.Id,\n\t\t\t\t\t\te.Other.StrValue\n\t\t\t\t\t}\n\t\t\t\t};\n\t\t}\n\t}\n}\n", "class C\n{\n    void M()\n    {\n        {\n            var query = from e in db.GetTable<SomeEntity>()\n                        select new\n                        {\n                            V1 = e.Other!.StrValue + \"_B\",\n                            e.Other,\n                            Inner = new\n                            {\n                                e.Other.Id,\n                                e.Other.StrValue\n                            }\n                        };\n        }\n    }\n}\n", &options);
 }
+
+#[test]
+fn line_breaks_inside_string_literals_do_not_make_an_initializer_multi_line() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): Roslyn decides whether an
+    // initializer is on several lines (`AddSuppressAllOperationIfOnMultipleLine`,
+    // `AddSuppressWrappingIfOnSingleLineOperation`) with `TwoTokensOriginallyOnSameLine`,
+    // which only looks at the trivia between tokens: a multi-line verbatim or raw string
+    // inside leaves the initializer one-line, so it is spaced and not wrapped.
+    let options = test_options();
+    assert_ws("class C\n{\n    void M()\n    {\n        F(new[] { A,B, G(@\"\n  x\n\") });\n        F(new() { A = G(\"\"\"\n            y\n            \"\"\") });\n        var y = new { A = 1,B = @\"\nx\"  };\n        int[] w = { 1,2,F(@\"\n\") };\n    }\n}\n", "class C\n{\n    void M()\n    {\n        F(new[] { A, B, G(@\"\n  x\n\") });\n        F(new() { A = G(\"\"\"\n            y\n            \"\"\") });\n        var y = new { A = 1, B = @\"\nx\" };\n        int[] w = { 1, 2, F(@\"\n\") };\n    }\n}\n", &options);
+}
