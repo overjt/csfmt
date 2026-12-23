@@ -1973,6 +1973,64 @@ EndProject
         );
     }
 
+    /// File names (relative to `root`) of a build's files.
+    fn build_files(root: &Path, files: &[PathBuf]) -> Vec<String> {
+        files
+            .iter()
+            .map(|f| f.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"))
+            .collect()
+    }
+
+    #[test]
+    fn solution_skips_missing_and_malformed_projects_with_warnings() {
+        // dotnet format logs a warning for a solution project it cannot load and formats
+        // the others (MailKit's missing git submodule project); exit code unchanged.
+        let tmp = TempDirGuard::new("missing_projects");
+        tmp.write(
+            "A/A.csproj",
+            r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>
+</Project>"#,
+        );
+        tmp.write("A/A.cs", "class A {}");
+        // `<PropertyGroup>` not closed.
+        tmp.write(
+            "B/B.csproj",
+            r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net8.0</TargetFramework>
+</Project>"#,
+        );
+        tmp.write("B/B.cs", "class B {}");
+        tmp.write("C/C.csproj", "");
+        tmp.write("C/C.cs", "class C {}");
+        tmp.write("D/D.csproj", r#"<Project Sdk="Microsoft.NET.Sdk"><propertygroup /></Project>"#);
+        tmp.write("D/D.cs", "class D {}");
+        let mut sln = String::from("Microsoft Visual Studio Solution File, Format Version 12.00\n");
+        for (i, p) in ["M\\M", "A\\A", "B\\B", "C\\C", "D\\D"].iter().enumerate() {
+            sln.push_str(&format!(
+                "Project(\"{{9A19103F-16F7-4668-BE54-9A1E7A4F7556}}\") = \"P{i}\", \"{p}.csproj\", \
+                 \"{{00000000-0000-0000-0000-00000000000{i}}}\"\nEndProject\n"
+            ));
+        }
+        let sln_path = tmp.write("s.sln", &sln);
+        let discovery =
+            WorkspaceTarget::discover(&sln_path).expect("a missing project is not an error");
+        assert_eq!(build_files(&tmp.0, &discovery.files), ["A/A.cs"]);
+        assert_eq!(discovery.warnings.len(), 4, "{:?}", discovery.warnings);
+        assert!(discovery.warnings[0].starts_with("Project file not found: '"));
+        assert!(discovery.warnings[0].ends_with("M.csproj'"));
+        for w in &discovery.warnings[1..] {
+            assert!(w.starts_with("Msbuild failed when processing the file '"), "{w}");
+        }
+        assert!(discovery.warnings[2].contains("Root element is missing"));
+        assert!(discovery.warnings[3].contains("<propertygroup>"));
+
+        // The malformed project as the workspace itself: a warning, nothing to format.
+        let only_b = WorkspaceTarget::discover(&tmp.0.join("B/B.csproj")).expect("not an error");
+        assert!(only_b.files.is_empty() && only_b.projects.is_empty());
+        assert_eq!(only_b.warnings.len(), 1);
+    }
+
     #[test]
     fn discovers_legacy_csproj_without_sdk_uses_only_explicit_compile_includes() {
         let tmp = TempDirGuard::new("legacy_csproj");

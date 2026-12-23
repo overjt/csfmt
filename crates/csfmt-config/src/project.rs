@@ -68,6 +68,9 @@ pub struct WorkspaceDiscovery {
     pub projects: Vec<ProjectInfo>,
     pub files: Vec<PathBuf>,
     pub global_configs: Vec<PathBuf>,
+    /// Problems met while loading the workspace that `dotnet format` reports as warnings
+    /// and goes on (a solution's project that is missing or cannot be loaded is skipped).
+    pub warnings: Vec<String>,
 }
 
 /// Errors returned during workspace / project discovery and parsing.
@@ -181,6 +184,7 @@ impl WorkspaceTarget {
             projects: Vec::new(),
             files,
             global_configs: Vec::new(),
+            warnings: Vec::new(),
         })
     }
 }
@@ -370,7 +374,15 @@ impl ProjectEvaluator {
         is_main_project: bool,
         follow_imports: bool,
     ) -> Result<(), ProjectError> {
-        let events = match parse_xml(content) {
+        // MSBuild rejects a malformed project file (the project is then not loaded); an
+        // imported file that is malformed is ignored, like a missing one.
+        let parsed = parse_xml(content).and_then(|events| {
+            if is_main_project {
+                check_project_xml(&events)?;
+            }
+            Ok(events)
+        });
+        let events = match parsed {
             Ok(events) => events,
             Err(message) => {
                 if is_main_project {
@@ -888,9 +900,16 @@ fn assemble_solution(
     let mut projects = Vec::with_capacity(project_paths.len());
     let mut all_files = BTreeSet::new();
     let mut all_globals = BTreeSet::new();
+    let mut warnings = Vec::new();
 
     for proj_path in project_paths {
-        let mut info = load_csproj(&proj_path)?;
+        let mut info = match load_csproj(&proj_path) {
+            Ok(info) => info,
+            Err(err) => {
+                warnings.push(project_load_warning(&proj_path, &err));
+                continue;
+            }
+        };
         resolve_project_files(&mut info)?;
         for f in &info.files {
             all_files.insert(f.clone());
@@ -907,11 +926,45 @@ fn assemble_solution(
         projects,
         files: all_files.into_iter().collect(),
         global_configs: all_globals.into_iter().collect(),
+        warnings,
     })
 }
 
+/// The warning `dotnet format` (MSBuildWorkspace) logs for a project it cannot load: it
+/// skips the project and formats the rest of the solution.
+fn project_load_warning(path: &Path, err: &ProjectError) -> String {
+    let path = normalize_path(path);
+    if !path.exists() {
+        return format!("Project file not found: '{}'", path.display());
+    }
+    let message = match err {
+        ProjectError::ParseError { message, .. } | ProjectError::Io { message, .. } => {
+            message.clone()
+        }
+        other => other.to_string(),
+    };
+    format!(
+        "Msbuild failed when processing the file '{}' with message: {message}",
+        path.display()
+    )
+}
+
 fn discover_single_csproj(csproj_path: &Path) -> Result<WorkspaceDiscovery, ProjectError> {
-    let mut info = load_csproj(csproj_path)?;
+    let mut info = match load_csproj(csproj_path) {
+        Ok(info) => info,
+        // An existing project that cannot be loaded: a warning, nothing to format.
+        Err(err @ ProjectError::ParseError { .. }) => {
+            return Ok(WorkspaceDiscovery {
+                kind: WorkspaceKind::Project,
+                root: normalize_path(csproj_path),
+                projects: Vec::new(),
+                files: Vec::new(),
+                global_configs: Vec::new(),
+                warnings: vec![project_load_warning(csproj_path, &err)],
+            });
+        }
+        Err(err) => return Err(err),
+    };
     resolve_project_files(&mut info)?;
     let root = info.path.clone();
     let files = info.files.clone();
@@ -923,6 +976,7 @@ fn discover_single_csproj(csproj_path: &Path) -> Result<WorkspaceDiscovery, Proj
         projects: vec![info],
         files,
         global_configs,
+        warnings: Vec::new(),
     })
 }
 
@@ -1762,6 +1816,76 @@ fn find_attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case(name))
         .map(|(_, v)| v.as_str())
+}
+
+/// Checks what MSBuild requires of a project file before evaluating it: well-formed XML
+/// with a single `<Project>` root whose children are MSBuild elements (names are
+/// case-sensitive).
+fn check_project_xml(events: &[XmlEvent]) -> Result<(), String> {
+    const PROJECT_CHILDREN: &[&str] = &[
+        "PropertyGroup",
+        "ItemGroup",
+        "Import",
+        "ImportGroup",
+        "Target",
+        "Choose",
+        "UsingTask",
+        "ProjectExtensions",
+        "ItemDefinitionGroup",
+        "Sdk",
+    ];
+    let mut stack: Vec<&str> = Vec::new();
+    let mut roots = 0;
+    let mut check_element = |name: &str, stack: &[&str]| -> Result<(), String> {
+        match stack {
+            [] => {
+                roots += 1;
+                if roots > 1 {
+                    return Err("The project file could not be loaded. \
+                                There are multiple root elements."
+                        .into());
+                }
+                if name != "Project" {
+                    return Err(format!(
+                        "The element <{name}> is unrecognized, or not supported in this context."
+                    ));
+                }
+            }
+            [parent] if !PROJECT_CHILDREN.contains(&name) => {
+                return Err(format!(
+                    "The element <{name}> beneath element <{parent}> is unrecognized."
+                ));
+            }
+            _ => {}
+        }
+        Ok(())
+    };
+    for event in events {
+        match event {
+            XmlEvent::Start { name, .. } => {
+                check_element(name, &stack)?;
+                stack.push(name);
+            }
+            XmlEvent::Empty { name, .. } => check_element(name, &stack)?,
+            XmlEvent::End(name) => {
+                if stack.pop() != Some(name.as_str()) {
+                    return Err(format!(
+                        "The project file could not be loaded. Unexpected end tag '{name}'."
+                    ));
+                }
+            }
+            XmlEvent::Text(_) => {}
+        }
+    }
+    if let Some(open) = stack.last() {
+        return Err(format!(
+            "The project file could not be loaded. The '{open}' start tag is not closed."
+        ));
+    }
+    if roots == 0 {
+        return Err("The project file could not be loaded. Root element is missing.".into());
+    }
+    Ok(())
 }
 
 fn parse_xml(input: &str) -> Result<Vec<XmlEvent>, String> {

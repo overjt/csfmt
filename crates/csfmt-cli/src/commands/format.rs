@@ -145,6 +145,18 @@ pub fn run(args: FormatArgs) -> ExitCode {
         }
     };
 
+    // Like `dotnet format`: projects that cannot be loaded are skipped with a warning, the
+    // exit code does not change.
+    if args.verbosity.is_diagnostic() {
+        for warning in &scan.warnings {
+            eprintln!("warning: {warning}");
+        }
+    } else if !scan.warnings.is_empty() && !args.verbosity.is_quiet() {
+        eprintln!(
+            "warning: Warnings were encountered while loading the workspace. Set the verbosity option to the 'diagnostic' level to log warnings."
+        );
+    }
+
     if args.verbosity.is_diagnostic() {
         for (kind, root) in &scan.workspaces {
             eprintln!("diagnostic: workspace {:?} -> {}", kind, root.display());

@@ -112,6 +112,8 @@ pub struct WorkspaceScan {
     pub projects_count: usize,
     pub workspaces: Vec<(WorkspaceKind, PathBuf)>,
     pub discoveries: Vec<WorkspaceDiscovery>,
+    /// Workspace load warnings (projects that could not be loaded and were skipped).
+    pub warnings: Vec<String>,
 }
 
 /// Discovers C# source files and `.globalconfig` paths from CLI target paths.
@@ -189,6 +191,10 @@ fn discover_workspace_files_inner(
         projects_count,
         workspaces,
     } = acc;
+    let warnings = discoveries
+        .iter()
+        .flat_map(|d| d.warnings.iter().cloned())
+        .collect();
     let files = file_map
         .into_iter()
         .map(|(path, globals)| DiscoveredFile {
@@ -204,6 +210,7 @@ fn discover_workspace_files_inner(
         projects_count,
         workspaces,
         discoveries,
+        warnings,
     })
 }
 
