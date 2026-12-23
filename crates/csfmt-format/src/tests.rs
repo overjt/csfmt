@@ -13345,3 +13345,34 @@ fn comments_in_a_block_after_a_multi_line_string_use_the_line_where_the_string_s
         "class C {\n    void M() {\n        var s = Do(@\"a\nb\", x => {\n            // c1\n            x.A();\n        });\n        Do($\"\"\"\n            {a}\n            \"\"\", () => {\n            // c2\n            B();\n        }, y => y switch {\n            // c3\n            1 => 2,\n            _ => 3\n        });\n        if (Check(\"\"\"\n            z\n            \"\"\")) {\n            // c4\n            Q();\n        }\n    }\n}\n"
     );
 }
+
+#[test]
+fn statement_at_end_of_file_gets_a_line_break_without_preserve_single_line_statements() {
+    // `NewLineUserSettingFormattingRule` asks for a line after a statement's `;` before
+    // `EndOfFileTokenFormattingRule` keeps the end of file where it is (probe.sh).
+    let mut opts = test_options();
+    opts.preserve_single_line_statements = false;
+    for (input, expected) in [
+        ("M();\nint t = 1;", "M();\nint t = 1;\n"),
+        ("M(); M();", "M();\nM();\n"),
+        ("if (x) M();", "if (x) M();\n"),
+        ("for (;;) ;", "for (; ; );\n"),
+        ("if (x) { M(); } else M();", "if (x) { M(); } else M();\n"),
+        ("M();\t", "M();\n"),
+        ("M();\r\nint t = 1;", "M();\r\nint t = 1;\r\n"),
+        ("namespace N { class C { } }\nM();", "namespace N { class C { } }\nM();\n"),
+        ("class C\n{\n    void M()\n    {\n        M();\n    }\n}\nint t = 1;", "class C\n{\n    void M()\n    {\n        M();\n    }\n}\nint t = 1;\n"),
+        // Already on its own line, or a `}` missing after the `;`: no change.
+        ("M();\n", "M();\n"),
+        ("class C { void M() { M();", "class C { void M() { M();"),
+        ("switch (x) { case 1: M();", "switch (x) { case 1: M();"),
+    ] {
+        assert_ws(input, expected, &opts);
+    }
+    assert_ws("M();\nint t = 1;", "M();\nint t = 1;", &test_options());
+    // Without `end_of_line`, the line break is Roslyn's `NewLine`, the platform newline.
+    opts.rewritten_whitespace_newline = Some("\n");
+    assert_ws("M();\r\nint t = 1;", "M();\r\nint t = 1;\n", &opts);
+    opts.end_of_line = csfmt_config::EndOfLine::CrLf;
+    assert_ws("M();\r\nint t = 1;", "M();\r\nint t = 1;\r\n", &opts);
+}
