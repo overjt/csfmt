@@ -678,11 +678,16 @@ pub(crate) fn breaks_after_close_brace(cst: &CstIndex<'_>, close_idx: usize) -> 
                 | SyntaxKind::UsingStatement
                 | SyntaxKind::FixedStatement
         ),
-        // The commas of initializers, argument lists, declarators, tuples, collection and
-        // switch expressions.
+        // The commas of initializers, argument lists, declarators, tuples and collection
+        // expressions. Not those of switch expressions: the `IsCommaInSwitchExpression`
+        // exception is not in the SDK's Roslyn, whose output breaks `}` (of a lambda or
+        // anonymous method body) and the `,` that ends a switch expression arm.
         SyntaxKind::Comma => matches!(
             next_parent_kind,
-            SyntaxKind::ForStatement | SyntaxKind::ParameterList | SyntaxKind::EnumDeclaration
+            SyntaxKind::ForStatement
+                | SyntaxKind::ParameterList
+                | SyntaxKind::EnumDeclaration
+                | SyntaxKind::SwitchExpression
         ),
         // `IsColonInCasePatternSwitchLabel`, `IsColonInSwitchExpressionArm`.
         SyntaxKind::Colon => !matches!(

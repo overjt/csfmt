@@ -11339,3 +11339,73 @@ fn range_and_index_operators_join_their_operands_lines() {
 "#;
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn close_brace_of_a_body_breaks_before_the_comma_of_a_switch_expression_arm() {
+    // TokenBasedFormattingRule's `} *` line break: the SDK's Roslyn makes no exception for
+    // the comma of a switch expression (it does for argument lists, initializers, tuples,
+    // declarators and collection expressions); a switch expression on one line is held by
+    // its suppress operation (checked with dotnet format).
+    let input = r#"class C
+{
+    void M()
+    {
+        F(() =>
+        {
+        }, 1);
+        Action[] e = [() =>
+        {
+        }, null];
+        var f = x switch
+        {
+            1 => () =>
+            {
+            }, _ => null
+        };
+        var g = x switch
+        {
+            1 => new X
+            {
+                A = 1
+            },
+            2 => delegate { },
+            _ => null
+        };
+        var h = x switch { 1 => () => { }, _ => null };
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    void M()
+    {
+        F(() =>
+        {
+        }, 1);
+        Action[] e = [() =>
+        {
+        }, null];
+        var f = x switch
+        {
+            1 => () =>
+            {
+            }
+            ,
+            _ => null
+        };
+        var g = x switch
+        {
+            1 => new X
+            {
+                A = 1
+            },
+            2 => delegate { }
+            ,
+            _ => null
+        };
+        var h = x switch { 1 => () => { }, _ => null };
+    }
+}
+"#;
+    assert_ws(input, expected, &test_options());
+}
