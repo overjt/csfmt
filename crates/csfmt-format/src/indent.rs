@@ -3255,11 +3255,33 @@ fn starts_expression_statement(cst: &CstIndex<'_>, node_id: usize) -> bool {
     false
 }
 
+/// Whether `node_id` is an array initializer: the `{ ... }` of an array creation, of a
+/// declaration (`int[] a = { 1 }`) or nested in another array initializer.
+fn is_array_initializer(cst: &CstIndex<'_>, node_id: usize) -> bool {
+    cst.nodes[node_id].kind == SyntaxKind::InitializerExpression
+        && match cst.nodes[node_id].parent {
+            Some(parent) => match cst.nodes[parent].kind {
+                SyntaxKind::ArrayCreationExpression
+                | SyntaxKind::LocalDeclarationStatement
+                | SyntaxKind::FieldDeclaration => true,
+                SyntaxKind::InitializerExpression => is_array_initializer(cst, parent),
+                _ => false,
+            },
+            None => false,
+        }
+}
+
 /// The brace pair of `node_id`, also when its `}` is missing ([`CstIndex::unclosed_brace`]):
 /// then the second index is the token after the node, which the pair does not hold.
 pub(crate) fn brace_pair_or_unclosed(cst: &CstIndex<'_>, node_id: usize) -> Option<(usize, usize)> {
     cst.brace_pair(node_id).or_else(|| {
         let open = cst.unclosed_brace(node_id)?;
+        // An array initializer whose `}` is missing leaves its contents where the enclosing
+        // constructs put them (verified with `dotnet format`), unlike an object or collection
+        // initializer.
+        if is_array_initializer(cst, node_id) {
+            return None;
+        }
         matches!(
             cst.nodes[node_id].kind,
             SyntaxKind::NamespaceDeclaration

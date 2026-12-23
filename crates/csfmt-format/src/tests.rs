@@ -7623,3 +7623,11 @@ fn comment_on_the_line_of_a_missing_token_keeps_its_column() {
     opts.indent_style = IndentStyle::Tab;
     assert_ws(input, expected, &opts);
 }
+
+#[test]
+fn array_initializer_with_missing_close_brace_leaves_its_contents() {
+    // Verified with `dotnet format whitespace`: unlike object and collection initializers,
+    // an array initializer whose `}` is missing does not indent its contents.
+    let input = "class C\n{\n    void M()\n    {\n        int[] a = new int[] { 1, 2,\n        G();\n        int[] b = { 1,\n        2\n        ;\n    }\n}\n";
+    assert_ws(input, input, &test_options());
+}
