@@ -6760,6 +6760,22 @@ fn continuation_lines_of_a_file_scoped_namespace_name_keep_their_place() {
 }
 
 #[test]
+fn a_nullable_type_argument_in_a_lambda_does_not_take_the_conditionals_colon() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401), `indent_style = tab`: in
+    // `b\n? (_, _) => F<object?>(null)\n: (d, h) => ...` the `?` of `object?` is a type
+    // argument's, so the `:` closes the conditional and `b ?` is no nullable lambda return
+    // type. Its `:` line is rewritten with tabs like the `?` line (EventStore
+    // `SystemConsumer.cs`).
+    let mut tabs = test_options();
+    tabs.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "class C\n{\n\tvoid M()\n\t{\n        D = O.S\n            ? (_, _) => V.F<object?>(null)\n            : (d, h) => O.S(d, h);\n\t}\n}\n",
+        "class C\n{\n\tvoid M()\n\t{\n\t\tD = O.S\n\t\t\t? (_, _) => V.F<object?>(null)\n\t\t\t: (d, h) => O.S(d, h);\n\t}\n}\n",
+        &tabs,
+    );
+}
+
+#[test]
 fn indent_braces_moves_only_the_anonymous_method_braces_roslyn_places() {
     // Checked with `dotnet format whitespace` (SDK 10.0.401): `csharp_indent_braces` gives
     // the braces of an anonymous method (not of a lambda) an indent block, but a `{` already
