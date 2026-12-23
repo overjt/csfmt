@@ -7606,3 +7606,67 @@ fn kr_aligned_braces_in_constructor_initializer_follow_the_header_line() {
 "#;
     assert_ws(input, expected, &opts);
 }
+
+#[test]
+fn switch_expression_braces_follow_the_line_of_their_open_brace() {
+    // Verified with `dotnet format whitespace`: a switch expression's `{`-based alignment block
+    // (`AddBlockIndentationOperation`) overrides the one based on its governing expression:
+    // arms are one level past the first token of the line holding `{`, and `}` aligns with it.
+    let input = r#"class C {
+    private static Func<int> G(int a)
+        => a switch
+    {
+        1 => 2,
+        _ => 3,
+    };
+    int H(int a) {
+        var x = a
+            switch
+        {
+            1 => 2,
+            _ => 3,
+        };
+        Foo(a, b
+            .Length switch {
+            1 => 2,
+            _ => 3,
+        });
+        return Foo(a,
+            b) switch {
+                1 => 2,
+                _ => 3,
+            };
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    opts.new_line_before_open_brace.methods = true;
+    let expected = r#"class C {
+    private static Func<int> G(int a)
+        => a switch {
+            1 => 2,
+            _ => 3,
+        };
+    int H(int a)
+    {
+        var x = a
+            switch {
+                1 => 2,
+                _ => 3,
+            };
+        Foo(a, b
+            .Length switch {
+                1 => 2,
+                _ => 3,
+            });
+        return Foo(a,
+            b) switch {
+                1 => 2,
+                _ => 3,
+            };
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}

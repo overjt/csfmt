@@ -1998,6 +1998,10 @@ impl<'a> IndentCtx<'a> {
                         && cst.parent_kind(node_id) == Some(SyntaxKind::LambdaExpression)
                     {
                         Some(open_idx)
+                    } else if kind == SyntaxKind::SwitchExpression {
+                        // (Its `{`-based alignment block, from `AddBlockIndentationOperation`,
+                        // overrides the one based on the governing expression.)
+                        Some(open_idx)
                     } else if kind == SyntaxKind::AnonymousObjectCreationExpression {
                         Some(node.first_tok)
                     } else if kind == SyntaxKind::InitializerExpression
@@ -2083,6 +2087,7 @@ impl<'a> IndentCtx<'a> {
                         && !open_starts_line
                         && ((kind == SyntaxKind::Block
                             && cst.parent_kind(node_id) == Some(SyntaxKind::LambdaExpression))
+                            || kind == SyntaxKind::SwitchExpression
                             || open_line_closes())
                         && active_stmt_anchor_line.is_some_and(|l| l < open_line)
                     {
