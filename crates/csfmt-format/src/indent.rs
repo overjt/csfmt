@@ -2909,7 +2909,10 @@ impl<'a> IndentCtx<'a> {
                         if start_line < open_line {
                             // (Placed in the first pass from that line's original place when
                             // an outer lambda body shifts it later, like a lambda's brace.)
-                            let mut cols = if kind == SyntaxKind::InitializerExpression {
+                            let mut cols = if matches!(
+                                kind,
+                                SyntaxKind::InitializerExpression | SyntaxKind::SwitchExpression
+                            ) {
                                 self.lambda_brace_line_cols(path, pos, start_line, tok_idx, computed)
                             } else {
                                 self.line_target(start_line, computed)
