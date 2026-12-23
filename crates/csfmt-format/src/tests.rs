@@ -12764,3 +12764,16 @@ fn parameter_attribute_with_a_directive_between_its_arguments_is_left_alone() {
         assert_eq!(format_str(input, &none).formatted, joined);
     }
 }
+
+#[test]
+fn parameter_attribute_suppress_holds_across_non_conditional_directives() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): `#pragma`, `#region` or
+    // `#nullable` between a parameter's attributes and its type cannot disable the attribute:
+    // the suppress-all span from `[` holds and the lines keep their whitespace.
+    let mut options = test_options();
+    options.preprocessor_symbols = Some(Vec::new());
+    let input = "class C\n{\n\tpublic async Task<string> M(\n\t\t[Description(\"x\")]\n        // ReSharper disable once InconsistentNaming\n#pragma warning disable CA1707 // c\n        string email_address,\n#pragma warning restore CA1707 // c\n\t\tKernelArguments arguments)\n\t{\n\t}\n\tpublic void N(\n\t\t[A]\n#region r\n          int a,\n#endregion\n\t\t[B(1 ,2)]\n#nullable enable\n          string?   b)\n\t{\n\t}\n}\n";
+    assert_eq!(format_str(input, &options).formatted, "class C\n{\n    public async Task<string> M(\n        [Description(\"x\")]\n        // ReSharper disable once InconsistentNaming\n#pragma warning disable CA1707 // c\n        string email_address,\n#pragma warning restore CA1707 // c\n        KernelArguments arguments)\n    {\n    }\n    public void N(\n        [A]\n#region r\n          int a,\n    #endregion\n        [B(1 ,2)]\n#nullable enable\n          string?   b)\n    {\n    }\n}\n");
+    options.indent_style = IndentStyle::Tab;
+    assert_eq!(format_str(input, &options).formatted, "class C\n{\n\tpublic async Task<string> M(\n\t\t[Description(\"x\")]\n        // ReSharper disable once InconsistentNaming\n#pragma warning disable CA1707 // c\n        string email_address,\n#pragma warning restore CA1707 // c\n\t\tKernelArguments arguments)\n\t{\n\t}\n\tpublic void N(\n\t\t[A]\n#region r\n          int a,\n\t#endregion\n\t\t[B(1 ,2)]\n#nullable enable\n          string?   b)\n\t{\n\t}\n}\n");
+}

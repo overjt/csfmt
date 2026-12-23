@@ -910,7 +910,17 @@ impl SuppressedParameters {
                         .token
                         .leading_trivia
                         .iter()
-                        .any(|tr| tr.kind == SyntaxKind::PreprocessorDirective)
+                        .any(|tr| {
+                            // (Only a conditional directive can disable text.)
+                            tr.kind == SyntaxKind::PreprocessorDirective
+                                && ["if", "elif", "else", "endif"].contains(
+                                    &tr.text
+                                        .trim_start_matches(|c: char| c == '#' || c.is_whitespace())
+                                        .split(|c: char| !c.is_ascii_alphabetic())
+                                        .next()
+                                        .unwrap_or(""),
+                                )
+                        })
                         && !lists.iter().any(|&(a, b)| a < t + 1 && t < b)
                 })
             {
