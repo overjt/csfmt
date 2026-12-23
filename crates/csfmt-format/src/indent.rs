@@ -3826,14 +3826,75 @@ fn mark_hole_lines(
         if holes.iter().any(|h| {
             h.start <= pos
                 && pos <= h.close
-                && (pos == h.close
-                    || csfmt_syntax::tokenize(&text[h.start..h.close])
-                        .iter()
-                        .any(|t| t.range.start == pos - h.start))
+                && (pos == h.close || {
+                    let tokens = csfmt_syntax::tokenize(&text[h.start..h.close]);
+                    tokens.iter().any(|t| t.range.start == pos - h.start)
+                        && !in_frozen_hole_initializer(&tokens, pos - h.start)
+                })
         }) {
             *slot = Some(idx);
         }
     }
+}
+
+/// Whether offset `pos` of a hole expression (lexed as `tokens`) is strictly inside the
+/// braces of an array or collection initializer there (`new[] {`, `new int[3] {`,
+/// `new List<int> {` with no `=` among its items): `SuppressFormattingRule` suppresses a
+/// multi-line one, so a line starting in it keeps its place.
+fn in_frozen_hole_initializer(tokens: &[SyntaxToken], pos: usize) -> bool {
+    let tokens: Vec<&SyntaxToken> = tokens
+        .iter()
+        .filter(|t| !matches!(t.kind, SyntaxKind::Whitespace | SyntaxKind::EndOfLine))
+        .collect();
+    let mut stack: Vec<usize> = Vec::new();
+    for (i, t) in tokens.iter().enumerate() {
+        match t.kind {
+            SyntaxKind::OpenBrace => stack.push(i),
+            SyntaxKind::CloseBrace => {
+                let Some(open) = stack.pop() else { continue };
+                let (start, end) = (tokens[open].range.start, t.range.start);
+                if pos <= start || pos >= end {
+                    continue;
+                }
+                // (After `]` of an array creation's type, or after the type of an object
+                // creation, `new T` / `new T(...)`.)
+                let creation = open > 0
+                    && (tokens[open - 1].kind == SyntaxKind::CloseBracket
+                        || tokens[..open]
+                            .iter()
+                            .rev()
+                            .take_while(|p| {
+                                !matches!(
+                                    p.kind,
+                                    SyntaxKind::OpenBrace
+                                        | SyntaxKind::CloseBrace
+                                        | SyntaxKind::Semicolon
+                                        | SyntaxKind::Comma
+                                ) && p.text != "=>"
+                            })
+                            .any(|p| p.text == "new"));
+                // (A top-level `=` makes it an object initializer, which is formatted.)
+                let mut depth = 0usize;
+                let assigns = tokens[open + 1..i].iter().any(|p| {
+                    match p.kind {
+                        SyntaxKind::OpenBrace | SyntaxKind::OpenParen | SyntaxKind::OpenBracket => {
+                            depth += 1
+                        }
+                        SyntaxKind::CloseBrace | SyntaxKind::CloseParen | SyntaxKind::CloseBracket => {
+                            depth = depth.saturating_sub(1)
+                        }
+                        _ => {}
+                    }
+                    depth == 0 && p.text == "="
+                });
+                if creation && !assigns {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Whether a line holds only whitespace, as C# defines it (Roslyn's `SyntaxFacts.IsWhitespace`
