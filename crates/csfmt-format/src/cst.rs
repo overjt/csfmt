@@ -956,9 +956,16 @@ pub(crate) fn is_collection_initializer(cst: &CstIndex<'_>, node_id: usize) -> b
             SyntaxKind::OpenBrace | SyntaxKind::CloseBrace
         )
     });
+    // Roslyn's parser makes an object initializer of `{ A = 1 }` only after `new T` / `new()`
+    // or `A =` (a nested one); elsewhere (`new[] { a = 1 }`, `int[] x = { a = 1 }`) it is an
+    // array initializer holding assignments.
+    let may_be_object = matches!(
+        parent,
+        Some(SyntaxKind::ObjectCreationExpression | SyntaxKind::AssignmentExpression)
+    );
     for child in cst.direct_child_nodes_iter(node_id) {
         has_children = true;
-        if cst.nodes[child].kind == SyntaxKind::AssignmentExpression {
+        if may_be_object && cst.nodes[child].kind == SyntaxKind::AssignmentExpression {
             return false;
         }
     }
