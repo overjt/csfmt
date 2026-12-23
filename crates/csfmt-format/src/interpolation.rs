@@ -17,24 +17,49 @@ use crate::{FormatMode, TextEdit, format_impl, non_trivia_tokens_match};
 const PREFIX: &str = "class __C\n{\n    void __M()\n    {\n        __h = ";
 const SUFFIX: &str = ";\n    }\n}\n";
 
-/// The wrapper used to format a hole expression: the expression starts a statement at two
-/// indentation levels, written the way the formatter writes it under `options` (so the
-/// formatted wrapper still begins and ends with the same text).
-fn wrapper(options: &FormatOptions) -> (String, String) {
+/// The wrapper used to format a hole expression: the expression is assigned to `target` in
+/// a statement at two indentation levels, written the way the formatter writes it under
+/// `options` (so the formatted wrapper still begins and ends with the same text).
+fn wrapper(options: &FormatOptions, target: &str) -> (String, String) {
     let level = options.indent_size.max(1);
     let one = crate::indent::render_indent(level, options);
     let two = crate::indent::render_indent(2 * level, options);
     if options.indent_braces {
         // (`csharp_indent_braces` indents each brace one level past its owner.)
         return (
-            format!("class __C\n{one}{{\n{one}void __M()\n{two}{{\n{two}__h = "),
+            format!("class __C\n{one}{{\n{one}void __M()\n{two}{{\n{two}{target} = "),
             format!(";\n{two}}}\n{one}}}\n"),
         );
     }
     (
-        format!("class __C\n{{\n{one}void __M()\n{one}{{\n{two}__h = "),
+        format!("class __C\n{{\n{one}void __M()\n{one}{{\n{two}{target} = "),
         format!(";\n{one}}}\n}}\n"),
     )
+}
+
+/// The assignment target of the wrapper, as long as it must be for the expression's first
+/// token to sit `offset` columns right of the statement, like it does in place: alignment
+/// operations (a query's clauses under its `from`) are relative to that token's column.
+/// Three columns at least (` = `).
+fn wrapper_target(offset: isize) -> String {
+    match offset - 3 {
+        ..=1 => "h".to_string(),
+        2 => "_h".to_string(),
+        len => format!("__h{}", "h".repeat(len as usize - 3)),
+    }
+}
+
+/// The display column after `text` written from column `start` (from 0 after a line break).
+fn column_after(start: usize, text: &str, tab_width: usize) -> usize {
+    let (mut col, rest) = match text.rfind('\n') {
+        Some(i) => (0, &text[i + 1..]),
+        None => (start, text),
+    };
+    let tab = tab_width.max(1);
+    for c in rest.chars() {
+        col = if c == '\t' { col + tab - col % tab } else { col + 1 };
+    }
+    col
 }
 
 pub(crate) fn format_holes(source: &str, root: &SyntaxNode, options: &FormatOptions) -> String {
@@ -67,7 +92,14 @@ pub(crate) fn format_holes(source: &str, root: &SyntaxNode, options: &FormatOpti
         let line = line_map.line_of(tok.range.start);
         let line_text = &source[line_map.starts[line]..line_map.content_ends[line]];
         let base_cols = indentation_cols(line_text, options.tab_width);
-        if let Some(text) = format_string_holes(&tok.text, base_cols, options)
+        let start_cols =
+            column_after(0, &source[line_map.starts[line]..tok.range.start], options.tab_width);
+        let columns = HoleColumns {
+            base: base_cols,
+            start: start_cols,
+            statement: statement_indentation(&cst, &line_map, source, idx, options.tab_width),
+        };
+        if let Some(text) = format_string_holes(&tok.text, &columns, options)
             && text != tok.text
         {
             edits.push(TextEdit {
@@ -82,12 +114,48 @@ pub(crate) fn format_holes(source: &str, root: &SyntaxNode, options: &FormatOpti
     apply_edits(source, edits)
 }
 
+/// Where an interpolated string sits in the output.
+struct HoleColumns {
+    /// The indentation of the line where the string starts.
+    base: usize,
+    /// The column where the string starts.
+    start: usize,
+    /// The indentation of the statement or member holding the string, when its first token
+    /// starts a line: Roslyn's base indentation in the string's holes.
+    statement: Option<usize>,
+}
+
+/// The indentation of the line where the statement or member declaration holding token
+/// `idx` starts, if its first token starts that line.
+fn statement_indentation(
+    cst: &CstIndex<'_>,
+    line_map: &LineMap<'_>,
+    source: &str,
+    idx: usize,
+    tab_width: usize,
+) -> Option<usize> {
+    let mut node = Some(cst.tokens[idx].parent);
+    while let Some(id) = node {
+        let kind = cst.nodes[id].kind;
+        if kind.is_statement() || kind.is_member_declaration() {
+            let start = cst.tokens.get(cst.nodes[id].first_tok)?.token.range.start;
+            let before = &source[line_map.starts[line_map.line_of(start)]..start];
+            return before
+                .chars()
+                .all(csfmt_syntax::is_horizontal_whitespace)
+                .then(|| column_after(0, before, tab_width));
+        }
+        node = cst.nodes[id].parent;
+    }
+    None
+}
+
 fn is_interpolated_string(text: &str) -> bool {
     text.starts_with('$') || text.starts_with("@$")
 }
 
 /// The token text with every top-level hole formatted (`None` when nothing changes).
-fn format_string_holes(text: &str, base_cols: usize, options: &FormatOptions) -> Option<String> {
+fn format_string_holes(text: &str, columns: &HoleColumns, options: &FormatOptions) -> Option<String> {
     let holes = interpolation_holes(text);
     if holes.is_empty() {
         return None;
@@ -99,7 +167,11 @@ fn format_string_holes(text: &str, base_cols: usize, options: &FormatOptions) ->
     for hole in holes {
         let expression = &text[hole.start..hole.expression_end];
         let tail = &text[hole.expression_end..hole.close];
-        let Some(new_expression) = format_expression(expression, base_cols, newline, options)
+        // (The column of the hole's expression in the output.)
+        let before = format!("{out}{}", &text[last..hole.start]);
+        let hole_cols = column_after(columns.start, &before, options.tab_width);
+        let Some(new_expression) =
+            format_expression(expression, columns, hole_cols, newline, options)
         else {
             continue;
         };
@@ -128,7 +200,8 @@ fn format_tail(tail: &str) -> String {
 /// The formatted hole expression, or `None` to leave the hole alone.
 fn format_expression(
     expression: &str,
-    base_cols: usize,
+    columns: &HoleColumns,
+    hole_cols: usize,
     newline: &str,
     options: &FormatOptions,
 ) -> Option<String> {
@@ -139,12 +212,7 @@ fn format_expression(
     let lead = if lead.trim().is_empty() {
         String::new()
     } else {
-        layout_edge_gap(lead, options)?
-    };
-    let edge_trail = if trail.trim().is_empty() {
-        String::new()
-    } else {
-        layout_edge_gap(trail, options)?
+        layout_edge_gap(lead, hole_cols, columns.statement, options)?
     };
     // (A first token on its own line after a comment would need the hole's layout.)
     if lead.contains('\n') && trimmed.contains('\n') {
@@ -159,9 +227,11 @@ fn format_expression(
     // Continuation lines enter the wrapper shifted like the line holding the string, so
     // the formatter sees the same relative layout as in place.
     let statement_cols = 2 * inner.indent_size.max(1) as isize;
-    let delta = statement_cols - base_cols as isize;
+    let delta = statement_cols - columns.base as isize;
     let body = shift_lines(&trimmed.replace("\r\n", "\n"), delta, "\n", &inner)?;
-    let (prefix, suffix) = wrapper(&inner);
+    let first_cols = column_after(hole_cols, &lead, options.tab_width);
+    let target = wrapper_target(first_cols as isize - columns.base as isize);
+    let (prefix, suffix) = wrapper(&inner, &target);
     let wrapped = format!("{prefix}{body}{suffix}");
     // Holes with syntax errors are formatted too, like Roslyn does; but when the expression
     // ends with a missing or skipped token (`{x. }`, `{(a) ) }`), the whitespace before the
@@ -178,7 +248,6 @@ fn format_expression(
         (e.recovery == Recovery::MissingToken && e.range.start == body_end)
             || (e.recovery == Recovery::SkippedToken && e.range.end == body_end)
     });
-    let trailing = if keeps_trailing { trail } else { edge_trail.as_str() };
     let formatted = format_impl(&wrapped, &inner, FormatMode::Whitespace, false).formatted;
     if !non_trivia_tokens_match(&wrapped, &formatted) {
         return None;
@@ -186,26 +255,47 @@ fn format_expression(
     let formatted = crate::join_operators(formatted, &inner);
     // The wrapper's own tokens follow the spacing options like the hole's (`void __M ()`,
     // `__h=` under `space_around_binary_operators = none`): the body starts after `__h =`.
-    let after_target = formatted.find("__h")? + "__h".len();
+    let after_target = formatted.rfind("__M")? + formatted[formatted.rfind("__M")?..].find(&target)? + target.len();
     let after_equals = formatted[after_target..]
         .trim_start_matches([' ', '\t'])
         .strip_prefix('=')?;
     let body = after_equals
         .trim_start_matches([' ', '\t'])
         .strip_suffix(suffix.as_str())?;
-    if single_line {
+    let body = if single_line {
         // A one-line expression stays on one line.
-        return (!body.contains('\n')).then(|| format!("{lead}{body}{trailing}"));
-    }
-    shift_lines(body, -delta, newline, &inner).map(|body| format!("{lead}{body}{trailing}"))
+        if body.contains('\n') {
+            return None;
+        }
+        body.to_string()
+    } else {
+        shift_lines(body, -delta, newline, &inner)?
+    };
+    let trailing = if keeps_trailing {
+        trail.to_string()
+    } else if trail.trim().is_empty() {
+        String::new()
+    } else {
+        let end_cols = column_after(hole_cols, &format!("{lead}{body}"), options.tab_width);
+        layout_edge_gap(trail, end_cols, columns.statement, options)?
+    };
+    Some(format!("{lead}{body}{trailing}"))
 }
 
-/// An edge gap of a hole that holds a comment, as Roslyn's trivia formatter lays it out: the
-/// text on the gap's first line stays, a comment starting a later line moves to the column
-/// of the token after the gap (which keeps its own column), and with tabs those columns
-/// are written with tabs. `None` (leave the hole alone) for a comment line that continues a
-/// trailing comment (aligned to it) or a block comment over several lines.
-fn layout_edge_gap(gap: &str, options: &FormatOptions) -> Option<String> {
+/// An edge gap of a hole that holds a comment, starting at column `start_cols` of the
+/// output, as Roslyn's trivia formatter lays it out: the text on the gap's first line stays,
+/// a comment starting a later line moves to the column of the token after the gap (which
+/// keeps its own column), and with tabs those columns are written with tabs. A `//` comment
+/// right below another `//` comment continues its group and takes its column
+/// (`CSharpTriviaFormatter`: `PreserveLinesWithFollowingPrecedingIndentation`; a blank line
+/// or another kind of comment starts a new group). `None` (leave the hole alone) for a
+/// block comment over several lines.
+fn layout_edge_gap(
+    gap: &str,
+    start_cols: usize,
+    base_indentation: Option<usize>,
+    options: &FormatOptions,
+) -> Option<String> {
     if !gap.contains('\n') {
         return Some(gap.to_string());
     }
@@ -214,7 +304,26 @@ fn layout_edge_gap(gap: &str, options: &FormatOptions) -> Option<String> {
     }
     let lines: Vec<&str> = gap.split('\n').collect();
     let last = lines.len() - 1;
+    // Roslyn leaves the trivia as written when each comment starting a line sits at the base
+    // indentation, with no tab, no blank line holding whitespace and no whitespace before a
+    // line break (`CodeShapeAnalyzer`; with tabs the line of the token after it changes).
+    if options.indent_style != csfmt_config::IndentStyle::Tab
+        && let Some(base) = base_indentation
+        && lines[..last].iter().enumerate().all(|(k, line)| {
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            let content = line.trim_start_matches([' ', '\t']);
+            !line.contains('\t')
+                && !line.ends_with(' ')
+                && (k == 0 || (!content.is_empty() && line.len() - content.len() == base))
+        })
+    {
+        return Some(gap.to_string());
+    }
     let target = indentation_cols(lines[last], options.tab_width);
+    // The column of the `//` comment ending the line above, if any.
+    let mut group = trailing_line_comment(lines[0]).map(|i| {
+        column_after(start_cols, &lines[0][..i], options.tab_width)
+    });
     let mut out = String::with_capacity(gap.len());
     out.push_str(lines[0]);
     for (k, line) in lines.iter().enumerate().skip(1) {
@@ -225,16 +334,35 @@ fn layout_edge_gap(gap: &str, options: &FormatOptions) -> Option<String> {
         }
         let (body, cr) = line.strip_suffix('\r').map_or((*line, ""), |b| (b, "\r"));
         let content = body.trim_start_matches([' ', '\t']);
-        if !content.is_empty() {
-            if k == 1 && !lines[0].trim().is_empty() {
-                return None;
-            }
-            out.push_str(&crate::indent::render_indent(target, options));
+        if content.is_empty() {
+            group = None;
+        } else {
+            let cols = match group {
+                Some(col) if content.starts_with("//") => col,
+                _ => target,
+            };
+            out.push_str(&crate::indent::render_indent(cols, options));
             out.push_str(content);
+            group = trailing_line_comment(content).map(|i| column_after(cols, &content[..i], options.tab_width));
         }
         out.push_str(cr);
     }
     Some(out)
+}
+
+/// The offset of the `//` comment that ends a line of trivia, if one does.
+fn trailing_line_comment(line: &str) -> Option<usize> {
+    let mut rest = 0;
+    loop {
+        let tail = &line[rest..];
+        let slash = tail.find("//");
+        let block = tail.find("/*");
+        match (slash, block) {
+            (Some(s), Some(b)) if b < s => rest += b + tail[b..].find("*/")? + 2,
+            (Some(s), _) => return Some(rest + s),
+            _ => return None,
+        }
+    }
 }
 
 /// Splits a hole expression into the trivia before its first token, the text from its first

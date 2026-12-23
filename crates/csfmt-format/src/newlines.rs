@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use csfmt_config::{FormatOptions, IndentStyle};
+use csfmt_config::{EndOfLine, FormatOptions, IndentStyle};
 use csfmt_syntax::{SyntaxError, SyntaxKind, SyntaxToken, SyntaxTrivia, TextRange};
 
 use crate::TextEdit;
@@ -449,7 +449,54 @@ pub(crate) fn format_newlines_with_cst(
         });
     }
 
+    if !options.preserve_single_line_statements {
+        // Written with Roslyn's `NewLine` (the platform newline without `end_of_line`).
+        let newline = options
+            .rewritten_whitespace_newline
+            .filter(|_| options.end_of_line == EndOfLine::Preserve)
+            .unwrap_or(eol);
+        edits.extend(line_break_before_end_of_file(cst, source, newline));
+    }
+
     apply_edits(source, edits)
+}
+
+/// `; <EOF>` with `csharp_preserve_single_line_statements = false`:
+/// `NewLineUserSettingFormattingRule` asks for one line after the `;` of any statement but
+/// a `for`, and it comes before `EndOfFileTokenFormattingRule` in the chain, so a top-level
+/// statement that ends the file on its last line gets a line break after its `;` (before a
+/// comment that follows it on that line: `M(); // c` becomes `M();` and ` // c`).
+fn line_break_before_end_of_file(cst: &CstIndex<'_>, source: &str, eol: &str) -> Option<TextEdit> {
+    let last = cst.tokens.len().checked_sub(1)?;
+    let semi = cst.tokens[last].token;
+    if semi.kind != SyntaxKind::Semicolon {
+        return None;
+    }
+    let statement = cst.tokens[last].parent;
+    if !cst.nodes[statement].kind.is_statement() || cst.nodes[statement].kind == SyntaxKind::ForStatement {
+        return None;
+    }
+    // The token after the `;` is the end of file only when no `}` is missing after it: every
+    // enclosing node is a statement (or `else` clause) without braces, up to the compilation
+    // unit.
+    let mut node = Some(statement);
+    while let Some(id) = node {
+        let k = cst.nodes[id].kind;
+        let braceless = k == SyntaxKind::ElseClause || (k.is_statement() && k != SyntaxKind::Block);
+        if k != SyntaxKind::CompilationUnit && (!braceless || cst.brace_pair(id).is_some()) {
+            return None;
+        }
+        node = cst.nodes[id].parent;
+    }
+    let rest = &source[semi.range.end..];
+    if rest.contains(['\n', '\r']) {
+        return None;
+    }
+    let at = semi.range.end;
+    Some(TextEdit {
+        range: TextRange::new(at, at),
+        replacement: eol.to_string(),
+    })
 }
 
 /// The whitespace before token `idx` when the token before it is a zero-width missing token.

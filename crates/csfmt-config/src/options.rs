@@ -2,6 +2,7 @@
 //! (`dotnet format` whitespace / IDE0055, `using` directives, and syntactic style rules).
 
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 use crate::naming::{NamingConfig, NamingRule};
 
@@ -258,19 +259,22 @@ impl NewLineBeforeOpenBrace {
         }
     }
 
-    pub fn parse(value: &str) -> Option<Self> {
-        let (trimmed, _) = split_value_and_severity(value);
-        if trimmed.eq_ignore_ascii_case("all") {
-            return Some(Self::all());
-        }
-        if trimmed.eq_ignore_ascii_case("none") {
-            return Some(Self::none());
+    /// Parses `csharp_new_line_before_open_brace` like Roslyn's
+    /// `ParseNewLineBeforeOpenBracePlacement`: the raw value is split on `,` and each part
+    /// trimmed; a part equal to `all` wins, then one equal to `none`, otherwise the known
+    /// (case-sensitive) flags are combined and unknown parts, including `kind:severity`,
+    /// are ignored. An empty or unrecognized value therefore means `none`.
+    pub fn parse(value: &str) -> Self {
+        let parts: Vec<&str> = value.split(',').map(str::trim).collect();
+        if parts.contains(&"all") {
+            return Self::all();
         }
         let mut flags = Self::none();
-        let mut matched_any = false;
-        for part in trimmed.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-            matched_any = true;
-            match part.to_ascii_lowercase().as_str() {
+        if parts.contains(&"none") {
+            return flags;
+        }
+        for part in parts {
+            match part {
                 "accessors" => flags.accessors = true,
                 "anonymous_methods" => flags.anonymous_methods = true,
                 "anonymous_types" => flags.anonymous_types = true,
@@ -285,10 +289,10 @@ impl NewLineBeforeOpenBrace {
                 }
                 "properties" => flags.properties = true,
                 "types" => flags.types = true,
-                _ => return None,
+                _ => {}
             }
         }
-        matched_any.then_some(flags)
+        flags
     }
 }
 
@@ -301,23 +305,21 @@ pub struct ParenthesesSpacing {
 }
 
 impl ParenthesesSpacing {
-    pub fn parse(value: &str) -> Option<Self> {
-        let (trimmed, _) = split_value_and_severity(value);
-        if trimmed.eq_ignore_ascii_case("false") || trimmed.eq_ignore_ascii_case("none") {
-            return Some(Self::default());
-        }
+    /// Parses `csharp_space_between_parentheses` like Roslyn's
+    /// `ParseSpacingWithinParenthesesList`: the known (case-sensitive) kinds among the
+    /// `,`-separated, trimmed parts are combined; anything else (`false`, `none`,
+    /// `kind:severity`, typos) is ignored.
+    pub fn parse(value: &str) -> Self {
         let mut flags = Self::default();
-        let mut matched_any = false;
-        for part in trimmed.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-            matched_any = true;
-            match part.to_ascii_lowercase().as_str() {
+        for part in value.split(',').map(str::trim) {
+            match part {
                 "expressions" => flags.expressions = true,
                 "type_casts" => flags.type_casts = true,
                 "control_flow_statements" => flags.control_flow_statements = true,
-                _ => return None,
+                _ => {}
             }
         }
-        matched_any.then_some(flags)
+        flags
     }
 }
 
@@ -804,280 +806,32 @@ impl FormatOptions {
             return;
         }
 
+        // Formatting options are plain `Option2` values: Roslyn parses the whole raw value
+        // (no `:severity` suffix), and a value it cannot parse yields the option's default
+        // (or the parser's own fallback), overriding any earlier valid value (Roslyn merges
+        // the raw strings first, later wins).
+        if self.apply_formatting_property(&key, value.trim()) {
+            self.severities.remove(&key);
+            return;
+        }
+
         let mut matched = true;
         match key.as_str() {
-            // --- Core EditorConfig ---
-            "indent_style" => match val.to_ascii_lowercase().as_str() {
-                "space" => self.indent_style = IndentStyle::Space,
-                "tab" => self.indent_style = IndentStyle::Tab,
-                "unset" => self.indent_style = IndentStyle::Space,
-                _ => matched = false,
-            },
-            "indent_size" => {
-                if val.eq_ignore_ascii_case("tab") {
-                    // Roslyn cannot parse `tab` and uses its default (see
-                    // `ROSLYN_INDENT_SIZE_FOR_TAB`).
-                    self.indent_size = 4;
-                } else if val.eq_ignore_ascii_case("unset") {
-                    self.indent_size = 4;
-                } else if let Ok(n) = val.parse::<usize>()
-                    && n > 0
-                {
-                    self.indent_size = n;
-                } else {
-                    matched = false;
-                }
-            }
-            "tab_width" => {
-                if val.eq_ignore_ascii_case("unset") {
-                    self.tab_width = 4;
-                } else if let Ok(n) = val.parse::<usize>()
-                    && n > 0
-                {
-                    self.tab_width = n;
-                } else {
-                    matched = false;
-                }
-            }
-            "generated_code" => match val.to_ascii_lowercase().as_str() {
-                "true" => self.generated_code = Some(true),
-                "false" => self.generated_code = Some(false),
-                "unset" => self.generated_code = None,
-                _ => matched = false,
-            },
-            "end_of_line" => match val.to_ascii_lowercase().as_str() {
-                "lf" => self.end_of_line = EndOfLine::Lf,
-                "crlf" => self.end_of_line = EndOfLine::CrLf,
-                "cr" => self.end_of_line = EndOfLine::Cr,
-                // `dotnet format` treats any other value (`native`, typos, an empty value,
-                // and `unset` too: the key is set, `EndOfLineFormatter.TryGetEndOfLine`) as
-                // `Environment.NewLine` of the machine running the formatter.
-                _ => {
-                    self.end_of_line = if cfg!(windows) {
-                        EndOfLine::CrLf
-                    } else {
-                        EndOfLine::Lf
-                    };
-                }
-            },
-            "charset" => match val.to_ascii_lowercase().as_str() {
-                "utf-8" => self.charset = Charset::Utf8,
-                "utf-8-bom" => self.charset = Charset::Utf8Bom,
-                "latin1" => self.charset = Charset::Latin1,
-                "utf-16le" => self.charset = Charset::Utf16Le,
-                "utf-16be" => self.charset = Charset::Utf16Be,
-                "unset" => self.charset = Charset::Preserve,
-                _ => matched = false,
-            },
-            "trim_trailing_whitespace" => {
-                if val.eq_ignore_ascii_case("unset") {
-                    self.trim_trailing_whitespace = false;
-                } else if let Some(b) = parse_bool(val) {
-                    self.trim_trailing_whitespace = b;
-                } else {
-                    matched = false;
-                }
-            }
-            "insert_final_newline" => {
-                if val.eq_ignore_ascii_case("unset") {
-                    self.insert_final_newline = None;
-                } else if let Some(b) = parse_bool(val) {
-                    self.insert_final_newline = Some(b);
-                } else {
-                    matched = false;
-                }
-            }
-            "max_line_length" => {
-                if val.eq_ignore_ascii_case("off") || val.eq_ignore_ascii_case("unset") {
-                    self.max_line_length = None;
-                } else if let Ok(n) = val.parse::<usize>()
-                    && n > 0
-                {
-                    self.max_line_length = Some(n);
-                } else {
-                    matched = false;
-                }
-            }
-
-            // --- C# New-Line & Wrapping ---
-            "csharp_new_line_before_open_brace" => {
-                if let Some(flags) = NewLineBeforeOpenBrace::parse(val) {
-                    self.new_line_before_open_brace = flags;
-                } else {
-                    matched = false;
-                }
-            }
-            "csharp_new_line_before_else" => {
-                matched = assign_bool(&mut self.new_line_before_else, val);
-            }
-            "csharp_new_line_before_catch" => {
-                matched = assign_bool(&mut self.new_line_before_catch, val);
-            }
-            "csharp_new_line_before_finally" => {
-                matched = assign_bool(&mut self.new_line_before_finally, val);
-            }
-            "csharp_new_line_before_members_in_object_initializers" => {
-                matched = assign_bool(
-                    &mut self.new_line_before_members_in_object_initializers,
-                    val,
-                );
-            }
-            "csharp_new_line_before_members_in_anonymous_types" => {
-                matched = assign_bool(&mut self.new_line_before_members_in_anonymous_types, val);
-            }
-            "csharp_new_line_between_query_expression_clauses" => {
-                matched = assign_bool(&mut self.new_line_between_query_expression_clauses, val);
-            }
-            "csharp_preserve_single_line_blocks" => {
-                matched = assign_bool(&mut self.preserve_single_line_blocks, val);
-            }
-            "csharp_preserve_single_line_statements" => {
-                matched = assign_bool(&mut self.preserve_single_line_statements, val);
-            }
-
-            // --- C# Indentation ---
-            "csharp_indent_block_contents" => {
-                matched = assign_bool(&mut self.indent_block_contents, val);
-            }
-            "csharp_indent_braces" => {
-                matched = assign_bool(&mut self.indent_braces, val);
-            }
-            "csharp_indent_case_contents" => {
-                matched = assign_bool(&mut self.indent_case_contents, val);
-            }
-            "csharp_indent_case_contents_when_block" => {
-                matched = assign_bool(&mut self.indent_case_contents_when_block, val);
-            }
-            "csharp_indent_switch_labels" => {
-                matched = assign_bool(&mut self.indent_switch_labels, val);
-            }
-            "csharp_indent_labels" => match val.to_ascii_lowercase().as_str() {
-                "flush_left" => self.indent_labels = LabelIndentation::FlushLeft,
-                "one_less_than_current" => {
-                    self.indent_labels = LabelIndentation::OneLessThanCurrent;
-                }
-                "no_change" => self.indent_labels = LabelIndentation::NoChange,
-                _ => matched = false,
-            },
-
-            // --- C# Spacing ---
-            "csharp_space_after_cast" => {
-                matched = assign_bool(&mut self.space_after_cast, val);
-            }
-            "csharp_space_after_keywords_in_control_flow_statements" => {
-                matched = assign_bool(
-                    &mut self.space_after_keywords_in_control_flow_statements,
-                    val,
-                );
-            }
-            "csharp_space_between_method_declaration_parameter_list_parentheses" => {
-                matched = assign_bool(
-                    &mut self.space_between_method_declaration_parameter_list_parentheses,
-                    val,
-                );
-            }
-            "csharp_space_between_method_declaration_empty_parameter_list_parentheses" => {
-                matched = assign_bool(
-                    &mut self.space_between_method_declaration_empty_parameter_list_parentheses,
-                    val,
-                );
-            }
-            "csharp_space_between_method_declaration_name_and_open_parenthesis"
-            | "csharp_space_between_method_declaration_name_and_opening_parenthesis" => {
-                matched = assign_bool(
-                    &mut self.space_between_method_declaration_name_and_open_parenthesis,
-                    val,
-                );
-            }
-            "csharp_space_between_method_call_parameter_list_parentheses" => {
-                matched = assign_bool(
-                    &mut self.space_between_method_call_parameter_list_parentheses,
-                    val,
-                );
-            }
-            "csharp_space_between_method_call_empty_parameter_list_parentheses" => {
-                matched = assign_bool(
-                    &mut self.space_between_method_call_empty_parameter_list_parentheses,
-                    val,
-                );
-            }
-            "csharp_space_between_method_call_name_and_open_parenthesis"
-            | "csharp_space_between_method_call_name_and_opening_parenthesis" => {
-                matched = assign_bool(
-                    &mut self.space_between_method_call_name_and_open_parenthesis,
-                    val,
-                );
-            }
-            "csharp_space_between_parentheses" => {
-                if let Some(flags) = ParenthesesSpacing::parse(val) {
-                    self.space_between_parentheses = flags;
-                } else {
-                    matched = false;
-                }
-            }
-            "csharp_space_before_colon_in_inheritance_clause" => {
-                matched = assign_bool(&mut self.space_before_colon_in_inheritance_clause, val);
-            }
-            "csharp_space_after_colon_in_inheritance_clause" => {
-                matched = assign_bool(&mut self.space_after_colon_in_inheritance_clause, val);
-            }
-            "csharp_space_around_binary_operators" => match val.to_ascii_lowercase().as_str() {
-                "before_and_after" => {
-                    self.space_around_binary_operators = BinaryOperatorSpacing::BeforeAndAfter;
-                }
-                "none" => self.space_around_binary_operators = BinaryOperatorSpacing::None,
-                "ignore" => self.space_around_binary_operators = BinaryOperatorSpacing::Ignore,
-                _ => matched = false,
-            },
-            "csharp_space_between_square_brackets" => {
-                matched = assign_bool(&mut self.space_between_square_brackets, val);
-            }
-            "csharp_space_before_open_square_brackets" => {
-                matched = assign_bool(&mut self.space_before_open_square_brackets, val);
-            }
-            "csharp_space_between_empty_square_brackets" => {
-                matched = assign_bool(&mut self.space_between_empty_square_brackets, val);
-            }
-            "csharp_space_after_comma" => {
-                matched = assign_bool(&mut self.space_after_comma, val);
-            }
-            "csharp_space_before_comma" => {
-                matched = assign_bool(&mut self.space_before_comma, val);
-            }
-            "csharp_space_after_dot" => {
-                matched = assign_bool(&mut self.space_after_dot, val);
-            }
-            "csharp_space_before_dot" => {
-                matched = assign_bool(&mut self.space_before_dot, val);
-            }
-            "csharp_space_after_semicolon_in_for_statement" => {
-                matched = assign_bool(&mut self.space_after_semicolon_in_for_statement, val);
-            }
-            "csharp_space_before_semicolon_in_for_statement" => {
-                matched = assign_bool(&mut self.space_before_semicolon_in_for_statement, val);
-            }
-            "csharp_space_around_declaration_statements" => {
-                match val.to_ascii_lowercase().as_str() {
-                    "ignore" => {
-                        self.space_around_declaration_statements =
-                            DeclarationStatementSpacing::Ignore;
-                    }
-                    "false" => {
-                        self.space_around_declaration_statements =
-                            DeclarationStatementSpacing::False;
-                    }
-                    _ => matched = false,
-                }
-            }
-
             // --- .NET Using Directives ---
-            "dotnet_sort_system_directives_first" => {
-                matched = assign_bool(&mut self.sort_system_directives_first, val);
-                self.import_ordering_configured |= matched;
-            }
-            "dotnet_separate_import_directive_groups" => {
-                matched = assign_bool(&mut self.separate_import_directive_groups, val);
-                self.import_ordering_configured |= matched;
+            // Plain `Option2<bool>`s too (`GenerationOptions`), which the whitespace
+            // formatter reads (`TokenBasedFormattingRule` separates using groups): the whole
+            // value goes through `bool.TryParse`, the default otherwise.
+            "dotnet_sort_system_directives_first" | "dotnet_separate_import_directive_groups" => {
+                let (slot, default) = if key == "dotnet_sort_system_directives_first" {
+                    (&mut self.sort_system_directives_first, true)
+                } else {
+                    (&mut self.separate_import_directive_groups, false)
+                };
+                *slot = parse_bool(value.trim()).unwrap_or(default);
+                // csfmt's own switch for organizing imports in style mode.
+                self.import_ordering_configured |= parse_bool(val).is_some();
+                self.severities.remove(&key);
+                return;
             }
 
             // --- C# / .NET Syntactic Style (`dotnet format style`) ---
@@ -1267,6 +1021,166 @@ impl FormatOptions {
     }
 }
 
+impl FormatOptions {
+    /// Applies a formatting option (an `Option2` Roslyn reads through its
+    /// `EditorConfigValueSerializer`, or a property `dotnet format` reads itself) from its
+    /// trimmed raw value. Returns `false` when `key` is not one of them.
+    ///
+    /// These options take no `:severity` suffix: Roslyn parses the whole value, so
+    /// `csharp_preserve_single_line_statements = false:none` is not `false`. A value that
+    /// does not parse gives what Roslyn gets on a parse failure: the option's default for
+    /// booleans (`bool.TryParse`, case-insensitive) and sizes (`int.TryParse`), the
+    /// serializer's fallback for the enum and list options. Roslyn merges the raw strings
+    /// of every matching section first (the last one wins) and parses only the result, so
+    /// an unparsable value also overrides an earlier valid one: it resets the field here.
+    fn apply_formatting_property(&mut self, key: &str, raw: &str) -> bool {
+        static DEFAULTS: LazyLock<FormatOptions> = LazyLock::new(FormatOptions::default);
+        let d = &*DEFAULTS;
+        let (slot, default) = match key {
+            "csharp_new_line_before_else" => (&mut self.new_line_before_else, d.new_line_before_else),
+            "csharp_new_line_before_catch" => (&mut self.new_line_before_catch, d.new_line_before_catch),
+            "csharp_new_line_before_finally" => (&mut self.new_line_before_finally, d.new_line_before_finally),
+            "csharp_new_line_before_members_in_object_initializers" => (&mut self.new_line_before_members_in_object_initializers, d.new_line_before_members_in_object_initializers),
+            "csharp_new_line_before_members_in_anonymous_types" => (&mut self.new_line_before_members_in_anonymous_types, d.new_line_before_members_in_anonymous_types),
+            "csharp_new_line_between_query_expression_clauses" => (&mut self.new_line_between_query_expression_clauses, d.new_line_between_query_expression_clauses),
+            "csharp_preserve_single_line_blocks" => (&mut self.preserve_single_line_blocks, d.preserve_single_line_blocks),
+            "csharp_preserve_single_line_statements" => (&mut self.preserve_single_line_statements, d.preserve_single_line_statements),
+            "csharp_indent_block_contents" => (&mut self.indent_block_contents, d.indent_block_contents),
+            "csharp_indent_braces" => (&mut self.indent_braces, d.indent_braces),
+            "csharp_indent_case_contents" => (&mut self.indent_case_contents, d.indent_case_contents),
+            "csharp_indent_case_contents_when_block" => (&mut self.indent_case_contents_when_block, d.indent_case_contents_when_block),
+            "csharp_indent_switch_labels" => (&mut self.indent_switch_labels, d.indent_switch_labels),
+            "csharp_space_after_cast" => (&mut self.space_after_cast, d.space_after_cast),
+            "csharp_space_after_keywords_in_control_flow_statements" => (&mut self.space_after_keywords_in_control_flow_statements, d.space_after_keywords_in_control_flow_statements),
+            "csharp_space_between_method_declaration_parameter_list_parentheses" => (&mut self.space_between_method_declaration_parameter_list_parentheses, d.space_between_method_declaration_parameter_list_parentheses),
+            "csharp_space_between_method_declaration_empty_parameter_list_parentheses" => (&mut self.space_between_method_declaration_empty_parameter_list_parentheses, d.space_between_method_declaration_empty_parameter_list_parentheses),
+            "csharp_space_between_method_declaration_name_and_open_parenthesis" => (&mut self.space_between_method_declaration_name_and_open_parenthesis, d.space_between_method_declaration_name_and_open_parenthesis),
+            "csharp_space_between_method_call_parameter_list_parentheses" => (&mut self.space_between_method_call_parameter_list_parentheses, d.space_between_method_call_parameter_list_parentheses),
+            "csharp_space_between_method_call_empty_parameter_list_parentheses" => (&mut self.space_between_method_call_empty_parameter_list_parentheses, d.space_between_method_call_empty_parameter_list_parentheses),
+            "csharp_space_between_method_call_name_and_opening_parenthesis" => (&mut self.space_between_method_call_name_and_open_parenthesis, d.space_between_method_call_name_and_open_parenthesis),
+            "csharp_space_before_colon_in_inheritance_clause" => (&mut self.space_before_colon_in_inheritance_clause, d.space_before_colon_in_inheritance_clause),
+            "csharp_space_after_colon_in_inheritance_clause" => (&mut self.space_after_colon_in_inheritance_clause, d.space_after_colon_in_inheritance_clause),
+            "csharp_space_between_square_brackets" => (&mut self.space_between_square_brackets, d.space_between_square_brackets),
+            "csharp_space_before_open_square_brackets" => (&mut self.space_before_open_square_brackets, d.space_before_open_square_brackets),
+            "csharp_space_between_empty_square_brackets" => (&mut self.space_between_empty_square_brackets, d.space_between_empty_square_brackets),
+            "csharp_space_after_comma" => (&mut self.space_after_comma, d.space_after_comma),
+            "csharp_space_before_comma" => (&mut self.space_before_comma, d.space_before_comma),
+            "csharp_space_after_dot" => (&mut self.space_after_dot, d.space_after_dot),
+            "csharp_space_before_dot" => (&mut self.space_before_dot, d.space_before_dot),
+            "csharp_space_after_semicolon_in_for_statement" => (&mut self.space_after_semicolon_in_for_statement, d.space_after_semicolon_in_for_statement),
+            "csharp_space_before_semicolon_in_for_statement" => (&mut self.space_before_semicolon_in_for_statement, d.space_before_semicolon_in_for_statement),
+            "trim_trailing_whitespace" => (&mut self.trim_trailing_whitespace, d.trim_trailing_whitespace),
+            _ => return self.apply_formatting_enum_property(key, raw, d),
+        };
+        *slot = parse_bool(raw).unwrap_or(default);
+        true
+    }
+
+    fn apply_formatting_enum_property(&mut self, key: &str, raw: &str, d: &FormatOptions) -> bool {
+        let lower = raw.to_ascii_lowercase();
+        match key {
+            // `AnalyzerConfig` lower-cases the values of the reserved EditorConfig keys.
+            // `FormattingOptions2.UseTabs`: `tab` means tabs, anything else spaces.
+            "indent_style" => {
+                self.indent_style = if lower == "tab" {
+                    IndentStyle::Tab
+                } else {
+                    IndentStyle::Space
+                };
+            }
+            // `int.TryParse`; `tab` does not parse either (see `ROSLYN_INDENT_SIZE_FOR_TAB`).
+            // Roslyn takes 0 and negative sizes too (and may then throw); csfmt keeps the
+            // earlier value for those.
+            "indent_size" => match parse_int(raw) {
+                Some(n) if n > 0 => self.indent_size = n.unsigned_abs() as usize,
+                Some(_) => {}
+                None => self.indent_size = d.indent_size,
+            },
+            "tab_width" => match parse_int(raw) {
+                Some(n) if n > 0 => self.tab_width = n.unsigned_abs() as usize,
+                Some(_) => {}
+                None => self.tab_width = d.tab_width,
+            },
+            "end_of_line" => {
+                self.end_of_line = match lower.as_str() {
+                    "lf" => EndOfLine::Lf,
+                    "crlf" => EndOfLine::CrLf,
+                    "cr" => EndOfLine::Cr,
+                    // `dotnet format` treats any other value (`native`, typos, an empty value,
+                    // and `unset` too: the key is set, `EndOfLineFormatter.TryGetEndOfLine`) as
+                    // `Environment.NewLine` of the machine running the formatter.
+                    _ if cfg!(windows) => EndOfLine::CrLf,
+                    _ => EndOfLine::Lf,
+                };
+            }
+            // `dotnet format`'s `CharsetFormatter.GetCharset`: an unknown value (`"utf-8-bom"`
+            // in quotes, `utf-8-bom:none`, empty) is UTF-8 without BOM; only `unset` leaves
+            // the file's encoding alone.
+            "charset" => {
+                self.charset = match lower.as_str() {
+                    "utf-8-bom" => Charset::Utf8Bom,
+                    "latin1" => Charset::Latin1,
+                    "utf-16le" => Charset::Utf16Le,
+                    "utf-16be" => Charset::Utf16Be,
+                    "unset" => Charset::Preserve,
+                    _ => Charset::Utf8,
+                };
+            }
+            // `FinalNewlineFormatter`: no `bool.TryParse`-able value, no change.
+            "insert_final_newline" => self.insert_final_newline = parse_bool(raw),
+            // `GeneratedCodeUtilities`: `bool.TryParse`, otherwise detect from the file.
+            "generated_code" => self.generated_code = parse_bool(raw),
+            "max_line_length" => {
+                if lower == "off" || lower == "unset" {
+                    self.max_line_length = None;
+                } else if let Some(n) = parse_int(raw)
+                    && n > 0
+                {
+                    self.max_line_length = Some(n.unsigned_abs() as usize);
+                }
+            }
+            "csharp_new_line_before_open_brace" => {
+                self.new_line_before_open_brace = NewLineBeforeOpenBrace::parse(raw);
+            }
+            "csharp_space_between_parentheses" => {
+                self.space_between_parentheses = ParenthesesSpacing::parse(raw);
+            }
+            // `ParseEditorConfigLabelPositioning`: case-sensitive, `no_change` otherwise.
+            "csharp_indent_labels" => {
+                self.indent_labels = match raw {
+                    "flush_left" => LabelIndentation::FlushLeft,
+                    "one_less_than_current" => LabelIndentation::OneLessThanCurrent,
+                    _ => LabelIndentation::NoChange,
+                };
+            }
+            // `ParseEditorConfigSpacingAroundBinaryOperator`: case-sensitive,
+            // `before_and_after` otherwise.
+            "csharp_space_around_binary_operators" => {
+                self.space_around_binary_operators = match raw {
+                    "none" => BinaryOperatorSpacing::None,
+                    "ignore" => BinaryOperatorSpacing::Ignore,
+                    _ => BinaryOperatorSpacing::BeforeAndAfter,
+                };
+            }
+            // Only `ignore` (case-sensitive) ignores the spacing around declarations.
+            "csharp_space_around_declaration_statements" => {
+                self.space_around_declaration_statements = if raw == "ignore" {
+                    DeclarationStatementSpacing::Ignore
+                } else {
+                    DeclarationStatementSpacing::False
+                };
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+/// `int.TryParse` (32-bit, invariant culture): an optional sign and ASCII digits.
+fn parse_int(value: &str) -> Option<i32> {
+    value.parse::<i32>().ok()
+}
+
 /// Built-in default severity of the code-style rules `csfmt` can fix, mirroring the
 /// defaults Roslyn ships (`true:suggestion`, `false:silent`, ...). Unknown rules default
 /// to `silent`, which is never fixed by `dotnet format` at its default `warn` threshold.
@@ -1293,15 +1207,6 @@ fn parse_bool(value: &str) -> Option<bool> {
         Some(false)
     } else {
         None
-    }
-}
-
-fn assign_bool(slot: &mut bool, value: &str) -> bool {
-    if let Some(b) = parse_bool(value) {
-        *slot = b;
-        true
-    } else {
-        false
     }
 }
 
