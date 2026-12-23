@@ -1577,7 +1577,13 @@ impl<'a> IndentCtx<'a> {
         let Some(first) = self.first_tok_on_line[line] else {
             return 0;
         };
-        if self.anchored_line(line) {
+        // (`else`, `catch`, `finally` and the `while` of a `do` get line operations.)
+        let clause = is_non_continuation_token(self.cst, first)
+            && !matches!(
+                self.cst.tokens[first].token.kind,
+                SyntaxKind::CloseParen | SyntaxKind::CloseBracket
+            );
+        if self.anchored_line(line) && !clause {
             return 0;
         }
         let mut path = Vec::new();
@@ -1607,15 +1613,35 @@ impl<'a> IndentCtx<'a> {
             let anchor = self.anchor_line(tok_idx).filter(|&l| l >= item_line).unwrap_or(outer);
             // (By the delta its anchor's line has when the anchors apply: before an outer
             // lambda body or initializer shifts that line in the last pass.)
-            stmt_delta = self.line_delta(anchor, computed) - self.late_line_shift(anchor, computed);
-        } else if let Some(late) = self.late_lambda_shift(stmt_line, path, computed, false)
-            && stmt_delta != late
-        {
+            stmt_delta = self.anchor_phase_delta(anchor, computed);
+        } else if let Some(late) = self.late_lambda_shift(stmt_line, path, computed, false) {
             // (A line the anchor leaves where it is is not recorded as moved, so the
             // later shift reaches it: it then moves like its statement.)
-            stmt_delta -= late;
+            if stmt_delta != late {
+                stmt_delta -= late;
+            }
+        } else {
+            // (A statement that does not start its line, `else if (`: its anchor is the first
+            // token of that line, which the last pass may shift after the anchors too.)
+            let late = self.late_line_shift(stmt_line, computed);
+            if late != 0 && stmt_delta != late {
+                stmt_delta -= late;
+            }
         }
         stmt_delta
+    }
+
+    /// The delta `line` has when the anchors apply (Roslyn's anchor phase), from its final
+    /// delta: without the shift the last pass gives it (`late_line_shift`). A line anchored
+    /// to it moves by that delta; when it is zero, the anchor leaves the line where it is and
+    /// does not record it as moved, so the last pass shifts it like `line`: by `line`'s final
+    /// delta then.
+    fn anchor_phase_delta(&self, line: usize, computed: &[Option<usize>]) -> isize {
+        let delta = self.line_delta(line, computed);
+        match delta - self.late_line_shift(line, computed) {
+            0 => delta,
+            anchored => anchored,
+        }
     }
 
     /// For the `{` of a switch expression that is a lambda's body, left where it was by the
@@ -2556,8 +2582,7 @@ impl<'a> IndentCtx<'a> {
                             && cst.parent_kind(node_id) == Some(SyntaxKind::LambdaExpression)
                             && self.original.starts_line(open_idx, cst.tokens.len()) != Some(false)
                         {
-                            let delta = self.line_delta(start_line, computed)
-                                - self.late_line_shift(start_line, computed);
+                            let delta = self.anchor_phase_delta(start_line, computed);
                             return (orig_tok_cols as isize + delta).max(0) as usize;
                         }
                         if start_line < open_line {
