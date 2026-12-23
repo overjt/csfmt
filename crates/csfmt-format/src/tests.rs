@@ -11575,3 +11575,83 @@ fn member_continuation_lines_move_with_the_attribute_that_starts_the_member() {
 "#;
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn do_statement_embedded_statement_and_while_split_without_single_line_statements() {
+    // With `csharp_preserve_single_line_statements = false`, a `do` statement's embedded
+    // statement (an `if` too) goes below `do`, and `while` below a non-block embedded
+    // statement; a block keeps `} while` (checked with dotnet format).
+    let input = r#"class C
+{
+    void M()
+    {
+        do x(); while (a);
+        do if (a)
+        {
+            b();
+        }
+        while (x);
+        do x();
+        while (a);
+        do { x(); } while (a);
+        do
+            x(); while (a);
+        Action f = () => { do x(); while (a); };
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    void M()
+    {
+        do
+            x();
+        while (a);
+        do
+        if (a)
+        {
+            b();
+        }
+        while (x);
+        do
+            x();
+        while (a);
+        do
+        { x(); } while (a);
+        do
+            x();
+        while (a);
+        Action f = () => { do x(); while (a); };
+    }
+}
+"#;
+    // Formatted again, the `if` now starts its line and is indented (dotnet too).
+    let expected_again = r#"class C
+{
+    void M()
+    {
+        do
+            x();
+        while (a);
+        do
+            if (a)
+            {
+                b();
+            }
+        while (x);
+        do
+            x();
+        while (a);
+        do
+        { x(); } while (a);
+        do
+            x();
+        while (a);
+        Action f = () => { do x(); while (a); };
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.preserve_single_line_statements = false;
+    assert_ws_twice(input, expected, expected_again, &opts);
+}

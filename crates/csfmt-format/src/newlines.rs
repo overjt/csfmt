@@ -1249,6 +1249,7 @@ fn handle_single_line_statements(
         | SyntaxKind::ForStatement
         | SyntaxKind::ForEachStatement
         | SyntaxKind::WhileStatement
+        | SyntaxKind::DoStatement
         | SyntaxKind::LockStatement
         | SyntaxKind::UsingStatement
         | SyntaxKind::FixedStatement => {
@@ -1268,6 +1269,14 @@ fn handle_single_line_statements(
                     let first_tok = cst.nodes[child_id].first_tok;
                     if first_tok > 0 && first_tok < cst.tokens.len() {
                         set_directive(directives, first_tok, GapDirective::EnsureNewline);
+                    }
+                    // `do F(); while (x);`: the `while` goes below the embedded statement too.
+                    let after = cst.nodes[child_id].last_tok;
+                    if kind == SyntaxKind::DoStatement
+                        && after < cst.tokens.len()
+                        && cst.tokens[after].token.is_keyword("while")
+                    {
+                        set_directive(directives, after, GapDirective::EnsureNewline);
                     }
                 }
             }
