@@ -13346,6 +13346,49 @@ fn comments_in_a_block_after_a_multi_line_string_use_the_line_where_the_string_s
         "class C {\n    void M() {\n        var s = Do(@\"a\nb\", x => {\n            // c1\n            x.A();\n        });\n        Do($\"\"\"\n            {a}\n            \"\"\", () => {\n            // c2\n            B();\n        }, y => y switch {\n            // c3\n            1 => 2,\n            _ => 3\n        });\n        if (Check(\"\"\"\n            z\n            \"\"\")) {\n            // c4\n            Q();\n        }\n    }\n}\n"
     );
 }
+
+#[test]
+fn function_pointer_element_types_in_array_creations() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): after `new` and `stackalloc`,
+    // Roslyn's ParseType reads a function pointer type (`delegate* unmanaged[Cdecl]<...>`)
+    // as the element type, so its `<`/`>` are no comparisons and its spacing is a type's.
+    let options = test_options();
+    assert_ws(
+        "unsafe class C\n{\n    void M(int n)\n    {\n        var a = new delegate* unmanaged[Stdcall]<int, byte**, int>[n];\n        var b = new delegate*<int,void>[] { null };\n        var d = stackalloc delegate*<int, void>[n];\n        var o = new delegate*<int, void>*[n];\n        var q = new delegate*<int, delegate*<int, void>>[n][];\n    }\n}\n",
+        "unsafe class C\n{\n    void M(int n)\n    {\n        var a = new delegate* unmanaged[Stdcall]<int, byte**, int>[n];\n        var b = new delegate*<int, void>[] { null };\n        var d = stackalloc delegate*<int, void>[n];\n        var o = new delegate*<int, void>*[n];\n        var q = new delegate*<int, delegate*<int, void>>[n][];\n    }\n}\n",
+        &options,
+    );
+}
+
+#[test]
+fn comments_before_a_top_level_label_stay_at_the_statement_level() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): the `one_less_than_current`
+    // unindent block covers only the label's identifier and `:`, so a comment before the
+    // label sits at the statement level: column 0 in top-level code (or with
+    // `csharp_indent_block_contents = false`), where the label cannot go further left.
+    let mut options = test_options();
+    let input = "using System;\n\ngoto Case1;\n\n    // Link: a\nCase1: // first\nConsole.WriteLine(1);\n/* block */\nCase3: Console.WriteLine(3);\nif (x)\n{\n// c1\nL1:\n    F();\n}\nclass C\n{\n    void M()\n    {\n// c2\n        L2: ;\n    }\n}\n";
+    assert_ws(input, "using System;\n\ngoto Case1;\n\n// Link: a\nCase1: // first\nConsole.WriteLine(1);\n/* block */\nCase3: Console.WriteLine(3);\nif (x)\n{\n    // c1\nL1:\n    F();\n}\nclass C\n{\n    void M()\n    {\n        // c2\n    L2:;\n    }\n}\n", &options);
+    options.indent_block_contents = false;
+    assert_ws(input, "using System;\n\ngoto Case1;\n\n// Link: a\nCase1: // first\nConsole.WriteLine(1);\n/* block */\nCase3: Console.WriteLine(3);\nif (x)\n{\n// c1\nL1:\nF();\n}\nclass C\n{\n    void M()\n    {\n    // c2\nL2:;\n    }\n}\n", &options);
+}
+
+#[test]
+fn a_comma_starting_a_line_in_an_enum_moves_with_the_enum_declaration() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): no rule gives the token pair
+    // before an enum's `,` a line operation, and the enum members' anchors end before it,
+    // so a `,` that starts a line (after a directive too) keeps its column, moved only with
+    // the enum declaration's anchor.
+    let options = test_options();
+    let input = "enum E\n{\n    All =\n        A | B\n#if X\n        | C,\n#else\n        ,\n#endif\n    Std =\n        A\n#if X\n        | C\n#endif\n                ,\n    S\n  ,\n}\n";
+    assert_ws(input, input, &options);
+    assert_ws(
+        "namespace N\n{\n      class C\n      {\n              [Flags]\n              enum E\n              {\n                  A = 1\n                      , B = 2\n                  // c\n                      ,\n                  C\n                      /* x */ , D\n              }\n          [Flags] enum G\n          {\n              P\n          ,\n              Q,\n          }\n      }\n}\n",
+        "namespace N\n{\n    class C\n    {\n        [Flags]\n        enum E\n        {\n            A = 1\n                , B = 2\n                // c\n                ,\n            C\n                /* x */ , D\n        }\n        [Flags]\n        enum G\n        {\n            P\n        ,\n            Q,\n        }\n    }\n}\n",
+        &options,
+    );
+}
+
 #[test]
 fn complex_trivia_inside_multi_line_initializers_keeps_its_line_breaks() {
     // Verified with `dotnet format whitespace` (SDK 10.0.401) on Unix (platform newline `\n`).

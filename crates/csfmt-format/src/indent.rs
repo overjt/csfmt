@@ -2463,16 +2463,6 @@ impl<'a> IndentCtx<'a> {
             return owner_cols;
         }
 
-        // Comments immediately preceding a `label:` sit at the enclosing block's statement level,
-        // not shifted left with the label.
-        let parent_id = self.cst.tokens[tok_idx].parent;
-        if self.cst.nodes[parent_id].kind == SyntaxKind::LabeledStatement
-            && tok_idx == self.cst.nodes[parent_id].first_tok
-            && self.options.indent_labels == LabelIndentation::OneLessThanCurrent
-        {
-            return owner_cols + self.unit_cols;
-        }
-
         owner_cols
     }
 
@@ -3399,14 +3389,20 @@ impl<'a> IndentCtx<'a> {
                 }
 
                 if tok_idx > open_idx && tok_idx < close_idx {
-                    // A `,` that starts a line between the members of an object initializer or
-                    // an anonymous type: no rule gives the pair before it a line operation, so
-                    // Roslyn leaves it where it is, moved only with its alignment block's base
-                    // token (the creation expression's line).
+                    // A `,` that starts a line between the members of an object initializer,
+                    // an anonymous type or an enum: no rule gives the pair before it a line
+                    // operation, so Roslyn leaves it where it is, moved only with its
+                    // alignment block's base token (the creation expression's line) or, in an
+                    // enum, with its anchor (`AnchorIndentationFormattingRule`: the enum
+                    // declaration's, as the members' anchors end before the `,`).
                     if tok.kind == SyntaxKind::Comma
                         && cst.tokens[tok_idx].parent == node_id
                         && self.original.starts_line(tok_idx, cst.tokens.len()) == Some(true)
-                        && let Some(base) = if kind == SyntaxKind::AnonymousObjectCreationExpression {
+                        && let Some(base) = if matches!(
+                            kind,
+                            SyntaxKind::AnonymousObjectCreationExpression
+                                | SyntaxKind::EnumDeclaration
+                        ) {
                             Some(node.first_tok)
                         } else {
                             self.initializer_alignment_base(node_id)
@@ -3579,6 +3575,10 @@ impl<'a> IndentCtx<'a> {
                 if tok_idx == node.first_tok {
                     return match options.indent_labels {
                         LabelIndentation::FlushLeft => 0,
+                        // Roslyn's unindent block runs from the label's identifier to its
+                        // `:` (AddUnindentBlockOperation): comments before the label sit at
+                        // the enclosing block's statement level, column 0 in top-level code.
+                        LabelIndentation::OneLessThanCurrent if self.for_trivia.get() => cols,
                         LabelIndentation::OneLessThanCurrent => cols.saturating_sub(unit),
                         LabelIndentation::NoChange => cols,
                     };
