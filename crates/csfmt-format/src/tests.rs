@@ -8753,3 +8753,2107 @@ fn complex_trivia_after_a_lone_carriage_return_is_rewritten() {
         assert_ws(input, expected, &options);
     }
 }
+
+#[test]
+fn case_label_continuations_move_with_the_switch_statement() {
+    // Verified with dotnet format: a case label is no anchor (AnchorIndentationFormattingRule), so
+    // continuation lines of the label and of a property pattern in it move with the switch statement.
+    let input = r#"class C
+{
+    void M(object o)
+    {
+        switch (o)
+        {
+            case string s when s.Length > 0 &&
+                s.Length < 5:
+                break;
+                case int i
+                    when i > 0:
+                break;
+        case long l when l > 0 &&
+            l < 5:
+                break;
+            case X { A: 1 or
+                    2 } x:
+                break;
+        }
+    }
+}
+"#;
+    {
+        let mut opts = test_options();
+        opts.indent_size = 2;
+        let expected = r#"class C
+{
+  void M(object o)
+  {
+    switch (o)
+    {
+      case string s when s.Length > 0 &&
+            s.Length < 5:
+        break;
+      case int i
+                when i > 0:
+        break;
+      case long l when l > 0 &&
+        l < 5:
+        break;
+      case X
+      {
+        A: 1 or
+                2
+      } x:
+        break;
+    }
+  }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_switch_labels = false;
+        let expected = r#"class C
+{
+    void M(object o)
+    {
+        switch (o)
+        {
+        case string s when s.Length > 0 &&
+                s.Length < 5:
+            break;
+        case int i
+                    when i > 0:
+            break;
+        case long l when l > 0 &&
+            l < 5:
+            break;
+        case X
+        {
+            A: 1 or
+                    2
+        } x:
+            break;
+        }
+    }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}
+
+#[test]
+fn property_pattern_continuations_move_with_their_anchor() {
+    // Verified with dotnet format: a line continuing a subpattern moves with the anchor around it
+    // (statement, switch expression arm, or the switch statement of a case label).
+    let input = r#"class C
+{
+    void M(object o)
+    {
+        var b = o != null &&
+            o is X {
+                A: 1 or
+                    2 };
+        var c = o switch
+        {
+            X { A: 1 } or
+                Y {
+                    A: 1 or
+                        2 } => 1,
+        };
+        switch (o)
+        {
+            case X { A: 1 or
+                    2 } x:
+                break;
+            case X
+            {
+                A: 1 or
+                    2
+            } x:
+                break;
+        }
+    }
+}
+"#;
+    {
+        let mut opts = test_options();
+        opts.indent_size = 2;
+        let expected = r#"class C
+{
+  void M(object o)
+  {
+    var b = o != null &&
+        o is X
+        {
+          A: 1 or
+                2
+        };
+    var c = o switch
+    {
+      X { A: 1 } or
+          Y
+      {
+        A: 1 or
+                  2
+      } => 1,
+    };
+    switch (o)
+    {
+      case X
+      {
+        A: 1 or
+                2
+      } x:
+        break;
+      case X
+      {
+        A: 1 or
+                2
+      } x:
+        break;
+    }
+  }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_switch_labels = false;
+        let expected = r#"class C
+{
+    void M(object o)
+    {
+        var b = o != null &&
+            o is X
+            {
+                A: 1 or
+                    2
+            };
+        var c = o switch
+        {
+            X { A: 1 } or
+                Y
+            {
+                A: 1 or
+                        2
+            } => 1,
+        };
+        switch (o)
+        {
+        case X
+        {
+            A: 1 or
+                    2
+        } x:
+            break;
+        case X
+        {
+            A: 1 or
+                    2
+        } x:
+            break;
+        }
+    }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}
+
+#[test]
+fn type_parameter_after_its_attributes_gets_the_base_indentation() {
+    // Verified with dotnet format: `] T` in a type parameter list gets a line operation
+    // (TokenBasedFormattingRule, attribute list not owned by a member), so T goes to the base
+    // indentation of the declaration.
+    let input = r#"class C
+{
+    sealed class M<
+        [A(1,
+              2)]
+        T>(string s)
+        where T : class
+    {
+    }
+    void F(
+        [A]
+            int x,
+        [B]
+            int y)
+    {
+    }
+    void G([A]
+            int x)
+    {
+    }
+    void H<
+            [A]
+                T>()
+    {
+    }
+}
+"#;
+    {
+        let opts = test_options();
+        let expected = r#"class C
+{
+    sealed class M<
+        [A(1,
+              2)]
+    T>(string s)
+        where T : class
+    {
+    }
+    void F(
+        [A]
+            int x,
+        [B]
+            int y)
+    {
+    }
+    void G([A]
+            int x)
+    {
+    }
+    void H<
+            [A]
+    T>()
+    {
+    }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 2;
+        let expected = r#"class C
+{
+  sealed class M<
+      [A(1,
+            2)]
+  T>(string s)
+      where T : class
+  {
+  }
+  void F(
+      [A]
+            int x,
+      [B]
+            int y)
+  {
+  }
+  void G([A]
+            int x)
+  {
+  }
+  void H<
+          [A]
+  T>()
+  {
+  }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}
+
+#[test]
+fn multi_line_attributed_parameter_keeps_its_inner_lines() {
+    // Verified with dotnet format: SuppressFormattingRule suppresses all formatting from the
+    // first `[` of a multi-line parameter to its last token; only the pair ending with the last
+    // token is outside the edge-exclusive span and moves with the anchor.
+    let input = r#"namespace N
+{
+    record R(
+        [property: A]
+            int X,
+        [A] int Y =
+                5);
+    class C
+    {
+        void M()
+        {
+            var f = ([A]
+                int x,
+                int y) => x;
+            F(([A]
+                    int x) => x);
+        }
+        int this[
+            [A]
+                int i] => i;
+        void G<[A]
+                T>(
+            [A] // c
+                int x)
+        {
+        }
+    }
+}
+"#;
+    {
+        let opts = test_options();
+        let expected = r#"namespace N
+{
+    record R(
+        [property: A]
+            int X,
+        [A] int Y =
+                5);
+    class C
+    {
+        void M()
+        {
+            var f = ([A]
+                int x,
+                int y) => x;
+            F(([A]
+                    int x) => x);
+        }
+        int this[
+            [A]
+                int i] => i;
+        void G<[A]
+        T>(
+            [A] // c
+                int x)
+        {
+        }
+    }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 2;
+        let expected = r#"namespace N
+{
+  record R(
+      [property: A]
+            int X,
+      [A] int Y =
+              5);
+  class C
+  {
+    void M()
+    {
+      var f = ([A]
+                int x,
+          int y) => x;
+      F(([A]
+                    int x) => x);
+    }
+    int this[
+        [A]
+                int i] => i;
+    void G<[A]
+    T>(
+        [A] // c
+                int x)
+    {
+    }
+  }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 8;
+        let expected = r#"namespace N
+{
+        record R(
+            [property: A]
+            int X,
+            [A] int Y =
+                    5);
+        class C
+        {
+                void M()
+                {
+                        var f = ([A]
+                int x,
+                            int y) => x;
+                        F(([A]
+                    int x) => x);
+                }
+                int this[
+                    [A]
+                int i] => i;
+                void G<[A]
+                T>(
+                    [A] // c
+                int x)
+                {
+                }
+        }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}
+
+#[test]
+fn continuation_after_a_broken_line_moves_with_its_original_line() {
+    // Verified with dotnet format: AddAnchorIndentationOperation takes the first token of the
+    // base token's line in the original text, so continuation lines of a statement the newline
+    // pass moves to a new line move with that original line (reactive FromAsyncPatternTests.cs).
+    let input = r#"class C
+{
+    void M()
+    {
+        Func<int, int> begin = (a) => { cb(
+            x); return x; };
+        Func<int, int> end = (a) => { cb(a,
+                x, () => {
+                    y(); });
+            return x; };
+        if (a) { F(1,
+            2); }
+        if (a) { F(1,
+                    2); G(3,
+              4); }
+        F(() => { return G(1,
+            2); });
+    }
+}
+"#;
+    {
+        let opts = test_options();
+        let expected = r#"class C
+{
+    void M()
+    {
+        Func<int, int> begin = (a) =>
+        {
+            cb(
+            x); return x;
+        };
+        Func<int, int> end = (a) =>
+        {
+            cb(a,
+                x, () =>
+                {
+                    y();
+                });
+            return x;
+        };
+        if (a)
+        {
+            F(1,
+            2);
+        }
+        if (a)
+        {
+            F(1,
+                    2); G(3,
+              4);
+        }
+        F(() =>
+        {
+            return G(1,
+            2);
+        });
+    }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 2;
+        let expected = r#"class C
+{
+  void M()
+  {
+    Func<int, int> begin = (a) =>
+    {
+      cb(
+        x); return x;
+    };
+    Func<int, int> end = (a) =>
+    {
+      cb(a,
+            x, () =>
+            {
+              y();
+            });
+      return x;
+    };
+    if (a)
+    {
+      F(1,
+        2);
+    }
+    if (a)
+    {
+      F(1,
+                2); G(3,
+          4);
+    }
+    F(() =>
+    {
+      return G(1,
+        2);
+    });
+  }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.preserve_single_line_statements = false;
+        let expected = r#"class C
+{
+    void M()
+    {
+        Func<int, int> begin = (a) =>
+        {
+            cb(
+            x);
+            return x;
+        };
+        Func<int, int> end = (a) =>
+        {
+            cb(a,
+                x, () =>
+                {
+                    y();
+                });
+            return x;
+        };
+        if (a)
+        {
+            F(1,
+            2);
+        }
+        if (a)
+        {
+            F(1,
+                    2);
+            G(3,
+              4);
+        }
+        F(() =>
+        {
+            return G(1,
+            2);
+        });
+    }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}
+
+#[test]
+fn split_embedded_statement_keeps_continuations_anchored_to_the_header() {
+    // Verified with dotnet format: csharp_preserve_single_line_statements = false moves an
+    // embedded statement to its own line, but its continuation lines stay anchored to the first
+    // token of its original line (`else`, `if`, `while`).
+    let input = r#"class C
+{
+    void M()
+    {
+        if (a) F(a,
+            b);
+        else F(a,
+            b);
+        if (a) { } else G(1,
+                2);
+        while (x) Run(() =>
+            3);
+    }
+}
+"#;
+    {
+        let mut opts = test_options();
+        opts.preserve_single_line_statements = false;
+        let expected = r#"class C
+{
+    void M()
+    {
+        if (a)
+            F(a,
+            b);
+        else
+            F(a,
+            b);
+        if (a)
+        { }
+        else
+            G(1,
+                2);
+        while (x)
+            Run(() =>
+            3);
+    }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.preserve_single_line_statements = false; opts.indent_size = 2;
+        let expected = r#"class C
+{
+  void M()
+  {
+    if (a)
+      F(a,
+        b);
+    else
+      F(a,
+        b);
+    if (a)
+    { }
+    else
+      G(1,
+            2);
+    while (x)
+      Run(() =>
+        3);
+  }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}
+
+#[test]
+fn lambda_first_in_a_collection_expression_moves_with_its_statement() {
+    // Verified with dotnet format: an anchor's span starts after its anchor token, so a lambda
+    // starting the first element line of a collection expression moves with its statement's
+    // anchor, like any edge line (CsvHelper ReaderOptionTests.cs).
+    let input = r#"class C
+{
+	void M()
+	{
+		Action<int>[] getters =
+		[
+			r => F(0), r => G(0),
+			r => H(0),
+		];
+		int[] a =
+		[
+			1, 2,
+			3,
+		];
+	}
+}
+"#;
+    {
+        let mut opts = test_options();
+        opts.indent_size = 2;
+        let expected = r#"class C
+{
+  void M()
+  {
+    Action<int>[] getters =
+    [
+        r => F(0), r => G(0),
+            r => H(0),
+        ];
+    int[] a =
+    [
+        1, 2,
+            3,
+        ];
+  }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.tab_width = 8;
+        let expected = r#"class C
+{
+    void M()
+    {
+        Action<int>[] getters =
+        [
+                r => F(0), r => G(0),
+                        r => H(0),
+                ];
+        int[] a =
+        [
+                1, 2,
+                        3,
+                ];
+    }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}
+
+#[test]
+fn lambdas_in_initializers_keep_their_lines_like_roslyn() {
+    // Verified with dotnet format: lambdas at the start of collection lines, array initializer
+    // items and interpolation holes.
+    let input = r#"class C
+{
+        void M()
+        {
+                F(1, [
+                        x => x, (y) => y,
+                        z => z]);
+                var a = new[]
+                {
+                    x => x,
+                };
+                Func<int>[] b =
+                [
+                    async () => 1, () => 2
+                ];
+                var s = $"{(
+                        x => x)}";
+        }
+}
+"#;
+    {
+        let mut opts = test_options();
+        opts.indent_size = 2;
+        let expected = r#"class C
+{
+  void M()
+  {
+    F(1, [
+            x => x, (y) => y,
+                        z => z]);
+    var a = new[]
+    {
+                    x => x,
+                };
+    Func<int>[] b =
+    [
+        async () => 1, () => 2
+    ];
+    var s = $"{(
+            x => x)}";
+  }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 8;
+        assert_ws(input, input, &opts);
+    }
+}
+
+#[test]
+fn array_initializer_braces_in_initializer_items_move_with_their_anchor() {
+    // Verified with dotnet format: an array initializer's `{` has no line operation and moves by
+    // its anchor's delta; an explicit array's `}` follows `{`; an implicit array's `}` stays when
+    // the line of `new` is an initializer item (placed by a line operation, not by an anchor).
+    let input = r#"class C
+{
+    void M()
+    {
+        var dto = new MasterDto
+        {
+            Id = 1,
+            Details = new[]
+            {
+                new DetailDto {Id = 2},
+                new DetailDto {Id = 3},
+            },
+            D2 = new[]
+            {
+                1
+            },
+            D3 = new int[]
+            {
+                1,
+            },
+            D4 = new List<int>
+            {
+                1,
+            },
+            D5 = new List<int>
+            {
+                1
+            }
+        };
+        var x = new[]
+        {
+            1,
+        };
+        F(1,
+            new[]
+            {
+                1,
+            });
+    }
+}
+"#;
+    {
+        let mut opts = test_options();
+        opts.indent_size = 2;
+        let expected = r#"class C
+{
+  void M()
+  {
+    var dto = new MasterDto
+    {
+      Id = 1,
+      Details = new[]
+        {
+                new DetailDto {Id = 2},
+                new DetailDto {Id = 3},
+            },
+      D2 = new[]
+        {
+                1
+            },
+      D3 = new int[]
+        {
+                1,
+        },
+      D4 = new List<int>
+            {
+                1,
+            },
+      D5 = new List<int>
+            {
+                1
+            }
+    };
+    var x = new[]
+    {
+            1,
+        };
+    F(1,
+        new[]
+        {
+                1,
+        });
+  }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 8;
+        let expected = r#"class C
+{
+        void M()
+        {
+                var dto = new MasterDto
+                {
+                        Id = 1,
+                        Details = new[]
+                    {
+                new DetailDto {Id = 2},
+                new DetailDto {Id = 3},
+            },
+                        D2 = new[]
+                    {
+                1
+            },
+                        D3 = new int[]
+                    {
+                1,
+                    },
+                        D4 = new List<int>
+            {
+                1,
+            },
+                        D5 = new List<int>
+            {
+                1
+            }
+                };
+                var x = new[]
+                {
+            1,
+        };
+                F(1,
+                    new[]
+                    {
+                1,
+                    });
+        }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}
+
+#[test]
+fn case_label_continuations_in_a_section_with_a_block_move_with_case() {
+    // Verified with dotnet format: a block in a switch section is anchored from the section's
+    // first token to its `}` (AnchorIndentationFormattingRule), so the labels' continuation lines
+    // move with `case` there (moq SimplifySetupAnalyzer.cs).
+    let input = r#"class C
+{
+    void M(object o)
+    {
+        switch (o)
+        {
+                case string s
+                    when s.Length > 0:
+                    {
+                        break;
+                    }
+                case X { A: 1 } x
+                    when x.B is { C: 1 } &&
+                         x.D:
+                    F();
+                    {
+                        break;
+                    }
+            case int i
+                when i > 0:
+            case long l
+                when l > 0:
+                {
+                    break;
+                }
+        }
+    }
+}
+"#;
+    {
+        let opts = test_options();
+        let expected = r#"class C
+{
+    void M(object o)
+    {
+        switch (o)
+        {
+            case string s
+                when s.Length > 0:
+                {
+                    break;
+                }
+            case X { A: 1 } x
+                when x.B is { C: 1 } &&
+                     x.D:
+                F();
+                {
+                    break;
+                }
+            case int i
+                when i > 0:
+            case long l
+                when l > 0:
+                {
+                    break;
+                }
+        }
+    }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 2;
+        let expected = r#"class C
+{
+  void M(object o)
+  {
+    switch (o)
+    {
+      case string s
+          when s.Length > 0:
+        {
+          break;
+        }
+      case X { A: 1 } x
+          when x.B is { C: 1 } &&
+               x.D:
+        F();
+        {
+          break;
+        }
+      case int i
+          when i > 0:
+      case long l
+          when l > 0:
+        {
+          break;
+        }
+    }
+  }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_switch_labels = false;
+        let expected = r#"class C
+{
+    void M(object o)
+    {
+        switch (o)
+        {
+        case string s
+            when s.Length > 0:
+            {
+                break;
+            }
+        case X { A: 1 } x
+            when x.B is { C: 1 } &&
+                 x.D:
+            F();
+            {
+                break;
+            }
+        case int i
+            when i > 0:
+        case long l
+            when l > 0:
+            {
+                break;
+            }
+        }
+    }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}
+
+#[test]
+fn frozen_initializer_edges_in_a_moved_lambda_body_move_like_roslyn() {
+    // Verified with dotnet format: in a lambda body that moves after the anchors, initializer
+    // braces no anchor moved shift with the body; anchored edge lines keep only the statement's
+    // early delta, and a `}` only the body's shift (AutoMapper AttributeBasedMaps.cs).
+    let input = r#"class C
+{
+        protected override Config Create() => new(cfg =>
+        {
+                var a = new List<int>
+                {
+                    1,
+                    2
+                };
+                List<int> b = new List<int>
+                    {
+                        1,
+                    };
+                var c = new[]
+                {
+                    1,
+                };
+                int[] d =
+                {
+                    1,
+                };
+                var e = new X
+                {
+                    Items =
+                    {
+                        1,
+                    },
+                };
+                F(new List<int>
+                {
+                    1
+                });
+                int[] f =
+                [
+                    1,
+                ];
+        });
+}
+"#;
+    {
+        let opts = test_options();
+        let expected = r#"class C
+{
+    protected override Config Create() => new(cfg =>
+    {
+        var a = new List<int>
+            {
+                    1,
+                    2
+            };
+        List<int> b = new List<int>
+                {
+                        1,
+                };
+        var c = new[]
+            {
+                    1,
+            };
+        int[] d =
+            {
+                    1,
+            };
+        var e = new X
+        {
+            Items =
+                {
+                        1,
+                },
+        };
+        F(new List<int>
+            {
+                    1
+            });
+        int[] f =
+            [
+                1,
+            ];
+    });
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 2;
+        let expected = r#"class C
+{
+  protected override Config Create() => new(cfg =>
+  {
+    var a = new List<int>
+          {
+                    1,
+                    2
+          };
+    List<int> b = new List<int>
+              {
+                        1,
+              };
+    var c = new[]
+          {
+                    1,
+          };
+    int[] d =
+          {
+                    1,
+          };
+    var e = new X
+    {
+      Items =
+              {
+                        1,
+              },
+    };
+    F(new List<int>
+          {
+                    1
+          });
+    int[] f =
+          [
+              1,
+          ];
+  });
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 8;
+        let expected = r#"class C
+{
+        protected override Config Create() => new(cfg =>
+        {
+                var a = new List<int>
+                {
+                    1,
+                    2
+                };
+                List<int> b = new List<int>
+                    {
+                        1,
+                    };
+                var c = new[]
+                {
+                    1,
+                };
+                int[] d =
+                {
+                    1,
+                };
+                var e = new X
+                {
+                        Items =
+                    {
+                        1,
+                    },
+                };
+                F(new List<int>
+                {
+                    1
+                });
+                int[] f =
+                [
+                    1,
+                ];
+        });
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}
+
+#[test]
+fn lambda_in_an_initializer_item_anchors_its_body() {
+    // Verified with dotnet format: an initializer item is no anchor, but a lambda in it is: the
+    // lambda's body lines move with the item's line, not with the outer statement (MediatR
+    // OpenBehaviorClosingStrategyTests.cs).
+    let input = r#"class C
+{
+        static readonly Dictionary<string, Func<int, int>> D = new()
+        {
+                ["a"] = s => s,
+                ["b"] = s =>
+                    F(s,
+                        1),
+                ["c"] = s => G(1,
+                    2),
+                B = (x,
+                     y) => x,
+        };
+        void M()
+        {
+                var o = new X
+                {
+                        A = s =>
+                            s + 1,
+                        B = Call(1,
+                            2),
+                };
+        }
+}
+"#;
+    {
+        let opts = test_options();
+        let expected = r#"class C
+{
+    static readonly Dictionary<string, Func<int, int>> D = new()
+    {
+        ["a"] = s => s,
+        ["b"] = s =>
+            F(s,
+                1),
+        ["c"] = s => G(1,
+            2),
+        B = (x,
+             y) => x,
+    };
+    void M()
+    {
+        var o = new X
+        {
+            A = s =>
+                s + 1,
+            B = Call(1,
+                    2),
+        };
+    }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 2;
+        let expected = r#"class C
+{
+  static readonly Dictionary<string, Func<int, int>> D = new()
+  {
+    ["a"] = s => s,
+    ["b"] = s =>
+        F(s,
+            1),
+    ["c"] = s => G(1,
+        2),
+    B = (x,
+         y) => x,
+  };
+  void M()
+  {
+    var o = new X
+    {
+      A = s =>
+          s + 1,
+      B = Call(1,
+                2),
+    };
+  }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 8;
+        assert_ws(input, input, &opts);
+    }
+}
+
+#[test]
+fn frozen_initializer_close_brace_moves_with_an_enclosing_initializer() {
+    // Verified with dotnet format: initializers are relative indent blocks too: the `}` of a
+    // frozen initializer moves with the outermost enclosing initializer or lambda body whose
+    // base line its anchor moved (AutoMapper NonGenericQueryableTests.cs,
+    // PreserveReferencesSameDestination.cs).
+    let input = r#"class C
+{
+    void M()
+    {
+        var movies =
+            new List<Movie>() {
+            new Movie() { A = 1 },
+            new Movie() { A = 2 }
+            }.AsQueryable();
+        var source =
+                new EntityOne {
+                    Two = new EntityTwo {
+                        Ones = new List<EntityOne> {
+                            new EntityOne {
+                                Two = 1
+                            }
+                        }
+                    }
+                };
+        F(1,
+            new int[] {
+                1,
+                },
+            new[] {
+                1,
+                    });
+        var a =
+            new {
+                L = new List<int> {
+                    1,
+                    }
+            };
+    }
+}
+"#;
+    {
+        let mut opts = test_options();
+        opts.indent_size = 2;
+        let expected = r#"class C
+{
+  void M()
+  {
+    var movies =
+        new List<Movie>() {
+            new Movie() { A = 1 },
+            new Movie() { A = 2 }
+        }.AsQueryable();
+    var source =
+            new EntityOne
+            {
+              Two = new EntityTwo
+              {
+                Ones = new List<EntityOne> {
+                            new EntityOne {
+                                Two = 1
+                            }
+                    }
+              }
+            };
+    F(1,
+        new int[] {
+                1,
+            },
+        new[] {
+                1,
+                });
+    var a =
+        new
+        {
+          L = new List<int> {
+                    1,
+                }
+        };
+  }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 8;
+        let expected = r#"class C
+{
+        void M()
+        {
+                var movies =
+                    new List<Movie>() {
+            new Movie() { A = 1 },
+            new Movie() { A = 2 }
+                    }.AsQueryable();
+                var source =
+                        new EntityOne
+                        {
+                                Two = new EntityTwo
+                                {
+                                        Ones = new List<EntityOne> {
+                            new EntityOne {
+                                Two = 1
+                            }
+                                }
+                                }
+                        };
+                F(1,
+                    new int[] {
+                1,
+                        },
+                    new[] {
+                1,
+                            });
+                var a =
+                    new
+                    {
+                            L = new List<int> {
+                    1,
+                            }
+                    };
+        }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}
+
+#[test]
+fn empty_statement_after_a_block_moves_with_the_block_anchor() {
+    // Verified with dotnet format: the `;` of an empty statement after a `}` gets
+    // ForceLinesIfOnSingleLine, so on a line of its own it moves with the anchor of its block
+    // (AutoMapper FlatteningMapper.cs); after a `;` it gets a line operation.
+    let input = r#"class C
+{
+    void M()
+    {
+        foreach (var x in y)
+        {
+        }
+            ;
+        if (a)
+        {
+            F();
+        ;
+            {
+                G();
+            }
+              ;
+        }
+        F(); ;
+        G();
+    ;
+        while (a) { } ;
+    }
+}
+"#;
+    {
+        let opts = test_options();
+        let expected = r#"class C
+{
+    void M()
+    {
+        foreach (var x in y)
+        {
+        }
+            ;
+        if (a)
+        {
+            F();
+            ;
+            {
+                G();
+            }
+              ;
+        }
+        F(); ;
+        G();
+        ;
+        while (a) { }
+        ;
+    }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 2;
+        let expected = r#"class C
+{
+  void M()
+  {
+    foreach (var x in y)
+    {
+    }
+          ;
+    if (a)
+    {
+      F();
+      ;
+      {
+        G();
+      }
+          ;
+    }
+    F(); ;
+    G();
+    ;
+    while (a) { }
+    ;
+  }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 8;
+        let expected = r#"class C
+{
+        void M()
+        {
+                foreach (var x in y)
+                {
+                }
+                ;
+                if (a)
+                {
+                        F();
+                        ;
+                        {
+                                G();
+                        }
+                      ;
+                }
+                F(); ;
+                G();
+                ;
+                while (a) { }
+                ;
+        }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}
+
+#[test]
+fn initializer_braces_in_a_moved_lambda_start_from_the_original_line() {
+    // Verified with dotnet format: the braces of an object initializer or anonymous object get
+    // line operations, placed in the first pass from the original column of the line of `new`,
+    // then shifted with the outer lambda body (Dapper MiscTests.cs). dotnet is not idempotent
+    // here: its second pass (checked too) moves them again.
+    let input = r#"class C
+{
+        void M()
+        {
+                var ex = Assert.Throws(() =>
+                {
+                        var parameters = command
+                            .MyModels
+                            .Select(model => new
+                            {
+                                XXXId = model.XXXId,
+                                AnotherId = model.AnotherId
+                            })
+                            .Select(model => new Foo
+                            {
+                                XXXId = model.XXXId,
+                            })
+                            .ToArray();
+                });
+        }
+}
+"#;
+    {
+        let opts = test_options();
+        let expected = r#"class C
+{
+    void M()
+    {
+        var ex = Assert.Throws(() =>
+        {
+            var parameters = command
+                        .MyModels
+                        .Select(model => new
+                    {
+                        XXXId = model.XXXId,
+                        AnotherId = model.AnotherId
+                    })
+                        .Select(model => new Foo
+                    {
+                        XXXId = model.XXXId,
+                    })
+                        .ToArray();
+        });
+    }
+}
+"#;
+        let expected_again = r#"class C
+{
+    void M()
+    {
+        var ex = Assert.Throws(() =>
+        {
+            var parameters = command
+                        .MyModels
+                        .Select(model => new
+                        {
+                            XXXId = model.XXXId,
+                            AnotherId = model.AnotherId
+                        })
+                        .Select(model => new Foo
+                        {
+                            XXXId = model.XXXId,
+                        })
+                        .ToArray();
+        });
+    }
+}
+"#;
+        assert_ws_twice(input, expected, expected_again, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 2;
+        let expected = r#"class C
+{
+  void M()
+  {
+    var ex = Assert.Throws(() =>
+    {
+      var parameters = command
+                      .MyModels
+                      .Select(model => new
+                {
+                  XXXId = model.XXXId,
+                  AnotherId = model.AnotherId
+                })
+                      .Select(model => new Foo
+                {
+                  XXXId = model.XXXId,
+                })
+                      .ToArray();
+    });
+  }
+}
+"#;
+        let expected_again = r#"class C
+{
+  void M()
+  {
+    var ex = Assert.Throws(() =>
+    {
+      var parameters = command
+                      .MyModels
+                      .Select(model => new
+                      {
+                        XXXId = model.XXXId,
+                        AnotherId = model.AnotherId
+                      })
+                      .Select(model => new Foo
+                      {
+                        XXXId = model.XXXId,
+                      })
+                      .ToArray();
+    });
+  }
+}
+"#;
+        assert_ws_twice(input, expected, expected_again, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 8;
+        let expected = r#"class C
+{
+        void M()
+        {
+                var ex = Assert.Throws(() =>
+                {
+                        var parameters = command
+                            .MyModels
+                            .Select(model => new
+                            {
+                                    XXXId = model.XXXId,
+                                    AnotherId = model.AnotherId
+                            })
+                            .Select(model => new Foo
+                            {
+                                    XXXId = model.XXXId,
+                            })
+                            .ToArray();
+                });
+        }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}
+
+#[test]
+fn flush_left_label_puts_the_comments_after_it_at_column_zero() {
+    // Verified with dotnet format: the absolute zero indent block of a flush-left label spans
+    // the trivia up to the next token, so comments after the label's colon go to column 0
+    // (CsvHelper FloatFormatter.cs).
+    let input = r#"class C
+{
+    void M()
+    {
+        F();
+        // before label
+    Label:
+        // after label
+        /* block */
+        G();
+    Other: // trailing
+        H();
+        if (a)
+        {
+            // before nested
+            Nested:
+                // after nested
+                I();
+        }
+    }
+}
+"#;
+    {
+        let mut opts = test_options();
+        opts.indent_labels = LabelIndentation::FlushLeft;
+        let expected = r#"class C
+{
+    void M()
+    {
+        F();
+// before label
+Label:
+// after label
+/* block */
+        G();
+Other: // trailing
+        H();
+        if (a)
+        {
+// before nested
+Nested:
+// after nested
+            I();
+        }
+    }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_labels = LabelIndentation::NoChange;
+        let expected = r#"class C
+{
+    void M()
+    {
+        F();
+        // before label
+        Label:
+        // after label
+        /* block */
+        G();
+        Other: // trailing
+        H();
+        if (a)
+        {
+            // before nested
+            Nested:
+            // after nested
+            I();
+        }
+    }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}
+
+#[test]
+fn comments_before_an_indented_brace_stay_at_the_statement_level() {
+    // Verified with dotnet format: csharp_indent_braces indents a brace by an indent block over
+    // the brace's own span (IndentUserSettingsFormattingRule), so comments before `{` stay a
+    // level left (CsvHelper FuzzTests.cs, Bogus ExtensionsForRandomizer.cs).
+    let input = r#"class C
+{
+    // before method brace
+    void M()
+    // between
+    {
+        F();
+        // before nested block
+        {
+            G();
+        }
+        if (a)
+        // before if brace
+        {
+        }
+        var f = () =>
+        // before lambda brace
+        {
+        };
+        switch (x)
+        // before switch brace
+        {
+            case 1:
+            // before case block
+            {
+                break;
+            }
+        }
+    }
+}
+"#;
+    {
+        let mut opts = test_options();
+        opts.indent_braces = true;
+        let expected = r#"class C
+    {
+    // before method brace
+    void M()
+    // between
+        {
+        F();
+        // before nested block
+            {
+            G();
+            }
+        if (a)
+        // before if brace
+            {
+            }
+        var f = () =>
+        // before lambda brace
+        {
+        };
+        switch (x)
+        // before switch brace
+            {
+            case 1:
+                // before case block
+                    {
+                    break;
+                    }
+            }
+        }
+    }
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_braces = true; opts.indent_size = 2;
+        let expected = r#"class C
+  {
+  // before method brace
+  void M()
+  // between
+    {
+    F();
+    // before nested block
+      {
+      G();
+      }
+    if (a)
+    // before if brace
+      {
+      }
+    var f = () =>
+    // before lambda brace
+    {
+    };
+    switch (x)
+    // before switch brace
+      {
+      case 1:
+        // before case block
+          {
+          break;
+          }
+      }
+    }
+  }
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}
+
+#[test]
+fn comment_below_a_trailing_comment_aligns_when_its_token_moves() {
+    // Verified with dotnet format: a `//` line below a trailing comment aligns with it when
+    // Roslyn formats the trivia, also because the token after it moves (ComplexTrivia
+    // WithIndentation; Dapper SqlMapper.cs with csharp_indent_braces), and stays when
+    // CodeShapeAnalyzer leaves the trivia before a continuation token alone.
+    let input = r#"class C
+{
+    void M()
+    {
+        if (a)
+        {
+            x = 1; // first
+            // second
+        }
+        y = 2; // first
+        // second
+          z = 3;
+        w = 4; // first
+        // second
+        v = 5;
+        F(a, // first
+        // second
+            b);
+    }
+}
+"#;
+    {
+        let opts = test_options();
+        let expected = r#"class C
+{
+    void M()
+    {
+        if (a)
+        {
+            x = 1; // first
+            // second
+        }
+        y = 2; // first
+               // second
+        z = 3;
+        w = 4; // first
+        // second
+        v = 5;
+        F(a, // first
+        // second
+            b);
+    }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_braces = true;
+        let expected = r#"class C
+    {
+    void M()
+        {
+        if (a)
+            {
+            x = 1; // first
+                   // second
+            }
+        y = 2; // first
+               // second
+        z = 3;
+        w = 4; // first
+        // second
+        v = 5;
+        F(a, // first
+        // second
+            b);
+        }
+    }
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 2;
+        let expected = r#"class C
+{
+  void M()
+  {
+    if (a)
+    {
+      x = 1; // first
+             // second
+    }
+    y = 2; // first
+           // second
+    z = 3;
+    w = 4; // first
+           // second
+    v = 5;
+    F(a, // first
+         // second
+        b);
+  }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}
+
+#[test]
+fn interpolation_holes_are_formatted_with_indented_braces() {
+    // Verified with dotnet format: holes are formatted under csharp_indent_braces = true too
+    // (Bogus README_Generator.cs); the wrapper used to format them follows the option.
+    let input = r#"class C
+{
+    void M()
+    {
+        var a = $"{'`'+c.code+'`',-14}";
+        var b = $"x{a+b}y{F(1,2)}";
+        var c = $@"{a+b}";
+        var d = $"{F(x =>
+            {
+                return x+1;
+            })}";
+    }
+}
+"#;
+    {
+        let mut opts = test_options();
+        opts.indent_braces = true;
+        let expected = r#"class C
+    {
+    void M()
+        {
+        var a = $"{'`' + c.code + '`',-14}";
+        var b = $"x{a + b}y{F(1, 2)}";
+        var c = $@"{a + b}";
+        var d = $"{F(x =>
+            {
+                return x + 1;
+            })}";
+        }
+    }
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_braces = true; opts.indent_size = 2;
+        let expected = r#"class C
+  {
+  void M()
+    {
+    var a = $"{'`' + c.code + '`',-14}";
+    var b = $"x{a + b}y{F(1, 2)}";
+    var c = $@"{a + b}";
+    var d = $"{F(x =>
+        {
+          return x + 1;
+        })}";
+    }
+  }
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}
