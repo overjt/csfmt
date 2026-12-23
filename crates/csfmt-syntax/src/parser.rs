@@ -2793,6 +2793,10 @@ impl Parser {
             self.bump_into(&mut children);
         } else if opened && self.ends_statement_list() {
             self.expected("missing '}' before a member declaration");
+        } else if opened && self.at_eof() {
+            // Roslyn's `}` is a missing token at the end of the file: the block's `{` and
+            // statements are formatted like any other.
+            self.expected("unclosed '{' block: missing '}' at the end of the file");
         } else {
             self.errors.push(SyntaxError {
                 message: "unclosed '{' block".to_string(),

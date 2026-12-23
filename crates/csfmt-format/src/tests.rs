@@ -13378,6 +13378,334 @@ fn statement_at_end_of_file_gets_a_line_break_without_preserve_single_line_state
 }
 
 #[test]
+fn query_clauses_in_an_interpolation_hole_align_with_from() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): a query's clauses are an alignment block
+    // relative to its `from` (QueryExpressionFormattingRule), so in a hole they follow the
+    // column of `from` in the line, wherever the hole starts (regular, verbatim and raw strings,
+    // after another hole, nested in arguments).
+    {
+        let options = test_options();
+        assert_ws("class C\n{\n    void M()\n    {\n        Log($\"{from a in b\n            where a\n            select a}\");\n        F($\"{from a in b\n            where a select a}\", 2);\n        var v = $@\"x {from a in b\n                where a\n                select a} y\";\n        var w = $\"\"\"\n            {from a in b\n            where a\n            select a}\n            \"\"\";\n        var z = $\"{x} {from a in b\n            orderby a\n            select a}\";\n        var n = $\"{F(from a in b\n            select a, from c in d\n            select c)}\";\n        var g = $\"{(from a in b\n            group a by a into g\n            select g).Count()}\";\n    }\n}\n", "class C\n{\n    void M()\n    {\n        Log($\"{from a in b\n               where a\n               select a}\");\n        F($\"{from a in b\n             where a\n             select a}\", 2);\n        var v = $@\"x {from a in b\n                      where a\n                      select a} y\";\n        var w = $\"\"\"\n            {from a in b\n             where a\n             select a}\n            \"\"\";\n        var z = $\"{x} {from a in b\n                       orderby a\n                       select a}\";\n        var n = $\"{F(from a in b\n                     select a, from c in d\n                               select c)}\";\n        var g = $\"{(from a in b\n                    group a by a into g\n                    select g).Count()}\";\n    }\n}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n    void M()\n    {\n        Log($\"{from a in b\n            where a\n            select a}\");\n        F($\"{from a in b\n            where a select a}\", 2);\n        var v = $@\"x {from a in b\n                where a\n                select a} y\";\n        var w = $\"\"\"\n            {from a in b\n            where a\n            select a}\n            \"\"\";\n        var z = $\"{x} {from a in b\n            orderby a\n            select a}\";\n        var n = $\"{F(from a in b\n            select a, from c in d\n            select c)}\";\n        var g = $\"{(from a in b\n            group a by a into g\n            select g).Count()}\";\n    }\n}\n", "class C\n{\n\tvoid M()\n\t{\n\t\tLog($\"{from a in b\n\t\t\t   where a\n\t\t\t   select a}\");\n\t\tF($\"{from a in b\n\t\t\t where a\n\t\t\t select a}\", 2);\n\t\tvar v = $@\"x {from a in b\n\t\t\t\t\t  where a\n\t\t\t\t\t  select a} y\";\n\t\tvar w = $\"\"\"\n            {from a in b\n\t\t\t where a\n\t\t\t select a}\n            \"\"\";\n\t\tvar z = $\"{x} {from a in b\n\t\t\t\t\t   orderby a\n\t\t\t\t\t   select a}\";\n\t\tvar n = $\"{F(from a in b\n\t\t\t\t\t select a, from c in d\n\t\t\t\t\t\t\t   select c)}\";\n\t\tvar g = $\"{(from a in b\n\t\t\t\t\tgroup a by a into g\n\t\t\t\t\tselect g).Count()}\";\n\t}\n}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_size = 2;
+        options.indent_braces = true;
+        assert_ws("class C\n{\n    void M()\n    {\n        Log($\"{from a in b\n            where a\n            select a}\");\n        F($\"{from a in b\n            where a select a}\", 2);\n        var v = $@\"x {from a in b\n                where a\n                select a} y\";\n        var w = $\"\"\"\n            {from a in b\n            where a\n            select a}\n            \"\"\";\n        var z = $\"{x} {from a in b\n            orderby a\n            select a}\";\n        var n = $\"{F(from a in b\n            select a, from c in d\n            select c)}\";\n        var g = $\"{(from a in b\n            group a by a into g\n            select g).Count()}\";\n    }\n}\n", "class C\n  {\n  void M()\n    {\n    Log($\"{from a in b\n           where a\n           select a}\");\n    F($\"{from a in b\n         where a\n         select a}\", 2);\n    var v = $@\"x {from a in b\n                  where a\n                  select a} y\";\n    var w = $\"\"\"\n            {from a in b\n             where a\n             select a}\n            \"\"\";\n    var z = $\"{x} {from a in b\n                   orderby a\n                   select a}\";\n    var n = $\"{F(from a in b\n                 select a, from c in d\n                           select c)}\";\n    var g = $\"{(from a in b\n                group a by a into g\n                select g).Count()}\";\n    }\n  }\n", &options);
+    }
+}
+
+#[test]
+fn comment_lines_below_a_trailing_comment_in_a_hole_continue_its_group() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): in the gap before a hole's end, a
+    // `//` line right below a `//` comment takes its column in the output
+    // (`PreserveLinesWithFollowingPrecedingIndentation`); a blank line or a block comment starts
+    // a new group, at the column of the hole's `}`. The trivia is left as written when every
+    // comment line sits at the base indentation (the statement's) without tabs
+    // (`CodeShapeAnalyzer`).
+    {
+        let options = test_options();
+        assert_ws("class C\n{\n    void M()\n    {\n        var s = $\"{x+1 // c\n                     // d\n         }\";\n        var t = $\"{x+1 // c\n               // d\n         }\";\n    }\n}\n", "class C\n{\n    void M()\n    {\n        var s = $\"{x + 1 // c\n                         // d\n         }\";\n        var t = $\"{x + 1 // c\n                         // d\n         }\";\n    }\n}\n", &options);
+    }
+    {
+        let options = test_options();
+        assert_ws("class C\n{\n    void M()\n    {\n        var s = $\"{x+1 // c\n                 // d\n                     // e\n         }\";\n        var t = $\"{x+1 // c\n         // d\n         }\";\n        var u = $\"{x+1 // c\n\n               // d\n         }\";\n        var v = $\"{ // c\n              // d\n             x+1}\";\n        var w = $\"{x+1 /* c */\n               // d\n         }\";\n        var y = $\"{a} {x+1 // c\n               // d\n         }\";\n        var z = $\"{F(a,\n            b) // c\n               // d\n         }\";\n    }\n}\n", "class C\n{\n    void M()\n    {\n        var s = $\"{x + 1 // c\n                         // d\n                         // e\n         }\";\n        var t = $\"{x + 1 // c\n                         // d\n         }\";\n        var u = $\"{x + 1 // c\n\n         // d\n         }\";\n        var v = $\"{ // c\n                    // d\n             x + 1}\";\n        var w = $\"{x + 1 /* c */\n         // d\n         }\";\n        var y = $\"{a} {x + 1 // c\n                             // d\n         }\";\n        var z = $\"{F(a,\n            b) // c\n               // d\n         }\";\n    }\n}\n", &options);
+    }
+    {
+        let options = test_options();
+        assert_ws("class C\n{\n    void M()\n    {\n        var s = $\"{x+1 // c\n        // d\n         }\";\n        var t = $\"{x+1 // c\n        // d\n        }\";\n        var u = $\"{x+1 /* a */ // c\n               // d\n         }\";\n        var v = $\"{x+1 // c\n               /* d */\n               // e\n         }\";\n    }\n}\n", "class C\n{\n    void M()\n    {\n        var s = $\"{x + 1 // c\n        // d\n         }\";\n        var t = $\"{x + 1 // c\n        // d\n        }\";\n        var u = $\"{x + 1 /* a */ // c\n                                 // d\n         }\";\n        var v = $\"{x + 1 // c\n         /* d */\n         // e\n         }\";\n    }\n}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n    void M()\n    {\n        var s = $\"{x+1 // c\n                     // d\n         }\";\n        var t = $\"{x+1 // c\n               // d\n         }\";\n    }\n}\n", "class C\n{\n\tvoid M()\n\t{\n\t\tvar s = $\"{x + 1 // c\n\t\t\t\t\t\t // d\n\t\t }\";\n\t\tvar t = $\"{x + 1 // c\n\t\t\t\t\t\t // d\n\t\t }\";\n\t}\n}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n    void M()\n    {\n        var s = $\"{x+1 // c\n                 // d\n                     // e\n         }\";\n        var t = $\"{x+1 // c\n         // d\n         }\";\n        var u = $\"{x+1 // c\n\n               // d\n         }\";\n        var v = $\"{ // c\n              // d\n             x+1}\";\n        var w = $\"{x+1 /* c */\n               // d\n         }\";\n        var y = $\"{a} {x+1 // c\n               // d\n         }\";\n        var z = $\"{F(a,\n            b) // c\n               // d\n         }\";\n    }\n}\n", "class C\n{\n\tvoid M()\n\t{\n\t\tvar s = $\"{x + 1 // c\n\t\t\t\t\t\t // d\n\t\t\t\t\t\t // e\n\t\t }\";\n\t\tvar t = $\"{x + 1 // c\n\t\t\t\t\t\t // d\n\t\t }\";\n\t\tvar u = $\"{x + 1 // c\n\n\t\t // d\n\t\t }\";\n\t\tvar v = $\"{ // c\n\t\t\t\t\t// d\n\t\t\t x + 1}\";\n\t\tvar w = $\"{x + 1 /* c */\n\t\t // d\n\t\t }\";\n\t\tvar y = $\"{a} {x + 1 // c\n\t\t\t\t\t\t\t // d\n\t\t }\";\n\t\tvar z = $\"{F(a,\n\t\t\tb) // c\n\t\t\t   // d\n\t\t }\";\n\t}\n}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n    void M()\n    {\n        var s = $\"{x+1 // c\n        // d\n         }\";\n        var t = $\"{x+1 // c\n        // d\n        }\";\n        var u = $\"{x+1 /* a */ // c\n               // d\n         }\";\n        var v = $\"{x+1 // c\n               /* d */\n               // e\n         }\";\n    }\n}\n", "class C\n{\n\tvoid M()\n\t{\n\t\tvar s = $\"{x + 1 // c\n\t\t\t\t\t\t // d\n\t\t }\";\n\t\tvar t = $\"{x + 1 // c\n\t\t\t\t\t\t // d\n\t\t}\";\n\t\tvar u = $\"{x + 1 /* a */ // c\n\t\t\t\t\t\t\t\t // d\n\t\t }\";\n\t\tvar v = $\"{x + 1 // c\n\t\t /* d */\n\t\t // e\n\t\t }\";\n\t}\n}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_size = 2;
+        options.indent_braces = true;
+        assert_ws("class C\n{\n    void M()\n    {\n        var s = $\"{x+1 // c\n                     // d\n         }\";\n        var t = $\"{x+1 // c\n               // d\n         }\";\n    }\n}\n", "class C\n  {\n  void M()\n    {\n    var s = $\"{x + 1 // c\n                     // d\n     }\";\n    var t = $\"{x + 1 // c\n                     // d\n     }\";\n    }\n  }\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_size = 2;
+        options.indent_braces = true;
+        assert_ws("class C\n{\n    void M()\n    {\n        var s = $\"{x+1 // c\n                 // d\n                     // e\n         }\";\n        var t = $\"{x+1 // c\n         // d\n         }\";\n        var u = $\"{x+1 // c\n\n               // d\n         }\";\n        var v = $\"{ // c\n              // d\n             x+1}\";\n        var w = $\"{x+1 /* c */\n               // d\n         }\";\n        var y = $\"{a} {x+1 // c\n               // d\n         }\";\n        var z = $\"{F(a,\n            b) // c\n               // d\n         }\";\n    }\n}\n", "class C\n  {\n  void M()\n    {\n    var s = $\"{x + 1 // c\n                     // d\n                     // e\n     }\";\n    var t = $\"{x + 1 // c\n                     // d\n     }\";\n    var u = $\"{x + 1 // c\n\n     // d\n     }\";\n    var v = $\"{ // c\n                // d\n         x + 1}\";\n    var w = $\"{x + 1 /* c */\n     // d\n     }\";\n    var y = $\"{a} {x + 1 // c\n                         // d\n     }\";\n    var z = $\"{F(a,\n        b) // c\n           // d\n     }\";\n    }\n  }\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_size = 2;
+        options.indent_braces = true;
+        assert_ws("class C\n{\n    void M()\n    {\n        var s = $\"{x+1 // c\n        // d\n         }\";\n        var t = $\"{x+1 // c\n        // d\n        }\";\n        var u = $\"{x+1 /* a */ // c\n               // d\n         }\";\n        var v = $\"{x+1 // c\n               /* d */\n               // e\n         }\";\n    }\n}\n", "class C\n  {\n  void M()\n    {\n    var s = $\"{x + 1 // c\n                     // d\n     }\";\n    var t = $\"{x + 1 // c\n                     // d\n    }\";\n    var u = $\"{x + 1 /* a */ // c\n                             // d\n     }\";\n    var v = $\"{x + 1 // c\n     /* d */\n     // e\n     }\";\n    }\n  }\n", &options);
+    }
+}
+
+
+#[test]
+fn a_block_left_open_at_the_end_of_the_file_is_formatted() {
+    // Checked with `dotnet format whitespace --folder` (SDK 10.0.401, no symbols): the `}` of a
+    // block that runs to the end of the file is a missing token for Roslyn, so the block's `{`
+    // and statements are indented like any other. This is also what happens after a `#region`
+    // opened in an inactive branch: the `#endif` after it does not close the `#if`
+    // (`DirectiveParser`), so the rest of the file is disabled text.
+    {
+        let mut options = test_options();
+        options.preprocessor_symbols = Some(Vec::new());
+        assert_ws("class C\n{\n  void M()\n  {\n        int a = 1;\n        int b = 2;\n", "class C\n{\n    void M()\n    {\n        int a = 1;\n        int b = 2;\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.preprocessor_symbols = Some(Vec::new());
+        assert_ws("class C\n{\n  void M()\n  {\n        int a = 1;\n        if (a)\n        {\n  b();\n", "class C\n{\n    void M()\n    {\n        int a = 1;\n        if (a)\n        {\n            b();\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.preprocessor_symbols = Some(Vec::new());
+        assert_ws("namespace N\n{\nclass C\n{\n  void M()\n  {\n        int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n  }\n}\n}\n", "namespace N\n{\n    class C\n    {\n        void M()\n        {\n            int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n  }\n}\n}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.preprocessor_symbols = Some(Vec::new());
+        assert_ws("class C\n{\n    void M()\n    {\n        int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n    }\n\n    void N()\n    {\n    }\n}\n", "class C\n{\n    void M()\n    {\n        int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n    }\n\n    void N()\n    {\n    }\n}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.preprocessor_symbols = Some(Vec::new());
+        assert_ws("class C\n{\n  void M()\n  {\n        int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n  }\n\n  void N()\n  {\n  }\n}\n", "class C\n{\n    void M()\n    {\n        int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n  }\n\n  void N()\n  {\n  }\n}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.preprocessor_symbols = Some(Vec::new());
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n  void M()\n  {\n        int a = 1;\n        int b = 2;\n", "class C\n{\n\tvoid M()\n\t{\n\t\tint a = 1;\n\t\tint b = 2;\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.preprocessor_symbols = Some(Vec::new());
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n  void M()\n  {\n        int a = 1;\n        if (a)\n        {\n  b();\n", "class C\n{\n\tvoid M()\n\t{\n\t\tint a = 1;\n\t\tif (a)\n\t\t{\n\t\t\tb();\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.preprocessor_symbols = Some(Vec::new());
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("namespace N\n{\nclass C\n{\n  void M()\n  {\n        int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n  }\n}\n}\n", "namespace N\n{\n\tclass C\n\t{\n\t\tvoid M()\n\t\t{\n\t\t\tint a = 1;\n#if X\n\t\t#region R\n#endif\n        int b = 2;\n  }\n}\n}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.preprocessor_symbols = Some(Vec::new());
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n    void M()\n    {\n        int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n    }\n\n    void N()\n    {\n    }\n}\n", "class C\n{\n\tvoid M()\n\t{\n\t\tint a = 1;\n#if X\n\t\t#region R\n#endif\n        int b = 2;\n    }\n\n    void N()\n    {\n    }\n}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.preprocessor_symbols = Some(Vec::new());
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n  void M()\n  {\n        int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n  }\n\n  void N()\n  {\n  }\n}\n", "class C\n{\n\tvoid M()\n\t{\n\t\tint a = 1;\n#if X\n\t\t#region R\n#endif\n        int b = 2;\n  }\n\n  void N()\n  {\n  }\n}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.preprocessor_symbols = Some(Vec::new());
+        options.indent_size = 2;
+        options.indent_braces = true;
+        assert_ws("class C\n{\n  void M()\n  {\n        int a = 1;\n        int b = 2;\n", "class C\n  {\n  void M()\n    {\n    int a = 1;\n    int b = 2;\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.preprocessor_symbols = Some(Vec::new());
+        options.indent_size = 2;
+        options.indent_braces = true;
+        assert_ws("class C\n{\n  void M()\n  {\n        int a = 1;\n        if (a)\n        {\n  b();\n", "class C\n  {\n  void M()\n    {\n    int a = 1;\n    if (a)\n      {\n      b();\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.preprocessor_symbols = Some(Vec::new());
+        options.indent_size = 2;
+        options.indent_braces = true;
+        assert_ws("namespace N\n{\nclass C\n{\n  void M()\n  {\n        int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n  }\n}\n}\n", "namespace N\n  {\n  class C\n    {\n    void M()\n      {\n      int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n  }\n}\n}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.preprocessor_symbols = Some(Vec::new());
+        options.indent_size = 2;
+        options.indent_braces = true;
+        assert_ws("class C\n{\n    void M()\n    {\n        int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n    }\n\n    void N()\n    {\n    }\n}\n", "class C\n  {\n  void M()\n    {\n    int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n    }\n\n    void N()\n    {\n    }\n}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.preprocessor_symbols = Some(Vec::new());
+        options.indent_size = 2;
+        options.indent_braces = true;
+        assert_ws("class C\n{\n  void M()\n  {\n        int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n  }\n\n  void N()\n  {\n  }\n}\n", "class C\n  {\n  void M()\n    {\n    int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n  }\n\n  void N()\n  {\n  }\n}\n", &options);
+    }
+}
+
+#[test]
+fn a_lambda_body_left_open_at_the_end_of_the_file_aligns_with_its_brace_line() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): when a lambda body's `}` is
+    // missing, the alignment block around its braces and its indent block span the same text
+    // (both end at the missing tokens after it), and the alignment block, with no indentation
+    // delta, places the statements at the column of the line holding `{`.
+    {
+        let options = test_options();
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(() =>\n        {\n   a();\n", "class C\n{\n    void M()\n    {\n        Run(() =>\n        {\n        a();\n", &options);
+    }
+    {
+        let options = test_options();
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(() => {\n   a();\n", "class C\n{\n    void M()\n    {\n        Run(() =>\n        {\n        a();\n", &options);
+    }
+    {
+        let options = test_options();
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(delegate\n        {\n   a();\n   if (b)\n   {\n  c();\n   }\n", "class C\n{\n    void M()\n    {\n        Run(delegate\n        {\n        a();\n        if (b)\n        {\n            c();\n        }\n", &options);
+    }
+    {
+        let options = test_options();
+        assert_ws("class C\n{\n  void M()\n  {\n        var f = x =>\n            {\n   a();\n", "class C\n{\n    void M()\n    {\n        var f = x =>\n            {\n            a();\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(() =>\n        {\n   a();\n", "class C\n{\n\tvoid M()\n\t{\n\t\tRun(() =>\n\t\t{\n\t\ta();\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(() => {\n   a();\n", "class C\n{\n\tvoid M()\n\t{\n\t\tRun(() =>\n\t\t{\n\t\ta();\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(delegate\n        {\n   a();\n   if (b)\n   {\n  c();\n   }\n", "class C\n{\n\tvoid M()\n\t{\n\t\tRun(delegate\n\t\t{\n\t\ta();\n\t\tif (b)\n\t\t{\n\t\t\tc();\n\t\t}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n  void M()\n  {\n        var f = x =>\n            {\n   a();\n", "class C\n{\n\tvoid M()\n\t{\n\t\tvar f = x =>\n\t\t\t{\n\t\t\ta();\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_size = 2;
+        options.indent_braces = true;
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(() =>\n        {\n   a();\n", "class C\n  {\n  void M()\n    {\n    Run(() =>\n    {\n    a();\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_size = 2;
+        options.indent_braces = true;
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(() => {\n   a();\n", "class C\n  {\n  void M()\n    {\n    Run(() =>\n    {\n    a();\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_size = 2;
+        options.indent_braces = true;
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(delegate\n        {\n   a();\n   if (b)\n   {\n  c();\n   }\n", "class C\n  {\n  void M()\n    {\n    Run(delegate\n    {\n    a();\n    if (b)\n      {\n      c();\n      }\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_size = 2;
+        options.indent_braces = true;
+        assert_ws("class C\n{\n  void M()\n  {\n        var f = x =>\n            {\n   a();\n", "class C\n  {\n  void M()\n    {\n    var f = x =>\n        {\n        a();\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(() =>\n        {\n   a();\n", "class C {\n    void M() {\n        Run(() => {\n        a();\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(() => {\n   a();\n", "class C {\n    void M() {\n        Run(() => {\n        a();\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(delegate\n        {\n   a();\n   if (b)\n   {\n  c();\n   }\n", "class C {\n    void M() {\n        Run(delegate {\n        a();\n        if (b) {\n            c();\n        }\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+        assert_ws("class C\n{\n  void M()\n  {\n        var f = x =>\n            {\n   a();\n", "class C {\n    void M() {\n        var f = x => {\n        a();\n", &options);
+    }
+}
+
+#[test]
+fn the_first_comment_after_a_missing_token_keeps_its_column() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): the first comment after a missing
+    // token keeps its column (blank lines may come before it), written with the indent style; a
+    // `//` line right below it follows it, and later comments go to the next token's column.
+    // The same before the end of the file after a missing `}`.
+    {
+        let options = test_options();
+        assert_ws("class C\n{\n    void M()\n    {\n        int x =\n\n     // c\n\n         // d\n  ;\n        int y =\n     // e\n         // f\n  ;\n    }\n}\n", "class C\n{\n    void M()\n    {\n        int x =\n\n     // c\n\n  // d\n  ;\n        int y =\n     // e\n     // f\n  ;\n    }\n}\n", &options);
+    }
+    {
+        let options = test_options();
+        assert_ws("class C\n{\n  void M()\n  {\n        int a = 1;\n     // trailing comment\n\n", "class C\n{\n    void M()\n    {\n        int a = 1;\n     // trailing comment\n\n", &options);
+    }
+    {
+        let options = test_options();
+        assert_ws("class C\n{\n  int a;\n     // c\n\n        // d\n  /* e */\n\t\t// f\n", "class C\n{\n    int a;\n     // c\n\n// d\n/* e */\n// f\n", &options);
+    }
+    {
+        let options = test_options();
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(() =>\n        {\n   a();\n\n   // c\n", "class C\n{\n    void M()\n    {\n        Run(() =>\n        {\n        a();\n\n   // c\n", &options);
+    }
+    {
+        let options = test_options();
+        assert_ws("class C\n{\n  void M()\n  {\n        a();\n\n   // c\n", "class C\n{\n    void M()\n    {\n        a();\n\n   // c\n", &options);
+    }
+    {
+        let options = test_options();
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(() =>\n        {\n   a();\n\n           // c\n\n  // d\n", "class C\n{\n    void M()\n    {\n        Run(() =>\n        {\n        a();\n\n           // c\n\n// d\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n    void M()\n    {\n        int x =\n\n     // c\n\n         // d\n  ;\n        int y =\n     // e\n         // f\n  ;\n    }\n}\n", "class C\n{\n\tvoid M()\n\t{\n\t\tint x =\n\n\t // c\n\n  // d\n  ;\n\t\tint y =\n\t // e\n\t // f\n  ;\n\t}\n}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n  void M()\n  {\n        int a = 1;\n     // trailing comment\n\n", "class C\n{\n\tvoid M()\n\t{\n\t\tint a = 1;\n\t // trailing comment\n\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n  int a;\n     // c\n\n        // d\n  /* e */\n\t\t// f\n", "class C\n{\n\tint a;\n\t // c\n\n// d\n/* e */\n// f\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(() =>\n        {\n   a();\n\n   // c\n", "class C\n{\n\tvoid M()\n\t{\n\t\tRun(() =>\n\t\t{\n\t\ta();\n\n   // c\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n  void M()\n  {\n        a();\n\n   // c\n", "class C\n{\n\tvoid M()\n\t{\n\t\ta();\n\n   // c\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(() =>\n        {\n   a();\n\n           // c\n\n  // d\n", "class C\n{\n\tvoid M()\n\t{\n\t\tRun(() =>\n\t\t{\n\t\ta();\n\n\t\t   // c\n\n// d\n", &options);
+    }
+}
+
+#[test]
 fn function_pointer_element_types_in_array_creations() {
     // Checked with `dotnet format whitespace` (SDK 10.0.401): after `new` and `stackalloc`,
     // Roslyn's ParseType reads a function pointer type (`delegate* unmanaged[Cdecl]<...>`)
