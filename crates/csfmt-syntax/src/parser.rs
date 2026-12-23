@@ -4450,9 +4450,17 @@ impl Parser {
     }
 
     fn looks_like_expr_type_argument_list(&self) -> bool {
-        let Some(after) = self.scan_angle_brackets(0) else {
-            return false;
-        };
+        self.expr_type_argument_list_end(0).is_some()
+    }
+
+    /// When the `<` at lookahead position `start` opens the type argument list of a generic
+    /// name in an expression (by the tokens that follow it), the index just past its `>`.
+    fn expr_type_argument_list_end(&self, start: usize) -> Option<usize> {
+        let after = self.scan_angle_brackets(start)?;
+        self.follows_expr_type_argument_list(after).then_some(after)
+    }
+
+    fn follows_expr_type_argument_list(&self, after: usize) -> bool {
         let Some(next) = self.peek(after) else {
             return true;
         };
@@ -4907,6 +4915,13 @@ impl Parser {
                         return true;
                     }
                     pending_questions -= 1;
+                }
+                // (The `?` of a nullable type argument, `F<object?>(x)`, is no conditional.)
+                _ if tok.text == "<"
+                    && let Some(after) = self.expr_type_argument_list_end(i) =>
+                {
+                    i = after;
+                    continue;
                 }
                 _ if depth == 0 && tok.text == "?" => pending_questions += 1,
                 _ => {}

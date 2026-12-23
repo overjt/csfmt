@@ -166,6 +166,7 @@ public sealed class Greeter(string name)
             // Lambdas with nullable return types versus conditionals
             "class C { object M(bool b) => b ? (v, c) => G((T)v!, c) : (v, c) => v; }",
             "class C { object M() => q.Select(g => g.Min(DateTimeOffset? (e) => e.Value)); }",
+            "class C { void M() { D = O.S ? (_, _) => V.F<object?>(null) : (d, h) => O.S(d, h); E = b ? (x) => F<int?, string>(x) : (y) => 2; } }",
             // Declarations
             "class C { private enum E : long; public enum F; }",
             "class C : I<C> { static C I<C>.operator +(C l, C r) => l; static implicit I<C>.operator C(string s) => null; }",
