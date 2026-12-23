@@ -1639,9 +1639,18 @@ fn utf16_and_legacy_encoded_files_are_formatted_and_keep_their_encoding() {
         .collect();
     assert_eq!(String::from_utf16(&units).unwrap(), expected);
 
+    // Roslyn decodes invalid UTF-8 with the ANSI code page: Windows-1252 on Windows (written
+    // back byte for byte), UTF-8 elsewhere, whose invalid bytes become U+FFFD.
     let legacy_out = fs::read(&legacy_path).unwrap();
-    assert!(legacy_out.contains(&0xE9) && legacy_out.contains(&0x80));
-    assert!(String::from_utf8_lossy(&legacy_out).starts_with("class C\n{\n    // caf"));
+    if cfg!(windows) {
+        assert!(legacy_out.contains(&0xE9) && legacy_out.contains(&0x80));
+        assert!(String::from_utf8_lossy(&legacy_out).starts_with("class C\n{\n    // caf"));
+    } else {
+        assert_eq!(
+            String::from_utf8(legacy_out).unwrap(),
+            expected.replace(['\u{e9}', '\u{20ac}'], "\u{FFFD}")
+        );
+    }
 
     // No temporary files are left behind by the atomic writes.
     let names: Vec<String> = fs::read_dir(dir.path())
