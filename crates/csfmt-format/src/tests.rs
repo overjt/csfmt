@@ -9442,3 +9442,61 @@ fn comment_below_a_trailing_comment_aligns_when_its_token_moves() {
         assert_ws(input, expected, &opts);
     }
 }
+
+#[test]
+fn interpolation_holes_are_formatted_with_indented_braces() {
+    // Verified with dotnet format: holes are formatted under csharp_indent_braces = true too
+    // (Bogus README_Generator.cs); the wrapper used to format them follows the option.
+    let input = r#"class C
+{
+    void M()
+    {
+        var a = $"{'`'+c.code+'`',-14}";
+        var b = $"x{a+b}y{F(1,2)}";
+        var c = $@"{a+b}";
+        var d = $"{F(x =>
+            {
+                return x+1;
+            })}";
+    }
+}
+"#;
+    {
+        let mut opts = test_options();
+        opts.indent_braces = true;
+        let expected = r#"class C
+    {
+    void M()
+        {
+        var a = $"{'`' + c.code + '`',-14}";
+        var b = $"x{a + b}y{F(1, 2)}";
+        var c = $@"{a + b}";
+        var d = $"{F(x =>
+            {
+                return x + 1;
+            })}";
+        }
+    }
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_braces = true; opts.indent_size = 2;
+        let expected = r#"class C
+  {
+  void M()
+    {
+    var a = $"{'`' + c.code + '`',-14}";
+    var b = $"x{a + b}y{F(1, 2)}";
+    var c = $@"{a + b}";
+    var d = $"{F(x =>
+        {
+          return x + 1;
+        })}";
+    }
+  }
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}
