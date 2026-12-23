@@ -3232,8 +3232,15 @@ impl<'a> IndentCtx<'a> {
                             from_offset - line_map.starts[from_line],
                             options.tab_width,
                         );
-                        (from_orig_col as isize + self.line_delta(from_line, computed)).max(0)
-                            as usize
+                        // (The column `from` has by then: its line has moved by its own line
+                        // operation even where suppressed spacing stops anchor deltas.)
+                        let delta = if self.suppress_deltas.get() {
+                            self.line_target(from_line, computed) as isize
+                                - self.orig_cols[from_line] as isize
+                        } else {
+                            self.line_delta(from_line, computed)
+                        };
+                        (from_orig_col as isize + delta).max(0) as usize
                     };
                     return from_cols + unit;
                 }

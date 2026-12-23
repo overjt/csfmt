@@ -6259,6 +6259,21 @@ fn nested_query_clauses_align_with_their_moved_from_in_ignored_declarations() {
 }
 
 #[test]
+fn nested_queries_follow_their_moved_declaration_in_ignored_declarations() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): a nested query (`from r in\n
+    // from o ...`) is indented from the column the outer `from` has once its declaration's
+    // line has moved by its own line operation, also with
+    // `csharp_space_around_declaration_statements = ignore` (which only stops anchor deltas).
+    let input = "class C\n{\n    void M()\n    {\n  var result = from r in\n      from o in db.Order\n      select new { A = o\n        .X }\n         where r > 1\n      select new\n      {\n          A = r\n             .B,\n          C = (from x in y\n             select x).ToList()\n      };\n            var q =\n          from p in\n          (\n            from p in db.Parent\n            select p\n          )\n            select p;\n      Foo(from a in b\n          where Bar(a,\n              1)\n          select a);\n                x = from a in b\n            let z = new X\n            {\n                Y = a\n                   .Z\n            }\n            select z;\n    }\n}\n";
+    let mut opts = test_options();
+    opts.space_around_declaration_statements = DeclarationStatementSpacing::Ignore;
+    let expected = "class C\n{\n    void M()\n    {\n        var result = from r in\n                         from o in db.Order\n                         select new\n                         {\n                             A = o\n        .X\n                         }\n                     where r > 1\n                     select new\n                     {\n                         A = r\n             .B,\n                         C = (from x in y\n                              select x).ToList()\n                     };\n        var q =\n          from p in\n          (\n            from p in db.Parent\n            select p\n          )\n          select p;\n        Foo(from a in b\n            where Bar(a,\n                1)\n            select a);\n        x = from a in b\n            let z = new X\n            {\n                Y = a\n                   .Z\n            }\n            select z;\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+    let expected = "class C\n{\n    void M()\n    {\n        var result = from r in\n                         from o in db.Order\n                         select new\n                         {\n                             A = o\n                           .X\n                         }\n                     where r > 1\n                     select new\n                     {\n                         A = r\n                            .B,\n                         C = (from x in y\n                              select x).ToList()\n                     };\n        var q =\n      from p in\n      (\n        from p in db.Parent\n        select p\n      )\n      select p;\n        Foo(from a in b\n            where Bar(a,\n                1)\n            select a);\n        x = from a in b\n            let z = new X\n            {\n                Y = a\n                   .Z\n            }\n            select z;\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
 fn query_clause_continuations_stay_in_ignored_declarations() {
     // Checked with `dotnet format whitespace` (SDK 10.0.401) and
     // `csharp_space_around_declaration_statements = ignore`: a line continuing a query clause
