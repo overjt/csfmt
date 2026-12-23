@@ -320,6 +320,19 @@ impl Parser {
         self.bump_into(children);
     }
 
+    /// A `;` after the block body or accessor list of a member: Roslyn's parser keeps it in
+    /// the member, with a diagnostic (`EatTokenWithPrejudice(ERR_UnexpectedSemicolon)`).
+    fn bump_unexpected_semicolon(&mut self, children: &mut Vec<SyntaxElement>) {
+        if self.at(SyntaxKind::Semicolon) {
+            self.errors.push(SyntaxError {
+                message: "unexpected ';' after a member body".into(),
+                range: self.current_range(),
+                recovery: Recovery::KeptToken,
+            });
+            self.bump_into(children);
+        }
+    }
+
     fn too_deep(&self) -> bool {
         self.depth >= MAX_RECURSION_DEPTH
             || stack_position().abs_diff(self.stack_base) > self.stack_budget
@@ -1302,7 +1315,7 @@ impl Parser {
             if self.at(SyntaxKind::OpenParen) {
                 children.push(SyntaxElement::Node(self.parse_parameter_list()));
             }
-            self.parse_method_or_accessor_body(&mut children);
+            self.parse_method_or_accessor_body(&mut children, true);
             return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::DestructorDeclaration, children));
         }
 
@@ -1338,7 +1351,7 @@ impl Parser {
             if self.at(SyntaxKind::OpenParen) {
                 children.push(SyntaxElement::Node(self.parse_parameter_list()));
             }
-            self.parse_method_or_accessor_body(&mut children);
+            self.parse_method_or_accessor_body(&mut children, true);
             return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::OperatorDeclaration, children));
         }
 
@@ -1349,7 +1362,7 @@ impl Parser {
             if self.at(SyntaxKind::Colon) {
                 children.push(SyntaxElement::Node(self.parse_constructor_initializer()));
             }
-            self.parse_method_or_accessor_body(&mut children);
+            self.parse_method_or_accessor_body(&mut children, true);
             return SyntaxElement::Node(SyntaxNode::new(
                 SyntaxKind::ConstructorDeclaration,
                 children,
@@ -1442,7 +1455,7 @@ impl Parser {
                     self.parse_type_parameter_constraint_clause(),
                 ));
             }
-            self.parse_method_or_accessor_body(&mut children);
+            self.parse_method_or_accessor_body(&mut children, true);
             return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::MethodDeclaration, children));
         }
 
@@ -1569,7 +1582,7 @@ impl Parser {
         if self.at(SyntaxKind::OpenParen) {
             children.push(SyntaxElement::Node(self.parse_parameter_list()));
         }
-        self.parse_method_or_accessor_body(children);
+        self.parse_method_or_accessor_body(children, true);
     }
 
     fn parse_member_name(&mut self, children: &mut Vec<SyntaxElement>) -> bool {
@@ -1659,7 +1672,14 @@ impl Parser {
         SyntaxNode::new(SyntaxKind::ConstructorInitializer, children)
     }
 
-    fn parse_method_or_accessor_body(&mut self, children: &mut Vec<SyntaxElement>) {
+    /// The body of a method, constructor, operator, accessor or local function. Except for a
+    /// local function, a `;` after a block body belongs to the member, with a diagnostic
+    /// (`ParseBlockAndExpressionBodiesWithSemicolon`, `parseSemicolonAfterBlock`).
+    fn parse_method_or_accessor_body(
+        &mut self,
+        children: &mut Vec<SyntaxElement>,
+        semicolon_after_block: bool,
+    ) {
         if !self.at(SyntaxKind::OpenBrace)
             && !self.at_text("=>")
             && !self.at(SyntaxKind::Semicolon)
@@ -1669,6 +1689,9 @@ impl Parser {
         }
         if self.at(SyntaxKind::OpenBrace) {
             children.push(SyntaxElement::Node(self.parse_block()));
+            if semicolon_after_block {
+                self.bump_unexpected_semicolon(children);
+            }
         } else if self.at_text("=>") {
             children.push(SyntaxElement::Node(self.parse_arrow_expression_clause()));
             self.expect_kind(
@@ -1706,6 +1729,8 @@ impl Parser {
                     "expected ';' after property initializer",
                     children,
                 );
+            } else {
+                self.bump_unexpected_semicolon(children);
             }
         } else if self.at_text("=>") {
             children.push(SyntaxElement::Node(self.parse_arrow_expression_clause()));
@@ -1763,7 +1788,7 @@ impl Parser {
             || self.at_kw("remove")
         {
             self.bump_into(&mut children);
-            self.parse_method_or_accessor_body(&mut children);
+            self.parse_method_or_accessor_body(&mut children, true);
         } else if !self.at(SyntaxKind::CloseBrace) && !self.at_eof() {
             self.expected("expected accessor ('get', 'set', 'init', 'add', 'remove')");
             self.bump_into(&mut children);
@@ -2925,7 +2950,7 @@ impl Parser {
                 self.parse_type_parameter_constraint_clause(),
             ));
         }
-        self.parse_method_or_accessor_body(&mut children);
+        self.parse_method_or_accessor_body(&mut children, false);
         SyntaxNode::new(SyntaxKind::LocalFunctionStatement, children)
     }
 

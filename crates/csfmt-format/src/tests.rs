@@ -7497,3 +7497,17 @@ fn semicolon_separates_initializer_and_enum_members() {
     let expected = "enum E { A; B; C }\nenum F\n{\n    A;\n    B;\n}\n";
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn semicolon_after_a_member_body_belongs_to_the_member() {
+    // Verified with `dotnet format whitespace`: Roslyn eats a `;` after the block of a method
+    // or the accessor list of a property into the member, not after a local function's.
+    let input = "class C\n{\n    void M() { }  ;\n    int P { get; }  ;\n    void N()\n    {\n        void L() { };\n    }\n}\n";
+    let expected = "class C\n{\n    void M() { };\n    int P { get; };\n    void N()\n    {\n        void L() { }\n        ;\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+    // The anonymous object ends at its `;` (no `;` separator there), and the method takes
+    // the `;` after its `}`.
+    let input = "class C\n{\n    void M()\n    {\n        var x = new { A = 1; B = 2 };\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var x = new { A = 1; B = 2 };\n}\n}\n";
+    assert_ws(input, expected, &test_options());
+}
