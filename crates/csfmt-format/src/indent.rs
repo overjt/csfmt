@@ -1758,8 +1758,26 @@ impl<'a> IndentCtx<'a> {
                 from_orig_col as isize + from_delta - self.orig_cols[line] as isize,
             );
         }
-        let no_line_op = !follows_nested_query_in(cst, first)
-            && !starts_statement_or_member(cst, first)
+        if follows_nested_query_in(cst, first) {
+            // (A nested query's `from` after `in` and a line break: one level past the outer
+            // `from`, from that token's column then: `AddIndentBlockOperationsForFromClause`.)
+            let outer_from = cst.nodes[cst.tokens[first - 1].parent].first_tok;
+            let outer_offset = cst.tokens[outer_from].token.range.start;
+            let outer_line = self.line_map.line_of(outer_offset);
+            if outer_line >= line {
+                return None;
+            }
+            let outer_delta = self.line_first_pass_delta(outer_line, depth + 1)?;
+            let outer_col = visual_col_at(
+                self.line_map.line_content(outer_line),
+                outer_offset - self.line_map.starts[outer_line],
+                self.options.tab_width,
+            );
+            return Some(
+                (outer_col + self.unit_cols) as isize + outer_delta - self.orig_cols[line] as isize,
+            );
+        }
+        let no_line_op = !starts_statement_or_member(cst, first)
             && (cst.tokens[first].token.kind == SyntaxKind::OpenParen
                 || is_first_from_of_query(cst, first)
                 || self.anchored_line(line));
