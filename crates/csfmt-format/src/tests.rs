@@ -5106,6 +5106,17 @@ fn same_line_embedded_statements_are_indented_unless_they_own_one() {
 }
 
 #[test]
+fn property_pattern_braces_take_the_tree_searchs_indentation() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): a property pattern's `{` on its
+    // own line gets `GetBaseIndentation` at its position. After `or` in an expression body
+    // (`=>\n    x is { } or\n    {`) the brace stays with the line of the combined
+    // pattern's first token, its alignment block's base line.
+    let input = "class C\n{\n    public bool IsAllowed =>\n        method is { IsOrderByMethodName: true } or\n        {\n            Method.Name:\n                nameof(Queryable.Select)\n                or nameof(Queryable.Where),\n        };\n    public bool B => method is { A: true } or\n        {\n            Method.Name: 1,\n        };\n    bool M()\n    {\n        var x = method is { A: true } or\n            {\n                B: 1,\n            };\n        return method is { A: true }\n            or\n            {\n                B: 1,\n            };\n    }\n}\n";
+    let expected = "class C\n{\n    public bool IsAllowed =>\n        method is { IsOrderByMethodName: true } or\n        {\n            Method.Name:\n                nameof(Queryable.Select)\n                or nameof(Queryable.Where),\n        };\n    public bool B => method is { A: true } or\n    {\n        Method.Name: 1,\n    };\n    bool M()\n    {\n        var x = method is { A: true } or\n        {\n            B: 1,\n        };\n        return method is { A: true }\n            or\n        {\n            B: 1,\n        };\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
 fn property_pattern_braces_in_list_patterns_align_with_their_base_line() {
     // Checked with `dotnet format whitespace` (SDK 10.0.401): the alignment block of a
     // property pattern's braces is relative to the first token on the line of the recursive

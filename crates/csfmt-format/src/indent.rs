@@ -2264,29 +2264,31 @@ impl<'a> IndentCtx<'a> {
         let cst = self.cst;
         let line_map = self.line_map;
         let unit = self.unit_cols;
+        // The `{` has a line operation (`TokenBasedFormattingRule`), so its column is
+        // `GetBaseIndentation` at its position: the indentation of the interval Roslyn's
+        // interval tree search finds there, the brace's own alignment block or another one
+        // (`&& xs is\n[\n    {` keeps the `{` where it is). Ask the emulated tree first; the
+        // rules below approximate it when the tree is not available (syntax errors).
+        if let Some(cols) = self.original.base_indentation_at(
+            open_idx,
+            cst.tokens.len(),
+            &FormattedColumns {
+                cst,
+                line_map,
+                line_target_cols: computed,
+                first_tok_on_line: self.first_tok_on_line,
+                tab_width: self.options.tab_width,
+            },
+        ) {
+            return cols;
+        }
         // In an element of a list pattern, the brace aligns with the first token on the line
         // of its alignment block's base token (`RelativeToFirstTokenOnBaseTokenLine`), one
         // level deeper when that token starts an `if` or `while` statement whose condition
         // holds the base (`IndentIfConditionOfAnchorToken`).
-        // The `{` has a line operation, so its column is `GetBaseIndentation` at its position,
-        // which Roslyn's interval tree search may take from another block than this one
-        // (`&& xs is\n[\n    {` keeps the `{` where it is): ask the emulated tree first.
         if let Some(base) = self.list_pattern_brace_base(open_idx) {
             let base_line = line_map.line_of(cst.tokens[base].token.range.start);
             let open_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
-            if let Some(cols) = self.original.base_indentation_at(
-                open_idx,
-                cst.tokens.len(),
-                &FormattedColumns {
-                    cst,
-                    line_map,
-                    line_target_cols: computed,
-                    first_tok_on_line: self.first_tok_on_line,
-                    tab_width: self.options.tab_width,
-                },
-            ) {
-                return cols;
-            }
             if base_line < open_line {
                 let first = self.first_tok_on_line[base_line];
                 let in_condition = path.iter().any(|&id| {
