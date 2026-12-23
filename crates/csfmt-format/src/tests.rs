@@ -8140,3 +8140,69 @@ fn comments_before_an_anchor_moved_clause_keyword_move_with_it() {
 "#;
     assert_ws(input, expected, &opts);
 }
+
+#[test]
+fn kr_block_in_switch_section_joins_the_statement_before_it() {
+    // Verified with `dotnet format whitespace`: a block directly in a switch section is a
+    // control block (`IsControlBlock`), so with `control_blocks` off its `{` joins the line of
+    // the statement or block before it (`F(); {`, `} {`); a standalone block elsewhere does not.
+    let input = r#"class C
+{
+    void M(int x)
+    {
+        switch (x)
+        {
+            case 1:
+                Foo();
+                {
+                    Bar();
+                }
+                break;
+            case 2:
+                {
+                    Bar();
+                }
+                {
+                    Baz();
+                }
+                break;
+            case 3:
+                Foo(); { Bar(); }
+                break;
+        }
+        Foo();
+        {
+            Bar();
+        }
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    let expected = r#"class C {
+    void M(int x) {
+        switch (x) {
+            case 1:
+                Foo(); {
+                    Bar();
+                }
+                break;
+            case 2: {
+                    Bar();
+                } {
+                    Baz();
+                }
+                break;
+            case 3:
+                Foo(); { Bar(); }
+                break;
+        }
+        Foo();
+        {
+            Bar();
+        }
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}

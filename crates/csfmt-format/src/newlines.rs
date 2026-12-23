@@ -1021,6 +1021,17 @@ fn can_pull_open_brace_onto_prev_line(cst: &CstIndex<'_>, open_idx: usize) -> bo
             return false;
         }
     }
+    // A block directly in a switch section is a control block (`IsControlBlock`): with
+    // `control_blocks` off, `NewLineUserSettingFormattingRule` replaces the `; *` line
+    // operation with none and forces the space, so `F(); {` joins too.
+    if prev.kind == SyntaxKind::Semicolon {
+        let block = cst.tokens[open_idx].parent;
+        if cst.nodes[block].kind == SyntaxKind::Block
+            && cst.parent_kind(block) == Some(SyntaxKind::SwitchSection)
+        {
+            return true;
+        }
+    }
     // Do not pull a standalone `{` onto a previous statement's `;`, `{`, `,`, or `:` (except `case`?).
     !matches!(
         prev.kind,
@@ -1148,10 +1159,10 @@ fn handle_single_line_statements(
                 let second_k = cst.nodes[window[1]].kind;
                 let is_stmt_pair = (first_k.is_statement() || first_k == SyntaxKind::SwitchLabel)
                     && (second_k.is_statement() || second_k == SyntaxKind::SwitchLabel);
-                // `case X: {`: `NewLineUserSettingFormattingRule` replaces the `: *` line
-                // operation of a block's `{` (a control block) with `control_blocks`'s, which
-                // the brace rules apply.
-                if first_k == SyntaxKind::SwitchLabel && second_k == SyntaxKind::Block {
+                // `case X: {`, `case X: F(); {`: `NewLineUserSettingFormattingRule` replaces
+                // the `: *` or `; *` line operation of the `{` of a block in a switch section
+                // (a control block) with `control_blocks`'s, which the brace rules apply.
+                if kind == SyntaxKind::SwitchSection && second_k == SyntaxKind::Block {
                     continue;
                 }
                 if is_stmt_pair {
