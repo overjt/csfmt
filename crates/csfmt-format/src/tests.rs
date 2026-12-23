@@ -11271,3 +11271,71 @@ fn clause_after_single_line_block_breaks_unless_the_statement_is_on_one_line() {
 "#;
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn range_and_index_operators_join_their_operands_lines() {
+    // SpacingFormattingRule gives the `..` of a range (on the side of an operand) and the `^`
+    // of an index no space with `ForceSpaces`, which joins the lines unless a comment sits
+    // between. Spreads and slice patterns keep theirs (checked with dotnet format).
+    let input = r#"class C
+{
+    void M()
+    {
+        var a = s[
+            x..
+            y];
+        var b = s[x
+            ..y];
+        var c = s[
+            x..
+            ];
+        var d = s[
+            ..
+            y];
+        var e = s[^
+            1];
+        var f = s[x.. // c
+            y];
+        var g = s[x.. /* c */
+            y];
+        int[] h = [..
+            x, ..
+            y];
+        var i = x ^
+            y;
+        if (o is [1,
+            ..
+            var z]) { }
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    void M()
+    {
+        var a = s[
+            x..y];
+        var b = s[x..y];
+        var c = s[
+            x..
+            ];
+        var d = s[
+            ..y];
+        var e = s[^1];
+        var f = s[x.. // c
+            y];
+        var g = s[x.. /* c */
+            y];
+        int[] h = [..
+            x, ..
+            y];
+        var i = x ^
+            y;
+        if (o is [1,
+            ..
+            var z]) { }
+    }
+}
+"#;
+    assert_ws(input, expected, &test_options());
+}

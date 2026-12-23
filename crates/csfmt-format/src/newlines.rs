@@ -87,9 +87,9 @@ pub(crate) fn format_newlines_with_cst(
     }
 
     // `x is int[]\n    ? a : b`: the `ForceSpaces` of "no space between an array type and ?"
-    // joins the lines.
+    // joins the lines, like those of ranges and indexes (`a..\n b`, `^\n 1`).
     for j in 1..cst.tokens.len() {
-        if crate::spacing::question_after_array_type(cst, j)
+        if (crate::spacing::question_after_array_type(cst, j) || range_or_index_gap(cst, j))
             && !cst.is_in_error_node(j)
             && !missing.before(j)
         {
@@ -989,6 +989,52 @@ pub(crate) fn brace_newline_setting(
         // Property patterns (`{ Prop: 1 }`) and switch expressions are not governed by the 12 flags.
         _ => None,
     }
+}
+
+/// Whether the gap before token `j` is one `SpacingFormattingRule` gives no space with
+/// `ForceSpaces`, which joins the lines: around the `..` of a range expression on the side of
+/// an operand (`a..b`, `a..`, `..b`; not a spread `[.. a]` nor a slice pattern) and after
+/// the `^` of an index expression.
+fn range_or_index_gap(cst: &CstIndex<'_>, j: usize) -> bool {
+    let i = j - 1;
+    let range_or_index = |tok: usize, texts: &[&str]| {
+        let entry = &cst.tokens[tok];
+        if entry.token.kind != SyntaxKind::Operator || !texts.contains(&entry.token.text.as_str()) {
+            return None;
+        }
+        let parent = entry.parent;
+        let kind = cst.nodes[parent].kind;
+        match kind {
+            // The operator right after the left operand (the `..` of a slice pattern in
+            // `x is [1, ..]` is a token of the `is` expression).
+            SyntaxKind::BinaryExpression | SyntaxKind::PostfixUnaryExpression
+                if entry.token.text == ".."
+                    && matches!(
+                        cst.nodes[parent].node.children().get(1),
+                        Some(csfmt_syntax::SyntaxElement::Token(t)) if t.range == entry.token.range
+                    ) =>
+            {
+                Some(kind)
+            }
+            SyntaxKind::PrefixUnaryExpression
+                if cst.nodes[parent].first_tok == tok
+                    && cst.nodes[parent].last_tok > tok + 1
+                    && cst.parent_kind(parent) != Some(SyntaxKind::CollectionExpression) =>
+            {
+                Some(kind)
+            }
+            _ => None,
+        }
+    };
+    // `a ..`: the left operand of a range.
+    matches!(
+        range_or_index(j, &[".."]),
+        Some(SyntaxKind::BinaryExpression | SyntaxKind::PostfixUnaryExpression)
+    ) || matches!(
+        // `.. b`, `^ b`: the right operand of a range, the operand of an index.
+        range_or_index(i, &["..", "^"]),
+        Some(SyntaxKind::BinaryExpression | SyntaxKind::PrefixUnaryExpression)
+    )
 }
 
 /// The directive for the line break before `else`, `catch` or `finally`: always a Roslyn
