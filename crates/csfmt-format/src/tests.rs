@@ -1166,6 +1166,20 @@ fn function_pointer_calling_conventions_ignore_bracket_and_comma_options() {
     assert_ws(input, expected, &opts);
 }
 
+/// A top-level statement is a `GlobalStatement`, a member declaration that
+/// `SuppressFormattingRule` keeps on one line: `csharp_preserve_single_line_statements` and
+/// `csharp_preserve_single_line_blocks = false` do not break it, unlike the same statement
+/// in a method. Verified with `dotnet format whitespace`.
+#[test]
+fn top_level_statements_on_one_line_are_not_wrapped() {
+    let input = "using System;\n\nif (args.Length == 1) Console.WriteLine(1);\nif (a) { b(); } else c();\nvar x = new { Id = 1, N = 2 };\nvoid L() { Console.WriteLine(1); }\nswitch (a) { case 1: break; }\nif (args.Length == 1)\n    Console.WriteLine(1); if (b) c();\nclass K { void M() { if (a) b(); } }\n";
+    let mut opts = test_options();
+    opts.preserve_single_line_statements = false;
+    opts.preserve_single_line_blocks = false;
+    let expected = "using System;\n\nif (args.Length == 1) Console.WriteLine(1);\nif (a) { b(); } else c();\nvar x = new { Id = 1, N = 2 };\nvoid L() { Console.WriteLine(1); }\nswitch (a) { case 1: break; }\nif (args.Length == 1)\n    Console.WriteLine(1);\nif (b) c();\nclass K\n{\n    void M()\n    {\n        if (a)\n            b();\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+}
+
 /// `csharp_space_around_declaration_statements = ignore`: Spacing is suppressed from the first to the last token of fields, events, local
 /// declarations (using declarations too) and enum members; properties, assignments and `for`
 /// headers are spaced as usual.

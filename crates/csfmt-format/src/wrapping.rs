@@ -46,6 +46,19 @@ impl WrappingSuppression {
             }
             ops.clear();
             generator.node_operations(node_id, options, &mut ops);
+            // A top-level statement is wrapped in a `GlobalStatement`, a member declaration:
+            // `SuppressFormattingRule` keeps a member on one line when it is written so, and
+            // `WrappingFormattingRule` removes only the operations of statements and braces,
+            // so the preserve options do not break it (`if (a) b();` stays one line).
+            if node.kind.is_statement()
+                && cst.parent_kind(node_id) == Some(SyntaxKind::CompilationUnit)
+            {
+                ops.push(Operation {
+                    first: node.first_tok,
+                    last: node.last_tok.saturating_sub(1),
+                    always: false,
+                });
+            }
             for op in &ops {
                 if op.first >= op.last || op.last >= count {
                     continue;
