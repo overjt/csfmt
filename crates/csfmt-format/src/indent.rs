@@ -364,16 +364,43 @@ pub(crate) fn format_indent_with_cst<'a>(
                     .and_then(|_| ctx.anchor_line(*tok_idx))
                     // (When the anchor does not move, Roslyn leaves the whitespace alone.)
                     .filter(|&anchor| ctx.line_delta(anchor, &line_target_cols) != 0);
+                // In a lambda body whose base moves after the anchors, a line anchored to a
+                // statement moves only by the statement's delta before that shift (it is then
+                // in `previousChangesMap`), and a `}` (a line operation, never anchored) only
+                // by the shift.
+                let mut anchored_delta = |base_line: usize| {
+                    let delta = ctx.line_delta(base_line, &line_target_cols);
+                    cst.fill_path_from_root(cst.tokens[*tok_idx].parent, &mut path_buf);
+                    match ctx
+                        .late_lambda_shift(base_line, &path_buf, &line_target_cols, false)
+                        .filter(|&late| late != delta)
+                    {
+                        Some(late) if cst.tokens[*tok_idx].token.kind == SyntaxKind::CloseBrace => late,
+                        Some(late) => delta - late,
+                        None => delta,
+                    }
+                };
                 if let Some(start) = start.or(edge_anchor) {
-                    (orig_cols[line] as isize + ctx.line_delta(start, &line_target_cols)).max(0)
-                        as usize
+                    (orig_cols[line] as isize + anchored_delta(start)).max(0) as usize
                 } else if let Some(new_line) = frozen
                     .is_outer_delimiter(*tok_idx)
                     .then(|| ctx.shifted_initializer_brace_line(*tok_idx))
                     .flatten()
                 {
-                    (orig_cols[line] as isize + ctx.line_delta(new_line, &line_target_cols)).max(0)
-                        as usize
+                    (orig_cols[line] as isize + anchored_delta(new_line)).max(0) as usize
+                } else if let Some(shift) = frozen
+                    .is_outer_delimiter(*tok_idx)
+                    .then(|| {
+                        cst.fill_path_from_root(cst.tokens[*tok_idx].parent, &mut path_buf);
+                        ctx.outer_lambda_shift(&path_buf, *tok_idx, &line_target_cols)
+                    })
+                    .flatten()
+                {
+                    // The braces of a frozen initializer that no anchor moved are not in
+                    // `previousChangesMap`, and the pairs ending with them are not
+                    // edge-exclusively inside the suppressed span: the last pass shifts them
+                    // with a lambda body whose base moved.
+                    (orig_cols[line] as isize + shift).max(0) as usize
                 } else if *tok_idx > 0 && !cst.has_comment_or_directive_between(*tok_idx - 1, *tok_idx)
                 {
                     // No rule moves the line, but Roslyn still rewrites whitespace it cannot

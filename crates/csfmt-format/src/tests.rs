@@ -8467,3 +8467,180 @@ fn case_label_continuations_in_a_section_with_a_block_move_with_case() {
         assert_ws(input, expected, &opts);
     }
 }
+
+#[test]
+fn frozen_initializer_edges_in_a_moved_lambda_body_move_like_roslyn() {
+    // Verified with dotnet format: in a lambda body that moves after the anchors, initializer
+    // braces no anchor moved shift with the body; anchored edge lines keep only the statement's
+    // early delta, and a `}` only the body's shift (AutoMapper AttributeBasedMaps.cs).
+    let input = r#"class C
+{
+        protected override Config Create() => new(cfg =>
+        {
+                var a = new List<int>
+                {
+                    1,
+                    2
+                };
+                List<int> b = new List<int>
+                    {
+                        1,
+                    };
+                var c = new[]
+                {
+                    1,
+                };
+                int[] d =
+                {
+                    1,
+                };
+                var e = new X
+                {
+                    Items =
+                    {
+                        1,
+                    },
+                };
+                F(new List<int>
+                {
+                    1
+                });
+                int[] f =
+                [
+                    1,
+                ];
+        });
+}
+"#;
+    {
+        let opts = test_options();
+        let expected = r#"class C
+{
+    protected override Config Create() => new(cfg =>
+    {
+        var a = new List<int>
+            {
+                    1,
+                    2
+            };
+        List<int> b = new List<int>
+                {
+                        1,
+                };
+        var c = new[]
+            {
+                    1,
+            };
+        int[] d =
+            {
+                    1,
+            };
+        var e = new X
+        {
+            Items =
+                {
+                        1,
+                },
+        };
+        F(new List<int>
+            {
+                    1
+            });
+        int[] f =
+            [
+                1,
+            ];
+    });
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 2;
+        let expected = r#"class C
+{
+  protected override Config Create() => new(cfg =>
+  {
+    var a = new List<int>
+          {
+                    1,
+                    2
+          };
+    List<int> b = new List<int>
+              {
+                        1,
+              };
+    var c = new[]
+          {
+                    1,
+          };
+    int[] d =
+          {
+                    1,
+          };
+    var e = new X
+    {
+      Items =
+              {
+                        1,
+              },
+    };
+    F(new List<int>
+          {
+                    1
+          });
+    int[] f =
+          [
+              1,
+          ];
+  });
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 8;
+        let expected = r#"class C
+{
+        protected override Config Create() => new(cfg =>
+        {
+                var a = new List<int>
+                {
+                    1,
+                    2
+                };
+                List<int> b = new List<int>
+                    {
+                        1,
+                    };
+                var c = new[]
+                {
+                    1,
+                };
+                int[] d =
+                {
+                    1,
+                };
+                var e = new X
+                {
+                        Items =
+                    {
+                        1,
+                    },
+                };
+                F(new List<int>
+                {
+                    1
+                });
+                int[] f =
+                [
+                    1,
+                ];
+        });
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}
