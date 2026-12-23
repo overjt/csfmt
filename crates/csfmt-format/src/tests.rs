@@ -11655,3 +11655,102 @@ fn do_statement_embedded_statement_and_while_split_without_single_line_statement
     opts.preserve_single_line_statements = false;
     assert_ws_twice(input, expected, expected_again, &opts);
 }
+
+#[test]
+fn switch_expression_brace_in_a_lambda_body_follows_the_lambda_context() {
+    // NewLineUserSettingFormattingRule checks the lambda context (`{`'s grandparent is the
+    // lambda) before the switch expression's: with `lambdas`, a `{` on the line before gets
+    // a line break (ForceLinesIfOnSingleLine), but one already on its own line is joined by
+    // the switch expression's space operation unless `object_collection_array_initializers`
+    // is set; without `lambdas` it is joined (checked with dotnet format).
+    let input = r#"class C
+{
+    int M(int x)
+    {
+            G(y => y switch
+                {
+                    _ => 1,
+                });
+        G(y => y switch
+    {
+        _ => 1,
+    });
+        G(a => b => b switch {
+            _ => 1,
+        });
+        G(delegate (int y) { return y switch {
+            _ => 1,
+        }; });
+    }
+}
+"#;
+    let expected_ocai = r#"class C {
+    int M(int x) {
+        G(y => y switch {
+            _ => 1,
+        });
+        G(y => y switch {
+            _ => 1,
+        });
+        G(a => b => b switch {
+            _ => 1,
+        });
+        G(delegate (int y) {
+            return y switch
+            {
+                _ => 1,
+            };
+        });
+    }
+}
+"#;
+    let expected_lambdas = r#"class C {
+    int M(int x) {
+        G(y => y switch {
+            _ => 1,
+        });
+        G(y => y switch {
+            _ => 1,
+        });
+        G(a => b => b switch
+        {
+            _ => 1,
+        });
+        G(delegate (int y) {
+            return y switch {
+                _ => 1,
+            };
+        });
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    opts.new_line_before_open_brace.object_collection_array_initializers = true;
+    assert_ws(input, expected_ocai, &opts);
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    opts.new_line_before_open_brace.lambdas = true;
+    // dotnet format oscillates: formatted again, each `{` flips back (dotnet too).
+    let expected_lambdas_again = r#"class C {
+    int M(int x) {
+        G(y => y switch
+        {
+            _ => 1,
+        });
+        G(y => y switch
+        {
+            _ => 1,
+        });
+        G(a => b => b switch {
+            _ => 1,
+        });
+        G(delegate (int y) {
+            return y switch {
+                _ => 1,
+            };
+        });
+    }
+}
+"#;
+    assert_ws_twice(input, expected_lambdas, expected_lambdas_again, &opts);
+}

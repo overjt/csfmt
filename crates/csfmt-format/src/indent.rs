@@ -2450,10 +2450,13 @@ impl<'a> IndentCtx<'a> {
                             start_line = owner;
                         }
                         // The body of a lambda is not an indentation block for Roslyn: a
-                        // switch expression there keeps its braces where they were.
+                        // switch expression there keeps its braces where they were. (A `{`
+                        // the newline pass moved to its own line got a line operation: it is
+                        // placed from its alignment block like any other.)
                         if kind == SyntaxKind::SwitchExpression
                             && start_line < open_line
                             && cst.parent_kind(node_id) == Some(SyntaxKind::LambdaExpression)
+                            && self.original.starts_line(open_idx, cst.tokens.len()) != Some(false)
                         {
                             let delta = self.line_delta(start_line, computed);
                             return (orig_tok_cols as isize + delta).max(0) as usize;

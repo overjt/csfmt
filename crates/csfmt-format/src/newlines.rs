@@ -940,7 +940,26 @@ pub(crate) fn brace_newline_setting(
         // 4. switch statement (`control_blocks`) & switch expression. Roslyn governs the
         //    switch expression brace with `object_collection_array_initializers`.
         SyntaxKind::SwitchStatement => Some(flags.control_blocks),
-        SyntaxKind::SwitchExpression => Some(flags.object_collection_array_initializers),
+        //    A switch expression that is a lambda's body is in the lambda context first
+        //    (`{`'s grandparent is the lambda): `lambdas` gives the line operation
+        //    (`ForceLinesIfOnSingleLine`, a no-op when the `{` already starts a line), and
+        //    then the switch expression's space operation joins the lines unless
+        //    `object_collection_array_initializers` is set.
+        SyntaxKind::SwitchExpression => {
+            if parent_kind == Some(SyntaxKind::LambdaExpression)
+                && cst.nodes[node_id].parent.is_some_and(|lambda| {
+                    !cst.direct_child_tokens_iter(lambda)
+                        .any(|t| cst.tokens[t].token.is_keyword("delegate"))
+                })
+            {
+                let on_previous_line = cst
+                    .brace_pair(node_id)
+                    .is_some_and(|(open, _)| open > 0 && cst.tokens_on_same_line(open - 1, open));
+                Some(flags.lambdas && (flags.object_collection_array_initializers || on_previous_line))
+            } else {
+                Some(flags.object_collection_array_initializers)
+            }
+        }
 
         // 5. Block: disambiguate by parent node
         SyntaxKind::Block => match parent_kind {
