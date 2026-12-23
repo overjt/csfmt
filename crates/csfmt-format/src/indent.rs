@@ -2787,7 +2787,8 @@ impl<'a> IndentCtx<'a> {
                         && open_starts_line
                         && self.original.starts_line(open_idx, cst.tokens.len()) == Some(false)
                         && let Some(lambda) = node.parent
-                        && let head_line = first_token_line(cst, line_map, lambda)
+                        && let head_line =
+                            self.string_owner_line(first_token_line(cst, line_map, lambda))
                         && head_line < open_line
                     {
                         let mut cols = if self.anchored_line(head_line)
@@ -3090,8 +3091,15 @@ impl<'a> IndentCtx<'a> {
                             || open_line_closes())
                         && active_stmt_anchor_line.is_some_and(|l| l < open_line)
                     {
+                        // (The alignment block of a lambda body or a switch expression is
+                        // relative to the first token on the line of `{`: Roslyn's
+                        // `FirstTokenOfBaseTokenLine` goes on past a multi-line string that
+                        // ends on that line.)
+                        let base_line = self.string_owner_line(open_line);
                         cols = if lambda_body {
-                            self.lambda_brace_line_cols(path, pos, open_line, tok_idx, computed)
+                            self.lambda_brace_line_cols(path, pos, base_line, tok_idx, computed)
+                        } else if kind == SyntaxKind::SwitchExpression {
+                            self.line_target(base_line, computed)
                         } else {
                             self.line_target(open_line, computed)
                         };
