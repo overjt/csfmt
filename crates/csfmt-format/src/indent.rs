@@ -1931,8 +1931,12 @@ impl<'a> IndentCtx<'a> {
         tok_idx: usize,
         computed: &[Option<usize>],
     ) -> usize {
+        // (A query clause has a line operation: the brace is aligned with the clause's column
+        // in the first pass, and both take the same later shifts.)
         if !self.for_trivia.get()
             && self.anchored_line(open_line)
+            && !self.first_tok_on_line[open_line]
+                .is_some_and(|first| is_query_clause_line_op(self.cst, first))
             && let Some(shift) = self.outer_block_shift(&path[..pos], tok_idx, computed)
         {
             return (self.orig_cols[open_line] as isize + shift).max(0) as usize;
@@ -4555,6 +4559,19 @@ pub(crate) fn is_lambda_body_block(cst: &CstIndex<'_>, node_id: usize) -> bool {
                     .direct_child_tokens_iter(p)
                     .any(|t| cst.tokens[t].token.is_keyword("delegate"))
         })
+}
+
+/// Whether token `tok` starts a query clause that
+/// `QueryExpressionFormattingRule.GetAdjustNewLinesOperation` gives a line operation: every
+/// clause but the query's first `from` and a continuation's `into`.
+fn is_query_clause_line_op(cst: &CstIndex<'_>, tok: usize) -> bool {
+    let clause = cst.tokens[tok].parent;
+    cst.nodes[clause].kind == SyntaxKind::QueryClause
+        && cst.nodes[clause].first_tok == tok
+        && cst.tokens[tok].token.text != "into"
+        && cst.nodes[clause]
+            .parent
+            .is_some_and(|q| cst.nodes[q].first_tok != tok)
 }
 
 /// Whether token `tok`, the first `from` of a query, directly follows the `in` of an outer

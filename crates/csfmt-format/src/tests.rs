@@ -12649,3 +12649,29 @@ fn parenthesized_query_clauses_in_a_lambda_body_take_the_late_lambda_shift() {
     options.indent_size = 8;
     assert_ws_twice("class C\n{\n    void M()\n    {\n        _ = db.GetCte<R>(cte =>\n        {\n            return\n                (from le in t1\n                    join l in t2 on le.F equals l.Id\n                    where le.F == id\n                    select le)\n                .Concat(\n                    from le in cte\n                    join l in t2 on le.F equals l.Id\n                    select le);\n        });\n    }\n}\n", "class C\n{\n        void M()\n        {\n                _ = db.GetCte<R>(cte =>\n                {\n                        return\n                    (from le in t1\n                         join l in t2 on le.F equals l.Id\n                         where le.F == id\n                         select le)\n                    .Concat(\n                        from le in cte\n                            join l in t2 on le.F equals l.Id\n                            select le);\n                });\n        }\n}\n", "class C\n{\n        void M()\n        {\n                _ = db.GetCte<R>(cte =>\n                {\n                        return\n                    (from le in t1\n                     join l in t2 on le.F equals l.Id\n                     where le.F == id\n                     select le)\n                    .Concat(\n                        from le in cte\n                        join l in t2 on le.F equals l.Id\n                        select le);\n                });\n        }\n}\n", &options);
 }
+
+#[test]
+fn initializer_brace_after_a_query_clause_in_a_lambda_body_aligns_with_the_clause() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): a query clause other than the first
+    // `from` and `into` has a line operation (`QueryExpressionFormattingRule`): the `{` of an
+    // initializer after `select new W` is aligned with the clause in the first pass and takes
+    // the same shift of an outer lambda body, so it ends at the clause's final column.
+    let mut options = test_options();
+    options.indent_size = 2;
+    assert_ws("class C\n{\n    void M()\n    {\n        F(() =>\n        {\n            var q = from p in qq\n                    select new W\n                    {\n                        A = p,\n                    };\n            var r = new W\n                    {\n                        A = p,\n                    };\n        });\n    }\n}\n", "class C\n{\n  void M()\n  {\n    F(() =>\n    {\n      var q = from p in qq\n              select new W\n              {\n                A = p,\n              };\n      var r = new W\n      {\n        A = p,\n      };\n    });\n  }\n}\n", &options);
+    options.indent_braces = true;
+    assert_ws("class C\n{\n    void M()\n    {\n        F(() =>\n        {\n            var q = from p in qq\n                    select new W\n                    {\n                        A = p,\n                    };\n            var r = new W\n                    {\n                        A = p,\n                    };\n        });\n    }\n}\n", "class C\n  {\n  void M()\n    {\n    F(() =>\n    {\n      var q = from p in qq\n              select new W\n                {\n                A = p,\n                };\n      var r = new W\n        {\n        A = p,\n        };\n    });\n    }\n  }\n", &options);
+}
+
+#[test]
+fn lambda_continuation_in_a_select_initializer_keeps_its_anchor_phase_delta() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): a lambda continuation in an
+    // initializer item after `select new` moves with the item's anchor-phase delta; the last pass
+    // then shifts the clause, its braces and items with `from` (moved by its anchor), but not that
+    // already-moved line.
+    let mut options = test_options();
+    options.indent_size = 2;
+    assert_ws("class C\n{\n\tvoid M()\n\t{\n\t\tvar query =\n\t\t\tfrom t in table\n\t\t\tselect new\n\t\t\t{\n\t\t\t\tt.Id,\n\t\t\t\tPreceding = Sql.Window.Sum(t.IntValue, w => w\n\t\t\t\t\t.OrderBy(t.CategoryId)\n\t\t\t\t\t.CurrentRow),\n\t\t\t};\n\t}\n}\n", "class C\n{\n  void M()\n  {\n    var query =\n        from t in table\n        select new\n        {\n          t.Id,\n          Preceding = Sql.Window.Sum(t.IntValue, w => w\n                  .OrderBy(t.CategoryId)\n                  .CurrentRow),\n        };\n  }\n}\n", &options);
+    options.indent_size = 8;
+    assert_ws("class C\n{\n\tvoid M()\n\t{\n\t\tvar query =\n\t\t\tfrom t in table\n\t\t\tselect new\n\t\t\t{\n\t\t\t\tt.Id,\n\t\t\t\tPreceding = Sql.Window.Sum(t.IntValue, w => w\n\t\t\t\t\t.OrderBy(t.CategoryId)\n\t\t\t\t\t.CurrentRow),\n\t\t\t};\n\t}\n}\n", "class C\n{\n        void M()\n        {\n                var query =\n                    from t in table\n                    select new\n                    {\n                            t.Id,\n                            Preceding = Sql.Window.Sum(t.IntValue, w => w\n                        .OrderBy(t.CategoryId)\n                        .CurrentRow),\n                    };\n        }\n}\n", &options);
+}
