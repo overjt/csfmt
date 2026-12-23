@@ -10,6 +10,7 @@
 //!   `csharp_space_around_binary_operators = none`: `2 - -b` -> `2--b`), and never alters the interior of raw (`"""..."""`) or verbatim (`@"..."`) string literals.
 
 mod changes;
+mod code_style;
 mod comment_tabs;
 mod cst;
 mod diff;
@@ -19,6 +20,7 @@ mod indentation_tree;
 mod wrapping;
 mod interpolation;
 mod newlines;
+mod organize_imports;
 mod patterns;
 mod razor;
 mod rewritten_trivia;
@@ -47,8 +49,12 @@ pub enum FormatMode {
     #[default]
     Whitespace,
     /// Syntactic style formatting (`dotnet format style` subset + `using` sorting)
-    /// followed by all `Whitespace` passes.
+    /// followed by all `Whitespace` passes (`dotnet format` without a subcommand).
     Style,
+    /// `dotnet format style` alone: organized imports and the syntactic code-style fixes,
+    /// with whitespace formatted only around each fix (see [`code_style`]). The rest of
+    /// the document, its line endings, final newline and encoding are left untouched.
+    CodeStyle,
 }
 
 /// A single byte-range replacement edit within the original source string.
@@ -87,6 +93,20 @@ pub fn format_str_with_mode(
     format_impl(source, options, mode, true)
 }
 
+/// The fixes of `dotnet format style`'s code-style analyzers alone, without organizing
+/// imports: what the analyzers of another target framework of the document's project
+/// (`options.preprocessor_symbols` / `options.language_version`) add to the document.
+/// Generated documents are returned unchanged.
+pub fn apply_code_style_fixes(source: &str, options: &FormatOptions) -> String {
+    let parse = parse_source(source, options);
+    if options.generated_code != Some(false) && is_auto_generated(parse.syntax()) {
+        return source.to_string();
+    }
+    let body = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let bom = &source[..source.len() - body.len()];
+    format!("{bom}{}", code_style::code_style_fixes(body, options, None))
+}
+
 /// [`format_str_with_mode`]; `join` runs the last pass, which joins operators into other
 /// tokens ([`join_operators`]).
 pub(crate) fn format_impl(
@@ -111,6 +131,31 @@ pub(crate) fn format_impl(
     let syntax_errors = initial_parse.errors().to_vec();
     let original_had_bom = source.starts_with('\u{feff}');
     let body = source.strip_prefix('\u{feff}').unwrap_or(source);
+
+    if mode == FormatMode::CodeStyle {
+        let mut tracker = ChangeTracker::default();
+        let out = code_style::format_code_style(body, options, &mut tracker);
+        let bom_len = source.len() - body.len();
+        let formatted = format!("{}{out}", &source[..bom_len]);
+        let changed = formatted != source;
+        let edits = if changed {
+            changes::fine_grained_edits(source, &formatted)
+        } else {
+            Vec::new()
+        };
+        let mut changes = if changed { tracker.into_changes() } else { Vec::new() };
+        for change in &mut changes {
+            change.offset += bom_len;
+        }
+        return FormatResult {
+            formatted,
+            changed,
+            skipped_auto_generated: false,
+            syntax_errors,
+            edits,
+            changes,
+        };
+    }
     let original_had_trailing_eol = body.ends_with('\n') || body.ends_with('\r');
 
     let mut current = body.to_string();
@@ -128,7 +173,7 @@ pub(crate) fn format_impl(
     // Not on trees with syntax errors: only the whitespace passes, whose output must keep
     // every token, run on those.
     if mode == FormatMode::Style && syntax_errors.is_empty() {
-        let next = style::apply_style_rules(&current, options, Some(&mut tracker));
+        let next = style::apply_style_rules(&current, options, Some(&mut tracker), None);
         if next != current {
             current = next;
             cached_parse = None;

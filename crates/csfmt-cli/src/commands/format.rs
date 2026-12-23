@@ -95,7 +95,9 @@ struct WorkItem {
 }
 
 pub fn run(args: FormatArgs) -> ExitCode {
-    let mode = if args.style {
+    let mode = if args.code_style {
+        FormatMode::CodeStyle
+    } else if args.style {
         FormatMode::Style
     } else {
         FormatMode::Whitespace
@@ -512,7 +514,7 @@ fn run_stdin(args: &FormatArgs, mode: FormatMode) -> ExitCode {
     };
 
     let working = if !is_razor
-        && mode == FormatMode::Style
+        && matches!(mode, FormatMode::Style | FormatMode::CodeStyle)
         && args.fix_naming
         && !has_auto_generated_header(&working)
     {
@@ -542,7 +544,7 @@ fn run_stdin(args: &FormatArgs, mode: FormatMode) -> ExitCode {
     let changed = final_text != input;
 
     if !is_razor
-        && mode == FormatMode::Style
+        && matches!(mode, FormatMode::Style | FormatMode::CodeStyle)
         && !result.skipped_auto_generated
         && !args.verbosity.is_quiet()
     {
@@ -674,6 +676,7 @@ fn process_file(
         }
     }
     options.preprocessor_symbols = Some(symbols);
+    options.language_version = item.file.language_version;
     options.rewritten_whitespace_newline = Some(PLATFORM_NEWLINE);
     if settings.include_generated {
         options.generated_code = Some(false);
@@ -720,7 +723,7 @@ fn process_file(
     // while keeping all `CSL*` lint rules disabled.
     let mut renamed_naming_changes: Vec<ReportChange> = Vec::new();
     let working_source = if !is_razor
-        && mode == FormatMode::Style
+        && matches!(mode, FormatMode::Style | FormatMode::CodeStyle)
         && fix_naming
         && !has_auto_generated_header(&working_source)
     {
@@ -788,12 +791,34 @@ fn process_file(
         };
     }
 
-    let final_text = result.formatted;
+    let mut final_text = result.formatted;
+    // `dotnet format style` runs the analyzers of every target framework's project and
+    // merges their fixes into the file: code only active for another framework is fixed
+    // too (imports are organized for the first framework's document only).
+    if mode == FormatMode::CodeStyle && !is_razor {
+        for (symbols, version) in &item.file.other_targets {
+            let mut target_options = options.clone();
+            let mut symbols = symbols.clone();
+            for extra in &settings.define {
+                if !symbols.contains(extra) {
+                    symbols.push(extra.clone());
+                }
+            }
+            target_options.preprocessor_symbols = Some(symbols);
+            target_options.language_version = Some(*version);
+            final_text = csfmt_format::apply_code_style_fixes(&final_text, &target_options);
+        }
+    }
     // `charset` may also require re-encoding an otherwise unchanged file.
-    let output_encoding = target_encoding(original_encoding, options.charset);
+    // `dotnet format style` has no charset formatter: the file keeps its encoding.
+    let output_encoding = if mode == FormatMode::CodeStyle {
+        original_encoding
+    } else {
+        target_encoding(original_encoding, options.charset)
+    };
     let changed = final_text != original_source || output_encoding != original_encoding;
 
-    let naming_diagnostics = if !is_razor && mode == FormatMode::Style {
+    let naming_diagnostics = if !is_razor && matches!(mode, FormatMode::Style | FormatMode::CodeStyle) {
         filter_naming_diags(lint_naming(&final_text, &options), severity_filter)
     } else {
         Vec::new()
@@ -1032,6 +1057,7 @@ fn configure_fix_options(
     exclude_diagnostics: &[String],
 ) {
     options.style_fix_threshold = Some(match severity {
+        Some(MinSeverity::Hidden) => Severity::Silent,
         Some(MinSeverity::Info) => Severity::Suggestion,
         Some(MinSeverity::Error) => Severity::Error,
         Some(MinSeverity::Warn) | None => Severity::Warning,

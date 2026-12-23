@@ -5,7 +5,7 @@ use csfmt_syntax::TextRange;
 use crate::TextEdit;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DiffOp {
+pub(crate) enum DiffOp {
     Equal(usize, usize),
     Delete(usize),
     Insert(usize),
@@ -43,7 +43,7 @@ fn split_lines_with_offsets(text: &str) -> Vec<(usize, &str)> {
 
 /// Computes a line-level edit script between `old` and `new` using prefix/suffix trimming
 /// plus Myers O(ND) diff (falling back to a single replacement hunk for huge diffs).
-fn diff_lines(old: &[&str], new: &[&str]) -> Vec<DiffOp> {
+pub(crate) fn diff_lines(old: &[&str], new: &[&str]) -> Vec<DiffOp> {
     let mut prefix = 0;
     while prefix < old.len() && prefix < new.len() && old[prefix] == new[prefix] {
         prefix += 1;

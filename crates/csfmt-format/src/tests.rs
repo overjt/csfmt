@@ -3977,31 +3977,31 @@ fn style_ide0054_ide0074_prefer_compound_assignment_and_guards() {
     opts.prefer_compound_assignment = Some(true);
     assert_style(input, expected, &opts);
 
-    // Disabling IDE0054 leaves binary ops untouched while still allowing IDE0074 (`??=`).
+    // `x = x ?? y` is IDE0054 like `x = x + y` (checked with dotnet format style: with
+    // `dotnet_diagnostic.IDE0074.severity = none`, `s = s ?? "a"` still becomes `s ??= "a"`).
+    let src = "class C\n{\n    void M(int x, string? s)\n    {\n        x = x + 1;\n        s = s ?? \"a\";\n    }\n}\n";
     let mut no_ide0054 = opts.clone();
     no_ide0054.apply_property("dotnet_diagnostic.IDE0054.severity", "none");
-    let res = format_str_with_mode(
-        "class C\n{\n    void M(int x, string? s)\n    {\n        x = x + 1;\n        s = s ?? \"a\";\n    }\n}\n",
-        &no_ide0054,
-        FormatMode::Style,
-    );
+    let res = format_str_with_mode(src, &no_ide0054, FormatMode::Style);
     assert!(res.formatted.contains("x = x + 1;"));
-    assert!(res.formatted.contains("s ??= \"a\";"));
+    assert!(res.formatted.contains("s = s ?? \"a\";"));
 
-    // Disabling IDE0074 leaves `??` untouched while still allowing IDE0054 (`+=`).
     let mut no_ide0074 = opts.clone();
     no_ide0074.apply_property("dotnet_diagnostic.IDE0074.severity", "none");
-    let res2 = format_str_with_mode(
-        "class C\n{\n    void M(int x, string? s)\n    {\n        x = x + 1;\n        s = s ?? \"a\";\n    }\n}\n",
-        &no_ide0074,
-        FormatMode::Style,
-    );
+    let res2 = format_str_with_mode(src, &no_ide0074, FormatMode::Style);
     assert!(res2.formatted.contains("x += 1;"));
-    assert!(res2.formatted.contains("s = s ?? \"a\";"));
+    assert!(res2.formatted.contains("s ??= \"a\";"));
+
+    // `??=` needs C# 8.
+    let mut csharp73 = opts.clone();
+    csharp73.language_version = Some(73);
+    let res3 = format_str_with_mode(src, &csharp73, FormatMode::Style);
+    assert!(res3.formatted.contains("x += 1;"));
+    assert!(res3.formatted.contains("s = s ?? \"a\";"));
 
     // Option `:none` disables both.
     let mut disabled = test_options();
-    disabled.apply_property("csharp_style_prefer_compound_assignment", "true:none");
+    disabled.apply_property("dotnet_style_prefer_compound_assignment", "true:none");
     assert_style(input, input, &disabled);
 }
 
@@ -14422,4 +14422,200 @@ fn a_query_operand_of_any_operator_is_the_whole_query() {
     let input = "class C\n{\n    async void M()\n    {\n        var a = b ??\n            from x in xs\n            from y in ys\n            select y;\n        var c = d + from x in xs\n            from y in ys\n            select y;\n        var e = await from x in xs\n            from y in ys\n            select y;\n        var f = !from x in xs\n            from y in ys\n            select y;\n        var g = h is T && from x in xs\n            where x\n            select y;\n    }\n}\n";
     let expected = "class C\n{\n    async void M()\n    {\n        var a = b ??\n            from x in xs\n            from y in ys\n            select y;\n        var c = d + from x in xs\n                    from y in ys\n                    select y;\n        var e = await from x in xs\n                      from y in ys\n                      select y;\n        var f = !from x in xs\n                 from y in ys\n                 select y;\n        var g = h is T && from x in xs\n                          where x\n                          select y;\n    }\n}\n";
     assert_ws(input, expected, &test_options());
+}
+
+// =============================================================================
+// `FormatMode::CodeStyle` (`csfmt style` = `dotnet format style`). Every expected output
+// below is what `dotnet format style` (SDK 10.0.401, macOS) wrote for the input in a
+// `net10.0` project with the listed `.editorconfig` lines.
+// =============================================================================
+
+/// Options as a `.editorconfig` with `indent_style = space`, `indent_size = 4` and
+/// `lines` (`key = value` separated by `\n`) gives them, with the platform newline of
+/// macOS for rewritten whitespace (like the CLI on macOS).
+fn code_style_options(lines: &str) -> FormatOptions {
+    let mut o = FormatOptions::default();
+    o.apply_property("indent_style", "space");
+    o.apply_property("indent_size", "4");
+    for line in lines.split('\n').filter(|l| !l.trim().is_empty()) {
+        let (k, v) = line.split_once('=').expect("key = value");
+        o.apply_property(k.trim(), v.trim());
+    }
+    o.rewritten_whitespace_newline = Some("\n");
+    o.preprocessor_symbols = Some(Vec::new());
+    o
+}
+
+fn assert_code_style(input: &str, expected: &str, lines: &str) {
+    let options = code_style_options(lines);
+    let first = format_str_with_mode(input, &options, FormatMode::CodeStyle);
+    assert_eq!(first.formatted, expected, "code style output mismatch");
+    assert_eq!(apply_edits(input, first.edits.clone()), first.formatted);
+    let second = format_str_with_mode(&first.formatted, &options, FormatMode::CodeStyle);
+    assert_eq!(second.formatted, first.formatted, "code style is not idempotent");
+}
+
+#[test]
+fn code_style_organizes_imports_and_fixes_line_ends_of_the_whole_document() {
+    assert_code_style(
+        "using Zed;\nusing System;\nusing Alpha;\n\nnamespace N\n{\n    class C   {\n        void M( ) { int x=1;   }\n    }\n}\nnamespace Zed { class Z {} }\nnamespace Alpha { class A {} }\n",
+        "using System;\r\nusing Alpha;\r\nusing Zed;\r\n\r\nnamespace N\r\n{\r\n    class C   {\r\n        void M( ) { int x=1;   }\r\n    }\r\n}\r\nnamespace Zed { class Z {} }\r\nnamespace Alpha { class A {} }\r\n",
+        "end_of_line = crlf\ndotnet_sort_system_directives_first = true",
+    );
+}
+
+#[test]
+fn code_style_formats_only_around_added_braces() {
+    assert_code_style(
+        "namespace N\n{\n    class C   {\n        int M(bool x) {\n            if (x) return  1;\n            int y=2;\n            if (x)\n                return y;\n            return 0;\n        }\n    }\n}\n",
+        "namespace N\n{\n    class C   {\n        int M(bool x) {\n            if (x)\n            {\n                return  1;\n            }\n\n            int y=2;\n            if (x)\n            {\n                return y;\n            }\n\n            return 0;\n        }\n    }\n}\n",
+        "csharp_prefer_braces = true:warning",
+    );
+}
+
+#[test]
+fn code_style_formats_around_added_braces_with_end_of_line() {
+    assert_code_style(
+        "namespace N\n{\n    class C   {\n        int M(bool x) {\n            if (x) return  1;\n            int y=2;\n            if (x)\n                return y;\n            return 0;\n        }\n    }\n}\n",
+        "namespace N\n{\n    class C   {\n        int M(bool x) {\n            if (x)\r\n            {\r\n                return  1;\r\n            }\r\n\r\n            int y=2;\n            if (x)\r\n            {\r\n                return y;\r\n            }\r\n\r\n            return 0;\n        }\n    }\n}\n",
+        "end_of_line = crlf\ncsharp_prefer_braces = true:warning",
+    );
+}
+
+#[test]
+fn code_style_indents_added_braces_with_the_configured_size() {
+    assert_code_style(
+        "namespace N\n{\n    class C   {\n        int M(bool x) {\n            if (x) return  1;\n            int y=2;\n            if (x)\n                return y;\n            return 0;\n        }\n    }\n}\n",
+        "namespace N\n{\n    class C   {\n        int M(bool x) {\n            if (x)\n      {\n        return  1;\n      }\n\n      int y=2;\n            if (x)\n      {\n        return y;\n      }\n\n      return 0;\n        }\n    }\n}\n",
+        "indent_size = 2\ncsharp_prefer_braces = true:warning",
+    );
+}
+
+#[test]
+fn code_style_writes_the_platform_newline_around_fixes_without_end_of_line() {
+    assert_code_style(
+        "namespace N\r\n{\r\n    class C   {\r\n        int M(bool x) {\r\n            if (x) return  1;\r\n            int y=2;\r\n            if (x)\r\n                return y;\r\n            return 0;\r\n        }\r\n    }\r\n}\r\n",
+        "namespace N\r\n{\r\n    class C   {\r\n        int M(bool x) {\r\n            if (x)\n            {\n                return  1;\n            }\n\n            int y=2;\r\n            if (x)\n            {\n                return y;\n            }\n\n            return 0;\r\n        }\r\n    }\r\n}\r\n",
+        "csharp_prefer_braces = true:warning",
+    );
+}
+
+#[test]
+fn code_style_compound_coalesce_assignment_is_ide0054() {
+    assert_code_style(
+        "namespace N\n{\n    class C\n    {\n        string s;\n        int i;\n        void M(string t)\n        {\n            s = s ?? \"a\";\n            i = i + 2;\n            t = t ?? (t = \"b\");\n        }\n    }\n}\n",
+        "namespace N\n{\n    class C\n    {\n        string s;\n        int i;\n        void M(string t)\n        {\n            s ??= \"a\";\n            i += 2;\n            t ??= (t = \"b\");\n        }\n    }\n}\n",
+        "dotnet_style_prefer_compound_assignment = true:warning\ndotnet_diagnostic.IDE0074.severity = none",
+    );
+}
+
+#[test]
+fn code_style_organizer_keeps_banner_comments_and_sorts_lowercase_first() {
+    assert_code_style(
+        "// Copyright header\n// second line\n\nusing Zeta.Collections;\nusing static System.Math;\nusing System.Text;\n// comment attached to Alpha\nusing Alpha;\nusing AliasB = System.Collections.Generic.List<int>;\nusing System;\n\nusing alpha.Lower;\nusing AliasA = Zeta.Collections.Thing;\nusing Microsoft.Win32;\nusing static Alpha.Helpers;\n\nnamespace N\n{\n    using Zeta.Collections;\n    using System.Linq;\n    class C { }\n}\nnamespace Zeta.Collections { class Thing { } }\nnamespace Alpha { static class Helpers { } }\nnamespace alpha.Lower { class X { } }\n",
+        "// Copyright header\n// second line\n\nusing System;\nusing System.Text;\nusing alpha.Lower;\n// comment attached to Alpha\nusing Alpha;\nusing Microsoft.Win32;\nusing Zeta.Collections;\nusing static System.Math;\nusing static Alpha.Helpers;\nusing AliasA = Zeta.Collections.Thing;\nusing AliasB = System.Collections.Generic.List<int>;\n\nnamespace N\n{\n    using System.Linq;\n    using Zeta.Collections;\n    class C { }\n}\nnamespace Zeta.Collections { class Thing { } }\nnamespace Alpha { static class Helpers { } }\nnamespace alpha.Lower { class X { } }\n",
+        "dotnet_sort_system_directives_first = true",
+    );
+}
+
+#[test]
+fn code_style_organizer_separates_groups_without_system_first() {
+    assert_code_style(
+        "// Copyright header\n// second line\n\nusing Zeta.Collections;\nusing static System.Math;\nusing System.Text;\n// comment attached to Alpha\nusing Alpha;\nusing AliasB = System.Collections.Generic.List<int>;\nusing System;\n\nusing alpha.Lower;\nusing AliasA = Zeta.Collections.Thing;\nusing Microsoft.Win32;\nusing static Alpha.Helpers;\n\nnamespace N\n{\n    using Zeta.Collections;\n    using System.Linq;\n    class C { }\n}\nnamespace Zeta.Collections { class Thing { } }\nnamespace Alpha { static class Helpers { } }\nnamespace alpha.Lower { class X { } }\n",
+        "// Copyright header\n// second line\n\nusing alpha.Lower;\n// comment attached to Alpha\nusing Alpha;\n\nusing Microsoft.Win32;\n\nusing System;\nusing System.Text;\n\nusing Zeta.Collections;\n\nusing static Alpha.Helpers;\nusing static System.Math;\n\nusing AliasA = Zeta.Collections.Thing;\nusing AliasB = System.Collections.Generic.List<int>;\n\nnamespace N\n{\n    using System.Linq;\n\n    using Zeta.Collections;\n    class C { }\n}\nnamespace Zeta.Collections { class Thing { } }\nnamespace Alpha { static class Helpers { } }\nnamespace alpha.Lower { class X { } }\n",
+        "dotnet_sort_system_directives_first = false\ndotnet_separate_import_directive_groups = true",
+    );
+}
+
+#[test]
+fn code_style_organizer_leaves_directives_spanning_preprocessor_directives() {
+    assert_code_style(
+        "using Zeta;\n#if DEBUG\nusing System.Diagnostics;\n#endif\nusing Alpha;\nusing System;\n\nnamespace Zeta { class Z { } }\nnamespace Alpha { class A { } }\n",
+        "using Zeta;\n#if DEBUG\nusing System.Diagnostics;\n#endif\nusing Alpha;\nusing System;\n\nnamespace Zeta { class Z { } }\nnamespace Alpha { class A { } }\n",
+        "dotnet_sort_system_directives_first = true",
+    );
+}
+
+#[test]
+fn code_style_organizer_only_separates_groups_when_already_sorted() {
+    assert_code_style(
+        "using System;\nusing System.Text;\nusing Alpha;\nusing Alpha.Beta;\nusing static System.Math;\nusing X = System.String;\nnamespace Alpha.Beta { class A { } }\n",
+        "using System;\nusing System.Text;\n\nusing Alpha;\nusing Alpha.Beta;\n\nusing static System.Math;\n\nusing X = System.String;\nnamespace Alpha.Beta { class A { } }\n",
+        "dotnet_separate_import_directive_groups = true",
+    );
+}
+
+#[test]
+fn code_style_organizer_with_groups_and_end_of_line() {
+    assert_code_style(
+        "// Copyright header\n// second line\n\nusing Zeta.Collections;\nusing static System.Math;\nusing System.Text;\n// comment attached to Alpha\nusing Alpha;\nusing AliasB = System.Collections.Generic.List<int>;\nusing System;\n\nusing alpha.Lower;\nusing AliasA = Zeta.Collections.Thing;\nusing Microsoft.Win32;\nusing static Alpha.Helpers;\n\nnamespace N\n{\n    using Zeta.Collections;\n    using System.Linq;\n    class C { }\n}\nnamespace Zeta.Collections { class Thing { } }\nnamespace Alpha { static class Helpers { } }\nnamespace alpha.Lower { class X { } }\n",
+        "// Copyright header\r\n// second line\r\n\r\nusing System;\r\nusing System.Text;\r\n\r\nusing alpha.Lower;\r\n// comment attached to Alpha\r\nusing Alpha;\r\n\r\nusing Microsoft.Win32;\r\n\r\nusing Zeta.Collections;\r\n\r\nusing static System.Math;\r\nusing static Alpha.Helpers;\r\n\r\nusing AliasA = Zeta.Collections.Thing;\r\nusing AliasB = System.Collections.Generic.List<int>;\r\n\r\nnamespace N\r\n{\r\n    using System.Linq;\r\n\r\n    using Zeta.Collections;\r\n    class C { }\r\n}\r\nnamespace Zeta.Collections { class Thing { } }\r\nnamespace Alpha { static class Helpers { } }\r\nnamespace alpha.Lower { class X { } }\r\n",
+        "dotnet_sort_system_directives_first = true\ndotnet_separate_import_directive_groups = true\nend_of_line = crlf",
+    );
+}
+
+#[test]
+fn code_style_does_no_whitespace_end_of_line_final_newline_or_charset_formatting() {
+    // `dotnet format style` runs no formatter of the whitespace category: with nothing to
+    // fix, a badly formatted LF file without final newline stays byte for byte.
+    let input = "\u{feff}class C   {\r\n  void M( ) { int x=1;   }\n}";
+    let options = code_style_options(
+        "end_of_line = crlf\ninsert_final_newline = true\ncharset = utf-8\ntrim_trailing_whitespace = true",
+    );
+    let res = format_str_with_mode(input, &options, FormatMode::CodeStyle);
+    assert_eq!(res.formatted, input);
+    assert!(!res.changed);
+}
+
+#[test]
+fn code_style_file_scoped_namespaces_need_csharp_10() {
+    // Checked with a `<LangVersion>9</LangVersion>` project: no change.
+    let input = "namespace N\n{\n    class C\n    {\n        void M() { }\n    }\n}\n";
+    let mut options = code_style_options("csharp_style_namespace_declarations = file_scoped:warning");
+    options.language_version = Some(90);
+    assert_eq!(format_str_with_mode(input, &options, FormatMode::CodeStyle).formatted, input);
+    options.language_version = Some(100);
+    let res = format_str_with_mode(input, &options, FormatMode::CodeStyle);
+    assert!(res.formatted.starts_with("namespace N;\n"), "{}", res.formatted);
+}
+
+#[test]
+fn code_style_skips_rules_that_need_semantic_analysis() {
+    // `this.` removal (IDE0003) needs binding: `csfmt style` leaves it, while the combined
+    // whitespace + style mode keeps applying it.
+    let input = "class C\n{\n    int x;\n    void M()\n    {\n        this.x = 1;\n    }\n}\n";
+    let mut lines = String::from("dotnet_style_qualification_for_field = false:warning");
+    lines.push_str("\ndotnet_diagnostic.IDE0003.severity = warning");
+    let options = code_style_options(&lines);
+    let res = format_str_with_mode(input, &options, FormatMode::CodeStyle);
+    assert_eq!(res.formatted, input);
+    let res = format_str_with_mode(input, &options, FormatMode::Style);
+    assert!(res.formatted.contains("        x = 1;"), "{}", res.formatted);
+}
+
+#[test]
+fn code_style_fixes_of_other_target_frameworks_apply_to_their_active_code() {
+    // CsvHelper: code under `#if !NET` is inactive for the first target framework
+    // (`net10.0`) but `dotnet format style` also runs the analyzers of the
+    // `netstandard2.0` project and writes their fixes.
+    let input = "#if !NET\nnamespace N\n{\n    class C\n    {\n        int M(bool x)\n        {\n            if (x) return 1;\n            return 0;\n        }\n    }\n}\n#endif\n";
+    let mut first = code_style_options("csharp_prefer_braces = true:warning");
+    first.preprocessor_symbols = Some(vec!["NET".to_string()]);
+    let res = format_str_with_mode(input, &first, FormatMode::CodeStyle);
+    assert_eq!(res.formatted, input);
+    let mut other = first.clone();
+    other.preprocessor_symbols = Some(vec!["NETSTANDARD".to_string()]);
+    let fixed = crate::apply_code_style_fixes(&res.formatted, &other);
+    assert_eq!(
+        fixed,
+        "#if !NET\nnamespace N\n{\n    class C\n    {\n        int M(bool x)\n        {\n            if (x)\n            {\n                return 1;\n            }\n\n            return 0;\n        }\n    }\n}\n#endif\n"
+    );
+}
+
+#[test]
+fn code_style_line_end_normalization_covers_every_sourcetext_line_break() {
+    assert_eq!(
+        crate::code_style::normalize_line_endings("a\rb\nc\r\nd\u{85}e\u{2028}f\u{2029}", "\r\n"),
+        "a\r\nb\r\nc\r\nd\r\ne\r\nf\r\n"
+    );
 }

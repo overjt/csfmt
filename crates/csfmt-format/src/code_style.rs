@@ -1,0 +1,312 @@
+//! `FormatMode::CodeStyle`: what `dotnet format style` does to a document.
+//!
+//! `dotnet format style` runs only the formatters of the `CodeStyle` category
+//! (`CodeFormatter.s_codeFormatters` filtered by `FixCategory`), in this order:
+//!
+//! 1. `OrganizeImportsFormatter`, only when `dotnet_sort_system_directives_first` or
+//!    `dotnet_separate_import_directive_groups` is set for the document. When organizing
+//!    changes the document, `EndOfLineFormatter` then rewrites **every** line break of the
+//!    document to `end_of_line` (when set): Roslyn's organizer ignores that option
+//!    (roslyn#44136), so dotnet fixes the line ends of the whole organized document.
+//! 2. The IDE code-style analyzers whose severity reaches `--severity`, with their code
+//!    fixes. A fix replaces syntax nodes and Roslyn's code-action cleanup formats only the
+//!    whitespace around the changed nodes (elastic trivia / `Formatter.Annotation`), with
+//!    the `end_of_line` newline (the platform newline when unset).
+//!
+//! The whitespace, end-of-line, final-newline and charset formatters belong to the
+//! `Whitespace` category and do not run: the rest of the file keeps its bytes.
+
+use csfmt_config::{EndOfLine, FormatOptions};
+use csfmt_syntax::SyntaxKind;
+
+use crate::changes::ChangeTracker;
+use crate::diff::{DiffOp, diff_lines};
+use crate::{FormatMode, organize_imports, parse_source, style};
+
+/// Applies `dotnet format style` to `body` (a document without its BOM).
+pub(crate) fn format_code_style(
+    body: &str,
+    options: &FormatOptions,
+    tracker: &mut ChangeTracker,
+) -> String {
+    let mut current = body.to_string();
+
+    // 1. OrganizeImportsFormatter.
+    if options.import_ordering_configured {
+        let parse = parse_source(&current, options);
+        let fallback = fallback_newline(options);
+        let organized =
+            organize_imports::organize_imports(&current, parse.syntax(), parse.errors(), options, fallback);
+        if organized != current {
+            let next = match configured_eol(options) {
+                Some(eol) => normalize_line_endings(&organized, eol),
+                None => organized,
+            };
+            tracker.record_rule(&current, &next, "IMPORTS", "Fix imports ordering.");
+            current = next;
+        }
+    }
+
+    // 2. Code-style analyzers and their fixes.
+    code_style_fixes(&current, options, Some(tracker))
+}
+
+/// The code-style fixes alone (not on trees with syntax errors: the rules rewrite text and
+/// need a reliable tree).
+pub(crate) fn code_style_fixes(
+    body: &str,
+    options: &FormatOptions,
+    tracker: Option<&mut ChangeTracker>,
+) -> String {
+    if !parse_source(body, options).errors().is_empty() {
+        return body.to_string();
+    }
+    let after_fix = |before: &str, after: &str| format_around_edits(before, after, options);
+    style::apply_style_rules(body, options, tracker, Some(&after_fix))
+}
+
+/// `end_of_line` as `EndOfLineFormatter.TryGetEndOfLine` reads it.
+fn configured_eol(options: &FormatOptions) -> Option<&'static str> {
+    match options.end_of_line {
+        EndOfLine::Lf => Some("\n"),
+        EndOfLine::CrLf => Some("\r\n"),
+        EndOfLine::Cr => Some("\r"),
+        EndOfLine::Preserve => None,
+    }
+}
+
+/// The newline Roslyn writes when it creates line breaks: `end_of_line`, else the platform
+/// newline (`Environment.NewLine`).
+pub(crate) fn fallback_newline(options: &FormatOptions) -> &'static str {
+    configured_eol(options)
+        .or(options.rewritten_whitespace_newline)
+        .unwrap_or(if cfg!(windows) { "\r\n" } else { "\n" })
+}
+
+/// `EndOfLineFormatter`: every line break of `SourceText` (`\r\n`, `\r`, `\n`, U+0085,
+/// U+2028, U+2029) becomes `eol`.
+pub(crate) fn normalize_line_endings(text: &str, eol: &str) -> String {
+    let mut out = String::with_capacity(text.len() + text.len() / 32);
+    let mut chars = text.char_indices().peekable();
+    while let Some((_, c)) = chars.next() {
+        match c {
+            '\r' => {
+                if chars.peek().is_some_and(|&(_, n)| n == '\n') {
+                    chars.next();
+                }
+                out.push_str(eol);
+            }
+            '\n' | '\u{85}' | '\u{2028}' | '\u{2029}' => out.push_str(eol),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Formats the whitespace around the edits that turned `before` into `after`, like the
+/// cleanup of a Roslyn code fix: the tokens a fix creates carry elastic trivia, and only
+/// the gaps between tokens (whitespace and comments) next to such a token, or where tokens
+/// were removed, are formatted. Every other gap keeps its text.
+///
+/// A formatted gap takes the whitespace formatter's result, written with Roslyn's newline
+/// ([`fallback_newline`]); after a new `}` that ends a line, `ElasticTriviaFormattingRule`
+/// adds a blank line before what follows (`LineBreaksAfterCloseBrace`), unless that is
+/// `}`, `else`, `catch`, `finally`, the `while` of a `do` or the end of the file.
+///
+/// Falls back to `after` when the token sequences cannot be aligned.
+pub(crate) fn format_around_edits(before: &str, after: &str, options: &FormatOptions) -> String {
+    if before == after {
+        return after.to_string();
+    }
+    let Some(before_tokens) = tokens_and_gaps(before, options) else {
+        return after.to_string();
+    };
+    let Some(after_tokens) = tokens_and_gaps(after, options) else {
+        return after.to_string();
+    };
+    let n = after_tokens.tokens.len();
+
+    // Token-level diff: which tokens of `after` are new, and where tokens were removed.
+    let key = |t: &(SyntaxKind, String)| format!("{:?}\u{0}{}", t.0, t.1);
+    let old_keys: Vec<String> = before_tokens.tokens.iter().map(key).collect();
+    let new_keys: Vec<String> = after_tokens.tokens.iter().map(key).collect();
+    let old_refs: Vec<&str> = old_keys.iter().map(String::as_str).collect();
+    let new_refs: Vec<&str> = new_keys.iter().map(String::as_str).collect();
+    let mut is_new = vec![false; n];
+    // `touched[k]`: gap `k` (before token `k`; `n` = after the last token) is formatted.
+    let mut touched = vec![false; n + 1];
+    let mut next_new = 0usize;
+    // Index in `before` of the token matched to the previous `after` token.
+    let mut prev_old: Option<usize> = None;
+    for op in diff_lines(&old_refs, &new_refs) {
+        match op {
+            DiffOp::Equal(oi, ni) => {
+                // Tokens removed between two kept tokens, or a gap whose text the fix changed.
+                let removed = prev_old.map_or(oi > 0, |p| oi != p + 1);
+                let gap_changed = before_tokens.gap_text(before, oi) != after_tokens.gap_text(after, ni);
+                if removed || gap_changed {
+                    touched[ni] = true;
+                }
+                prev_old = Some(oi);
+                next_new = ni + 1;
+            }
+            DiffOp::Insert(ni) => {
+                is_new[ni] = true;
+                touched[ni] = true;
+                touched[ni + 1] = true;
+                next_new = ni + 1;
+            }
+            DiffOp::Delete(_) => {
+                touched[next_new] = true;
+            }
+        }
+    }
+    if prev_old.map_or(!before_tokens.tokens.is_empty(), |p| p + 1 != before_tokens.tokens.len())
+        || before_tokens.gap_text(before, before_tokens.tokens.len()) != after_tokens.gap_text(after, n)
+    {
+        touched[n] = true;
+    }
+    if !touched.iter().any(|&t| t) {
+        return after.to_string();
+    }
+
+    let mut ws_options = options.clone();
+    // Only the gaps are taken from this run: the file's own final newline and encoding
+    // stay as they are.
+    ws_options.insert_final_newline = None;
+    ws_options.charset = csfmt_config::Charset::Preserve;
+    let formatted = crate::format_impl(after, &ws_options, FormatMode::Whitespace, true).formatted;
+    let formatted = formatted.strip_prefix('\u{feff}').unwrap_or(&formatted).to_string();
+    let Some(formatted_tokens) = tokens_and_gaps(&formatted, options) else {
+        return after.to_string();
+    };
+    if formatted_tokens.tokens.len() != n {
+        return after.to_string();
+    }
+    let newline = fallback_newline(options);
+
+    let mut out = String::with_capacity(after.len() + 64);
+    for k in 0..=n {
+        let a_text = after_tokens.gap_text(after, k);
+        if touched[k] {
+            let f_text = formatted_tokens.gap_text(&formatted, k);
+            let elastic = (k > 0 && is_new[k - 1]) || (k < n && is_new[k]);
+            let mut gap = if elastic || normalize_line_endings(f_text, "\n") != normalize_line_endings(a_text, "\n") {
+                rewrite_newlines(f_text, newline)
+            } else {
+                a_text.to_string()
+            };
+            if k > 0 && is_new[k - 1] && after_tokens.tokens[k - 1].1 == "}" {
+                let next = after_tokens.tokens.get(k).map(|t| t.1.as_str());
+                let next_is_do_while = next == Some("while") && closes_do_body(&after_tokens, k - 1);
+                if !matches!(next, None | Some("}" | "else" | "catch" | "finally")) && !next_is_do_while {
+                    gap = ensure_blank_line(&gap, newline);
+                }
+            }
+            out.push_str(&gap);
+        } else {
+            out.push_str(a_text);
+        }
+        if k < n {
+            let (s, e) = after_tokens.ranges[k];
+            out.push_str(&after[s..e]);
+        }
+    }
+    out
+}
+
+struct TokensAndGaps {
+    tokens: Vec<(SyntaxKind, String)>,
+    /// Byte range of each token.
+    ranges: Vec<(usize, usize)>,
+    /// Kind of the parent node of each `}`-ish token's enclosing statement (for `do`).
+    parents: Vec<SyntaxKind>,
+}
+
+impl TokensAndGaps {
+    /// Gap `k`: the text before token `k` (after the previous one); `k == len` is the text
+    /// after the last token.
+    fn gap_text<'a>(&self, text: &'a str, k: usize) -> &'a str {
+        let start = if k == 0 { 0 } else { self.ranges[k - 1].1 };
+        let end = self.ranges.get(k).map_or(text.len(), |r| r.0);
+        &text[start..end]
+    }
+}
+
+/// The tokens of `text` (without the end-of-file token) and their ranges.
+fn tokens_and_gaps(text: &str, options: &FormatOptions) -> Option<TokensAndGaps> {
+    let parse = parse_source(text, options);
+    let mut tokens = Vec::new();
+    let mut ranges = Vec::new();
+    let mut parents = Vec::new();
+    collect_tokens(parse.syntax(), SyntaxKind::CompilationUnit, &mut tokens, &mut ranges, &mut parents);
+    Some(TokensAndGaps { tokens, ranges, parents })
+}
+
+fn collect_tokens(
+    node: &csfmt_syntax::SyntaxNode,
+    parent: SyntaxKind,
+    tokens: &mut Vec<(SyntaxKind, String)>,
+    ranges: &mut Vec<(usize, usize)>,
+    parents: &mut Vec<SyntaxKind>,
+) {
+    for child in node.children() {
+        if let Some(n) = child.as_node() {
+            collect_tokens(n, node.kind(), tokens, ranges, parents);
+        } else if let Some(t) = child.as_token() {
+            if t.kind == SyntaxKind::Eof || t.range.start == t.range.end {
+                continue;
+            }
+            tokens.push((t.kind, t.text.clone()));
+            ranges.push((t.range.start, t.range.end));
+            // A block's `}`: record the block's parent (`DoStatement` for `do { } while`).
+            parents.push(if node.kind() == SyntaxKind::Block { parent } else { node.kind() });
+        }
+    }
+}
+
+/// The `}` at `index` closes the body of a `do` statement.
+fn closes_do_body(tokens: &TokensAndGaps, index: usize) -> bool {
+    tokens.parents.get(index) == Some(&SyntaxKind::DoStatement)
+}
+
+/// Writes every line break of `gap` outside comments with `newline`.
+fn rewrite_newlines(gap: &str, newline: &str) -> String {
+    let mut out = String::with_capacity(gap.len() + 4);
+    let bytes = gap.as_bytes();
+    let mut i = 0;
+    while i < gap.len() {
+        if gap[i..].starts_with("/*") {
+            let end = gap[i + 2..].find("*/").map_or(gap.len(), |p| i + 2 + p + 2);
+            out.push_str(&gap[i..end]);
+            i = end;
+        } else if gap[i..].starts_with("//") {
+            let end = gap[i..].find(['\r', '\n']).map_or(gap.len(), |p| i + p);
+            out.push_str(&gap[i..end]);
+            i = end;
+        } else if bytes[i] == b'\r' {
+            i += if bytes.get(i + 1) == Some(&b'\n') { 2 } else { 1 };
+            out.push_str(newline);
+        } else if bytes[i] == b'\n' {
+            i += 1;
+            out.push_str(newline);
+        } else {
+            let c = gap[i..].chars().next().unwrap_or(' ');
+            out.push(c);
+            i += c.len_utf8();
+        }
+    }
+    out
+}
+
+/// A gap that breaks the line once gets a second line break (a blank line) before its
+/// trailing indentation.
+fn ensure_blank_line(gap: &str, newline: &str) -> String {
+    let breaks = gap.matches('\n').count() + gap.matches('\r').count() - gap.matches("\r\n").count();
+    if breaks != 1 || gap.contains("//") || gap.contains("/*") || gap.contains('#') {
+        return gap.to_string();
+    }
+    let indent_start = gap.rfind(['\n', '\r']).map_or(0, |p| p + 1);
+    let (head, indent) = gap.split_at(indent_start);
+    format!("{head}{newline}{indent}")
+}

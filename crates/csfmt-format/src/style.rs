@@ -13,7 +13,7 @@
 //! - `csharp_style_conditional_delegate_call` (`IDE1005`)
 //! - `csharp_style_prefer_not_pattern` (`IDE0083`)
 //! - `dotnet_style_coalesce_expression` (`IDE0029` / `IDE0030`)
-//! - `csharp_style_prefer_compound_assignment` (`IDE0054` / `IDE0074`)
+//! - `dotnet_style_prefer_compound_assignment` (`IDE0054` / `IDE0074`)
 //! - `dotnet_style_null_propagation` (`IDE0031`)
 //! - `dotnet_style_object_initializer` (`IDE0017`)
 //! - `dotnet_style_collection_initializer` (`IDE0028`)
@@ -41,10 +41,16 @@ use crate::TextEdit;
 use crate::cst::{CstIndex, apply_edits, overlaps_any_error, target_eol};
 
 /// Applies all enabled syntactic style transformations before whitespace formatting.
+///
+/// `after_fix` is `Some` for `dotnet format style` ([`crate::FormatMode::CodeStyle`]):
+/// rules that need semantic analysis do not run (see [`SEMANTIC_RULES`]), and every
+/// rule's output goes through `after_fix(before, after)`, which formats the whitespace
+/// around the fix.
 pub(crate) fn apply_style_rules(
     source: &str,
     options: &FormatOptions,
     mut tracker: Option<&mut ChangeTracker>,
+    after_fix: Option<&dyn Fn(&str, &str) -> String>,
 ) -> String {
     let resolved = options.with_roslyn_style_defaults();
     let options = &resolved;
@@ -52,7 +58,12 @@ pub(crate) fn apply_style_rules(
     // Runs one rule and records its edits under the rule's diagnostic id.
     macro_rules! step {
         ($rule:ident, $id:expr, $desc:expr) => {{
-            let next = $rule(&current, options);
+            let skip = after_fix.is_some() && SEMANTIC_RULES.contains(&$id);
+            let next = if skip { current.clone() } else { $rule(&current, options) };
+            let next = match after_fix {
+                Some(f) if next != current => f(&current, &next),
+                _ => next,
+            };
             if next != current {
                 if let Some(t) = tracker.as_deref_mut() {
                     t.record_rule(&current, &next, $id, $desc);
@@ -140,6 +151,39 @@ pub(crate) fn apply_style_rules(
     current
 }
 
+/// Rules whose analyzer or fix needs semantic analysis (binding, types, data flow), which
+/// `csfmt style` leaves alone rather than risk a fix `dotnet format style` would not make.
+/// The step ids of [`apply_style_rules`]; each covers its sibling ids (IDE0029 also
+/// covers IDE0030, IDE0020 covers IDE0038, IDE0007 covers IDE0008).
+pub(crate) const SEMANTIC_RULES: &[&str] = &[
+    // `readonly` fields: every write to the field, in every partial part (data flow).
+    "IDE0044",
+    // Predefined type names: `Int32` must bind to `System.Int32`.
+    "IDE0049",
+    // Inline `out` variables, throw expressions: data flow.
+    "IDE0018",
+    "IDE0016",
+    // Conditional delegate call: the target must be a delegate.
+    "IDE1005",
+    // `is not` pattern: not inside expression trees (`Expression<T>` lambdas).
+    "IDE0083",
+    // Coalesce, null propagation, object / collection initializers, pattern matching,
+    // index / range operators, tuple names, `this.`, `var`, switch expressions: types and
+    // symbols.
+    "IDE0029",
+    "IDE0031",
+    "IDE0017",
+    "IDE0028",
+    "IDE0020",
+    "IDE0019",
+    "IDE0056",
+    "IDE0057",
+    "IDE0033",
+    "IDE0003",
+    "IDE0007",
+    "IDE0066",
+];
+
 // =============================================================================
 // 1. `csharp_style_namespace_declarations`
 // =============================================================================
@@ -148,7 +192,10 @@ fn apply_namespace_declaration_style(source: &str, options: &FormatOptions) -> S
     match options.namespace_declarations {
         NamespaceDeclarationPreference::Preserve => source.to_string(),
         NamespaceDeclarationPreference::FileScoped => {
-            if options.is_rule_disabled("IDE0161", Some("csharp_style_namespace_declarations")) {
+            // File-scoped namespaces need C# 10 (`ConvertToFileScopedNamespaceDiagnosticAnalyzer`).
+            if options.is_rule_disabled("IDE0161", Some("csharp_style_namespace_declarations"))
+                || !options.language_at_least(100)
+            {
                 return source.to_string();
             }
             convert_to_file_scoped_namespace(source, options)
@@ -1879,6 +1926,23 @@ fn apply_expression_bodied_members(source: &str, options: &FormatOptions) -> Str
     } else {
         options.expression_bodied_accessors
     };
+
+    // Expression bodies need C# 6 (methods, operators, read-only properties and indexers)
+    // or C# 7 (constructors, accessors); converting to block bodies is always possible.
+    let gate = |pref: ExpressionBodyPreference, version: u16| match pref {
+        ExpressionBodyPreference::True | ExpressionBodyPreference::WhenOnSingleLine
+            if !options.language_at_least(version) =>
+        {
+            ExpressionBodyPreference::Preserve
+        }
+        other => other,
+    };
+    let eff_methods = gate(eff_methods, 60);
+    let eff_operators = gate(eff_operators, 60);
+    let eff_properties = gate(eff_properties, 60);
+    let eff_indexers = gate(eff_indexers, 60);
+    let eff_ctors = gate(eff_ctors, 70);
+    let eff_accessors = gate(eff_accessors, 70);
 
     let any_member_pref = !matches!(
         (
@@ -5261,7 +5325,7 @@ fn tokens_reference_ident(
 
 
 // =============================================================================
-// 22. `csharp_style_prefer_compound_assignment` (IDE0054 / IDE0074)
+// 22. `dotnet_style_prefer_compound_assignment` (IDE0054 / IDE0074)
 // =============================================================================
 
 fn apply_prefer_compound_assignment(source: &str, options: &FormatOptions) -> String {
@@ -5270,12 +5334,12 @@ fn apply_prefer_compound_assignment(source: &str, options: &FormatOptions) -> St
     }
     let allow_binary = !options.is_rule_disabled(
         "IDE0054",
-        Some("csharp_style_prefer_compound_assignment"),
+        Some("dotnet_style_prefer_compound_assignment"),
     );
-    let allow_coalesce = !options.is_rule_disabled(
-        "IDE0074",
-        Some("csharp_style_prefer_compound_assignment"),
-    );
+    // `x = x ?? y` is reported by the same analyzer (IDE0054, not IDE0074, which is
+    // `x ?? (x = y)`), and only from C# 8 (`AbstractUseCompoundAssignmentDiagnosticAnalyzer`
+    // `IsSupported`).
+    let allow_coalesce = allow_binary && options.language_at_least(80);
     if !allow_binary && !allow_coalesce {
         return source.to_string();
     }

@@ -45,6 +45,8 @@ impl Verbosity {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MinSeverity {
+    /// `hidden`: `dotnet format style --severity hidden` also fixes `silent` rules.
+    Hidden,
     Info,
     Warn,
     Error,
@@ -53,18 +55,19 @@ pub enum MinSeverity {
 impl MinSeverity {
     pub fn parse(value: &str) -> Result<Self, String> {
         match value.to_ascii_lowercase().as_str() {
+            "hidden" | "silent" => Ok(Self::Hidden),
             "info" | "suggestion" => Ok(Self::Info),
             "warn" | "warning" => Ok(Self::Warn),
             "error" => Ok(Self::Error),
             _ => Err(format!(
-                "invalid severity '{value}' (expected info, warn, or error)"
+                "invalid severity '{value}' (expected hidden, info, warn, or error)"
             )),
         }
     }
 
     pub const fn matches_lint_severity(self, sev: LintSeverity) -> bool {
         match self {
-            Self::Info => true,
+            Self::Hidden | Self::Info => true,
             Self::Warn => matches!(sev, LintSeverity::Warning | LintSeverity::Error),
             Self::Error => matches!(sev, LintSeverity::Error),
         }
@@ -95,6 +98,8 @@ pub struct FormatArgs {
     pub verify_no_changes: bool,
     pub diff: bool,
     pub style: bool,
+    /// `csfmt style`: only what `dotnet format style` does (no whitespace formatting).
+    pub code_style: bool,
     pub fix_naming: bool,
     pub folder: bool,
     pub no_restore: bool,
@@ -200,7 +205,13 @@ pub fn parse_args(raw: Vec<String>) -> Result<Command, String> {
         "whitespace" => parse_format_args(&raw[1..], false),
         // `csfmt format` / bare `csfmt` mirror `dotnet format`: whitespace + code style.
         "format" => parse_format_args(&raw[1..], true),
-        "style" => parse_format_args(&raw[1..], true),
+        "style" => parse_format_args(&raw[1..], true).map(|cmd| match cmd {
+            Command::Format(mut args) => {
+                args.code_style = true;
+                Command::Format(args)
+            }
+            other => other,
+        }),
         "analyzers" => Err(
             "`analyzers` is not supported: csfmt does not execute Roslyn analyzers (CA*, \
              third-party NuGet analyzers). Built-in IDE code-style rules run with `csfmt style`; \
@@ -442,6 +453,7 @@ fn parse_format_args(args: &[String], default_style: bool) -> Result<Command, St
         verify_no_changes,
         diff,
         style,
+        code_style: false,
         fix_naming,
         folder,
         no_restore,
