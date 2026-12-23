@@ -1327,7 +1327,10 @@ csharp_style_namespace_declarations = unset
         );
 
         let opts = resolve_options(Path::new("/repo/sub/Test.cs"), &fs);
-        assert_eq!(opts.end_of_line, EndOfLine::Preserve);
+        // (`end_of_line = unset` is no reset for dotnet format: an unknown value, the
+        // platform newline.)
+        let platform = if cfg!(windows) { EndOfLine::CrLf } else { EndOfLine::Lf };
+        assert_eq!(opts.end_of_line, platform);
         assert_eq!(opts.max_line_length, None);
         assert_eq!(opts.prefer_braces, PreferBraces::WhenMultiline);
         assert_eq!(opts.severity_for("csharp_prefer_braces"), None);

@@ -77,16 +77,13 @@ pub(crate) fn format_spacing_with_cst(
     for i in 0..cst.tokens.len() {
         // Roslyn always strips trailing horizontal whitespace immediately after a code token
         // before an end-of-line (without touching trailing whitespace inside comments).
-        // (Inside a multi-line collection initializer, Roslyn keeps it when a comment follows.)
+        // (Inside a multi-line collection initializer, Roslyn keeps it when complex trivia
+        // follows, a comment, documentation comment or directive: `ComplexTrivia.ShouldFormat`
+        // with spacing suppressed. Not before a collection expression's `[`, where the
+        // suppression starts.)
         let frozen_before_comment = frozen.freezes_gap_before(i + 1)
-            && cst.tokens.get(i + 1).is_some_and(|next| {
-                next.token.leading_trivia.iter().any(|t| {
-                    matches!(
-                        t.kind,
-                        SyntaxKind::SingleLineComment | SyntaxKind::MultiLineComment
-                    )
-                })
-            });
+            && !frozen.is_collection_expression_open(cst, i + 1)
+            && crate::indent::complex_gap(cst, i + 1);
         // (Inside a declaration whose spacing is suppressed, Roslyn leaves trivia holding a
         // comment or a directive alone: `ComplexTrivia.ShouldFormat`.)
         let suppressed_complex = (declarations.get(i + 1).copied().unwrap_or(false)

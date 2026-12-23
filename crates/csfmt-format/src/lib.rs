@@ -297,8 +297,9 @@ pub(crate) fn format_impl(
         // The pass parses twice: run it only when it can change something, i.e. when a
         // directive is not normalized (trailing whitespace, spacing) or some line break
         // differs from `newline`.
+        // (Lines split at `\r` too: `end_of_line = cr` makes them lone CRs.)
         let directive_with_trailing_whitespace = body.contains('#')
-            && body.lines().any(|l| {
+            && body.split(['\n', '\r']).any(|l| {
                 let l = l.trim_start();
                 l.starts_with('#') && rewritten_trivia::may_rewrite_directive(l, options)
             });

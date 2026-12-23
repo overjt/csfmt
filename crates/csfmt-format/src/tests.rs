@@ -13418,3 +13418,180 @@ fn a_comma_starting_a_line_in_an_enum_moves_with_the_enum_declaration() {
         &options,
     );
 }
+
+#[test]
+fn complex_trivia_inside_multi_line_initializers_keeps_its_line_breaks() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401) on Unix (platform newline `\n`).
+    // Roslyn's `ComplexTrivia.ShouldFormat` returns false where spacing is suppressed
+    // (`AddSuppressAllOperationIfOnMultipleLine` of a multi-line array or collection
+    // initializer): misaligned comments, trailing whitespace and CRLF line breaks stay.
+    {
+        let mut options = test_options();
+        options.end_of_line = EndOfLine::Preserve;
+        options.rewritten_whitespace_newline = Some("\n");
+        options.preprocessor_symbols = Some(Vec::new());
+        assert_eq!(
+            format_str("class C\r\n{\r\n    void M()\r\n    {\r\n        var x = new P(new[]\r\n        {\r\n            new A(1),\r\n               //misaligned\r\n            new A(2), \r\n            //trailing above\r\n            new A(3),\r\n\t\t\t//tabs\r\n            new A(4),  // trailing  \r\n            new A(5),\r\n            /* block */  \r\n            new A(6),\r\n        });\r\n        var y = new List<int> {\r\n            1, \r\n            // c\r\n            2 };\r\n    }\r\n}\r\n", &options).formatted,
+            "class C\r\n{\r\n    void M()\r\n    {\r\n        var x = new P(new[]\r\n        {\r\n            new A(1),\r\n               //misaligned\r\n            new A(2), \r\n            //trailing above\r\n            new A(3),\r\n\t\t\t//tabs\r\n            new A(4),  // trailing  \r\n            new A(5),\r\n            /* block */  \r\n            new A(6),\r\n        });\r\n        var y = new List<int> {\r\n            1, \r\n            // c\r\n            2 };\r\n    }\r\n}\r\n"
+        );
+    }
+    {
+        let mut options = test_options();
+        options.end_of_line = EndOfLine::Preserve;
+        options.rewritten_whitespace_newline = Some("\n");
+        options.preprocessor_symbols = Some(Vec::new());
+        assert_eq!(
+            format_str("class C\n{\n    int[] A => new int[]\n    {\n        #region Security\n        \n        1,\n        2,   \n        \n        3,\n        // c   \n        \n        4,\n    #endregion\n        \n        5,\n      #if DEBUG  \n        6,\n        #endif\n    };\n}\n", &options).formatted,
+            "class C\n{\n    int[] A => new int[]\n    {\n        #region Security\n        \n        1,\n        2,\n\n        3,\n        // c   \n        \n        4,\n    #endregion\n        \n        5,\n      #if DEBUG  \n        6,\n        #endif\n    };\n}\n"
+        );
+    }
+    {
+        let mut options = test_options();
+        options.end_of_line = EndOfLine::Preserve;
+        options.rewritten_whitespace_newline = Some("\n");
+        options.preprocessor_symbols = Some(Vec::new());
+        assert_eq!(
+            format_str("class C\r\n{\r\n    int[] a =\r\n    [\r\n        1, \r\n          // misaligned\r\n        2,\r\n        #region R\r\n        \r\n        3,\r\n        #endregion\r\n    ];\r\n    int[] b = [ // c\r\n        1,\r\n    ];\r\n    int[] c =   // before bracket\r\n      [\r\n        1,\r\n      ];\r\n    void M(\r\n        [A(1), \r\n          // misaligned\r\n         B] int x,\r\n        int y)\r\n    {\r\n        var d = new Dictionary<int, int>\r\n        {\r\n            [1] = 2, \r\n               /* c */\r\n            [3] = 4,\r\n        };\r\n        var e = new X\r\n        {\r\n            A = 1, \r\n              // obj init\r\n            B = 2,\r\n        };\r\n        var f = new X\r\n        {\r\n            Items =\r\n            {\r\n                1, \r\n                  // nested\r\n                2,\r\n            },\r\n        };\r\n    }\r\n}\r\n", &options).formatted,
+            "class C\r\n{\r\n    int[] a =\r\n    [\r\n        1, \r\n          // misaligned\r\n        2,\r\n        #region R\r\n        \r\n        3,\r\n        #endregion\r\n    ];\r\n    int[] b = [ // c\r\n        1,\r\n    ];\r\n    int[] c =   // before bracket\r\n      [\r\n        1,\r\n      ];\r\n    void M(\r\n        [A(1), \r\n          // misaligned\r\n         B] int x,\r\n        int y)\r\n    {\r\n        var d = new Dictionary<int, int>\r\n        {\r\n            [1] = 2,\n            /* c */\n            [3] = 4,\r\n        };\r\n        var e = new X\r\n        {\r\n            A = 1,\n            // obj init\n            B = 2,\r\n        };\r\n        var f = new X\r\n        {\r\n            Items =\r\n            {\r\n                1, \r\n                  // nested\r\n                2,\r\n            },\r\n        };\r\n    }\r\n}\r\n"
+        );
+    }
+    {
+        let mut options = test_options();
+        options.end_of_line = EndOfLine::Preserve;
+        options.rewritten_whitespace_newline = Some("\n");
+        options.preprocessor_symbols = Some(Vec::new());
+        options.indent_style = IndentStyle::Tab;
+        assert_eq!(
+            format_str("class C\r\n{\r\n    int[] a =\r\n    [\r\n        1, \r\n          // misaligned\r\n        2,\r\n        #region R\r\n        \r\n        3,\r\n        #endregion\r\n    ];\r\n    int[] b = [ // c\r\n        1,\r\n    ];\r\n    int[] c =   // before bracket\r\n      [\r\n        1,\r\n      ];\r\n    void M(\r\n        [A(1), \r\n          // misaligned\r\n         B] int x,\r\n        int y)\r\n    {\r\n        var d = new Dictionary<int, int>\r\n        {\r\n            [1] = 2, \r\n               /* c */\r\n            [3] = 4,\r\n        };\r\n        var e = new X\r\n        {\r\n            A = 1, \r\n              // obj init\r\n            B = 2,\r\n        };\r\n        var f = new X\r\n        {\r\n            Items =\r\n            {\r\n                1, \r\n                  // nested\r\n                2,\r\n            },\r\n        };\r\n    }\r\n}\r\n", &options).formatted,
+            "class C\r\n{\n\tint[] a =\n\t[\n\t\t1, \r\n          // misaligned\r\n        2,\r\n        #region R\r\n        \r\n        3,\r\n        #endregion\r\n    ];\n\tint[] b = [ // c\r\n        1,\n\t];\n\tint[] c =   // before bracket\n\t  [\n\t\t1,\n\t  ];\n\tvoid M(\n\t\t[A(1), \r\n          // misaligned\r\n         B] int x,\n\t\tint y)\n\t{\n\t\tvar d = new Dictionary<int, int>\n\t\t{\n\t\t\t[1] = 2,\n\t\t\t/* c */\n\t\t\t[3] = 4,\n\t\t};\n\t\tvar e = new X\n\t\t{\n\t\t\tA = 1,\n\t\t\t// obj init\n\t\t\tB = 2,\n\t\t};\n\t\tvar f = new X\n\t\t{\n\t\t\tItems =\n\t\t\t{\n\t\t\t\t1, \r\n                  // nested\r\n                2,\n\t\t\t},\n\t\t};\n\t}\r\n}\r\n"
+        );
+    }
+}
+
+#[test]
+fn complex_trivia_in_suppressed_parameters_and_declarations_keeps_its_line_breaks() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401) on Unix (platform newline `\n`).
+    // The same for a parameter with multi-line attributes (`[` to the parameter's last token)
+    // and, under `csharp_space_around_declaration_statements = ignore`, a whole declaration
+    // (`SuppressVariableDeclaration`), whitespace-only lines with a directive included.
+    {
+        let mut options = test_options();
+        options.end_of_line = EndOfLine::Preserve;
+        options.rewritten_whitespace_newline = Some("\n");
+        options.preprocessor_symbols = Some(Vec::new());
+        assert_eq!(
+            format_str("class C\r\n{\r\n    void M(\r\n        [A(1),\r\n        \r\n        #region R\r\n         B] int x,\r\n        int y)\r\n    {\r\n        var d = new List<int>\r\n        {\r\n            1,\r\n#if FOO\r\n            2,\r\n   #endif  \r\n            \r\n            3, /* a */  \r\n            /// doc\r\n            4,\r\n        };\r\n        int z = 1 +\r\n          // c  \r\n             \r\n        2;\r\n        var e = new[] {\r\n           1, // t\r\n              // u\r\n           2 };\r\n    }\r\n}\r\n", &options).formatted,
+            "class C\r\n{\r\n    void M(\r\n        [A(1),\r\n        \r\n        #region R\r\n         B] int x,\r\n        int y)\r\n    {\r\n        var d = new List<int>\r\n        {\r\n            1,\r\n#if FOO\r\n            2,\r\n   #endif  \r\n            \r\n            3, /* a */  \r\n            /// doc\r\n            4,\r\n        };\r\n        int z = 1 +\n        // c  \n\n        2;\r\n        var e = new[] {\r\n           1, // t\r\n              // u\r\n           2 };\r\n    }\r\n}\r\n"
+        );
+    }
+    {
+        let mut options = test_options();
+        options.end_of_line = EndOfLine::Preserve;
+        options.rewritten_whitespace_newline = Some("\n");
+        options.preprocessor_symbols = Some(Vec::new());
+        options.space_around_declaration_statements = DeclarationStatementSpacing::Ignore;
+        assert_eq!(
+            format_str("class C\r\n{\r\n    int[] a =\r\n    [\r\n        1, \r\n          // misaligned\r\n        2,\r\n        #region R\r\n        \r\n        3,\r\n        #endregion\r\n    ];\r\n    int[] b = [ // c\r\n        1,\r\n    ];\r\n    int[] c =   // before bracket\r\n      [\r\n        1,\r\n      ];\r\n    void M(\r\n        [A(1), \r\n          // misaligned\r\n         B] int x,\r\n        int y)\r\n    {\r\n        var d = new Dictionary<int, int>\r\n        {\r\n            [1] = 2, \r\n               /* c */\r\n            [3] = 4,\r\n        };\r\n        var e = new X\r\n        {\r\n            A = 1, \r\n              // obj init\r\n            B = 2,\r\n        };\r\n        var f = new X\r\n        {\r\n            Items =\r\n            {\r\n                1, \r\n                  // nested\r\n                2,\r\n            },\r\n        };\r\n    }\r\n}\r\n", &options).formatted,
+            "class C\r\n{\r\n    int[] a =\r\n    [\r\n        1, \r\n          // misaligned\r\n        2,\r\n        #region R\r\n        \r\n        3,\r\n        #endregion\r\n    ];\r\n    int[] b = [ // c\r\n        1,\r\n    ];\r\n    int[] c =   // before bracket\r\n      [\r\n        1,\r\n      ];\r\n    void M(\r\n        [A(1), \r\n          // misaligned\r\n         B] int x,\r\n        int y)\r\n    {\r\n        var d = new Dictionary<int, int>\r\n        {\r\n            [1] = 2, \r\n               /* c */\r\n            [3] = 4,\r\n        };\r\n        var e = new X\r\n        {\r\n            A = 1, \r\n              // obj init\r\n            B = 2,\r\n        };\r\n        var f = new X\r\n        {\r\n            Items =\r\n            {\r\n                1, \r\n                  // nested\r\n                2,\r\n            },\r\n        };\r\n    }\r\n}\r\n"
+        );
+    }
+}
+
+#[test]
+fn documentation_comment_then_blank_line_then_directive_is_not_rewritten() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401) on Unix (platform newline `\n`).
+    // `CodeShapeAnalyzer.OnEndOfLine` resets the indentation after a blank line, so a directive
+    // below a `///` comment and a blank line is at column 0: the span keeps its CRLF. Right
+    // below the comment it looks indented and the span is rewritten (platform newline).
+    {
+        let mut options = test_options();
+        options.end_of_line = EndOfLine::Preserve;
+        options.rewritten_whitespace_newline = Some("\n");
+        options.preprocessor_symbols = Some(Vec::new());
+        assert_eq!(
+            format_str("namespace N\r\n{\r\n    class A { }\r\n    /// <summary>x</summary>\r\n#if NET7\r\n    [Obsolete]\r\n#endif\r\n    class B { }\r\n}\r\n", &options).formatted,
+            "namespace N\r\n{\r\n    class A { }\n    /// <summary>x</summary>\r\n#if NET7\r\n    [Obsolete]\r\n#endif\r\n    class B { }\r\n}\r\n"
+        );
+    }
+    {
+        let mut options = test_options();
+        options.end_of_line = EndOfLine::Preserve;
+        options.rewritten_whitespace_newline = Some("\n");
+        options.preprocessor_symbols = Some(Vec::new());
+        assert_eq!(
+            format_str("/// <summary>file</summary>\r\n\r\n#if X\r\nclass Z { }\r\n#endif\r\nclass C\r\n{\r\n    int a;\r\n    /// <summary>x</summary>\r\n\r\n    #region R\r\n    int b;\r\n    #endregion\r\n    /// <summary>x</summary>\r\n    \r\n#pragma warning disable X\r\n    int c;\r\n    /// <summary>x</summary>\r\n    /// <remarks>y</remarks>\r\n\r\n#nullable enable\r\n    int d;\r\n    /// <summary>x</summary>\r\n    // plain\r\n\r\n#if X\r\n    int e;\r\n#endif\r\n    /// <summary>x</summary>\r\n\r\n\r\n#region S\r\n    int f;\r\n#endregion\r\n    /// <summary>x</summary>\r\n\r#if X\r\n    int g;\r\n#endif\r\n}\r\n", &options).formatted,
+            "/// <summary>file</summary>\r\n\r\n#if X\r\nclass Z { }\r\n#endif\r\nclass C\r\n{\r\n    int a;\r\n    /// <summary>x</summary>\r\n\r\n    #region R\r\n    int b;\n    #endregion\r\n    /// <summary>x</summary>\r\n\n#pragma warning disable X\r\n    int c;\r\n    /// <summary>x</summary>\r\n    /// <remarks>y</remarks>\r\n\r\n#nullable enable\r\n    int d;\n    /// <summary>x</summary>\r\n    // plain\n\n#if X\r\n    int e;\r\n#endif\r\n    /// <summary>x</summary>\r\n\n\n    #region S\r\n    int f;\n    #endregion\r\n    /// <summary>x</summary>\r\n\n#if X\r\n    int g;\r\n#endif\r\n}\r\n"
+        );
+    }
+}
+
+#[test]
+fn complex_trivia_before_a_collection_expression_bracket_is_formatted() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401) on Unix (platform newline `\n`).
+    // A collection expression's suppression starts at its `[`: the trivia before it is not
+    // suppressed (its whitespace-only lines are emptied, its line breaks rewritten).
+    {
+        let mut options = test_options();
+        options.end_of_line = EndOfLine::Preserve;
+        options.rewritten_whitespace_newline = Some("\n");
+        options.preprocessor_symbols = Some(Vec::new());
+        assert_eq!(
+            format_str("class C\r\n{\r\n    int[] c = // before bracket\r\n      \r\n      [\r\n        1,\r\n      ];\r\n    int[] d =\r\n#if X\r\n#endif\r\n      \r\n    [\r\n        1, \r\n        \r\n        // e\r\n      ];\r\n    int[] e = new int[]\r\n#region R\r\n        \r\n    {\r\n        1,\r\n    };\r\n    int[] f =\r\n        // g\r\n        \r\n        [1, 2];\r\n}\r\n", &options).formatted,
+            "class C\r\n{\r\n    int[] c = // before bracket\n\n      [\r\n        1,\r\n      ];\r\n    int[] d =\n#if X\r\n#endif\r\n\n    [\r\n        1, \r\n        \r\n        // e\r\n      ];\r\n    int[] e = new int[]\r\n#region R\r\n        \r\n    {\r\n        1,\r\n    };\r\n    int[] f =\n        // g\n\n        [1, 2];\r\n}\r\n"
+        );
+    }
+    {
+        let mut options = test_options();
+        options.end_of_line = EndOfLine::Preserve;
+        options.rewritten_whitespace_newline = Some("\n");
+        options.preprocessor_symbols = Some(Vec::new());
+        options.indent_style = IndentStyle::Tab;
+        assert_eq!(
+            format_str("class C\r\n{\r\n    int[] c = // before bracket\r\n      \r\n      [\r\n        1,\r\n      ];\r\n    int[] d =\r\n#if X\r\n#endif\r\n      \r\n    [\r\n        1, \r\n        \r\n        // e\r\n      ];\r\n    int[] e = new int[]\r\n#region R\r\n        \r\n    {\r\n        1,\r\n    };\r\n    int[] f =\r\n        // g\r\n        \r\n        [1, 2];\r\n}\r\n", &options).formatted,
+            "class C\r\n{\n\tint[] c = // before bracket\n\n\t  [\n\t\t1,\n\t  ];\n\tint[] d =\n#if X\r\n#endif\r\n\n\t[\n\t\t1, \r\n        \r\n        // e\r\n      ];\n\tint[] e = new int[]\r\n#region R\r\n        \r\n    {\n\t\t1,\n\t};\n\tint[] f =\n\t\t// g\n\n\t\t[1, 2];\r\n}\r\n"
+        );
+    }
+}
+
+#[test]
+fn directive_trailing_whitespace_is_trimmed_with_end_of_line_cr() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): with `end_of_line = cr` the
+    // lines end with lone CRs, and the directive's span is still rewritten.
+    let mut options = test_options();
+    options.end_of_line = EndOfLine::Cr;
+    options.rewritten_whitespace_newline = Some("\n");
+    options.preprocessor_symbols = Some(Vec::new());
+    assert_eq!(
+        format_str("class C\r\n{\n    /// <summary>\r\n    /// x\n    /// </summary>\r\n  #if DEBUG  \r\n    int a;\n#endif\r\n    string s = \"\"\"\r\n        raw\n        text\r\n        \"\"\";\r\n    string t = @\"a\r\nb\nc\";\r\n    void M()\r\n    {\n        var x = new[]\n        {\r\n            1, \n              // c\r\n            2,\r\n        };\r\n          // misaligned\n        int y = 1;  \r\n        /* block\r\n           more\n        */\r\n        int z = $\"\"\"\r\n            {y}\n            \"\"\";\r\n    }\r\n}\r\n", &options).formatted,
+        "class C\r{\r    /// <summary>\r    /// x\r    /// </summary>\r#if DEBUG\r    int a;\r#endif\r    string s = \"\"\"\r        raw\r        text\r        \"\"\";\r    string t = @\"a\rb\rc\";\r    void M()\r    {\r        var x = new[]\r        {\r            1, \r              // c\r            2,\r        };\r        // misaligned\r        int y = 1;\r        /* block\r           more\r        */\r        int z = $\"\"\"\r            {y}\r            \"\"\";\r    }\r}\r"
+    );
+}
+
+#[test]
+fn trailing_whitespace_before_complex_trivia_in_multi_line_initializers_stays() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401) on Unix (platform newline `\n`).
+    // Before a documentation comment or a directive too, not only a comment; not before a
+    // collection expression's `[` (outside its suppression).
+    {
+        let mut options = test_options();
+        options.end_of_line = EndOfLine::Preserve;
+        options.rewritten_whitespace_newline = Some("\n");
+        options.preprocessor_symbols = Some(Vec::new());
+        assert_eq!(
+            format_str("class C\r\n{\r\n    void M()\r\n    {\r\n        var a = new[]\r\n        {\r\n            1, \r\n             /// f\r\n            2, \r\n#if X\r\n            3,\r\n#endif\r\n            4, \r\n            #region R\r\n            5,\r\n            #endregion\r\n        };\r\n        int[] b = [ \r\n            // c\r\n            1, \r\n            /// d\r\n            2, \r\n            ];\r\n        int[] c = \r\n            // e\r\n            [\r\n            1,\r\n            ];\r\n    }\r\n}\r\n", &options).formatted,
+            "class C\r\n{\r\n    void M()\r\n    {\r\n        var a = new[]\r\n        {\r\n            1, \r\n             /// f\r\n            2, \r\n#if X\r\n            3,\r\n#endif\r\n            4, \r\n            #region R\r\n            5,\r\n            #endregion\r\n        };\r\n        int[] b = [ \r\n            // c\r\n            1, \r\n            /// d\r\n            2,\n            ];\r\n        int[] c =\n            // e\n            [\r\n            1,\r\n            ];\r\n    }\r\n}\r\n"
+        );
+    }
+    {
+        let mut options = test_options();
+        options.end_of_line = EndOfLine::Preserve;
+        options.rewritten_whitespace_newline = Some("\n");
+        options.preprocessor_symbols = Some(Vec::new());
+        options.indent_style = IndentStyle::Tab;
+        assert_eq!(
+            format_str("class C\r\n{\r\n    void M()\r\n    {\r\n        var a = new[]\r\n        {\r\n            1, \r\n             /// f\r\n            2, \r\n#if X\r\n            3,\r\n#endif\r\n            4, \r\n            #region R\r\n            5,\r\n            #endregion\r\n        };\r\n        int[] b = [ \r\n            // c\r\n            1, \r\n            /// d\r\n            2, \r\n            ];\r\n        int[] c = \r\n            // e\r\n            [\r\n            1,\r\n            ];\r\n    }\r\n}\r\n", &options).formatted,
+            "class C\r\n{\n\tvoid M()\n\t{\n\t\tvar a = new[]\n\t\t{\n\t\t\t1, \r\n             /// f\r\n            2, \r\n#if X\r\n            3,\r\n#endif\r\n            4, \r\n            #region R\r\n            5,\r\n            #endregion\r\n        };\n\t\tint[] b = [ \r\n            // c\r\n            1, \r\n            /// d\r\n            2,\n\t\t\t];\n\t\tint[] c =\n\t\t\t// e\n\t\t\t[\n\t\t\t1,\n\t\t\t];\n\t}\r\n}\r\n"
+        );
+    }
+}
+
