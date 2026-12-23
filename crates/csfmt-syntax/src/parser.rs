@@ -4119,11 +4119,9 @@ impl Parser {
         if self.looks_like_query_expression() {
             return SyntaxElement::Node(self.parse_query_expression());
         }
-        // High-level expression forms that start at assignment/conditional precedence
-        if min_bp <= 3 {
-            if self.looks_like_lambda_expression() {
-                return SyntaxElement::Node(self.parse_lambda_expression());
-            }
+        // A lambda starts at assignment/conditional precedence.
+        if min_bp <= 3 && self.looks_like_lambda_expression() {
+            return SyntaxElement::Node(self.parse_lambda_expression());
         }
 
         let mut lhs = self.parse_prefix_or_primary();
