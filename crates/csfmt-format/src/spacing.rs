@@ -477,6 +477,17 @@ fn desired_spacing(
     {
         return bool_space(options.space_after_keywords_in_control_flow_statements);
     }
+    // A switch statement on a tuple, `switch (a, b)`, has no parentheses of its own: the `(`
+    // is the tuple's. The rule checks only the keyword before `(` ("Parent check not
+    // needed"), so the option applies to it too.
+    if next.kind == SyntaxKind::OpenParen
+        && next_pk == SyntaxKind::TupleExpression
+        && prev_pk == SyntaxKind::SwitchStatement
+        && cst.nodes[next_parent].parent == Some(prev_parent)
+        && prev.is_keyword("switch")
+    {
+        return bool_space(options.space_after_keywords_in_control_flow_statements);
+    }
     // ("Parent check not needed": after the `when` of a case label or a switch expression
     // arm, the `(` starting its expression takes the option too, `case X when(a || b):`.)
     if next.kind == SyntaxKind::OpenParen

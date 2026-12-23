@@ -12606,3 +12606,13 @@ fn line_breaks_inside_string_literals_do_not_make_an_initializer_multi_line() {
     let options = test_options();
     assert_ws("class C\n{\n    void M()\n    {\n        F(new[] { A,B, G(@\"\n  x\n\") });\n        F(new() { A = G(\"\"\"\n            y\n            \"\"\") });\n        var y = new { A = 1,B = @\"\nx\"  };\n        int[] w = { 1,2,F(@\"\n\") };\n    }\n}\n", "class C\n{\n    void M()\n    {\n        F(new[] { A, B, G(@\"\n  x\n\") });\n        F(new() { A = G(\"\"\"\n            y\n            \"\"\") });\n        var y = new { A = 1, B = @\"\nx\" };\n        int[] w = { 1, 2, F(@\"\n\") };\n    }\n}\n", &options);
 }
+
+#[test]
+fn switch_on_a_tuple_takes_the_control_flow_keyword_space_option() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): `switch (a, b)` has no
+    // parentheses of its own (the `(` is the tuple's), and SpacingFormattingRule's rule for
+    // a control flow keyword before `(` does not check the parent.
+    let mut options = test_options();
+    options.space_after_keywords_in_control_flow_statements = false;
+    assert_ws("class C\n{\n    void M()\n    {\n        switch (a, b)\n        {\n            default: break;\n        }\n        switch ((a, b)) { default: break; }\n        if ((a, b) == (1, 2)) { }\n    }\n}\n", "class C\n{\n    void M()\n    {\n        switch(a, b)\n        {\n            default: break;\n        }\n        switch((a, b)) { default: break; }\n        if((a, b) == (1, 2)) { }\n    }\n}\n", &options);
+}
