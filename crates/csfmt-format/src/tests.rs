@@ -13425,6 +13425,7 @@ fn comment_lines_below_a_trailing_comment_in_a_hole_continue_its_group() {
     }
 }
 
+
 #[test]
 fn a_block_left_open_at_the_end_of_the_file_is_formatted() {
     // Checked with `dotnet format whitespace --folder` (SDK 10.0.401, no symbols): the `}` of a
@@ -13611,3 +13612,66 @@ fn a_lambda_body_left_open_at_the_end_of_the_file_aligns_with_its_brace_line() {
         assert_ws("class C\n{\n  void M()\n  {\n        var f = x =>\n            {\n   a();\n", "class C {\n    void M() {\n        var f = x => {\n        a();\n", &options);
     }
 }
+
+#[test]
+fn the_first_comment_after_a_missing_token_keeps_its_column() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): the first comment after a missing
+    // token keeps its column (blank lines may come before it), written with the indent style; a
+    // `//` line right below it follows it, and later comments go to the next token's column.
+    // The same before the end of the file after a missing `}`.
+    {
+        let options = test_options();
+        assert_ws("class C\n{\n    void M()\n    {\n        int x =\n\n     // c\n\n         // d\n  ;\n        int y =\n     // e\n         // f\n  ;\n    }\n}\n", "class C\n{\n    void M()\n    {\n        int x =\n\n     // c\n\n  // d\n  ;\n        int y =\n     // e\n     // f\n  ;\n    }\n}\n", &options);
+    }
+    {
+        let options = test_options();
+        assert_ws("class C\n{\n  void M()\n  {\n        int a = 1;\n     // trailing comment\n\n", "class C\n{\n    void M()\n    {\n        int a = 1;\n     // trailing comment\n\n", &options);
+    }
+    {
+        let options = test_options();
+        assert_ws("class C\n{\n  int a;\n     // c\n\n        // d\n  /* e */\n\t\t// f\n", "class C\n{\n    int a;\n     // c\n\n// d\n/* e */\n// f\n", &options);
+    }
+    {
+        let options = test_options();
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(() =>\n        {\n   a();\n\n   // c\n", "class C\n{\n    void M()\n    {\n        Run(() =>\n        {\n        a();\n\n   // c\n", &options);
+    }
+    {
+        let options = test_options();
+        assert_ws("class C\n{\n  void M()\n  {\n        a();\n\n   // c\n", "class C\n{\n    void M()\n    {\n        a();\n\n   // c\n", &options);
+    }
+    {
+        let options = test_options();
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(() =>\n        {\n   a();\n\n           // c\n\n  // d\n", "class C\n{\n    void M()\n    {\n        Run(() =>\n        {\n        a();\n\n           // c\n\n// d\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n    void M()\n    {\n        int x =\n\n     // c\n\n         // d\n  ;\n        int y =\n     // e\n         // f\n  ;\n    }\n}\n", "class C\n{\n\tvoid M()\n\t{\n\t\tint x =\n\n\t // c\n\n  // d\n  ;\n\t\tint y =\n\t // e\n\t // f\n  ;\n\t}\n}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n  void M()\n  {\n        int a = 1;\n     // trailing comment\n\n", "class C\n{\n\tvoid M()\n\t{\n\t\tint a = 1;\n\t // trailing comment\n\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n  int a;\n     // c\n\n        // d\n  /* e */\n\t\t// f\n", "class C\n{\n\tint a;\n\t // c\n\n// d\n/* e */\n// f\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(() =>\n        {\n   a();\n\n   // c\n", "class C\n{\n\tvoid M()\n\t{\n\t\tRun(() =>\n\t\t{\n\t\ta();\n\n   // c\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n  void M()\n  {\n        a();\n\n   // c\n", "class C\n{\n\tvoid M()\n\t{\n\t\ta();\n\n   // c\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n  void M()\n  {\n        Run(() =>\n        {\n   a();\n\n           // c\n\n  // d\n", "class C\n{\n\tvoid M()\n\t{\n\t\tRun(() =>\n\t\t{\n\t\ta();\n\n\t\t   // c\n\n// d\n", &options);
+    }
+}
+

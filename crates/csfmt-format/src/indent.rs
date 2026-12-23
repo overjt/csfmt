@@ -580,20 +580,26 @@ pub(crate) fn format_indent_with_cst<'a>(
                 if skipped.keeps_gap_before(owner_tok.unwrap_or(cst.tokens.len())) {
                     continue;
                 }
-                // A comment on the line where a missing token sits (after the line break that
-                // ends the line above) is on the missing token's line for Roslyn: it keeps its
-                // column, written with the configured indent style.
-                if owner_tok.is_some_and(|t| {
-                    missing.before(t)
-                        && !cst.tokens[t].token.leading_trivia.iter().any(|piece| {
-                            piece.kind == SyntaxKind::EndOfLine
-                                && piece.range.start < trivia.range.start
-                        })
-                }) {
+                // The first comment after a missing token (blank lines may come before it)
+                // keeps its column for Roslyn, written with the configured indent style. A
+                // `//` line right below it continues its group and follows it (see
+                // `aligned_comment_cols`); the comments after go to the next token's column.
+                // (Also before the end of the file, after a `}` missing there.)
+                let owner = owner_tok.unwrap_or(cst.tokens.len());
+                if missing.before(owner)
+                    && let Some(owner_token) = cst.tokens.get(owner).map(|e| e.token).or(cst.eof)
+                    && owner_token.leading_trivia.iter().all(|piece| {
+                        piece.range.start >= trivia.range.start
+                            || matches!(piece.kind, SyntaxKind::EndOfLine | SyntaxKind::Whitespace)
+                    })
+                {
                     // The following `///` lines of a documentation comment there go to its
                     // column (`FormatDocumentComment`).
                     if trivia.kind == SyntaxKind::XmlDocComment {
                         doc_comment_cols[line] = Some(orig_cols[line]);
+                    }
+                    if trivia.kind == SyntaxKind::SingleLineComment {
+                        aligned_comment_cols[line] = Some(orig_cols[line]);
                     }
                     orig_cols[line]
                 } else if trivia.kind == SyntaxKind::PreprocessorDirective {
