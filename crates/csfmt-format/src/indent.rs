@@ -1716,37 +1716,54 @@ impl<'a> IndentCtx<'a> {
     }
 
     /// For a line starting with a query clause that has a line operation (not the first
-    /// `from` nor `into`), in a query whose `from` follows only `(`s on a continuation line
-    /// (`var q =\n    (from x in xs\n    orderby\n        x.A`): the delta the clause's
-    /// alignment block gives the line in the first pass, from `from`'s original column (`from`
-    /// has no line operation, only an anchor). The lines anchored to the clause move by that
-    /// delta; when it is zero, they are not recorded as moved (`None`).
+    /// `from` nor `into`): the delta the clause's alignment block gives the line in the first
+    /// pass, when `from`'s column then is known (`line_first_pass_delta`): `from` has no line
+    /// operation (`var q =\n    (from x in xs\n    orderby\n        x.A`), or its line is
+    /// itself a clause of an outer query. The lines anchored to the clause move by that delta
+    /// in the anchor phase; when it is zero, they are not recorded as moved (`None`).
     fn query_clause_first_pass_delta(&self, clause_line: usize) -> Option<isize> {
-        let cst = self.cst;
         let clause_first = self.first_tok_on_line[clause_line]?;
         // (No anchor applies where spacing is suppressed.)
-        if self.suppress_deltas.get() || !is_query_clause_line_op(cst, clause_first) {
+        if self.suppress_deltas.get() || !is_query_clause_line_op(self.cst, clause_first) {
             return None;
         }
-        let query = cst.nodes[cst.tokens[clause_first].parent].parent?;
-        let from_tok = cst.nodes[query].first_tok;
-        let from_offset = cst.tokens[from_tok].token.range.start;
-        let from_line = self.line_map.line_of(from_offset);
-        let first = self.first_tok_on_line[from_line]?;
-        if first == from_tok
-            || !(first..from_tok).all(|t| cst.tokens[t].token.kind == SyntaxKind::OpenParen)
-            || self.original.starts_line(first, cst.tokens.len()) != Some(true)
-            || starts_statement_or_member(cst, first)
-        {
+        self.line_first_pass_delta(clause_line, 0)
+            .filter(|&delta| delta != 0)
+    }
+
+    /// How far Roslyn's first pass (the line operations) moves `line`, when that is known
+    /// without the anchors: not at all for a continuation line with no line operation, and
+    /// for a query clause, to the column its query's `from` has then.
+    fn line_first_pass_delta(&self, line: usize, depth: usize) -> Option<isize> {
+        let cst = self.cst;
+        let first = self.first_tok_on_line[line]?;
+        if depth > 16 || self.original.starts_line(first, cst.tokens.len()) != Some(true) {
             return None;
         }
-        let from_orig_col = visual_col_at(
-            self.line_map.line_content(from_line),
-            from_offset - self.line_map.starts[from_line],
-            self.options.tab_width,
-        );
-        let delta = from_orig_col as isize - self.orig_cols[clause_line] as isize;
-        (delta != 0).then_some(delta)
+        if is_query_clause_line_op(cst, first) {
+            let query = cst.nodes[cst.tokens[first].parent].parent?;
+            let from_tok = cst.nodes[query].first_tok;
+            let from_offset = cst.tokens[from_tok].token.range.start;
+            let from_line = self.line_map.line_of(from_offset);
+            if from_line >= line {
+                return None;
+            }
+            let from_delta = self.line_first_pass_delta(from_line, depth + 1)?;
+            let from_orig_col = visual_col_at(
+                self.line_map.line_content(from_line),
+                from_offset - self.line_map.starts[from_line],
+                self.options.tab_width,
+            );
+            return Some(
+                from_orig_col as isize + from_delta - self.orig_cols[line] as isize,
+            );
+        }
+        let no_line_op = !follows_nested_query_in(cst, first)
+            && !starts_statement_or_member(cst, first)
+            && (cst.tokens[first].token.kind == SyntaxKind::OpenParen
+                || is_first_from_of_query(cst, first)
+                || self.anchored_line(line));
+        no_line_op.then_some(0)
     }
 
     /// The delta `line` has when the anchors apply (Roslyn's anchor phase), from its final
@@ -3542,6 +3559,22 @@ impl<'a> IndentCtx<'a> {
                             self.line_target(from_line, computed) as isize
                                 - self.orig_cols[from_line] as isize
                                 - late
+                        } else if into
+                            && let Some(delta) = path[..pos]
+                                .iter()
+                                .rev()
+                                .find(|&&id| cst.nodes[id].kind == SyntaxKind::QueryClause)
+                                .and_then(|&clause| {
+                                    let first = cst.nodes[clause].first_tok;
+                                    let line = line_map.line_of(cst.tokens[first].token.range.start);
+                                    (self.first_tok_on_line[line] == Some(first))
+                                        .then(|| self.query_clause_first_pass_delta(line))
+                                        .flatten()
+                                })
+                        {
+                            // (`into` in a query nested in an outer clause is anchored to
+                            // that clause: it moves by the clause's first-pass delta.)
+                            delta
                         } else if into && let Some((stmt_line, _)) = stmt_late() {
                             // (`into` has no line operation: its anchor, the statement, moves
                             // it by the statement's delta in the anchor phase, before the
@@ -4614,6 +4647,16 @@ fn starts_statement_or_member(cst: &CstIndex<'_>, tok: usize) -> bool {
         node = n.parent;
     }
     false
+}
+
+/// Whether token `tok` is the first `from` of a query expression.
+fn is_first_from_of_query(cst: &CstIndex<'_>, tok: usize) -> bool {
+    let clause = cst.tokens[tok].parent;
+    cst.nodes[clause].kind == SyntaxKind::QueryClause
+        && cst.nodes[clause].first_tok == tok
+        && cst.nodes[clause]
+            .parent
+            .is_some_and(|q| cst.nodes[q].kind == SyntaxKind::QueryExpression && cst.nodes[q].first_tok == tok)
 }
 
 /// Whether token `tok` starts a query clause that
