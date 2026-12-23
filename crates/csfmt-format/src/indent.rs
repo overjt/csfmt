@@ -3131,12 +3131,13 @@ impl<'a> IndentCtx<'a> {
                     active_stmt_anchor_line = Some(item_line);
                     // An initializer item is no anchor for Roslyn
                     // (`AnchorIndentationFormattingRule`): its continuation lines keep their
-                    // place relative to the innermost enclosing anchor, a lambda or the
-                    // statement or member.
+                    // place relative to the innermost enclosing anchor, a lambda, a query
+                    // clause (`QueryExpressionFormattingRule` anchors each one to its first
+                    // token) or the statement or member.
                     item_outer_anchor_line = if item_line < tok_line {
                         path[..pos].iter().rev().find_map(|&id| {
                             let k = cst.nodes[id].kind;
-                            if k == SyntaxKind::LambdaExpression {
+                            if k == SyntaxKind::LambdaExpression || k == SyntaxKind::QueryClause {
                                 Some(first_token_line(cst, line_map, id))
                             } else if is_continuation_anchor(k) {
                                 Some(declaration_header_line(cst, line_map, id))
