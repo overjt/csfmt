@@ -1864,6 +1864,15 @@ impl<'a> IndentCtx<'a> {
         {
             return (self.orig_cols[open_line] as isize + shift).max(0) as usize;
         }
+        // In a declaration whose spacing `ignore` suppresses, no base token delta reaches the
+        // brace: it stays where the first pass put it, from the line's place before the last
+        // pass shifted it.
+        if !self.for_trivia.get() && self.suppress_deltas.get() {
+            self.suppress_deltas.set(false);
+            let late = self.late_line_shift(open_line, computed);
+            self.suppress_deltas.set(true);
+            return (self.line_target(open_line, computed) as isize - late).max(0) as usize;
+        }
         self.line_target(open_line, computed)
     }
 
