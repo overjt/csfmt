@@ -12647,3 +12647,18 @@ fn var_deconstruction_paren_joins_the_line_of_var() {
     let options = test_options();
     assert_ws("class C\n{\n    void M()\n    {\n        var\n            (a, b) = F();\n        if (o is var\n            (e, f)) { }\n        foreach (var\n            (g, h) in x) { }\n        var // c\n            (m, n) = F();\n        var\n            (o, (p, q)) = F();\n    }\n}\n", "class C\n{\n    void M()\n    {\n        var (a, b) = F();\n        if (o is var\n            (e, f)) { }\n        foreach (var (g, h) in x) { }\n        var // c\n            (m, n) = F();\n        var (o, (p, q)) = F();\n    }\n}\n", &options);
 }
+
+#[test]
+fn switch_expression_binds_looser_than_await_and_unary_operators() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): Roslyn parses
+    // `await y switch {}` and `-y switch {}` as a switch on `await y` / `-y`
+    // (`Precedence.Switch` is below unary), so in a lambda body the switch expression is the
+    // body itself and its `{` follows `lambdas` (NewLineUserSettingFormattingRule's lambda
+    // rule, on the `{`'s grandparent), not `object_collection_array_initializers`.
+    let mut options = test_options();
+    options.new_line_before_open_brace = NewLineBeforeOpenBrace {
+        object_collection_array_initializers: true,
+        ..NewLineBeforeOpenBrace::none()
+    };
+    assert_ws("class C\n{\n    void M()\n    {\n        G(async y => await y switch {\n            1 => 2,\n            _ => 3\n        });\n        var z = await y switch {\n            1 => 2,\n            _ => 3\n        };\n        G(async y => -y switch {\n            _ => 3\n        });\n    }\n}\n", "class C {\n    void M() {\n        G(async y => await y switch {\n            1 => 2,\n            _ => 3\n        });\n        var z = await y switch\n        {\n            1 => 2,\n            _ => 3\n        };\n        G(async y => -y switch {\n            _ => 3\n        });\n    }\n}\n", &options);
+}
