@@ -3903,6 +3903,9 @@ fn razor_style_mode_and_crlf_and_empty_blocks() {
 
 #[test]
 fn style_ide0054_ide0074_prefer_compound_assignment_and_guards() {
+    // Checked with dotnet format style: `x = x + 1` / `obj.Value = obj.Value + 1` become
+    // `x++` / `obj.Value++`; the guards stay (dotnet also writes `x++` for
+    // `x = /* keep */ x + 1`, dropping the comment: csfmt keeps that statement).
     let input = r#"class C
 {
     private int _field;
@@ -3945,7 +3948,7 @@ fn style_ide0054_ide0074_prefer_compound_assignment_and_guards() {
 
     void M(int x, int a, int b, int[] arr, int i, Foo obj)
     {
-        x += 1;
+        x++;
         x -= 2;
         x *= 3;
         x /= 4;
@@ -3957,7 +3960,7 @@ fn style_ide0054_ide0074_prefer_compound_assignment_and_guards() {
         x >>= 1;
         x += a * b;
         this._field += a;
-        obj.Value += 1;
+        obj.Value++;
         _text ??= "default";
         _text ??= obj.Name ?? "fallback";
 
@@ -3979,24 +3982,24 @@ fn style_ide0054_ide0074_prefer_compound_assignment_and_guards() {
 
     // `x = x ?? y` is IDE0054 like `x = x + y` (checked with dotnet format style: with
     // `dotnet_diagnostic.IDE0074.severity = none`, `s = s ?? "a"` still becomes `s ??= "a"`).
-    let src = "class C\n{\n    void M(int x, string? s)\n    {\n        x = x + 1;\n        s = s ?? \"a\";\n    }\n}\n";
+    let src = "class C\n{\n    void M(int x, string? s)\n    {\n        x = x + 2;\n        s = s ?? \"a\";\n    }\n}\n";
     let mut no_ide0054 = opts.clone();
     no_ide0054.apply_property("dotnet_diagnostic.IDE0054.severity", "none");
     let res = format_str_with_mode(src, &no_ide0054, FormatMode::Style);
-    assert!(res.formatted.contains("x = x + 1;"));
+    assert!(res.formatted.contains("x = x + 2;"));
     assert!(res.formatted.contains("s = s ?? \"a\";"));
 
     let mut no_ide0074 = opts.clone();
     no_ide0074.apply_property("dotnet_diagnostic.IDE0074.severity", "none");
     let res2 = format_str_with_mode(src, &no_ide0074, FormatMode::Style);
-    assert!(res2.formatted.contains("x += 1;"));
+    assert!(res2.formatted.contains("x += 2;"));
     assert!(res2.formatted.contains("s ??= \"a\";"));
 
     // `??=` needs C# 8.
     let mut csharp73 = opts.clone();
     csharp73.language_version = Some(73);
     let res3 = format_str_with_mode(src, &csharp73, FormatMode::Style);
-    assert!(res3.formatted.contains("x += 1;"));
+    assert!(res3.formatted.contains("x += 2;"));
     assert!(res3.formatted.contains("s = s ?? \"a\";"));
 
     // Option `:none` disables both.
@@ -14784,4 +14787,13 @@ fn code_style_leaves_top_level_partial_types_another_file_may_declare() {
     let options = code_style_options("dotnet_style_require_accessibility_modifiers = always:warning");
     let input = "partial class X { }\nnamespace N\n{\n    partial class Y { partial class Z { } }\n}\n";
     assert_eq!(format_str_with_mode(input, &options, FormatMode::CodeStyle).formatted, input);
+}
+
+#[test]
+fn code_style_compound_assignment_of_one_is_increment_or_decrement() {
+    // dotnet format style output, except `f = f + One`: dotnet writes `f++` (the constant's
+    // value is 1), which needs binding; csfmt writes `f += One`.
+    let options = code_style_options("dotnet_style_prefer_compound_assignment = true:warning");
+    let input = "enum E { A, B }\nclass C\n{\n    const int One = 1;\n    int f; long l; double d; decimal m; string s = \"\"; E e; char c; float g;\n    int P { get; set; }\n    void M(int p, uint u)\n    {\n        var v = 0;\n        f = f + 1;\n        f = f - 1;\n        l = l + 1L;\n        l = l + 1;\n        d = d + 1.0;\n        d = d + 1;\n        m = m + 1m;\n        s = s + 1;\n        e = e + 1;\n        g = g + 1f;\n        p = p + 1;\n        u = u + 1u;\n        v = v + 1;\n        P = P + 1;\n        f = f + One;\n        f = f + 0x1;\n        f = f + -1;\n        f = f - -1;\n        f = f + 2;\n        f = f + (1);\n    }\n}\n";
+    assert_eq!(format_str_with_mode(input, &options, FormatMode::CodeStyle).formatted, "enum E { A, B }\nclass C\n{\n    const int One = 1;\n    int f; long l; double d; decimal m; string s = \"\"; E e; char c; float g;\n    int P { get; set; }\n    void M(int p, uint u)\n    {\n        var v = 0;\n        f++;\n        f--;\n        l++;\n        l++;\n        d++;\n        d++;\n        m++;\n        s++;\n        e++;\n        g++;\n        p++;\n        u++;\n        v++;\n        P++;\n        f += One;\n        f++;\n        f--;\n        f++;\n        f += 2;\n        f++;\n    }\n}\n");
 }

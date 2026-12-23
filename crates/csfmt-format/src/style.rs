@@ -6064,6 +6064,33 @@ fn apply_prefer_compound_assignment(source: &str, options: &FormatOptions) -> St
             continue;
         }
 
+        // `x = x + 1` is `x++` (`x = x - 1`, `x = x + -1`: `x--`) when the right operand's
+        // constant value is 1 or -1 and the operator is built-in
+        // (`AbstractUseCompoundAssignmentDiagnosticAnalyzer`; checked for int, long,
+        // double, decimal, string, enums, `(1)`, `0x1`, `1.0`). Constants other than
+        // literals and user-defined operators need binding: those stay `+=` / `-=`.
+        if matches!(bin_op.text.as_str(), "+" | "-")
+            && let Some(sign) = unit_literal_sign(&bin_ch[2])
+            && let Some(rhs_range) = element_trimmed_range(&bin_ch[2])
+        {
+            let increment = (sign > 0) == (bin_op.text == "+");
+            let last_idx = tok_slice
+                .iter()
+                .rposition(|t| t.token.range.end <= rhs_range.end)
+                .map(|rel| node_info.first_tok + rel);
+            let Some(last_idx) = last_idx else {
+                continue;
+            };
+            if has_comments_or_directives_inside_tokens(&cst, node_info.first_tok, last_idx + 1) {
+                continue;
+            }
+            edits.push(TextEdit {
+                range: TextRange::new(lhs_range.end, rhs_range.end),
+                replacement: if increment { "++" } else { "--" }.to_string(),
+            });
+            continue;
+        }
+
         edits.push(TextEdit {
             range: TextRange::new(assign_op.range.start, bin_op.range.end),
             replacement: format!("{}=", bin_op.text),
@@ -6071,6 +6098,47 @@ fn apply_prefer_compound_assignment(source: &str, options: &FormatOptions) -> St
     }
 
     apply_edits(source, edits)
+}
+
+/// `Some(1)` / `Some(-1)` when `element` is a numeric literal of value 1, maybe in
+/// parentheses or under unary `+` / `-`.
+fn unit_literal_sign(element: &csfmt_syntax::SyntaxElement) -> Option<i8> {
+    match element {
+        csfmt_syntax::SyntaxElement::Token(t) => {
+            (t.kind == SyntaxKind::NumericLiteral && numeric_literal_is_one(&t.text)).then_some(1)
+        }
+        csfmt_syntax::SyntaxElement::Node(n) => {
+            let children = n.children();
+            match n.kind() {
+                SyntaxKind::ParenthesizedExpression if children.len() == 3 => unit_literal_sign(&children[1]),
+                SyntaxKind::PrefixUnaryExpression if children.len() == 2 => {
+                    let sign = match children[0].as_token().map(|t| t.text.as_str()) {
+                        Some("-") => -1,
+                        Some("+") => 1,
+                        _ => return None,
+                    };
+                    unit_literal_sign(&children[1]).map(|s| s * sign)
+                }
+                _ if children.len() == 1 => unit_literal_sign(&children[0]),
+                _ => None,
+            }
+        }
+    }
+}
+
+/// `1`, `1L`, `1u`, `1.0`, `1e0`, `1f`, `1m`, `0x1`, `0b1`, `1_0`-free spellings of one.
+fn numeric_literal_is_one(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase().replace('_', "");
+    if let Some(digits) = lower.strip_prefix("0x") {
+        let digits = digits.trim_end_matches(['u', 'l']);
+        return u128::from_str_radix(digits, 16) == Ok(1);
+    }
+    if let Some(digits) = lower.strip_prefix("0b") {
+        let digits = digits.trim_end_matches(['u', 'l']);
+        return u128::from_str_radix(digits, 2) == Ok(1);
+    }
+    let number = lower.trim_end_matches(['u', 'l', 'f', 'd', 'm']);
+    number.parse::<f64>() == Ok(1.0)
 }
 
 // =============================================================================
