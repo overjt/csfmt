@@ -3556,11 +3556,24 @@ impl<'a> IndentCtx<'a> {
                     })
                     .is_none_or(|&id| {
                         // The braces of a lambda block in the clause shift with it too.
-                        cst.nodes[id].kind == SyntaxKind::Block
+                        (cst.nodes[id].kind == SyntaxKind::Block
                             && cst.parent_kind(id) == Some(SyntaxKind::LambdaExpression)
                             && cst
                                 .brace_pair(id)
-                                .is_some_and(|(open, close)| tok_idx == open || tok_idx == close)
+                                .is_some_and(|(open, close)| tok_idx == open || tok_idx == close))
+                            // So does the first `from` of a nested query (`join e in (\n
+                            // from e2 ...`): it has no line operation
+                            // (`IsFirstFromKeywordInExpression`), only the clause's anchor,
+                            // unless it follows a `from` clause's `in` directly
+                            // (`IsNestedQueryExpression`, handled with that clause).
+                            || (cst.nodes[id].kind == SyntaxKind::QueryExpression
+                                && tok_idx == cst.nodes[id].first_tok
+                                && !(cst.tokens[tok_idx - 1].token.text == "in"
+                                    && cst.nodes[id].parent.is_some_and(|p| {
+                                        cst.nodes[p].kind == SyntaxKind::QueryClause
+                                            && cst.tokens[cst.nodes[p].first_tok].token.text
+                                                == "from"
+                                    })))
                     })
             {
                 let clause_first = cst.nodes[clause_id].first_tok;
