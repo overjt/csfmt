@@ -14053,3 +14053,24 @@ fn switch_arms_starting_with_a_property_pattern_in_a_combinator_get_indented_bra
         &options,
     );
 }
+
+#[test]
+fn collection_expression_close_after_a_trailing_comma_shifts_after_a_shifted_close() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401). A collection expression's
+    // alignment block is relative to the first token on the line of the token before `[`:
+    // after `],\n[` that is the `]` of the collection before, which its own block shifted
+    // earlier in the last pass (blocks go in start order), so this `]` after a trailing `,`
+    // shifts by the same delta.
+    let mut options = test_options();
+    assert_ws(
+        "class C\n{\n\t\tstatic (int[] a, int[] b) G() =>\n\t\t(\n\t\t\t[\n\t\t\t\t1,\n\t\t\t],\n\t\t\t[\n\t\t\t\t2,\n\t\t\t\t3,\n\t\t\t],\n\t\t\t[\n\t\t\t\t4\n\t\t\t]\n\t\t);\n\t\tvoid M()\n\t\t{\n\t\t\t\tF(\n\t\t\t\t\t[\n\t\t\t\t\t\t1,\n\t\t\t\t\t], [\n\t\t\t\t\t\t2,\n\t\t\t\t\t]);\n\t\t}\n}\n",
+        "class C\n{\n    static (int[] a, int[] b) G() =>\n    (\n        [\n            1,\n        ],\n        [\n            2,\n                3,\n        ],\n        [\n            4\n        ]\n    );\n    void M()\n    {\n        F(\n            [\n                1,\n                    ], [\n                2,\n                    ]);\n    }\n}\n",
+        &options,
+    );
+    options.indent_size = 2;
+    assert_ws(
+        "class C\n{\n\t\tstatic (int[] a, int[] b) G() =>\n\t\t(\n\t\t\t[\n\t\t\t\t1,\n\t\t\t],\n\t\t\t[\n\t\t\t\t2,\n\t\t\t\t3,\n\t\t\t],\n\t\t\t[\n\t\t\t\t4\n\t\t\t]\n\t\t);\n\t\tvoid M()\n\t\t{\n\t\t\t\tF(\n\t\t\t\t\t[\n\t\t\t\t\t\t1,\n\t\t\t\t\t], [\n\t\t\t\t\t\t2,\n\t\t\t\t\t]);\n\t\t}\n}\n",
+        "class C\n{\n  static (int[] a, int[] b) G() =>\n  (\n      [\n          1,\n      ],\n      [\n          2,\n                3,\n      ],\n      [\n          4\n      ]\n  );\n  void M()\n  {\n    F(\n        [\n            1,\n                    ], [\n            2,\n                    ]);\n  }\n}\n",
+        &options,
+    );
+}

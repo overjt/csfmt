@@ -2220,7 +2220,16 @@ impl<'a> IndentCtx<'a> {
                     let base_line = self.string_owner_line(
                         self.line_map.line_of(cst.tokens[base].token.range.start),
                     );
-                    if self.anchored_line(base_line) {
+                    // (Also when that line starts with the `]` of a collection expression
+                    // before, `],\n[`, which moved in the anchor phase or with its own block
+                    // earlier in the last pass.)
+                    let after_collection = self.first_tok_on_line[base_line].is_some_and(|first| {
+                        first < tok_idx
+                            && cst.tokens[first].token.kind == SyntaxKind::CloseBracket
+                            && cst.nodes[cst.tokens[first].parent].kind
+                                == SyntaxKind::CollectionExpression
+                    });
+                    if self.anchored_line(base_line) || after_collection {
                         let delta = self.line_delta(base_line, computed);
                         if delta != 0 {
                             return Some(delta);
