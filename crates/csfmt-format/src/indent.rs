@@ -1695,7 +1695,9 @@ impl<'a> IndentCtx<'a> {
             let anchor = self.anchor_line(tok_idx).filter(|&l| l >= item_line).unwrap_or(outer);
             // (By the delta its anchor's line has when the anchors apply: before an outer
             // lambda body or initializer shifts that line in the last pass.)
-            stmt_delta = self.anchor_phase_delta(anchor, computed);
+            stmt_delta = self
+                .query_clause_first_pass_delta(anchor)
+                .unwrap_or_else(|| self.anchor_phase_delta(anchor, computed));
         } else if let Some(late) = self.late_lambda_shift(stmt_line, path, computed, false) {
             // (A line the anchor leaves where it is is not recorded as moved, so the
             // later shift reaches it: it then moves like its statement.)
@@ -1711,6 +1713,40 @@ impl<'a> IndentCtx<'a> {
             }
         }
         stmt_delta
+    }
+
+    /// For a line starting with a query clause that has a line operation (not the first
+    /// `from` nor `into`), in a query whose `from` follows only `(`s on a continuation line
+    /// (`var q =\n    (from x in xs\n    orderby\n        x.A`): the delta the clause's
+    /// alignment block gives the line in the first pass, from `from`'s original column (`from`
+    /// has no line operation, only an anchor). The lines anchored to the clause move by that
+    /// delta; when it is zero, they are not recorded as moved (`None`).
+    fn query_clause_first_pass_delta(&self, clause_line: usize) -> Option<isize> {
+        let cst = self.cst;
+        let clause_first = self.first_tok_on_line[clause_line]?;
+        // (No anchor applies where spacing is suppressed.)
+        if self.suppress_deltas.get() || !is_query_clause_line_op(cst, clause_first) {
+            return None;
+        }
+        let query = cst.nodes[cst.tokens[clause_first].parent].parent?;
+        let from_tok = cst.nodes[query].first_tok;
+        let from_offset = cst.tokens[from_tok].token.range.start;
+        let from_line = self.line_map.line_of(from_offset);
+        let first = self.first_tok_on_line[from_line]?;
+        if first == from_tok
+            || !(first..from_tok).all(|t| cst.tokens[t].token.kind == SyntaxKind::OpenParen)
+            || self.original.starts_line(first, cst.tokens.len()) != Some(true)
+            || starts_statement_or_member(cst, first)
+        {
+            return None;
+        }
+        let from_orig_col = visual_col_at(
+            self.line_map.line_content(from_line),
+            from_offset - self.line_map.starts[from_line],
+            self.options.tab_width,
+        );
+        let delta = from_orig_col as isize - self.orig_cols[clause_line] as isize;
+        (delta != 0).then_some(delta)
     }
 
     /// The delta `line` has when the anchors apply (Roslyn's anchor phase), from its final
@@ -3642,6 +3678,8 @@ impl<'a> IndentCtx<'a> {
                         && self.orig_cols[from_line] != self.orig_cols[clause_line]
                     {
                         self.orig_cols[from_line] as isize - self.orig_cols[clause_line] as isize
+                    } else if let Some(delta) = self.query_clause_first_pass_delta(clause_line) {
+                        delta
                     } else {
                         self.line_delta(clause_line, computed)
                     };
@@ -4559,6 +4597,23 @@ pub(crate) fn is_lambda_body_block(cst: &CstIndex<'_>, node_id: usize) -> bool {
                     .direct_child_tokens_iter(p)
                     .any(|t| cst.tokens[t].token.is_keyword("delegate"))
         })
+}
+
+/// Whether token `tok` is the first token of a statement or member (which gets a line
+/// operation when it starts a line).
+fn starts_statement_or_member(cst: &CstIndex<'_>, tok: usize) -> bool {
+    let mut node = Some(cst.tokens[tok].parent);
+    while let Some(id) = node {
+        let n = &cst.nodes[id];
+        if n.first_tok != tok {
+            return false;
+        }
+        if n.kind.is_statement() || is_continuation_anchor(n.kind) {
+            return true;
+        }
+        node = n.parent;
+    }
+    false
 }
 
 /// Whether token `tok` starts a query clause that
