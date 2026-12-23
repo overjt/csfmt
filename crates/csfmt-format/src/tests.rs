@@ -7573,3 +7573,11 @@ fn type_at_the_end_of_a_line_before_a_call_has_a_missing_name() {
     let expected = "class C\n{\n    void M()\n    {\n        int\n        F();\n        Foo\n        x.Y();\n        int\n        L()\n        { }\n    }\n}\n";
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn close_brace_ends_an_argument_list() {
+    // Verified with `dotnet format whitespace`: the `}` after `F(` closes the block (the
+    // argument list misses its `)`), so the type and namespace keep their braces.
+    let input = "namespace N\n{\n    class C\n    {\n        void M()\n        {\n            F(\n        }\n    }\n}\n";
+    assert_ws(input, input, &test_options());
+}

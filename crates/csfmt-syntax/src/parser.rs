@@ -2085,7 +2085,11 @@ impl Parser {
         let prev_when = self.in_switch_arm_when;
         self.in_switch_arm_when = false;
         self.expect_kind(SyntaxKind::OpenParen, "expected '('", &mut children);
-        while !self.at_eof() && !self.at(SyntaxKind::CloseParen) {
+        // A `}` ends the list (missing `)`): Roslyn's `SkipBadArgumentListTokens` stops at a
+        // terminator, and a `}` is one in any type or namespace (`IsPossibleMemberStartOrStop`,
+        // `IsNamespaceMemberStartOrStop`).
+        while !self.at_eof() && !self.at(SyntaxKind::CloseParen) && !self.at(SyntaxKind::CloseBrace)
+        {
             let before = self.steps;
             children.push(SyntaxElement::Node(self.parse_argument()));
             if self.at(SyntaxKind::Comma) {
@@ -2116,7 +2120,10 @@ impl Parser {
         } else {
             self.expected("expected '['");
         }
-        while !self.at_eof() && !self.at(SyntaxKind::CloseBracket) {
+        while !self.at_eof()
+            && !self.at(SyntaxKind::CloseBracket)
+            && !self.at(SyntaxKind::CloseBrace)
+        {
             let before = self.steps;
             children.push(SyntaxElement::Node(self.parse_argument()));
             if self.at(SyntaxKind::Comma) {
