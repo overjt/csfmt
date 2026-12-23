@@ -1774,9 +1774,11 @@ impl<'a> IndentCtx<'a> {
         let lambda_open = cst.tokens[first].token.kind == SyntaxKind::OpenBrace
             && cst.nodes[cst.tokens[first].parent].kind == SyntaxKind::Block
             && cst.parent_kind(cst.tokens[first].parent) == Some(SyntaxKind::LambdaExpression);
-        // (A switch label gets a line operation too.)
-        let label = cst.nodes[cst.tokens[first].parent].kind == SyntaxKind::SwitchLabel
-            && cst.nodes[cst.tokens[first].parent].first_tok == first;
+        // (A switch label and a query clause's keyword get a line operation too.)
+        let label = (cst.nodes[cst.tokens[first].parent].kind == SyntaxKind::SwitchLabel
+            && cst.nodes[cst.tokens[first].parent].first_tok == first)
+            || query_clause_line_operation(cst, first)
+            || nested_query_start(cst, first);
         // (After the `]` of a member's or accessor's attribute list, `TokenBasedFormattingRule`
         // gives the next token a line operation.)
         let after_member_attributes = first.checked_sub(1).is_some_and(|prev| {
@@ -1901,6 +1903,23 @@ impl<'a> IndentCtx<'a> {
                     let base_line = self.string_owner_line(
                         self.line_map.line_of(cst.tokens[base].token.range.start),
                     );
+                    if self.anchored_line(base_line) {
+                        let delta = self.line_delta(base_line, computed);
+                        if delta != 0 {
+                            return Some(delta);
+                        }
+                    }
+                    continue;
+                }
+                // A query is an alignment block relative to `from`, from its body (the
+                // clause after the first `from`) to its end (`QueryExpressionFormattingRule`):
+                // when an anchor moved the line of `from`, it shifts the lines after.
+                SyntaxKind::QueryExpression => {
+                    let Some(body) = cst.direct_child_nodes_iter(id).nth(1) else { continue };
+                    if tok_idx < cst.nodes[body].first_tok || tok_idx > node.last_tok {
+                        continue;
+                    }
+                    let base_line = first_token_line(cst, self.line_map, id);
                     if self.anchored_line(base_line) {
                         let delta = self.line_delta(base_line, computed);
                         if delta != 0 {
@@ -2909,8 +2928,10 @@ impl<'a> IndentCtx<'a> {
                                 .filter(|&p| cst.nodes[p].kind == SyntaxKind::LambdaExpression)
                                 .map(|p| first_token_line(cst, line_map, p))
                                 .filter(|&l| l > stmt_line && l < open_line);
+                            // (By that line's delta in the anchor phase: the last pass
+                            // may shift the line after, but not the brace, already moved.)
                             let delta = match lambda_line {
-                                Some(l) => self.line_delta(l, computed),
+                                Some(l) => self.anchor_phase_delta(l, computed),
                                 None => stmt_delta,
                             };
                             cols = (orig_tok_cols as isize + delta).max(0) as usize;
@@ -3500,6 +3521,30 @@ impl<'a> IndentCtx<'a> {
                         let delta = if self.suppress_deltas.get() && !into {
                             self.line_target(from_line, computed) as isize
                                 - self.orig_cols[from_line] as isize
+                        } else if into
+                            && let Some(anchor) = path[..pos].iter().rev().find_map(|&id| {
+                                let k = cst.nodes[id].kind;
+                                (k == SyntaxKind::QueryClause
+                                    || k == SyntaxKind::LambdaExpression
+                                    || is_continuation_anchor(k))
+                                .then(|| first_token_line(cst, line_map, id))
+                            })
+                        {
+                            // (A continuation has no line operation: it moves with the
+                            // innermost anchor around the query, an enclosing query clause,
+                            // lambda or statement, by the delta that anchor's line has in
+                            // the anchor phase; the last pass does not move it again.)
+                            self.anchor_phase_delta(anchor, computed)
+                        } else if !into
+                            && self.anchored_line(from_line)
+                            && let Some(late) = self.outer_block_shift(&path[..pos], tok_idx, computed)
+                        {
+                            // (The clause's line operation runs in the first pass, from the
+                            // column `from` has then: its line, left to its anchor, has not
+                            // moved yet. The last pass takes the relative blocks in start
+                            // order, so an outer lambda body or initializer whose base moved
+                            // shifts the clause before the query's own alignment block can.)
+                            late
                         } else {
                             self.line_delta(from_line, computed)
                         };
@@ -3575,12 +3620,11 @@ impl<'a> IndentCtx<'a> {
                         )
                     })
                     .is_none_or(|&id| {
-                        // The braces of a lambda block in the clause shift with it too.
+                        // The `{` of a lambda block in the clause shifts with it too (it is
+                        // anchored; its `}` has a line operation, placed from the `{`).
                         cst.nodes[id].kind == SyntaxKind::Block
                             && cst.parent_kind(id) == Some(SyntaxKind::LambdaExpression)
-                            && cst
-                                .brace_pair(id)
-                                .is_some_and(|(open, close)| tok_idx == open || tok_idx == close)
+                            && cst.brace_pair(id).is_some_and(|(open, _)| tok_idx == open)
                     })
             {
                 let clause_first = cst.nodes[clause_id].first_tok;
@@ -3610,7 +3654,9 @@ impl<'a> IndentCtx<'a> {
                     {
                         self.orig_cols[from_line] as isize - self.orig_cols[clause_line] as isize
                     } else {
-                        self.line_delta(clause_line, computed)
+                        // (The clause's delta in the anchor phase: an outer lambda body may
+                        // shift the clause's line after, but not this line, already moved.)
+                        self.anchor_phase_delta(clause_line, computed)
                     };
                     return (orig_tok_cols as isize + delta).max(0) as usize;
                 }
@@ -4401,6 +4447,22 @@ fn query_clause_line_operation(cst: &CstIndex<'_>, idx: usize) -> bool {
         return false;
     };
     cst.nodes[query].kind == SyntaxKind::QueryExpression && cst.nodes[query].first_tok != idx
+}
+
+/// Whether `idx` starts a query expression that is the expression of an outer `from ... in`
+/// (`IsNestedQueryExpression`): `QueryExpressionFormattingRule` gives it a line operation.
+fn nested_query_start(cst: &CstIndex<'_>, idx: usize) -> bool {
+    idx > 0
+        && cst.tokens[idx - 1].token.text == "in"
+        && cst.tokens[idx - 1].token.kind.is_keyword()
+        && {
+            let clause = cst.tokens[idx - 1].parent;
+            cst.nodes[clause].kind == SyntaxKind::QueryClause
+                && cst.tokens[cst.nodes[clause].first_tok].token.text == "from"
+                && cst.direct_child_nodes_iter(clause).any(|id| {
+                    cst.nodes[id].kind == SyntaxKind::QueryExpression && cst.nodes[id].first_tok == idx
+                })
+        }
 }
 
 struct FormattedColumns<'c, 'a> {
