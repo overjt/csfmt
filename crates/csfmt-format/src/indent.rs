@@ -3704,8 +3704,30 @@ impl<'a> IndentCtx<'a> {
                 {
                     let open_line = line_map.line_of(cst.tokens[open_p].token.range.start);
                     let child_start_line = first_token_line(cst, line_map, child_id);
+                    // A brace construct nested in the condition places its own lines (line
+                    // operations of a block's statements, the alignment blocks of a switch
+                    // expression or an initializer, the `}` of a block): only the `{` of a
+                    // lambda body, which has none, is left to the statement's anchor.
+                    let in_inner_braces = || {
+                        path[pos + 1..].iter().any(|&id| {
+                            let Some((open, close)) = cst.brace_pair(id) else {
+                                return false;
+                            };
+                            if cst.nodes[id].kind == SyntaxKind::Block {
+                                open < tok_idx && tok_idx <= close
+                            } else {
+                                matches!(
+                                    cst.nodes[id].kind,
+                                    SyntaxKind::SwitchExpression
+                                        | SyntaxKind::InitializerExpression
+                                        | SyntaxKind::AnonymousObjectCreationExpression
+                                ) && open <= tok_idx
+                                    && tok_idx <= close
+                            }
+                        })
+                    };
                     if child_start_line > open_line {
-                        if orig_tok_cols > self.orig_cols[open_line] {
+                        if orig_tok_cols > self.orig_cols[open_line] && !in_inner_braces() {
                             // (No line operation: it moves with the statement's anchor, by the
                             // delta of the statement's line then, not of the line of `(`:
                             // `} while (` moves otherwise than `do` with
