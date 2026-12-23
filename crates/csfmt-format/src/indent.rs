@@ -2808,10 +2808,34 @@ impl<'a> IndentCtx<'a> {
                         cont_lines.clear();
                         continue;
                     }
+                    // An embedded statement that owns an embedded statement itself (`lock (x)
+                    // if (...)`) gets no indentation when it was written on the line of the
+                    // token before it: Roslyn decides on the document before formatting, so a
+                    // line break added later (`csharp_preserve_single_line_statements =
+                    // false`) leaves it at the outer statement's column.
+                    let child_first = cst.nodes[child_id].first_tok;
+                    if is_embedded_statement_owner(child_kind)
+                        && child_first > 0
+                        && self.original.starts_line(child_first, cst.tokens.len()) == Some(false)
+                    {
+                        active_stmt_anchor_line = None;
+                        cont_lines.clear();
+                        continue;
+                    }
                     // An embedded statement written on the header's line (`if (ok) Run(() =>`)
                     // is not indented: its later lines are relative to that line, like Roslyn.
+                    // Roslyn's indentation block still covers it, so the later lines of a
+                    // statement with blocks or sections of its own (`else switch (x)` then `{`,
+                    // `if (a) try { }` then `finally`) are indented one level.
                     if first_token_line(cst, line_map, child_id)
                         != first_token_line(cst, line_map, node_id)
+                        || (matches!(
+                            child_kind,
+                            SyntaxKind::SwitchStatement
+                                | SyntaxKind::TryStatement
+                                | SyntaxKind::CheckedStatement
+                                | SyntaxKind::UnsafeStatement
+                        ) && tok_idx != child_first)
                     {
                         cols += unit;
                     }
@@ -3266,6 +3290,12 @@ fn is_is_pattern_expression(cst: &CstIndex<'_>, node_id: usize) -> bool {
         && cst.nodes[node_id].node.children().iter().any(|child| {
             matches!(child, csfmt_syntax::SyntaxElement::Token(tok) if tok.is_keyword("is"))
         })
+}
+
+/// `SyntaxNodeExtensions.IsEmbeddedStatementOwner`: the statements with an embedded statement.
+fn is_embedded_statement_owner(kind: SyntaxKind) -> bool {
+    (is_control_flow_body_parent(kind) && kind != SyntaxKind::ElseClause)
+        || kind == SyntaxKind::LabeledStatement
 }
 
 fn is_control_flow_body_parent(kind: SyntaxKind) -> bool {

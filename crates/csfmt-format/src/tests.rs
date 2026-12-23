@@ -11027,3 +11027,184 @@ fn interpolation_holes_are_formatted_with_indented_braces() {
         assert_ws(input, expected, &opts);
     }
 }
+
+#[test]
+fn embedded_statement_owner_on_the_header_line_is_not_indented_after_a_line_break() {
+    // Roslyn's AddEmbeddedStatementsIndentationOperation skips an embedded `if`/`while`/`lock`
+    // written on the line of the token before it, judged on the document before formatting:
+    // the line break `csharp_preserve_single_line_statements = false` adds leaves it at the
+    // outer statement's column (checked with dotnet format).
+    let input = r#"class C
+{
+    void M()
+    {
+        lock (s_sizeDict) if (s_sizeDict.TryGetValue(tupleType, out count))
+        {
+            return count;
+        }
+        while (a) if (b)
+        {
+            return count;
+        }
+        else if (b)
+        {
+        }
+        lock (a) foreach (var x in y)
+        {
+        }
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    void M()
+    {
+        lock (s_sizeDict)
+        if (s_sizeDict.TryGetValue(tupleType, out count))
+        {
+            return count;
+        }
+        while (a)
+        if (b)
+        {
+            return count;
+        }
+        else if (b)
+        {
+        }
+        lock (a)
+        foreach (var x in y)
+        {
+        }
+    }
+}
+"#;
+    // Formatted again, the statements now start their lines and are indented (dotnet too).
+    let expected_again = r#"class C
+{
+    void M()
+    {
+        lock (s_sizeDict)
+            if (s_sizeDict.TryGetValue(tupleType, out count))
+            {
+                return count;
+            }
+        while (a)
+            if (b)
+            {
+                return count;
+            }
+            else if (b)
+            {
+            }
+        lock (a)
+            foreach (var x in y)
+            {
+            }
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.preserve_single_line_statements = false;
+    assert_ws_twice(input, expected, expected_again, &opts);
+    assert_ws(input, input, &test_options());
+}
+
+#[test]
+fn statement_with_blocks_embedded_on_the_header_line_indents_its_later_lines() {
+    // Roslyn's embedded statement indentation block covers a `switch`/`try`/`checked`/`unsafe`
+    // statement written on the `else`/`if` line: its `{`, sections and `finally` are indented
+    // one level (checked with dotnet format). Expression statements keep their lines.
+    let input = r#"class C
+{
+    void M()
+    {
+        if (a)
+        {
+        }
+        else switch (message)
+        {
+            case 1:
+                Foo(() =>
+                {
+                    x();
+                });
+                break;
+        }
+        while (a) try
+        {
+        }
+        finally
+        {
+        }
+        if (a) unchecked
+        {
+            x++;
+        }
+        if (a) using (x)
+        {
+        }
+        if (a) unsafe
+        {
+        }
+        if (a) Foo(delegate
+        {
+            x();
+        });
+        if (a) x = y switch
+        {
+            _ => 1
+        };
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    void M()
+    {
+        if (a)
+        {
+        }
+        else switch (message)
+            {
+                case 1:
+                    Foo(() =>
+                    {
+                        x();
+                    });
+                    break;
+            }
+        while (a) try
+            {
+            }
+            finally
+            {
+            }
+        if (a) unchecked
+            {
+                x++;
+            }
+        if (a) using (x)
+        {
+        }
+        if (a) unsafe
+            {
+            }
+        if (a) Foo(delegate
+        {
+            x();
+        });
+        if (a) x = y switch
+        {
+            _ => 1
+        };
+    }
+}
+"#;
+    assert_ws(input, expected, &test_options());
+    let input_kr = "class C {\n    void M() {\n        if (a) b();\n        else switch (m) {\n        case 1: break;\n        }\n        if (a) unchecked {\n            x++;\n        }\n    }\n}\n";
+    let expected_kr = "class C {\n    void M() {\n        if (a) b();\n        else switch (m) {\n                case 1: break;\n            }\n        if (a) unchecked {\n                x++;\n            }\n    }\n}\n";
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    assert_ws(input_kr, expected_kr, &opts);
+}
