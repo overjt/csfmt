@@ -622,13 +622,36 @@ impl MissingTokens {
 /// (`ContainsSkippedTokensOrText` makes `ComplexTrivia` refuse every change): the gaps on both
 /// sides of a skipped token keep their text, trailing whitespace included, and so does the
 /// indentation of a line that starts with one or right after one.
+///
+/// A gap holding a directive after other text on its line (`F(a #, b);`, a bad directive
+/// that takes the rest of the line) is left as written the same way.
 pub(crate) struct SkippedTokens {
     /// Indexed by token index in `CstIndex::tokens`; empty when no token was skipped.
     skipped: Vec<bool>,
+    /// Indexed by the index of the token after the gap (`tokens.len()`: end of file); empty
+    /// when no gap holds a mid-line directive.
+    mid_line_directive: Vec<bool>,
 }
 
 impl SkippedTokens {
     pub(crate) fn build(cst: &CstIndex<'_>, errors: &[csfmt_syntax::SyntaxError]) -> Self {
+        let mut mid_line_directive = Vec::new();
+        for idx in 0..=cst.tokens.len() {
+            let leading = match cst.tokens.get(idx) {
+                Some(entry) => &entry.token.leading_trivia,
+                None => match cst.eof {
+                    Some(eof) => &eof.leading_trivia,
+                    None => continue,
+                },
+            };
+            let trailing = idx.checked_sub(1).map(|i| &cst.tokens[i].token.trailing_trivia);
+            if gap_has_mid_line_directive(idx == 0, trailing.into_iter().flatten().chain(leading)) {
+                if mid_line_directive.is_empty() {
+                    mid_line_directive = vec![false; cst.tokens.len() + 1];
+                }
+                mid_line_directive[idx] = true;
+            }
+        }
         let mut skipped = Vec::new();
         for error in errors.iter().filter(|e| e.recovery == csfmt_syntax::Recovery::SkippedToken) {
             let offset = error.range.start;
@@ -640,17 +663,42 @@ impl SkippedTokens {
                 skipped[idx] = true;
             }
         }
-        Self { skipped }
+        Self {
+            skipped,
+            mid_line_directive,
+        }
     }
 
     pub(crate) fn is_skipped(&self, idx: usize) -> bool {
         self.skipped.get(idx).copied().unwrap_or(false)
     }
 
-    /// Whether the gap between token `idx - 1` and token `idx` is skipped-tokens trivia.
+    /// Whether the gap between token `idx - 1` and token `idx` is skipped-tokens trivia (or
+    /// holds a mid-line directive).
     pub(crate) fn keeps_gap_before(&self, idx: usize) -> bool {
-        self.is_skipped(idx) || (idx > 0 && self.is_skipped(idx - 1))
+        self.is_skipped(idx)
+            || (idx > 0 && self.is_skipped(idx - 1))
+            || self.mid_line_directive.get(idx).copied().unwrap_or(false)
     }
+}
+
+/// Whether a gap's trivia holds a directive that does not start its line (only whitespace
+/// before it since the last line break, or the start of the file).
+fn gap_has_mid_line_directive<'t>(
+    at_file_start: bool,
+    trivia: impl Iterator<Item = &'t csfmt_syntax::SyntaxTrivia>,
+) -> bool {
+    let mut line_start = at_file_start;
+    for t in trivia {
+        match t.kind {
+            SyntaxKind::EndOfLine => line_start = true,
+            SyntaxKind::Whitespace => {}
+            SyntaxKind::DisabledText => line_start = t.text.ends_with(['\n', '\r']),
+            SyntaxKind::PreprocessorDirective if !line_start => return true,
+            _ => line_start = false,
+        }
+    }
+    false
 }
 
 /// Returns `true` if `range` overlaps any `SyntaxError` range.

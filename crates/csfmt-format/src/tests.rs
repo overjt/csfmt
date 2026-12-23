@@ -12662,3 +12662,15 @@ fn switch_expression_binds_looser_than_await_and_unary_operators() {
     };
     assert_ws("class C\n{\n    void M()\n    {\n        G(async y => await y switch {\n            1 => 2,\n            _ => 3\n        });\n        var z = await y switch {\n            1 => 2,\n            _ => 3\n        };\n        G(async y => -y switch {\n            _ => 3\n        });\n    }\n}\n", "class C {\n    void M() {\n        G(async y => await y switch {\n            1 => 2,\n            _ => 3\n        });\n        var z = await y switch\n        {\n            1 => 2,\n            _ => 3\n        };\n        G(async y => -y switch {\n            _ => 3\n        });\n    }\n}\n", &options);
 }
+
+#[test]
+fn gap_holding_a_mid_line_directive_is_left_as_written() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): Roslyn's lexer reads a `#`
+    // after other text on its line as a bad directive that takes the rest of the line
+    // (`F(a #, b);` is `F(a` with missing tokens before `G`), and the trivia holding it is
+    // not formatted: the next line keeps its indentation, the comment line before a
+    // `/* c */ #if X` too.
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    assert_ws("class C\n{\n    void M()\n    {\n        F(a #, b);\n   G( 1 ,2 );\n        F(a); #x\n   I( 1 ,2 );\n        /* c */ #if X\n        L();\n    }\n}\n", "class C\n{\n\tvoid M()\n\t{\n\t\tF(a #, b);\n   G(1, 2);\n\t\tF(a); #x\n   I(1, 2);\n        /* c */ #if X\n        L();\n\t}\n}\n", &options);
+}
