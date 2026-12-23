@@ -8314,3 +8314,51 @@ fn kr_one_line_property_pattern_joins_the_line_before() {
 "#;
     assert_ws(input, expected, &opts);
 }
+
+#[test]
+fn kr_subpattern_continuation_keeps_its_column_after_a_joined_brace() {
+    // Verified with `dotnet format whitespace`: a line continuing a subpattern has no line
+    // operation, so it keeps its column relative to the pattern's anchor line, also when the
+    // pattern's `{` ends a line (`is {` under K&R).
+    let input = r#"class C
+{
+    void M()
+    {
+        if (property is { Key:
+                SpanStartTimestampPropertyName or
+                ParentSpanIdPropertyName })
+        {
+            continue;
+        }
+        if (property is { Key: 1,
+                Value:
+                      2 or
+                    3 })
+        {
+        }
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    let expected = r#"class C {
+    void M() {
+        if (property is {
+            Key:
+                SpanStartTimestampPropertyName or
+                ParentSpanIdPropertyName
+        }) {
+            continue;
+        }
+        if (property is {
+            Key: 1,
+            Value:
+                      2 or
+                    3
+        }) {
+        }
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}

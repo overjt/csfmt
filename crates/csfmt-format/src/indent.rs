@@ -1676,6 +1676,29 @@ impl<'a> IndentCtx<'a> {
         // it already has, so the contents align with the first token of `{`'s line,
         // wherever `{` is.
         let unclosed = self.pattern_braces.is_unclosed(open_idx);
+        // A line continuing a subpattern (`Left: A\n    or B`) keeps its column relative to
+        // the line where the subpattern starts, wherever the pattern's `{` is.
+        if tok_idx != close_idx {
+            let element_start = self.pattern_element_start(open_idx, tok_idx);
+            if element_start < tok_idx {
+                let start_line = line_map.line_of(cst.tokens[element_start].token.range.start);
+                // (Not when the newline pass just created the start line: it has no
+                // indentation.)
+                if start_line > open_line
+                    && start_line < tok_line
+                    && self.orig_cols[start_line] > 0
+                {
+                    // Roslyn shifts it with the line where the whole pattern starts (the
+                    // switch arm or `is` expression), not with the subpattern's own line.
+                    let holder = cst.tokens[open_idx].parent;
+                    let anchor = first_token_line(cst, line_map, holder);
+                    return Some(
+                        (self.orig_cols[tok_line] as isize + self.line_delta(anchor, computed))
+                            .max(0) as usize,
+                    );
+                }
+            }
+        }
         if !open_starts_line && !unclosed {
             self.pattern_braces.enclosing(open_idx)?;
             let line_cols = self.line_target(open_line, computed);
@@ -1692,23 +1715,6 @@ impl<'a> IndentCtx<'a> {
             return Some(brace_cols + if self.options.indent_braces { self.unit_cols } else { 0 });
         }
         let unit = if unclosed { 0 } else { self.unit_cols };
-        // A line continuing a subpattern (`Left: A\n    or B`) keeps its column relative to
-        // the line where the subpattern starts.
-        let element_start = self.pattern_element_start(open_idx, tok_idx);
-        if element_start < tok_idx {
-            let start_line = line_map.line_of(cst.tokens[element_start].token.range.start);
-            // (Not when the newline pass just created the start line: it has no indentation.)
-            if start_line > open_line && start_line < tok_line && self.orig_cols[start_line] > 0 {
-                // Roslyn shifts it with the line where the whole pattern starts (the switch
-                // arm or `is` expression), not with the subpattern's own line.
-                let holder = cst.tokens[open_idx].parent;
-                let anchor = first_token_line(cst, line_map, holder);
-                return Some(
-                    (self.orig_cols[tok_line] as isize + self.line_delta(anchor, computed)).max(0)
-                        as usize,
-                );
-            }
-        }
         Some(brace_cols + unit)
     }
 
