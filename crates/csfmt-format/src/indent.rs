@@ -1544,6 +1544,16 @@ impl<'a> IndentCtx<'a> {
         let Some(tok_idx) = owner_tok else {
             return 0;
         };
+        // `csharp_indent_labels = flush_left` is an absolute zero indent block over the label
+        // whose span reaches the next token (`CreateIndentBlockOperation` without a span):
+        // comments after the label's `:` are at column 0 too.
+        if self.options.indent_labels == LabelIndentation::FlushLeft
+            && let Some(prev) = tok_idx.checked_sub(1)
+            && self.cst.tokens[prev].token.kind == SyntaxKind::Colon
+            && self.cst.nodes[self.cst.tokens[prev].parent].kind == SyntaxKind::LabeledStatement
+        {
+            return 0;
+        }
         let tok = self.cst.tokens[tok_idx].token;
         self.for_trivia.set(true);
         let owner_cols = self.indent_cols_of_token(tok_idx, computed, path_buf, cont_lines_buf);

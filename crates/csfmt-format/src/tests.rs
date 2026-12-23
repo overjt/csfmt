@@ -9143,3 +9143,86 @@ fn initializer_braces_in_a_moved_lambda_start_from_the_original_line() {
         assert_ws(input, expected, &opts);
     }
 }
+
+#[test]
+fn flush_left_label_puts_the_comments_after_it_at_column_zero() {
+    // Verified with dotnet format: the absolute zero indent block of a flush-left label spans
+    // the trivia up to the next token, so comments after the label's colon go to column 0
+    // (CsvHelper FloatFormatter.cs).
+    let input = r#"class C
+{
+    void M()
+    {
+        F();
+        // before label
+    Label:
+        // after label
+        /* block */
+        G();
+    Other: // trailing
+        H();
+        if (a)
+        {
+            // before nested
+            Nested:
+                // after nested
+                I();
+        }
+    }
+}
+"#;
+    {
+        let mut opts = test_options();
+        opts.indent_labels = LabelIndentation::FlushLeft;
+        let expected = r#"class C
+{
+    void M()
+    {
+        F();
+// before label
+Label:
+// after label
+/* block */
+        G();
+Other: // trailing
+        H();
+        if (a)
+        {
+// before nested
+Nested:
+// after nested
+            I();
+        }
+    }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_labels = LabelIndentation::NoChange;
+        let expected = r#"class C
+{
+    void M()
+    {
+        F();
+        // before label
+        Label:
+        // after label
+        /* block */
+        G();
+        Other: // trailing
+        H();
+        if (a)
+        {
+            // before nested
+            Nested:
+            // after nested
+            I();
+        }
+    }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}
