@@ -6206,6 +6206,23 @@ fn nested_query_clauses_align_with_their_moved_from_in_ignored_declarations() {
 }
 
 #[test]
+fn query_clause_continuations_stay_in_ignored_declarations() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401) and
+    // `csharp_space_around_declaration_statements = ignore`: a line continuing a query clause
+    // has no line operation and only follows the clause's anchor, which
+    // `ApplyAnchorIndentation` skips inside a declaration whose spacing is suppressed. Outside
+    // declarations (assignments, arguments, `return`, a `for` header) it still moves.
+    let mut opts = test_options();
+    opts.space_around_declaration_statements = DeclarationStatementSpacing::Ignore;
+    let input = "class C\n{\n    void M()\n    {\n        var query2 =\n            from a in authorTable\n            from b in a.Books.OfType<Novel>()\n        select\n            new Dictionary<string, string>{\n                    {\"D\", b.D},\n                    {b.N, b.N}\n                };\n        var query3 =\n            from a in authorTable\n        select\n            b.Foo;\n        var query4 =\n            from a in authorTable\n        where\n            b.Foo\n        select a;\n        var query5 =\n            from a in authorTable\n        where b\n            .Foo\n        select a;\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var query2 =\n            from a in authorTable\n            from b in a.Books.OfType<Novel>()\n            select\n            new Dictionary<string, string>{\n                    {\"D\", b.D},\n                    {b.N, b.N}\n                };\n        var query3 =\n            from a in authorTable\n            select\n            b.Foo;\n        var query4 =\n            from a in authorTable\n            where\n            b.Foo\n            select a;\n        var query5 =\n            from a in authorTable\n            where b\n            .Foo\n            select a;\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+    let input = "class C\n{\n    int[] F = from a in xs\n        where a\n            .Foo\n        select a;\n    void M()\n    {\n        x = from a in authorTable\n        where b\n            .Foo\n        select\n            new X {\n                A = 1\n            };\n        Foo(from a in authorTable\n        where b\n            .Foo\n        select a);\n        using var y = from a in authorTable\n        where b\n            .Foo\n        select a;\n        for (var z = from a in t\n        where b\n            .Foo\n        select a; ; ) { }\n        return from a in authorTable\n        where b\n            .Foo\n        select a;\n    }\n}\n";
+    let expected = "class C\n{\n    int[] F = from a in xs\n              where a\n            .Foo\n              select a;\n    void M()\n    {\n        x = from a in authorTable\n            where b\n                .Foo\n            select\n                new X\n                {\n                    A = 1\n                };\n        Foo(from a in authorTable\n            where b\n                .Foo\n            select a);\n        using var y = from a in authorTable\n                      where b\n            .Foo\n                      select a;\n        for (var z = from a in t\n                     where b\n                         .Foo\n                     select a; ;) { }\n        return from a in authorTable\n               where b\n                   .Foo\n               select a;\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
 fn initializer_item_continuations_follow_their_query_clause_anchor() {
     // Checked with `dotnet format whitespace` (SDK 10.0.401): the continuation lines of an
     // initializer or anonymous object member inside a query clause have no line operation;

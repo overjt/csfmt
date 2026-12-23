@@ -3108,7 +3108,12 @@ impl<'a> IndentCtx<'a> {
                     let from_tok = node.first_tok;
                     // (When that first shift is zero, the line is not recorded as moved
                     // and the later move reaches it.)
-                    let delta = if self.first_tok_on_line[from_line] == Some(from_tok)
+                    // (In a declaration whose spacing is suppressed,
+                    // `csharp_space_around_declaration_statements = ignore`, the anchor does
+                    // not apply: the line stays.)
+                    let delta = if self.suppress_deltas.get() {
+                        0
+                    } else if self.first_tok_on_line[from_line] == Some(from_tok)
                         && cst.tokens[clause_first].token.text != "into"
                         && self.orig_cols[from_line] != self.orig_cols[clause_line]
                     {
