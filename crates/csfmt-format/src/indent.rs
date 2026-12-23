@@ -556,6 +556,11 @@ pub(crate) fn format_indent_with_cst<'a>(
                                 && piece.range.start < trivia.range.start
                         })
                 }) {
+                    // The following `///` lines of a documentation comment there go to its
+                    // column (`FormatDocumentComment`).
+                    if trivia.kind == SyntaxKind::XmlDocComment {
+                        doc_comment_cols[line] = Some(orig_cols[line]);
+                    }
                     orig_cols[line]
                 } else if trivia.kind == SyntaxKind::PreprocessorDirective {
                     let trimmed_after_hash = trivia.text.trim_start_matches('#').trim_start();

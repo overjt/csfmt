@@ -6681,6 +6681,32 @@ fn comment_lines_below_a_trailing_comment_align_with_it_when_a_blank_line_holds_
 }
 
 #[test]
+fn doc_comment_lines_on_a_missing_tokens_line_follow_the_first_one() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): a block whose `}` is missing
+    // before a type declaration puts the `///` comment on the missing token's line, where it
+    // keeps its column; Roslyn (`FormatDocumentComment`) puts its following lines at that
+    // column (orleans `IRelationalStorage.cs`, where the namespace is chosen by `#if`).
+    let options = test_options();
+    assert_ws(
+        "{\n    /// <summary>\n    /// A.\n    /// </summary>\n#if X\n#endif\n    interface I\n    {\n    }\n}\n",
+        "{\n    /// <summary>\n    /// A.\n    /// </summary>\n#if X\n#endif\n    interface I\n{\n}\n}\n",
+        &options,
+    );
+    assert_ws(
+        "{\n    /// <summary>\n        /// A.\n  /// </summary>\n#if X\n#endif\n    interface I\n    {\n    }\n}\n",
+        "{\n    /// <summary>\n    /// A.\n    /// </summary>\n#if X\n#endif\n    interface I\n{\n}\n}\n",
+        &options,
+    );
+    let mut tabs = test_options();
+    tabs.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "{\n    /// <summary>\n        /// A.\n  /// </summary>\n#if X\n#endif\n    interface I\n    {\n    }\n}\n",
+        "{\n\t/// <summary>\n\t/// A.\n\t/// </summary>\n#if X\n#endif\n\tinterface I\n{\n}\n}\n",
+        &tabs,
+    );
+}
+
+#[test]
 fn indent_braces_moves_only_the_anonymous_method_braces_roslyn_places() {
     // Checked with `dotnet format whitespace` (SDK 10.0.401): `csharp_indent_braces` gives
     // the braces of an anonymous method (not of a lambda) an indent block, but a `{` already
