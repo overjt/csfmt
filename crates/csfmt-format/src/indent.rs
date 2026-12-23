@@ -380,6 +380,17 @@ pub(crate) fn format_indent_with_cst<'a>(
                     {
                         Some(late) if cst.tokens[*tok_idx].token.kind == SyntaxKind::CloseBrace => late,
                         Some(late) => delta - late,
+                        // (A `}`, and the `{` of an object creation's initializer, are not
+                        // anchored: the last pass shifts them with the first relative block
+                        // around them whose base moved, in start order: an outer lambda body
+                        // before the initializer's own block relative to the line of `new`.)
+                        None if cst.tokens[*tok_idx].token.kind == SyntaxKind::CloseBrace
+                            || cst.parent_kind(cst.tokens[*tok_idx].parent)
+                                == Some(SyntaxKind::ObjectCreationExpression) =>
+                        {
+                            ctx.outer_block_shift(&path_buf, *tok_idx, &line_target_cols)
+                                .unwrap_or(delta)
+                        }
                         None => delta,
                     }
                 };
