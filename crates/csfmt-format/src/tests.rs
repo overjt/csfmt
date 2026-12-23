@@ -13346,3 +13346,16 @@ fn comments_in_a_block_after_a_multi_line_string_use_the_line_where_the_string_s
         "class C {\n    void M() {\n        var s = Do(@\"a\nb\", x => {\n            // c1\n            x.A();\n        });\n        Do($\"\"\"\n            {a}\n            \"\"\", () => {\n            // c2\n            B();\n        }, y => y switch {\n            // c3\n            1 => 2,\n            _ => 3\n        });\n        if (Check(\"\"\"\n            z\n            \"\"\")) {\n            // c4\n            Q();\n        }\n    }\n}\n"
     );
 }
+
+#[test]
+fn function_pointer_element_types_in_array_creations() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): after `new` and `stackalloc`,
+    // Roslyn's ParseType reads a function pointer type (`delegate* unmanaged[Cdecl]<...>`)
+    // as the element type, so its `<`/`>` are no comparisons and its spacing is a type's.
+    let options = test_options();
+    assert_ws(
+        "unsafe class C\n{\n    void M(int n)\n    {\n        var a = new delegate* unmanaged[Stdcall]<int, byte**, int>[n];\n        var b = new delegate*<int,void>[] { null };\n        var d = stackalloc delegate*<int, void>[n];\n        var o = new delegate*<int, void>*[n];\n        var q = new delegate*<int, delegate*<int, void>>[n][];\n    }\n}\n",
+        "unsafe class C\n{\n    void M(int n)\n    {\n        var a = new delegate* unmanaged[Stdcall]<int, byte**, int>[n];\n        var b = new delegate*<int, void>[] { null };\n        var d = stackalloc delegate*<int, void>[n];\n        var o = new delegate*<int, void>*[n];\n        var q = new delegate*<int, delegate*<int, void>>[n][];\n    }\n}\n",
+        &options,
+    );
+}
