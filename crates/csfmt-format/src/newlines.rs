@@ -488,7 +488,7 @@ fn line_break_before_end_of_file(cst: &CstIndex<'_>, source: &str, eol: &str) ->
         }
         node = cst.nodes[id].parent;
     }
-    let rest = &source[semi.range.end as usize..];
+    let rest = &source[semi.range.end..];
     if rest.contains(['\n', '\r']) {
         return None;
     }

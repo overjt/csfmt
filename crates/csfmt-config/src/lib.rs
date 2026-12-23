@@ -3369,7 +3369,7 @@ dotnet_style_explicit_tuple_names = false:none
             };
             let other = if default { "false" } else { "true" };
             assert_eq!(field(&with(key, other)), !default, "{key} = {other}");
-            for upper in [other.to_ascii_uppercase(), format!("{}{}", &other[..1].to_ascii_uppercase(), &other[1..])] {
+            for upper in [other.to_ascii_uppercase(), format!("{}{}", other[..1].to_ascii_uppercase(), &other[1..])] {
                 assert_eq!(field(&with(key, &upper)), !default, "{key} = {upper}");
             }
             for bad in [":none", ":warning", " : none", ":"] {
