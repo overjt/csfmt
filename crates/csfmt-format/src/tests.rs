@@ -13346,3 +13346,81 @@ fn comments_in_a_block_after_a_multi_line_string_use_the_line_where_the_string_s
         "class C {\n    void M() {\n        var s = Do(@\"a\nb\", x => {\n            // c1\n            x.A();\n        });\n        Do($\"\"\"\n            {a}\n            \"\"\", () => {\n            // c2\n            B();\n        }, y => y switch {\n            // c3\n            1 => 2,\n            _ => 3\n        });\n        if (Check(\"\"\"\n            z\n            \"\"\")) {\n            // c4\n            Q();\n        }\n    }\n}\n"
     );
 }
+
+#[test]
+fn query_clauses_in_an_interpolation_hole_align_with_from() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): a query's clauses are an alignment block
+    // relative to its `from` (QueryExpressionFormattingRule), so in a hole they follow the
+    // column of `from` in the line, wherever the hole starts (regular, verbatim and raw strings,
+    // after another hole, nested in arguments).
+    {
+        let options = test_options();
+        assert_ws("class C\n{\n    void M()\n    {\n        Log($\"{from a in b\n            where a\n            select a}\");\n        F($\"{from a in b\n            where a select a}\", 2);\n        var v = $@\"x {from a in b\n                where a\n                select a} y\";\n        var w = $\"\"\"\n            {from a in b\n            where a\n            select a}\n            \"\"\";\n        var z = $\"{x} {from a in b\n            orderby a\n            select a}\";\n        var n = $\"{F(from a in b\n            select a, from c in d\n            select c)}\";\n        var g = $\"{(from a in b\n            group a by a into g\n            select g).Count()}\";\n    }\n}\n", "class C\n{\n    void M()\n    {\n        Log($\"{from a in b\n               where a\n               select a}\");\n        F($\"{from a in b\n             where a\n             select a}\", 2);\n        var v = $@\"x {from a in b\n                      where a\n                      select a} y\";\n        var w = $\"\"\"\n            {from a in b\n             where a\n             select a}\n            \"\"\";\n        var z = $\"{x} {from a in b\n                       orderby a\n                       select a}\";\n        var n = $\"{F(from a in b\n                     select a, from c in d\n                               select c)}\";\n        var g = $\"{(from a in b\n                    group a by a into g\n                    select g).Count()}\";\n    }\n}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n    void M()\n    {\n        Log($\"{from a in b\n            where a\n            select a}\");\n        F($\"{from a in b\n            where a select a}\", 2);\n        var v = $@\"x {from a in b\n                where a\n                select a} y\";\n        var w = $\"\"\"\n            {from a in b\n            where a\n            select a}\n            \"\"\";\n        var z = $\"{x} {from a in b\n            orderby a\n            select a}\";\n        var n = $\"{F(from a in b\n            select a, from c in d\n            select c)}\";\n        var g = $\"{(from a in b\n            group a by a into g\n            select g).Count()}\";\n    }\n}\n", "class C\n{\n\tvoid M()\n\t{\n\t\tLog($\"{from a in b\n\t\t\t   where a\n\t\t\t   select a}\");\n\t\tF($\"{from a in b\n\t\t\t where a\n\t\t\t select a}\", 2);\n\t\tvar v = $@\"x {from a in b\n\t\t\t\t\t  where a\n\t\t\t\t\t  select a} y\";\n\t\tvar w = $\"\"\"\n            {from a in b\n\t\t\t where a\n\t\t\t select a}\n            \"\"\";\n\t\tvar z = $\"{x} {from a in b\n\t\t\t\t\t   orderby a\n\t\t\t\t\t   select a}\";\n\t\tvar n = $\"{F(from a in b\n\t\t\t\t\t select a, from c in d\n\t\t\t\t\t\t\t   select c)}\";\n\t\tvar g = $\"{(from a in b\n\t\t\t\t\tgroup a by a into g\n\t\t\t\t\tselect g).Count()}\";\n\t}\n}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_size = 2;
+        options.indent_braces = true;
+        assert_ws("class C\n{\n    void M()\n    {\n        Log($\"{from a in b\n            where a\n            select a}\");\n        F($\"{from a in b\n            where a select a}\", 2);\n        var v = $@\"x {from a in b\n                where a\n                select a} y\";\n        var w = $\"\"\"\n            {from a in b\n            where a\n            select a}\n            \"\"\";\n        var z = $\"{x} {from a in b\n            orderby a\n            select a}\";\n        var n = $\"{F(from a in b\n            select a, from c in d\n            select c)}\";\n        var g = $\"{(from a in b\n            group a by a into g\n            select g).Count()}\";\n    }\n}\n", "class C\n  {\n  void M()\n    {\n    Log($\"{from a in b\n           where a\n           select a}\");\n    F($\"{from a in b\n         where a\n         select a}\", 2);\n    var v = $@\"x {from a in b\n                  where a\n                  select a} y\";\n    var w = $\"\"\"\n            {from a in b\n             where a\n             select a}\n            \"\"\";\n    var z = $\"{x} {from a in b\n                   orderby a\n                   select a}\";\n    var n = $\"{F(from a in b\n                 select a, from c in d\n                           select c)}\";\n    var g = $\"{(from a in b\n                group a by a into g\n                select g).Count()}\";\n    }\n  }\n", &options);
+    }
+}
+
+#[test]
+fn comment_lines_below_a_trailing_comment_in_a_hole_continue_its_group() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): in the gap before a hole's end, a
+    // `//` line right below a `//` comment takes its column in the output
+    // (`PreserveLinesWithFollowingPrecedingIndentation`); a blank line or a block comment starts
+    // a new group, at the column of the hole's `}`. The trivia is left as written when every
+    // comment line sits at the base indentation (the statement's) without tabs
+    // (`CodeShapeAnalyzer`).
+    {
+        let options = test_options();
+        assert_ws("class C\n{\n    void M()\n    {\n        var s = $\"{x+1 // c\n                     // d\n         }\";\n        var t = $\"{x+1 // c\n               // d\n         }\";\n    }\n}\n", "class C\n{\n    void M()\n    {\n        var s = $\"{x + 1 // c\n                         // d\n         }\";\n        var t = $\"{x + 1 // c\n                         // d\n         }\";\n    }\n}\n", &options);
+    }
+    {
+        let options = test_options();
+        assert_ws("class C\n{\n    void M()\n    {\n        var s = $\"{x+1 // c\n                 // d\n                     // e\n         }\";\n        var t = $\"{x+1 // c\n         // d\n         }\";\n        var u = $\"{x+1 // c\n\n               // d\n         }\";\n        var v = $\"{ // c\n              // d\n             x+1}\";\n        var w = $\"{x+1 /* c */\n               // d\n         }\";\n        var y = $\"{a} {x+1 // c\n               // d\n         }\";\n        var z = $\"{F(a,\n            b) // c\n               // d\n         }\";\n    }\n}\n", "class C\n{\n    void M()\n    {\n        var s = $\"{x + 1 // c\n                         // d\n                         // e\n         }\";\n        var t = $\"{x + 1 // c\n                         // d\n         }\";\n        var u = $\"{x + 1 // c\n\n         // d\n         }\";\n        var v = $\"{ // c\n                    // d\n             x + 1}\";\n        var w = $\"{x + 1 /* c */\n         // d\n         }\";\n        var y = $\"{a} {x + 1 // c\n                             // d\n         }\";\n        var z = $\"{F(a,\n            b) // c\n               // d\n         }\";\n    }\n}\n", &options);
+    }
+    {
+        let options = test_options();
+        assert_ws("class C\n{\n    void M()\n    {\n        var s = $\"{x+1 // c\n        // d\n         }\";\n        var t = $\"{x+1 // c\n        // d\n        }\";\n        var u = $\"{x+1 /* a */ // c\n               // d\n         }\";\n        var v = $\"{x+1 // c\n               /* d */\n               // e\n         }\";\n    }\n}\n", "class C\n{\n    void M()\n    {\n        var s = $\"{x + 1 // c\n        // d\n         }\";\n        var t = $\"{x + 1 // c\n        // d\n        }\";\n        var u = $\"{x + 1 /* a */ // c\n                                 // d\n         }\";\n        var v = $\"{x + 1 // c\n         /* d */\n         // e\n         }\";\n    }\n}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n    void M()\n    {\n        var s = $\"{x+1 // c\n                     // d\n         }\";\n        var t = $\"{x+1 // c\n               // d\n         }\";\n    }\n}\n", "class C\n{\n\tvoid M()\n\t{\n\t\tvar s = $\"{x + 1 // c\n\t\t\t\t\t\t // d\n\t\t }\";\n\t\tvar t = $\"{x + 1 // c\n\t\t\t\t\t\t // d\n\t\t }\";\n\t}\n}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n    void M()\n    {\n        var s = $\"{x+1 // c\n                 // d\n                     // e\n         }\";\n        var t = $\"{x+1 // c\n         // d\n         }\";\n        var u = $\"{x+1 // c\n\n               // d\n         }\";\n        var v = $\"{ // c\n              // d\n             x+1}\";\n        var w = $\"{x+1 /* c */\n               // d\n         }\";\n        var y = $\"{a} {x+1 // c\n               // d\n         }\";\n        var z = $\"{F(a,\n            b) // c\n               // d\n         }\";\n    }\n}\n", "class C\n{\n\tvoid M()\n\t{\n\t\tvar s = $\"{x + 1 // c\n\t\t\t\t\t\t // d\n\t\t\t\t\t\t // e\n\t\t }\";\n\t\tvar t = $\"{x + 1 // c\n\t\t\t\t\t\t // d\n\t\t }\";\n\t\tvar u = $\"{x + 1 // c\n\n\t\t // d\n\t\t }\";\n\t\tvar v = $\"{ // c\n\t\t\t\t\t// d\n\t\t\t x + 1}\";\n\t\tvar w = $\"{x + 1 /* c */\n\t\t // d\n\t\t }\";\n\t\tvar y = $\"{a} {x + 1 // c\n\t\t\t\t\t\t\t // d\n\t\t }\";\n\t\tvar z = $\"{F(a,\n\t\t\tb) // c\n\t\t\t   // d\n\t\t }\";\n\t}\n}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n    void M()\n    {\n        var s = $\"{x+1 // c\n        // d\n         }\";\n        var t = $\"{x+1 // c\n        // d\n        }\";\n        var u = $\"{x+1 /* a */ // c\n               // d\n         }\";\n        var v = $\"{x+1 // c\n               /* d */\n               // e\n         }\";\n    }\n}\n", "class C\n{\n\tvoid M()\n\t{\n\t\tvar s = $\"{x + 1 // c\n\t\t\t\t\t\t // d\n\t\t }\";\n\t\tvar t = $\"{x + 1 // c\n\t\t\t\t\t\t // d\n\t\t}\";\n\t\tvar u = $\"{x + 1 /* a */ // c\n\t\t\t\t\t\t\t\t // d\n\t\t }\";\n\t\tvar v = $\"{x + 1 // c\n\t\t /* d */\n\t\t // e\n\t\t }\";\n\t}\n}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_size = 2;
+        options.indent_braces = true;
+        assert_ws("class C\n{\n    void M()\n    {\n        var s = $\"{x+1 // c\n                     // d\n         }\";\n        var t = $\"{x+1 // c\n               // d\n         }\";\n    }\n}\n", "class C\n  {\n  void M()\n    {\n    var s = $\"{x + 1 // c\n                     // d\n     }\";\n    var t = $\"{x + 1 // c\n                     // d\n     }\";\n    }\n  }\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_size = 2;
+        options.indent_braces = true;
+        assert_ws("class C\n{\n    void M()\n    {\n        var s = $\"{x+1 // c\n                 // d\n                     // e\n         }\";\n        var t = $\"{x+1 // c\n         // d\n         }\";\n        var u = $\"{x+1 // c\n\n               // d\n         }\";\n        var v = $\"{ // c\n              // d\n             x+1}\";\n        var w = $\"{x+1 /* c */\n               // d\n         }\";\n        var y = $\"{a} {x+1 // c\n               // d\n         }\";\n        var z = $\"{F(a,\n            b) // c\n               // d\n         }\";\n    }\n}\n", "class C\n  {\n  void M()\n    {\n    var s = $\"{x + 1 // c\n                     // d\n                     // e\n     }\";\n    var t = $\"{x + 1 // c\n                     // d\n     }\";\n    var u = $\"{x + 1 // c\n\n     // d\n     }\";\n    var v = $\"{ // c\n                // d\n         x + 1}\";\n    var w = $\"{x + 1 /* c */\n     // d\n     }\";\n    var y = $\"{a} {x + 1 // c\n                         // d\n     }\";\n    var z = $\"{F(a,\n        b) // c\n           // d\n     }\";\n    }\n  }\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.indent_size = 2;
+        options.indent_braces = true;
+        assert_ws("class C\n{\n    void M()\n    {\n        var s = $\"{x+1 // c\n        // d\n         }\";\n        var t = $\"{x+1 // c\n        // d\n        }\";\n        var u = $\"{x+1 /* a */ // c\n               // d\n         }\";\n        var v = $\"{x+1 // c\n               /* d */\n               // e\n         }\";\n    }\n}\n", "class C\n  {\n  void M()\n    {\n    var s = $\"{x + 1 // c\n                     // d\n     }\";\n    var t = $\"{x + 1 // c\n                     // d\n    }\";\n    var u = $\"{x + 1 /* a */ // c\n                             // d\n     }\";\n    var v = $\"{x + 1 // c\n     /* d */\n     // e\n     }\";\n    }\n  }\n", &options);
+    }
+}
