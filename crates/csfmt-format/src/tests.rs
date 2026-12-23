@@ -5990,6 +5990,21 @@ fn switch_expression_arms_stay_at_the_brace_when_a_missing_brace_follows_a_missi
 }
 
 #[test]
+fn continued_name_of_a_file_scoped_namespace_keeps_its_column() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): a file-scoped namespace is no
+    // anchor (AnchorIndentationFormattingRule takes NamespaceDeclarationSyntax only) and no
+    // indent block covers its name, so a line continuing the name keeps its place.
+    let mut tabs = test_options();
+    tabs.indent_style = IndentStyle::Tab;
+    for (input, expected) in [
+        ("namespace A.B.\n    recovery;\n\nclass C\n{\n    void M()\n    {\n        if (x is not ( { } record, var length)) { }\n        if (x is ( { } r, var l)) { }\n        if (x is ({ } r, var l)) { }\n        if (x is (  { } r, var l)) { }\n        if (x is ( 1, 2)) { }\n        if (x is ( var a, 2)) { }\n        if (x is (  [1], 2)) { }\n        if (x is ( (1, 2), 2)) { }\n    }\n}\n", "namespace A.B.\n\trecovery;\n\nclass C\n{\n\tvoid M()\n\t{\n\t\tif (x is not ({ } record, var length)) { }\n\t\tif (x is ({ } r, var l)) { }\n\t\tif (x is ({ } r, var l)) { }\n\t\tif (x is ({ } r, var l)) { }\n\t\tif (x is (1, 2)) { }\n\t\tif (x is (var a, 2)) { }\n\t\tif (x is ([1], 2)) { }\n\t\tif (x is ((1, 2), 2)) { }\n\t}\n}\n"),
+        ("  namespace A\n    .B\n  .C;\n\nclass C { }\n", "namespace A\n  .B\n.C;\n\nclass C { }\n"),
+    ] {
+        assert_ws(input, expected, &tabs);
+    }
+}
+
+#[test]
 fn opening_bracket_of_a_multi_line_collection_expression_is_spaced() {
     // Verified with `dotnet format whitespace` (SDK 10.0.401): Roslyn keeps the inside of a
     // multi-line collection expression, but spaces its `[` from the token before (after a

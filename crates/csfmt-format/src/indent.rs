@@ -496,6 +496,13 @@ pub(crate) fn format_indent_with_cst<'a>(
                     // suppressed parameter: the line keeps its column (re-emitted with the
                     // configured indent style).
                     orig_cols[line]
+                } else if let Some(ns_line) = file_scoped_namespace_name_line(cst, &line_map, *tok_idx) {
+                    // The name of a file-scoped namespace continued on another line: no
+                    // operation reaches it (a file-scoped namespace is no anchor for
+                    // AnchorIndentationFormattingRule), so it keeps its place relative to the
+                    // `namespace` line.
+                    (orig_cols[line] as isize + ctx.line_delta(ns_line, &line_target_cols)).max(0)
+                        as usize
                 } else if let Some(pre_if_line) = mid_construct_else_anchor[line] {
                     (orig_cols[line] as isize + ctx.line_delta(pre_if_line, &line_target_cols))
                         .max(0) as usize
@@ -3304,6 +3311,28 @@ fn is_control_flow_body_parent(kind: SyntaxKind) -> bool {
             | SyntaxKind::LockStatement
             | SyntaxKind::FixedStatement
     )
+}
+
+/// For a token after `namespace` and before the `;` of a file-scoped namespace declaration,
+/// the line of `namespace`.
+fn file_scoped_namespace_name_line(
+    cst: &CstIndex<'_>,
+    line_map: &LineMap<'_>,
+    tok_idx: usize,
+) -> Option<usize> {
+    let mut node = Some(cst.tokens[tok_idx].parent);
+    while let Some(id) = node {
+        if cst.nodes[id].kind == SyntaxKind::FileScopedNamespaceDeclaration {
+            let first = cst.nodes[id].first_tok;
+            let semicolon = (first..cst.nodes[id].last_tok)
+                .find(|&t| cst.tokens[t].token.kind == SyntaxKind::Semicolon)?;
+            let keyword = (first..semicolon).find(|&t| cst.tokens[t].token.is_keyword("namespace"))?;
+            return (keyword < tok_idx && tok_idx <= semicolon)
+                .then(|| line_map.line_of(cst.tokens[keyword].token.range.start));
+        }
+        node = cst.nodes[id].parent;
+    }
+    None
 }
 
 fn is_continuation_anchor(kind: SyntaxKind) -> bool {
