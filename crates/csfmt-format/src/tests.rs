@@ -6048,9 +6048,9 @@ fn switch_expression_arms_stay_at_the_brace_when_a_missing_brace_follows_a_missi
 
 #[test]
 fn continued_name_of_a_file_scoped_namespace_keeps_its_column() {
-    // Verified with `dotnet format whitespace` (SDK 10.0.401): a file-scoped namespace is no
-    // anchor (AnchorIndentationFormattingRule takes NamespaceDeclarationSyntax only) and no
-    // indent block covers its name, so a line continuing the name keeps its place.
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): a file-scoped namespace is a
+    // member declaration, anchored by AnchorIndentationFormattingRule, and no indent block
+    // covers its name, so a line continuing the name keeps its place relative to `namespace`.
     let mut tabs = test_options();
     tabs.indent_style = IndentStyle::Tab;
     for (input, expected) in [
