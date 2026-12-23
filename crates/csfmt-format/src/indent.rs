@@ -1608,6 +1608,15 @@ impl<'a> IndentCtx<'a> {
             };
         }
 
+        // `csharp_indent_braces` indents a `{` by an indent block over the brace's own span
+        // (`IndentUserSettingsFormattingRule`): the comments before it stay a level left.
+        if tok.kind == SyntaxKind::OpenBrace
+            && self.braces_indented(self.cst.tokens[tok_idx].parent)
+            && !self.anonymous_method_braces_indented(self.cst.tokens[tok_idx].parent)
+        {
+            return owner_cols.saturating_sub(self.unit_cols);
+        }
+
         // Comments immediately preceding `)` or `]` get its indentation when Roslyn reformats
         // their trivia (`PreserveLinesWithGivenIndentation`: no new-line operation between
         // the tokens); the caller keeps those Roslyn leaves alone (at their base indentation).

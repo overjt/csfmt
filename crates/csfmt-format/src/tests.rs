@@ -9226,3 +9226,113 @@ Nested:
         assert_ws(input, expected, &opts);
     }
 }
+
+#[test]
+fn comments_before_an_indented_brace_stay_at_the_statement_level() {
+    // Verified with dotnet format: csharp_indent_braces indents a brace by an indent block over
+    // the brace's own span (IndentUserSettingsFormattingRule), so comments before `{` stay a
+    // level left (CsvHelper FuzzTests.cs, Bogus ExtensionsForRandomizer.cs).
+    let input = r#"class C
+{
+    // before method brace
+    void M()
+    // between
+    {
+        F();
+        // before nested block
+        {
+            G();
+        }
+        if (a)
+        // before if brace
+        {
+        }
+        var f = () =>
+        // before lambda brace
+        {
+        };
+        switch (x)
+        // before switch brace
+        {
+            case 1:
+            // before case block
+            {
+                break;
+            }
+        }
+    }
+}
+"#;
+    {
+        let mut opts = test_options();
+        opts.indent_braces = true;
+        let expected = r#"class C
+    {
+    // before method brace
+    void M()
+    // between
+        {
+        F();
+        // before nested block
+            {
+            G();
+            }
+        if (a)
+        // before if brace
+            {
+            }
+        var f = () =>
+        // before lambda brace
+        {
+        };
+        switch (x)
+        // before switch brace
+            {
+            case 1:
+                // before case block
+                    {
+                    break;
+                    }
+            }
+        }
+    }
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_braces = true; opts.indent_size = 2;
+        let expected = r#"class C
+  {
+  // before method brace
+  void M()
+  // between
+    {
+    F();
+    // before nested block
+      {
+      G();
+      }
+    if (a)
+    // before if brace
+      {
+      }
+    var f = () =>
+    // before lambda brace
+    {
+    };
+    switch (x)
+    // before switch brace
+      {
+      case 1:
+        // before case block
+          {
+          break;
+          }
+      }
+    }
+  }
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}
