@@ -7520,3 +7520,13 @@ fn accessor_list_with_missing_close_brace_stops_at_a_member() {
     let expected = "class C\n{\n    int P\n    {\n        get; set;\n    void M() { }\n}\n";
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn question_after_an_array_type_is_joined_to_it() {
+    // Verified with `dotnet format whitespace`: "No space between an array type and ?"
+    // (`TokenBasedFormattingRule`, `ForceSpaces`) also applies to a conditional's `?`, and
+    // joins the lines.
+    let input = "class C\n{\n    object M(int[] x) => e is int[]\n        ? 1\n        : new int[3]  ? x?[0] : null;\n}\n";
+    let expected = "class C\n{\n    object M(int[] x) => e is int[]? 1\n        : new int[3]? x?[0] : null;\n}\n";
+    assert_ws(input, expected, &test_options());
+}

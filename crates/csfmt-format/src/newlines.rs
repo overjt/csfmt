@@ -73,6 +73,17 @@ pub(crate) fn format_newlines_with_cst(
         }
     }
 
+    // `x is int[]\n    ? a : b`: the `ForceSpaces` of "no space between an array type and ?"
+    // joins the lines.
+    for j in 1..cst.tokens.len() {
+        if crate::spacing::question_after_array_type(cst, j)
+            && !cst.is_in_error_node(j)
+            && !missing.before(j)
+        {
+            set_directive(&mut directives, j, GapDirective::RemoveNewline);
+        }
+    }
+
     for node_id in 0..cst.nodes.len() {
         let kind = cst.nodes[node_id].kind;
         if kind == SyntaxKind::Error {
