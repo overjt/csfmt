@@ -46,6 +46,10 @@ pub enum Recovery {
     /// The parser could not use the token at `range` and stepped over it: Roslyn makes such a
     /// token `SkippedTokensTrivia` of the next token.
     SkippedToken,
+    /// The token at `range` is kept in Roslyn's tree, with a diagnostic: a `;` that stands
+    /// for the `,` between the members of an initializer or an enum
+    /// (`EatTokenEvenWithIncorrectKind`). The formatter treats it as the token it is.
+    KeptToken,
 }
 
 /// Leading or trailing trivia attached to a `SyntaxToken` (Roslyn model).

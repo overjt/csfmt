@@ -7484,3 +7484,16 @@ fn comment_after_a_skipped_close_brace_is_left_as_written() {
     let expected = "namespace N\n{\n    class C\n    {\n    }\n        void M()\n        {\n            F();\n        }\n\n        // comment\n        public int X;\n    class D\n    {\n        void N() { }\n    }\n}\n";
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn semicolon_separates_initializer_and_enum_members() {
+    // Verified with `dotnet format whitespace`: in object and collection initializers and
+    // enums Roslyn takes a `;` for the `,` (`EatTokenEvenWithIncorrectKind`) and spaces it
+    // like one.
+    let input = "class C\n{\n    void M()\n    {\n        var x = new Foo { A = 1;B = 2 };\n        var y = new Foo { A = 1 ;  B = 2; };\n        var z = new List<int> { 1; 2 };\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var x = new Foo { A = 1; B = 2 };\n        var y = new Foo { A = 1; B = 2; };\n        var z = new List<int> { 1; 2 };\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+    let input = "enum E { A;B ; C }\nenum F\n{\n    A;\n    B;\n}\n";
+    let expected = "enum E { A; B; C }\nenum F\n{\n    A;\n    B;\n}\n";
+    assert_ws(input, expected, &test_options());
+}

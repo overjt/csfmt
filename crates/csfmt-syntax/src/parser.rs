@@ -309,6 +309,17 @@ impl Parser {
         self.bump_into(children);
     }
 
+    /// Steps over a `;` that Roslyn's `ParseCommaSeparatedSyntaxList` takes for the `,` of a
+    /// list that allows it (`allowSemicolonAsSeparator`: initializers and enum members).
+    fn bump_semicolon_as_separator(&mut self, children: &mut Vec<SyntaxElement>) {
+        self.errors.push(SyntaxError {
+            message: "expected ',' instead of ';'".into(),
+            range: self.current_range(),
+            recovery: Recovery::KeptToken,
+        });
+        self.bump_into(children);
+    }
+
     fn too_deep(&self) -> bool {
         self.depth >= MAX_RECURSION_DEPTH
             || stack_position().abs_diff(self.stack_base) > self.stack_budget
@@ -1105,6 +1116,8 @@ impl Parser {
                 children.push(SyntaxElement::Node(self.parse_enum_member_declaration()));
                 if self.at(SyntaxKind::Comma) {
                     self.bump_into(&mut children);
+                } else if self.at(SyntaxKind::Semicolon) {
+                    self.bump_semicolon_as_separator(&mut children);
                 } else if !self.at(SyntaxKind::CloseBrace) {
                     if self.steps == before {
                         self.skip_token("unexpected token in enum body", &mut children);
@@ -1801,7 +1814,7 @@ impl Parser {
 
     fn parse_variable_initializer(&mut self) -> SyntaxElement {
         if self.at(SyntaxKind::OpenBrace) {
-            SyntaxElement::Node(self.parse_initializer_expression())
+            SyntaxElement::Node(self.parse_initializer_expression(false))
         } else {
             self.parse_expression()
         }
@@ -3447,7 +3460,7 @@ impl Parser {
                 if self.at_kw("with") && self.at_n(1, SyntaxKind::OpenBrace) {
                     let mut children = vec![lhs];
                     self.bump_into(&mut children); // with
-                    children.push(SyntaxElement::Node(self.parse_initializer_expression()));
+                    children.push(SyntaxElement::Node(self.parse_initializer_expression(false)));
                     lhs = SyntaxElement::Node(SyntaxNode::new(SyntaxKind::WithExpression, children));
                     continue;
                 }
@@ -3541,7 +3554,7 @@ impl Parser {
             let mut children = vec![lhs];
             self.bump_into(&mut children); // operator
             let rhs = if is_assign && self.at(SyntaxKind::OpenBrace) {
-                SyntaxElement::Node(self.parse_initializer_expression())
+                SyntaxElement::Node(self.parse_initializer_expression(true))
             } else {
                 self.parse_expr_bp(r_bp)
             };
@@ -3649,7 +3662,7 @@ impl Parser {
                 return SyntaxElement::Node(self.parse_collection_expression());
             }
             SyntaxKind::OpenBrace => {
-                return SyntaxElement::Node(self.parse_initializer_expression());
+                return SyntaxElement::Node(self.parse_initializer_expression(false));
             }
             _ => {}
         }
@@ -3826,7 +3839,7 @@ impl Parser {
 
         // 1. Anonymous object creation: `new { A = 1, b.C }`
         if self.at(SyntaxKind::OpenBrace) {
-            children.push(SyntaxElement::Node(self.parse_initializer_expression()));
+            children.push(SyntaxElement::Node(self.parse_initializer_expression(false)));
             return SyntaxNode::new(SyntaxKind::AnonymousObjectCreationExpression, children);
         }
 
@@ -3835,7 +3848,7 @@ impl Parser {
         if self.at(SyntaxKind::OpenParen) && !self.looks_like_new_tuple_type() {
             children.push(SyntaxElement::Node(self.parse_argument_list()));
             if self.at(SyntaxKind::OpenBrace) {
-                children.push(SyntaxElement::Node(self.parse_initializer_expression()));
+                children.push(SyntaxElement::Node(self.parse_initializer_expression(true)));
             }
             return SyntaxNode::new(SyntaxKind::ObjectCreationExpression, children);
         }
@@ -3848,7 +3861,7 @@ impl Parser {
             }
             self.expect_kind(SyntaxKind::CloseBracket, "expected ']'", &mut children);
             if self.at(SyntaxKind::OpenBrace) {
-                children.push(SyntaxElement::Node(self.parse_initializer_expression()));
+                children.push(SyntaxElement::Node(self.parse_initializer_expression(false)));
             }
             return SyntaxNode::new(SyntaxKind::ArrayCreationExpression, children);
         }
@@ -3864,7 +3877,7 @@ impl Parser {
                 children.push(SyntaxElement::Node(self.parse_bracketed_argument_list()));
             }
             if self.at(SyntaxKind::OpenBrace) {
-                children.push(SyntaxElement::Node(self.parse_initializer_expression()));
+                children.push(SyntaxElement::Node(self.parse_initializer_expression(false)));
             }
             return SyntaxNode::new(SyntaxKind::ArrayCreationExpression, children);
         }
@@ -3873,7 +3886,7 @@ impl Parser {
             children.push(SyntaxElement::Node(self.parse_argument_list()));
         }
         if self.at(SyntaxKind::OpenBrace) {
-            children.push(SyntaxElement::Node(self.parse_initializer_expression()));
+            children.push(SyntaxElement::Node(self.parse_initializer_expression(true)));
         }
         SyntaxNode::new(SyntaxKind::ObjectCreationExpression, children)
     }
@@ -3952,12 +3965,15 @@ impl Parser {
             }
         }
         if self.at(SyntaxKind::OpenBrace) {
-            children.push(SyntaxElement::Node(self.parse_initializer_expression()));
+            children.push(SyntaxElement::Node(self.parse_initializer_expression(false)));
         }
         SyntaxNode::new(SyntaxKind::ArrayCreationExpression, children)
     }
 
-    fn parse_initializer_expression(&mut self) -> SyntaxNode {
+    /// An initializer (`{ ... }`). With `allow_semicolon` (an object or collection
+    /// initializer: `ParseObjectOrCollectionInitializer`), a `;` separates the members like a
+    /// `,`; an array, anonymous object, `with` or complex element initializer stops there.
+    fn parse_initializer_expression(&mut self, allow_semicolon: bool) -> SyntaxNode {
         let mut children = Vec::new();
         let prev_when = self.in_switch_arm_when;
         self.in_switch_arm_when = false;
@@ -3965,7 +3981,7 @@ impl Parser {
         while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
             let before = self.steps;
             if self.at(SyntaxKind::OpenBrace) {
-                children.push(SyntaxElement::Node(self.parse_initializer_expression()));
+                children.push(SyntaxElement::Node(self.parse_initializer_expression(false)));
             } else if self.at(SyntaxKind::OpenBracket) && self.looks_like_indexer_initializer() {
                 // Dictionary/indexer initializer: `["key"] = value`
                 let mut assign = Vec::new();
@@ -3984,6 +4000,8 @@ impl Parser {
 
             if self.at(SyntaxKind::Comma) {
                 self.bump_into(&mut children);
+            } else if allow_semicolon && self.at(SyntaxKind::Semicolon) {
+                self.bump_semicolon_as_separator(&mut children);
             } else if !self.at(SyntaxKind::CloseBrace) {
                 if self.token_starts_else_or_elif_branch(0) {
                     self.consume_preprocessor_alt_branch(&mut children);
