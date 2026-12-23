@@ -1297,7 +1297,7 @@ fn is_designation_paren(cst: &CstIndex<'_>, first: usize, open: usize) -> bool {
 }
 
 /// `for (;;)`: a for statement with no declaration, initializers, condition or incrementors.
-fn is_empty_for_statement(cst: &CstIndex<'_>, for_node: usize) -> bool {
+pub(crate) fn is_empty_for_statement(cst: &CstIndex<'_>, for_node: usize) -> bool {
     let first = cst.nodes[for_node].first_tok;
     let kinds = [
         SyntaxKind::OpenParen,

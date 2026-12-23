@@ -33,12 +33,32 @@ pub(crate) struct WrappingSuppression {
 }
 
 impl WrappingSuppression {
-    pub(crate) fn build(cst: &CstIndex<'_>, options: &FormatOptions) -> Self {
+    /// `property_patterns`: the `{`/`}` pairs of property patterns (`PatternBraces::pairs`),
+    /// which csfmt keeps flat inside their holder.
+    pub(crate) fn build(
+        cst: &CstIndex<'_>,
+        options: &FormatOptions,
+        property_patterns: &[(usize, usize)],
+    ) -> Self {
         let count = cst.tokens.len();
         // Difference array over gap indices.
         let mut delta = vec![0i32; count + 2];
         let generator = Generator { cst };
         let mut ops = Vec::new();
+        // `AddBraceSuppressOperations` of a `PropertyPatternClause` starts at the token before
+        // its `{` (`, { } v => x` in a switch expression stays on one line). It covers the
+        // brace pair's own operation, and `WrappingFormattingRule` removes only operations
+        // from `{` on, so it holds whatever the preserve options say.
+        for &(open, close) in property_patterns {
+            if open > 0
+                && close < count
+                && !cst.is_in_error_node(open)
+                && !cst.has_line_break_between(open - 1, close)
+            {
+                delta[open] += 1;
+                delta[close + 1] -= 1;
+            }
+        }
         for node_id in 0..cst.nodes.len() {
             let node = &cst.nodes[node_id];
             if node.in_preprocessor_token_tree || node.kind == SyntaxKind::Error {
