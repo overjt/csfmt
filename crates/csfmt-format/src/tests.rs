@@ -13424,3 +13424,102 @@ fn comment_lines_below_a_trailing_comment_in_a_hole_continue_its_group() {
         assert_ws("class C\n{\n    void M()\n    {\n        var s = $\"{x+1 // c\n        // d\n         }\";\n        var t = $\"{x+1 // c\n        // d\n        }\";\n        var u = $\"{x+1 /* a */ // c\n               // d\n         }\";\n        var v = $\"{x+1 // c\n               /* d */\n               // e\n         }\";\n    }\n}\n", "class C\n  {\n  void M()\n    {\n    var s = $\"{x + 1 // c\n                     // d\n     }\";\n    var t = $\"{x + 1 // c\n                     // d\n    }\";\n    var u = $\"{x + 1 /* a */ // c\n                             // d\n     }\";\n    var v = $\"{x + 1 // c\n     /* d */\n     // e\n     }\";\n    }\n  }\n", &options);
     }
 }
+
+#[test]
+fn a_block_left_open_at_the_end_of_the_file_is_formatted() {
+    // Checked with `dotnet format whitespace --folder` (SDK 10.0.401, no symbols): the `}` of a
+    // block that runs to the end of the file is a missing token for Roslyn, so the block's `{`
+    // and statements are indented like any other. This is also what happens after a `#region`
+    // opened in an inactive branch: the `#endif` after it does not close the `#if`
+    // (`DirectiveParser`), so the rest of the file is disabled text.
+    {
+        let mut options = test_options();
+        options.preprocessor_symbols = Some(Vec::new());
+        assert_ws("class C\n{\n  void M()\n  {\n        int a = 1;\n        int b = 2;\n", "class C\n{\n    void M()\n    {\n        int a = 1;\n        int b = 2;\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.preprocessor_symbols = Some(Vec::new());
+        assert_ws("class C\n{\n  void M()\n  {\n        int a = 1;\n        if (a)\n        {\n  b();\n", "class C\n{\n    void M()\n    {\n        int a = 1;\n        if (a)\n        {\n            b();\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.preprocessor_symbols = Some(Vec::new());
+        assert_ws("namespace N\n{\nclass C\n{\n  void M()\n  {\n        int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n  }\n}\n}\n", "namespace N\n{\n    class C\n    {\n        void M()\n        {\n            int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n  }\n}\n}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.preprocessor_symbols = Some(Vec::new());
+        assert_ws("class C\n{\n    void M()\n    {\n        int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n    }\n\n    void N()\n    {\n    }\n}\n", "class C\n{\n    void M()\n    {\n        int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n    }\n\n    void N()\n    {\n    }\n}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.preprocessor_symbols = Some(Vec::new());
+        assert_ws("class C\n{\n  void M()\n  {\n        int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n  }\n\n  void N()\n  {\n  }\n}\n", "class C\n{\n    void M()\n    {\n        int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n  }\n\n  void N()\n  {\n  }\n}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.preprocessor_symbols = Some(Vec::new());
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n  void M()\n  {\n        int a = 1;\n        int b = 2;\n", "class C\n{\n\tvoid M()\n\t{\n\t\tint a = 1;\n\t\tint b = 2;\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.preprocessor_symbols = Some(Vec::new());
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n  void M()\n  {\n        int a = 1;\n        if (a)\n        {\n  b();\n", "class C\n{\n\tvoid M()\n\t{\n\t\tint a = 1;\n\t\tif (a)\n\t\t{\n\t\t\tb();\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.preprocessor_symbols = Some(Vec::new());
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("namespace N\n{\nclass C\n{\n  void M()\n  {\n        int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n  }\n}\n}\n", "namespace N\n{\n\tclass C\n\t{\n\t\tvoid M()\n\t\t{\n\t\t\tint a = 1;\n#if X\n\t\t#region R\n#endif\n        int b = 2;\n  }\n}\n}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.preprocessor_symbols = Some(Vec::new());
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n    void M()\n    {\n        int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n    }\n\n    void N()\n    {\n    }\n}\n", "class C\n{\n\tvoid M()\n\t{\n\t\tint a = 1;\n#if X\n\t\t#region R\n#endif\n        int b = 2;\n    }\n\n    void N()\n    {\n    }\n}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.preprocessor_symbols = Some(Vec::new());
+        options.indent_style = IndentStyle::Tab;
+        assert_ws("class C\n{\n  void M()\n  {\n        int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n  }\n\n  void N()\n  {\n  }\n}\n", "class C\n{\n\tvoid M()\n\t{\n\t\tint a = 1;\n#if X\n\t\t#region R\n#endif\n        int b = 2;\n  }\n\n  void N()\n  {\n  }\n}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.preprocessor_symbols = Some(Vec::new());
+        options.indent_size = 2;
+        options.indent_braces = true;
+        assert_ws("class C\n{\n  void M()\n  {\n        int a = 1;\n        int b = 2;\n", "class C\n  {\n  void M()\n    {\n    int a = 1;\n    int b = 2;\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.preprocessor_symbols = Some(Vec::new());
+        options.indent_size = 2;
+        options.indent_braces = true;
+        assert_ws("class C\n{\n  void M()\n  {\n        int a = 1;\n        if (a)\n        {\n  b();\n", "class C\n  {\n  void M()\n    {\n    int a = 1;\n    if (a)\n      {\n      b();\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.preprocessor_symbols = Some(Vec::new());
+        options.indent_size = 2;
+        options.indent_braces = true;
+        assert_ws("namespace N\n{\nclass C\n{\n  void M()\n  {\n        int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n  }\n}\n}\n", "namespace N\n  {\n  class C\n    {\n    void M()\n      {\n      int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n  }\n}\n}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.preprocessor_symbols = Some(Vec::new());
+        options.indent_size = 2;
+        options.indent_braces = true;
+        assert_ws("class C\n{\n    void M()\n    {\n        int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n    }\n\n    void N()\n    {\n    }\n}\n", "class C\n  {\n  void M()\n    {\n    int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n    }\n\n    void N()\n    {\n    }\n}\n", &options);
+    }
+    {
+        let mut options = test_options();
+        options.preprocessor_symbols = Some(Vec::new());
+        options.indent_size = 2;
+        options.indent_braces = true;
+        assert_ws("class C\n{\n  void M()\n  {\n        int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n  }\n\n  void N()\n  {\n  }\n}\n", "class C\n  {\n  void M()\n    {\n    int a = 1;\n#if X\n        #region R\n#endif\n        int b = 2;\n  }\n\n  void N()\n  {\n  }\n}\n", &options);
+    }
+}
