@@ -5928,6 +5928,19 @@ fn closed_is_a_type_modifier() {
 }
 
 #[test]
+fn range_operator_joins_the_lines_of_its_operands() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): SpacingFormattingRule gives
+    // the `..` of a range expression and each operand no space with `ForceSpaces`, across a
+    // line break; not a spread element or a slice pattern, nor past a comment.
+    for (input, expected) in [
+        ("class C\n{\n    void M()\n    {\n        var b = r[\n            x..\n            y];\n        var c = r[x\n            ..y];\n        var d = x..\n            y;\n        var e = [..\n            y];\n        var f = x ..  y;\n        if (o is [1, ..\n            var z]) { }\n    }\n}\n", "class C\n{\n    void M()\n    {\n        var b = r[\n            x..y];\n        var c = r[x..y];\n        var d = x..y;\n        var e = [..\n            y];\n        var f = x..y;\n        if (o is [1, ..\n            var z]) { }\n    }\n}\n"),
+        ("class C\n{\n    void M()\n    {\n        var b = r[..\n            y];\n        var c = r[x..\n            ];\n        var d = ..\n            y;\n        var e = x\n            ..;\n        var f = r[^1\n            ..^0];\n        var g = r[x.. // c\n            y];\n        var h = x  ..  y;\n    }\n}\n", "class C\n{\n    void M()\n    {\n        var b = r[..y];\n        var c = r[x..\n            ];\n        var d = ..y;\n        var e = x..;\n        var f = r[^1..^0];\n        var g = r[x.. // c\n            y];\n        var h = x..y;\n    }\n}\n"),
+    ] {
+        assert_ws(input, expected, &test_options());
+    }
+}
+
+#[test]
 fn opening_bracket_of_a_multi_line_collection_expression_is_spaced() {
     // Verified with `dotnet format whitespace` (SDK 10.0.401): Roslyn keeps the inside of a
     // multi-line collection expression, but spaces its `[` from the token before (after a
