@@ -962,7 +962,10 @@ impl Parser {
 
     fn is_type_modifier_at(&self, idx: usize) -> bool {
         self.peek(idx).is_some_and(|t| {
-            t.kind.is_keyword()
+            // C# 15's `closed` (Roslyn's contextual `ClosedKeyword`, read as a modifier before
+            // a type declaration whatever the language version, like `file`).
+            (t.kind == SyntaxKind::Identifier && t.text == "closed")
+                || t.kind.is_keyword()
                 && matches!(
                     t.text.as_str(),
                     "public"
@@ -2032,7 +2035,7 @@ impl Parser {
             } else if !self.at(SyntaxKind::CloseParen) {
                 if self.steps == before {
                     self.skip_token("unexpected token in parameter list", &mut children);
-                } else {
+                } else if !self.recover_parameter_separator(SyntaxKind::CloseParen, &mut children) {
                     break;
                 }
             }
@@ -2056,7 +2059,8 @@ impl Parser {
             } else if !self.at(SyntaxKind::CloseBracket) {
                 if self.steps == before {
                     self.skip_token("unexpected token in indexer parameter list", &mut children);
-                } else {
+                } else if !self.recover_parameter_separator(SyntaxKind::CloseBracket, &mut children)
+                {
                     break;
                 }
             }
@@ -2067,6 +2071,62 @@ impl Parser {
             &mut children,
         );
         SyntaxNode::new(SyntaxKind::BracketedParameterList, children)
+    }
+
+    /// After a parameter that no `,` or closer follows, Roslyn's `ParseCommaSeparatedSyntaxList`
+    /// in `ParseParameterList`: a token that can start a parameter (`IsPossibleParameter`)
+    /// follows a missing `,`; other tokens are skipped up to a `,` or a parameter start.
+    /// Returns `false` when the list ends there instead: at `close`, or a terminator
+    /// (`IsEndOfParameterList`, a member start, `}`).
+    fn recover_parameter_separator(
+        &mut self,
+        close: SyntaxKind,
+        children: &mut Vec<SyntaxElement>,
+    ) -> bool {
+        if self.is_possible_parameter_at(0) {
+            self.expected("expected ','");
+            return true;
+        }
+        while !self.at_eof() && !self.at(SyntaxKind::Comma) && !self.is_possible_parameter_at(0) {
+            if self.at(close)
+                || matches!(
+                    self.current(),
+                    SyntaxKind::CloseParen
+                        | SyntaxKind::CloseBracket
+                        | SyntaxKind::Semicolon
+                        | SyntaxKind::CloseBrace
+                        // (`IsEndOfMethodSignature`)
+                        | SyntaxKind::OpenBrace
+                )
+                || self.at_argument_list_terminator()
+            {
+                return false;
+            }
+            self.skip_token("unexpected token in parameter list", children);
+        }
+        if self.at(SyntaxKind::Comma) {
+            self.bump_into(children);
+        }
+        !self.at_eof()
+    }
+
+    /// Roslyn's `IsPossibleParameter`.
+    fn is_possible_parameter_at(&self, idx: usize) -> bool {
+        let Some(tok) = self.peek(idx) else {
+            return false;
+        };
+        match tok.kind {
+            SyntaxKind::OpenBracket | SyntaxKind::OpenParen => true,
+            SyntaxKind::Identifier | SyntaxKind::ContextualKeyword => true,
+            SyntaxKind::Keyword => {
+                matches!(
+                    tok.text.as_str(),
+                    "__arglist" | "this" | "params" | "ref" | "out" | "in" | "readonly" | "scoped"
+                ) || (tok.text == "delegate" && self.at_n_text(idx + 1, "*"))
+                    || self.is_roslyn_predefined_type_at(idx)
+            }
+            _ => false,
+        }
     }
 
     /// A parameter. Unless `names_optional`, a parameter missing its name gets a missing
@@ -2140,7 +2200,7 @@ impl Parser {
             } else if !self.at(SyntaxKind::CloseParen) {
                 if self.steps == before {
                     self.skip_token("unexpected token in argument list", &mut children);
-                } else {
+                } else if !self.recover_argument_separator(&mut children) {
                     break;
                 }
             }
@@ -2152,6 +2212,177 @@ impl Parser {
         );
         self.in_switch_arm_when = prev_when;
         SyntaxNode::new(SyntaxKind::ArgumentList, children)
+    }
+
+    /// After an argument that no `,` or closer follows, Roslyn's `ParseCommaSeparatedSyntaxList`:
+    /// a token that can start an argument (`IsPossibleArgumentExpression`) follows a missing
+    /// `,`; other tokens are skipped (`SkipBadArgumentListTokens`) up to a `,` (eaten) or an
+    /// argument start. Returns `false` when the list ends there instead: at `)`, `]`, `;`, `}`
+    /// or another terminator (the closer is then missing).
+    fn recover_argument_separator(&mut self, children: &mut Vec<SyntaxElement>) -> bool {
+        if self.is_possible_argument_at(0) {
+            self.expected("expected ','");
+            return true;
+        }
+        let mut skipped = false;
+        while !self.at_eof() && !self.at(SyntaxKind::Comma) && !self.is_possible_argument_at(0) {
+            if matches!(
+                self.current(),
+                SyntaxKind::CloseParen
+                    | SyntaxKind::CloseBracket
+                    | SyntaxKind::Semicolon
+                    | SyntaxKind::CloseBrace
+                    | SyntaxKind::OpenBrace
+            ) || self.at_argument_list_terminator()
+            {
+                return false;
+            }
+            self.skip_token("unexpected token in argument list", children);
+            skipped = true;
+        }
+        if self.at(SyntaxKind::Comma) {
+            self.bump_into(children);
+        }
+        skipped || !self.at_eof()
+    }
+
+    /// `IsTerminator` inside a list of a member or a statement: a token that starts a member
+    /// (`IsPossibleMemberStartOrStop`) or a statement (`IsPossibleStatementStartOrStop`)
+    /// ends the list.
+    fn at_argument_list_terminator(&self) -> bool {
+        self.peek(0).is_some_and(|t| {
+            t.kind == SyntaxKind::Keyword
+                && matches!(
+                    t.text.as_str(),
+                    "if" | "else"
+                        | "while"
+                        | "for"
+                        | "foreach"
+                        | "do"
+                        | "switch"
+                        | "case"
+                        | "try"
+                        | "catch"
+                        | "finally"
+                        | "lock"
+                        | "return"
+                        | "goto"
+                        | "break"
+                        | "continue"
+                        | "fixed"
+                        | "public"
+                        | "private"
+                        | "protected"
+                        | "internal"
+                        | "class"
+                        | "struct"
+                        | "interface"
+                        | "enum"
+                        | "namespace"
+                        | "abstract"
+                        | "sealed"
+                        | "override"
+                        | "virtual"
+                        | "event"
+                        | "const"
+                        | "readonly"
+                        | "volatile"
+                        | "extern"
+                        | "implicit"
+                        | "explicit"
+                        | "operator"
+                        | "using"
+                )
+        })
+    }
+
+    /// Roslyn's `IsPossibleArgumentExpression`: an argument ref kind or `IsPossibleExpression`
+    /// (an identifier, a literal, `(`, `[`, an expression keyword, a predefined type, or a
+    /// unary, binary or assignment operator).
+    fn is_possible_argument_at(&self, idx: usize) -> bool {
+        let Some(tok) = self.peek(idx) else {
+            return false;
+        };
+        match tok.kind {
+            SyntaxKind::Identifier
+            | SyntaxKind::ContextualKeyword
+            | SyntaxKind::NumericLiteral
+            | SyntaxKind::StringLiteral
+            | SyntaxKind::CharLiteral
+            | SyntaxKind::OpenParen
+            | SyntaxKind::OpenBracket => true,
+            SyntaxKind::Keyword => {
+                matches!(
+                    tok.text.as_str(),
+                    "typeof"
+                        | "default"
+                        | "sizeof"
+                        | "__makeref"
+                        | "__reftype"
+                        | "checked"
+                        | "unchecked"
+                        | "unsafe"
+                        | "__refvalue"
+                        | "__arglist"
+                        | "base"
+                        | "false"
+                        | "this"
+                        | "true"
+                        | "null"
+                        | "new"
+                        | "delegate"
+                        | "throw"
+                        | "stackalloc"
+                        | "ref"
+                        | "out"
+                        | "in"
+                        | "is"
+                        | "as"
+                ) || self.is_roslyn_predefined_type_at(idx)
+            }
+            SyntaxKind::Operator => matches!(
+                tok.text.as_str(),
+                "+" | "-"
+                    | "!"
+                    | "~"
+                    | "++"
+                    | "--"
+                    | "&"
+                    | "*"
+                    | "^"
+                    | ".."
+                    | "::"
+                    | "/"
+                    | "%"
+                    | "<<"
+                    | ">>"
+                    | ">>>"
+                    | "<"
+                    | ">"
+                    | "<="
+                    | ">="
+                    | "=="
+                    | "!="
+                    | "|"
+                    | "&&"
+                    | "||"
+                    | "??"
+                    | "="
+                    | "+="
+                    | "-="
+                    | "*="
+                    | "/="
+                    | "%="
+                    | "&="
+                    | "|="
+                    | "^="
+                    | "<<="
+                    | ">>="
+                    | ">>>="
+                    | "??="
+            ),
+            _ => false,
+        }
     }
 
     fn parse_bracketed_argument_list(&mut self) -> SyntaxNode {
@@ -2174,7 +2405,7 @@ impl Parser {
             } else if !self.at(SyntaxKind::CloseBracket) {
                 if self.steps == before {
                     self.skip_token("unexpected token in bracketed argument list", &mut children);
-                } else {
+                } else if !self.recover_argument_separator(&mut children) {
                     break;
                 }
             }
@@ -2670,6 +2901,9 @@ impl Parser {
         if self.at(SyntaxKind::OpenBracket) && self.statement_brackets_are_attributes() {
             let mut children = Vec::new();
             self.parse_attribute_lists(&mut children);
+            if self.at_member_modifier_of_attributed_local() {
+                return self.parse_attributed_local_with_member_modifiers(children);
+            }
             let stmt = self.parse_statement_inner();
             let kind = stmt.kind();
             children.extend(stmt.into_children());
@@ -2683,6 +2917,73 @@ impl Parser {
         }
 
         self.parse_expression_statement()
+    }
+
+    /// After a statement's attribute lists: whether its modifiers (Roslyn's
+    /// `ParseLocalDeclarationStatementModifiers`: `IsDeclarationModifier` or
+    /// `IsAdditionalLocalFunctionModifier`) include one that only a member may take, an
+    /// accessibility modifier or `volatile`. Roslyn still reads a local declaration or
+    /// function: it only backs out of the statement list at such a modifier without
+    /// attributes (a member after a missing `}`).
+    fn at_member_modifier_of_attributed_local(&self) -> bool {
+        let mut idx = 0;
+        let mut member_only = false;
+        while let Some(t) = self.peek(idx).filter(|t| t.kind.is_keyword()) {
+            match t.text.as_str() {
+                "public" | "internal" | "protected" | "private" | "volatile" => member_only = true,
+                "const" | "static" | "readonly" | "unsafe" | "extern" => {}
+                _ => break,
+            }
+            idx += 1;
+        }
+        member_only
+    }
+
+    /// `[A] internal int x = 1;`, `[A] public void F() { }`, and `[A] internal` before a
+    /// token that cannot start a type (a local declaration whose type, name and `;` are
+    /// missing, as Roslyn's `ParseLocalDeclaration` makes it).
+    fn parse_attributed_local_with_member_modifiers(
+        &mut self,
+        mut children: Vec<SyntaxElement>,
+    ) -> SyntaxNode {
+        while self.peek(0).is_some_and(|t| {
+            t.kind.is_keyword()
+                && matches!(
+                    t.text.as_str(),
+                    "public"
+                        | "internal"
+                        | "protected"
+                        | "private"
+                        | "volatile"
+                        | "const"
+                        | "readonly"
+                        | "unsafe"
+                        | "extern"
+                )
+                // (`static` and `async` are read by the local function parse below.)
+        }) {
+            self.bump_into(&mut children);
+        }
+        if self.looks_like_local_function() {
+            let stmt = self.parse_local_function_statement();
+            children.extend(stmt.into_children());
+            return SyntaxNode::new(SyntaxKind::LocalFunctionStatement, children);
+        }
+        if self.at_kw("static") {
+            self.bump_into(&mut children);
+        }
+        if self.scan_type_lookahead(0).is_none() {
+            self.expected("expected type");
+            self.expected("expected ';' after local declaration");
+            return SyntaxNode::new(SyntaxKind::LocalDeclarationStatement, children);
+        }
+        self.parse_local_declaration_body(&mut children);
+        self.expect_kind(
+            SyntaxKind::Semicolon,
+            "expected ';' after local declaration",
+            &mut children,
+        );
+        SyntaxNode::new(SyntaxKind::LocalDeclarationStatement, children)
     }
 
     fn parse_empty_statement(&mut self) -> SyntaxNode {
@@ -3144,7 +3445,10 @@ impl Parser {
     fn parse_local_declaration_body(&mut self, children: &mut Vec<SyntaxElement>) {
         while self.peek(0).is_some_and(|t| {
             t.kind.is_keyword()
-                && matches!(t.text.as_str(), "const" | "ref" | "readonly" | "scoped")
+                && matches!(
+                    t.text.as_str(),
+                    "const" | "ref" | "readonly" | "scoped" | "static" | "volatile"
+                )
         }) {
             self.bump_into(children);
         }
@@ -3320,7 +3624,9 @@ impl Parser {
 
     fn looks_like_local_declaration(&self) -> bool {
         let mut idx = 0;
-        if self.at_n_kw(idx, "const") {
+        // Roslyn's `IsPossibleLocalDeclarationStatement`: a declaration modifier
+        // (`IsDeclarationModifier`) starts a local declaration (`static readonly int y;`).
+        if self.at_n_kw(idx, "const") || self.at_n_kw(idx, "static") || self.at_n_kw(idx, "volatile") {
             return true;
         }
         while self.peek(idx).is_some_and(|t| {
@@ -3656,6 +3962,7 @@ impl Parser {
     /// just past its `>`.
     fn scan_type_argument_list(&self, idx: usize, end: usize) -> Option<usize> {
         let mut angle = 0usize;
+        let mut paren = 0usize;
         let mut i = idx;
         while i < end {
             let tok = self.peek(i)?;
@@ -3663,6 +3970,15 @@ impl Parser {
                 "<" => angle += 1,
                 ">" => angle -= 1,
                 ">>" => angle = angle.checked_sub(2)?,
+                // A tuple type argument (`Flow<int, (A<int>, B), C>`) opens after `<`, `,` or
+                // another tuple's `(`.
+                "(" if self
+                    .peek(i.wrapping_sub(1))
+                    .is_some_and(|t| matches!(t.text.as_str(), "<" | "," | "(")) =>
+                {
+                    paren += 1;
+                }
+                ")" => paren = paren.checked_sub(1)?,
                 "," | "." | "?" | "[" | "]" | "*" | "::" => {}
                 _ if matches!(tok.kind, SyntaxKind::Identifier | SyntaxKind::Keyword) => {}
                 _ => return None,
@@ -4772,7 +5088,7 @@ impl Parser {
     /// `(int)SyntaxKind.VoidKeyword` or `(byte)'\r'`, rather than a parenthesized or
     /// positional pattern.
     fn pattern_starts_with_cast(&self) -> bool {
-        if !self.looks_like_cast() {
+        if !self.scan_cast(true) {
             return false;
         }
         let Some(after_ty) = self.scan_type_lookahead(1) else {
@@ -5291,6 +5607,12 @@ impl Parser {
 
     /// Implements C# spec §12.9.7 cast disambiguation for `(Type)expr`.
     fn looks_like_cast(&self) -> bool {
+        self.scan_cast(false)
+    }
+
+    /// Roslyn's `ScanCast`: `(` type `)`, then a decision by what the type must be
+    /// (`ScanTypeFlags`) and the token after `)`.
+    fn scan_cast(&self, for_pattern: bool) -> bool {
         if !self.at(SyntaxKind::OpenParen) {
             return false;
         }
@@ -5304,23 +5626,97 @@ impl Parser {
         let Some(next) = self.peek(after_paren) else {
             return false;
         };
-
-        // Predefined keyword types (`(int)-1`), arrays (`(int[])x`), nullables (`(int?)x`),
-        // generics (`(List<int>)x`), pointers (`(byte*)p`), and tuple types (`(int, int)x`)
-        // unambiguously cast any unary operand, including `+` and `-`.
-        let clearly_a_type = self.is_predefined_type_at(1)
-            || self.at_n(1, SyntaxKind::OpenParen)
-            || self.peek(after_ty.saturating_sub(1)).is_some_and(|t| {
-                matches!(t.text.as_str(), "?" | "]" | "*" | ">" | ">>" | ">>>")
-            });
-
-        if clearly_a_type {
-            return self.can_start_cast_operand(next, true);
+        if !self.cast_operand_is_not_query_keyword(next) {
+            return false;
         }
+        match self.cast_type_shape(1, after_ty) {
+            // Predefined, array, nullable, pointer and alias-qualified types are casts
+            // whatever follows; in a pattern the tokens with unary and binary forms (and `..`)
+            // are read as unary.
+            CastTypeShape::Definite => {
+                !for_pattern
+                    || matches!(next.text.as_str(), "+" | "-" | "&" | "*" | "..")
+                    || can_follow_cast(next)
+            }
+            // `(X<Y>)[...]` and `((A, B))[...]` cast a collection expression.
+            CastTypeShape::GenericOrTuple => {
+                next.kind == SyntaxKind::OpenBracket || can_follow_cast(next)
+            }
+            // `(A)[]` casts an empty collection expression; `(A)[1]` indexes `(A)`.
+            CastTypeShape::Ambiguous => {
+                (next.kind == SyntaxKind::OpenBracket
+                    && self.at_n(after_paren + 1, SyntaxKind::CloseBracket))
+                    || can_follow_cast(next)
+            }
+        }
+    }
 
-        // For `(Ident)` or `(A.B)`, per C# spec §12.9.7, `+`, `-`, `*`, `&` are binary ops,
-        // NOT casts; `~`, `!`, `(`, literals, identifiers, `new`, etc. ARE casts.
-        self.can_start_cast_operand(next, false)
+    /// What Roslyn's `ScanType` says of the type in `start..end` (`end` at the cast's `)`).
+    fn cast_type_shape(&self, start: usize, end: usize) -> CastTypeShape {
+        let last = self.peek(end.wrapping_sub(1)).map(|t| t.text.as_str());
+        if matches!(last, Some("?" | "]" | "*"))
+            || self.is_roslyn_predefined_type_at(start)
+            || self.at_n_kw(start, "delegate")
+        {
+            return CastTypeShape::Definite;
+        }
+        // `A::B` (with type arguments or not, but no `.` after it): AliasQualifiedName.
+        if self.at_n_text(start + 1, "::") {
+            let mut depth = 0usize;
+            let dotted = (start + 2..end).any(|k| {
+                let text = self.peek(k).map_or("", |t| t.text.as_str());
+                match text {
+                    "<" => depth += 1,
+                    ">" => depth = depth.saturating_sub(1),
+                    ">>" => depth = depth.saturating_sub(2),
+                    ">>>" => depth = depth.saturating_sub(3),
+                    _ => {}
+                }
+                depth == 0 && matches!(text, "." | "::")
+            });
+            if !dotted {
+                return CastTypeShape::Definite;
+            }
+        }
+        // A type argument list followed by `)` is definitely one (GenericTypeOrMethod); so is
+        // a tuple type.
+        if matches!(last, Some(">" | ">>" | ">>>")) || self.at_n(start, SyntaxKind::OpenParen) {
+            return CastTypeShape::GenericOrTuple;
+        }
+        CastTypeShape::Ambiguous
+    }
+
+    /// Roslyn's `SyntaxFacts.IsPredefinedType`: keywords only (`nint`, `dynamic` and `var`
+    /// are identifiers to the parser).
+    fn is_roslyn_predefined_type_at(&self, idx: usize) -> bool {
+        self.is_predefined_type_at(idx)
+            && !self
+                .peek(idx)
+                .is_some_and(|t| matches!(t.text.as_str(), "nint" | "nuint" | "dynamic" | "var"))
+    }
+
+    /// `IsCurrentTokenQueryKeywordInQuery`: a cast is not taken when the token after `)` is
+    /// a query keyword inside a query (`where (x) select x`).
+    fn cast_operand_is_not_query_keyword(&self, tok: &SyntaxToken) -> bool {
+        tok.kind != SyntaxKind::ContextualKeyword
+            || self.in_query == 0
+            || !matches!(
+                tok.text.as_str(),
+                "from"
+                    | "where"
+                    | "join"
+                    | "on"
+                    | "equals"
+                    | "into"
+                    | "let"
+                    | "orderby"
+                    | "ascending"
+                    | "descending"
+                    | "select"
+                    | "group"
+                    | "by"
+            )
+            || self.token_after_is_dot(tok)
     }
 
     /// Whether the token following `tok` (which must be one of the lookahead tokens) is `.`.
@@ -5330,82 +5726,6 @@ impl Parser {
             .iter()
             .position(|t| std::ptr::eq(t, tok));
         position.is_some_and(|i| self.at_n(i + 1, SyntaxKind::Dot))
-    }
-
-    fn can_start_cast_operand(&self, tok: &SyntaxToken, allow_ambiguous_sign: bool) -> bool {
-        match tok.kind {
-            SyntaxKind::Identifier
-            | SyntaxKind::NumericLiteral
-            | SyntaxKind::StringLiteral
-            | SyntaxKind::CharLiteral
-            | SyntaxKind::OpenParen => true,
-            // A collection expression operand (`(int[])[1, 2]`) only after a type that cannot
-            // be an expression: Roslyn's ScanCast does not let `[` follow an ambiguous
-            // `(x)` / `(A.B)`, which stays an element access of a parenthesized expression.
-            SyntaxKind::OpenBracket => allow_ambiguous_sign,
-            // A contextual keyword is an identifier to Roslyn's ScanCast (`(byte)and`,
-            // `(string) group`), except a query keyword inside a query
-            // (IsCurrentTokenQueryKeywordInQuery): `where (x) select x` is no cast. Pattern
-            // combinators are handled by `pattern_starts_with_cast`.
-            SyntaxKind::ContextualKeyword => {
-                self.in_query == 0
-                    || !matches!(
-                        tok.text.as_str(),
-                        "from"
-                            | "where"
-                            | "join"
-                            | "on"
-                            | "equals"
-                            | "into"
-                            | "let"
-                            | "orderby"
-                            | "ascending"
-                            | "descending"
-                            | "select"
-                            | "group"
-                            | "by"
-                    )
-                    || self.token_after_is_dot(tok)
-            }
-            SyntaxKind::Keyword => matches!(
-                tok.text.as_str(),
-                "new"
-                    | "this"
-                    | "base"
-                    | "true"
-                    | "false"
-                    | "null"
-                    | "default"
-                    | "typeof"
-                    | "sizeof"
-                    | "checked"
-                    | "unchecked"
-                    | "stackalloc"
-                    | "delegate"
-                    | "ref"
-                    | "bool"
-                    | "byte"
-                    | "sbyte"
-                    | "short"
-                    | "ushort"
-                    | "int"
-                    | "uint"
-                    | "long"
-                    | "ulong"
-                    | "float"
-                    | "double"
-                    | "decimal"
-                    | "char"
-                    | "string"
-                    | "object"
-            ),
-            SyntaxKind::Operator => {
-                matches!(tok.text.as_str(), "~" | "!" | "^" | "++" | "--")
-                    || (allow_ambiguous_sign
-                        && matches!(tok.text.as_str(), "+" | "-" | "*" | "&"))
-            }
-            _ => false,
-        }
     }
 
     fn can_start_expression(&self) -> bool {
@@ -5725,6 +6045,80 @@ impl Parser {
         }
 
         false
+    }
+}
+
+/// The kinds of `ScanTypeFlags` that `ScanCast` tells apart.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CastTypeShape {
+    /// MustBeType, NullableType, PointerOrMultiplication or AliasQualifiedName.
+    Definite,
+    /// GenericTypeOrMethod or TupleType.
+    GenericOrTuple,
+    /// NonGenericTypeOrExpression (or GenericTypeOrExpression).
+    Ambiguous,
+}
+
+/// Roslyn's `CanFollowCast`: whether `tok`, after `(X)` with an ambiguous `X`, makes it a
+/// cast. Binary and postfix operators, closers and separators do not (`(x)--`, `(a)+b`).
+fn can_follow_cast(tok: &SyntaxToken) -> bool {
+    match tok.kind {
+        SyntaxKind::Semicolon
+        | SyntaxKind::CloseParen
+        | SyntaxKind::CloseBracket
+        | SyntaxKind::OpenBracket
+        | SyntaxKind::OpenBrace
+        | SyntaxKind::CloseBrace
+        | SyntaxKind::Comma
+        | SyntaxKind::Colon
+        | SyntaxKind::Dot
+        | SyntaxKind::Eof => false,
+        SyntaxKind::Keyword => !matches!(tok.text.as_str(), "as" | "is" | "switch"),
+        SyntaxKind::Operator => !matches!(
+            tok.text.as_str(),
+            "=" | "+="
+                | "-="
+                | "*="
+                | "/="
+                | "%="
+                | "&="
+                | "^="
+                | "|="
+                | "<<="
+                | ">>="
+                | ">>>="
+                | "?"
+                | "?."
+                | "?["
+                | "||"
+                | "&&"
+                | "|"
+                | "^"
+                | "&"
+                | "=="
+                | "!="
+                | "<"
+                | "<="
+                | ">"
+                | ">="
+                | "??="
+                | "<<"
+                | ">>"
+                | ">>>"
+                | "+"
+                | "-"
+                | "*"
+                | "/"
+                | "%"
+                | "++"
+                | "--"
+                | "->"
+                | "??"
+                | "=>"
+                // Roslyn lexes `..` as two `.` tokens here.
+                | ".."
+        ),
+        _ => true,
     }
 }
 

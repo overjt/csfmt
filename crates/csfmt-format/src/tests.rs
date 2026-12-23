@@ -5672,6 +5672,396 @@ fn contextual_keyword_operand_of_a_cast_is_formatted_as_a_cast() {
 }
 
 #[test]
+fn cast_or_parenthesized_expression_follows_roslyn_scan_cast() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401), with
+    // `csharp_space_after_cast = true` so that casts show. Roslyn's ScanCast: a predefined,
+    // array, nullable, pointer or alias-qualified type is always a cast; after a generic or
+    // tuple type, or a name that may be an expression, the next token decides (CanFollowCast):
+    // `(x)--`, `(A<int>)-c` and `((int, int))-x` are not casts, `(A<int>)[1]` and `(A)[]` are.
+    let input = r#"class C
+{
+    void M()
+    {
+        a = (List<int>)-x;
+        a = (A<B>)+c;
+        a = ((int, int))-x;
+        a = (A<B>)++c;
+        a = (x)^y;
+        a = (x)--;
+        a = (x)++;
+        a = (A<int>)[1];
+        a = (A)[];
+        a = (A)[1];
+        a = (A<B>)!c;
+        a = (A)!c;
+        a = (A)~c;
+        a = (A)@"s";
+        a = (A)$"s{1}";
+        a = (A)throw e;
+        a = (A)c switch { _ => 1 };
+        a = (A)default;
+        a = (A)ref c;
+        a = (A)::c;
+        a = (int*)p;
+        a = (int**)p;
+        a = (A*)p;
+        a = (A?)p;
+        a = (A[])p;
+        a = (A.B)c;
+        a = (A.B)-c;
+        a = (global::A)-c;
+        a = (global::A)c;
+        a = (A<B>)c;
+        a = (A<B>.C)c;
+        a = (A<B>.C)-c;
+        a = (A<int>)-c;
+        a = (int)-c;
+        a = (int[])-c;
+        a = (A)await;
+        a = (A)await c;
+        a = (A)stackalloc int[1];
+        a = (A)new C();
+        a = (A)typeof(C);
+        a = (A)(c);
+        a = ((A, B))(c);
+        a = ((A a, B b))c;
+        a = (dynamic)c;
+        a = (var)c;
+        a = (nint)-c;
+        a = (A)*p;
+        a = (A)&p;
+        a = (A)..c;
+        f((x)--, (y)++);
+        (x)++;
+        (x.y)--;
+        (x[0])--;
+        b = (x)is int;
+        b = (x)as int;
+        b = (A<B>)?.c;
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    void M()
+    {
+        a = (List<int>) - x;
+        a = (A<B>) + c;
+        a = ((int, int)) - x;
+        a = (A<B>)++c;
+        a = (x) ^ y;
+        a = (x)--;
+        a = (x)++;
+        a = (A<int>) [1];
+        a = (A) [];
+        a = (A)[1];
+        a = (A<B>) !c;
+        a = (A) !c;
+        a = (A) ~c;
+        a = (A) @"s";
+        a = (A) $"s{1}";
+        a = (A) throw e;
+        a = (A) c switch { _ => 1 };
+        a = (A) default;
+        a = (A) ref c;
+        a = (A)::c;
+        a = (int*) p;
+        a = (int**) p;
+        a = (A*) p;
+        a = (A?) p;
+        a = (A[]) p;
+        a = (A.B) c;
+        a = (A.B) - c;
+        a = (global::A) -c;
+        a = (global::A) c;
+        a = (A<B>) c;
+        a = (A<B>.C) c;
+        a = (A<B>.C) - c;
+        a = (A<int>) - c;
+        a = (int) -c;
+        a = (int[]) -c;
+        a = (A) await;
+        a = (A) await c;
+        a = (A) stackalloc int[1];
+        a = (A) new C();
+        a = (A) typeof(C);
+        a = (A) (c);
+        a = ((A, B)) (c);
+        a = ((A a, B b)) c;
+        a = (dynamic) c;
+        a = (var) c;
+        a = (nint) - c;
+        a = (A) * p;
+        a = (A) & p;
+        a = (A)..c;
+        f((x)--, (y)++);
+        (x)++;
+        (x.y)--;
+        (x[0])--;
+        b = (x) is int;
+        b = (x) as int;
+        b = (A<B>)?.c;
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.space_after_cast = true;
+    assert_ws(input, expected, &opts);
+    let expected_default = r#"class C
+{
+    void M()
+    {
+        a = (List<int>) - x;
+        a = (A<B>) + c;
+        a = ((int, int)) - x;
+        a = (A<B>)++c;
+        a = (x) ^ y;
+        a = (x)--;
+        a = (x)++;
+        a = (A<int>)[1];
+        a = (A)[];
+        a = (A)[1];
+        a = (A<B>)!c;
+        a = (A)!c;
+        a = (A)~c;
+        a = (A)@"s";
+        a = (A)$"s{1}";
+        a = (A)throw e;
+        a = (A)c switch { _ => 1 };
+        a = (A)default;
+        a = (A)ref c;
+        a = (A)::c;
+        a = (int*)p;
+        a = (int**)p;
+        a = (A*)p;
+        a = (A?)p;
+        a = (A[])p;
+        a = (A.B)c;
+        a = (A.B) - c;
+        a = (global::A)-c;
+        a = (global::A)c;
+        a = (A<B>)c;
+        a = (A<B>.C)c;
+        a = (A<B>.C) - c;
+        a = (A<int>) - c;
+        a = (int)-c;
+        a = (int[])-c;
+        a = (A)await;
+        a = (A)await c;
+        a = (A)stackalloc int[1];
+        a = (A)new C();
+        a = (A)typeof(C);
+        a = (A)(c);
+        a = ((A, B))(c);
+        a = ((A a, B b))c;
+        a = (dynamic)c;
+        a = (var)c;
+        a = (nint) - c;
+        a = (A) * p;
+        a = (A) & p;
+        a = (A)..c;
+        f((x)--, (y)++);
+        (x)++;
+        (x.y)--;
+        (x[0])--;
+        b = (x) is int;
+        b = (x) as int;
+        b = (A<B>)?.c;
+    }
+}
+"#;
+    assert_ws(input, expected_default, &test_options());
+}
+
+
+#[test]
+fn cast_to_a_generic_type_with_a_tuple_type_argument() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): the commas of a tuple type
+    // argument do not make `(Flow<int, (A<int>, B), C>)` a tuple.
+    let input = "class C\n{\n    void M()\n    {\n        var a = ((Flow<int, (IImmutableList<int>, Source<int, NotUsed>), NotUsed>)f).Run();\n    }\n}\n";
+    assert_ws(input, input, &test_options());
+}
+
+#[test]
+fn cast_in_a_pattern_follows_roslyn_scan_cast_for_patterns() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401), `csharp_space_after_cast = true`.
+    // In a pattern, `+ - & * ..` after a predefined type are unary (`(long)..2`), but after a
+    // generic type `-` is binary (`(A<int>) - c`).
+    let input = r#"class C
+{
+    void M()
+    {
+        b = x is (int)-1;
+        b = x is (A)-1;
+        b = x is (A.B)c;
+        b = x is (A) and B;
+        b = x is (int)+1 or 2;
+        b = x is (A<int>)c;
+        b = x is (A<int>)-c;
+        b = x switch { (int)-1 => 1, (A)c => 2, (A) when y => 3, (long)..2 => 4, _ => 0 };
+        switch (x)
+        {
+            case (int)-1: break;
+            case (A)c: break;
+            case (A.B)C.D: break;
+            case (A)!c: break;
+        }
+    }
+}
+"#;
+    let expected = r#"class C
+{
+    void M()
+    {
+        b = x is (int) -1;
+        b = x is (A) - 1;
+        b = x is (A.B) c;
+        b = x is (A) and B;
+        b = x is (int) +1 or 2;
+        b = x is (A<int>) c;
+        b = x is (A<int>) - c;
+        b = x switch { (int) -1 => 1, (A) c => 2, (A) when y => 3, (long) ..2 => 4, _ => 0 };
+        switch (x)
+        {
+            case (int) -1: break;
+            case (A) c: break;
+            case (A.B) C.D: break;
+            case (A) !c: break;
+        }
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.space_after_cast = true;
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn continuation_lines_of_an_attributed_member_move_with_its_attribute_line() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): AnchorIndentationFormattingRule
+    // anchors a member on its first token, the `[` of its attributes. The parameter lines
+    // move with that line, also when it moves otherwise than the header (`[A]` at column 2,
+    // `internal` at 6), or stays where it is after a skipped `}` (a method after a type in a
+    // namespace is moved into the type).
+    let input = "class S\n{\n  [A]\n      internal void M(\n          int a,\n          int b)\n    {\n    }\n}\n";
+    let expected = "class S\n{\n    [A]\n    internal void M(\n            int a,\n            int b)\n    {\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+    let input = "namespace N;\nclass S\n{\n}\n[A]\ninternal void M(\n    int a,\n    int b)\n{\n}\n\nclass T\n{\n}\n[A] internal void M(\n    int a,\n    int b)\n{\n}\nclass U\n{\n}\ninternal void M(\n    int a,\n    int b)\n{\n}\n";
+    let expected = "namespace N;\n\nclass S\n{\n}\n[A]\n    internal void M(\n    int a,\n    int b)\n    {\n    }\n\nclass T\n{\n}\n[A]\n    internal void M(\n    int a,\n    int b)\n    {\n    }\nclass U\n{\n}\ninternal void M(\n    int a,\n    int b)\n    {\n    }\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn modifiers_starting_a_statement_make_a_local_declaration_or_function() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401), with spaces and tabs. Roslyn's
+    // IsPossibleLocalDeclarationStatement takes a declaration modifier (`static`, `volatile`)
+    // for a local declaration; after attribute lists, accessibility modifiers are local
+    // modifiers too (ParseLocalDeclarationStatementModifiers), and `[B] internal` before
+    // `sealed class` is a local declaration with a missing type, name and `;`.
+    let mut tabs = test_options();
+    tabs.indent_style = IndentStyle::Tab;
+    for (input, expected) in [
+        ("class S\n{\n    void M()\n    {\n            static readonly int y = 1;\n          volatile int z;\n        static int a = 1, b;\n        static int F() => 1;\n        static async Task G() { }\n        const int c = 1;\n        static\n        int d;\n        F();\n    }\n}\n", "class S\n{\n    void M()\n    {\n        static readonly int y = 1;\n        volatile int z;\n        static int a = 1, b;\n        static int F() => 1;\n        static async Task G() { }\n        const int c = 1;\n        static\n        int d;\n        F();\n    }\n}\n"),
+        ("namespace N\n{\n    class S\n    {\n        void M()\n        {\n            [B]\n            internal int x = 1;\n            [B] public void F() { }\n            [B]\n               public void G()\n               {\n               }\n            static readonly int y = 1;\n            volatile int z;\n            const int w = 2;\n            F();\n        }\n        void M2()\n        {\n        [B]\n        internal\n        Foo();\n        }\n    }\n}\n", "namespace N\n{\n    class S\n    {\n        void M()\n        {\n            [B]\n            internal int x = 1;\n            [B] public void F() { }\n            [B]\n            public void G()\n            {\n            }\n            static readonly int y = 1;\n            volatile int z;\n            const int w = 2;\n            F();\n        }\n        void M2()\n        {\n            [B]\n            internal\n            Foo();\n        }\n    }\n}\n"),
+        ("namespace N;\n\ninternal sealed class S\n{\n    private void F()\n    {\n    }\n}\n\n[A]\ninternal union InboxCommand(\n    InboxCommand.Accept,\n    InboxCommand.Resume)\n{\n    [B]\n    internal sealed class Accept(InboxMessage message)\n    {\n        public int X { get; } = message;\n    }\n}\n", "namespace N;\n\ninternal sealed class S\n{\n    private void F()\n    {\n    }\n}\n\n[A]\n    internal union InboxCommand(\n    InboxCommand.Accept,\n    InboxCommand.Resume)\n    {\n        [B]\n        internal sealed class Accept(InboxMessage message)\n{\n    public int X { get; } = message;\n}\n}\n"),
+    ] {
+        assert_ws(input, expected, &test_options());
+    }
+    let input = "class S\n{\n    void M()\n    {\n            static readonly int y = 1;\n          volatile int z;\n        static int a = 1, b;\n        static int F() => 1;\n        static async Task G() { }\n        const int c = 1;\n        static\n        int d;\n        F();\n    }\n}\n";
+    assert_ws(input, "class S\n{\n\tvoid M()\n\t{\n\t\tstatic readonly int y = 1;\n\t\tvolatile int z;\n\t\tstatic int a = 1, b;\n\t\tstatic int F() => 1;\n\t\tstatic async Task G() { }\n\t\tconst int c = 1;\n\t\tstatic\n\t\tint d;\n\t\tF();\n\t}\n}\n", &tabs);
+}
+
+#[test]
+fn closed_is_a_type_modifier() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): Roslyn reads C# 15's `closed`
+    // as a modifier before a type declaration (`parseAsModifier`, like `file`); elsewhere it
+    // stays an identifier.
+    for (input, expected) in [
+        ("namespace N;\n\npublic class Before\n{\n}\n\n[GenerateSerializer]\npublic closed record Sensor\n{\n    [Id(0)]\n    public string? Location { get; init; }\n}\n\n[GenerateSerializer, Case(2)]\npublic closed record Environmental : Sensor;\n\n[GenerateSerializer, CaseIds(0, 1, 2, 9)]\npublic union SensorUnion(Temperature, Humidity, Environmental, Contact);\n\n[GenerateSerializer]\npublic closed record RefHolder<T> where T : class;\n\npublic sealed class After\n{\n}\n", "namespace N;\n\npublic class Before\n{\n}\n\n[GenerateSerializer]\npublic closed record Sensor\n{\n    [Id(0)]\n    public string? Location { get; init; }\n}\n\n[GenerateSerializer, Case(2)]\npublic closed record Environmental : Sensor;\n\n[GenerateSerializer, CaseIds(0, 1, 2, 9)]\npublic union SensorUnion(Temperature, Humidity, Environmental, Contact);\n\n[GenerateSerializer]\npublic closed record RefHolder<T> where T : class;\n\npublic sealed class After\n{\n}\n"),
+        ("namespace N\n{\n    public abstract closed class Shape\n    {\n        public closed record Inner(int X) : Shape;\n        private bool closed;\n        public bool Closed => closed;\n        void M()\n        {\n            var closed = true;\n            closed = false;\n            closed record x;\n            if (closed) { }\n        }\n    }\n    closed partial class P<T>where T:class{ }\n    internal closed record struct S(int A);\n    closed interface I { }\n    public closed class Q:Shape{}\n}\n", "namespace N\n{\n    public abstract closed class Shape\n    {\n        public closed record Inner(int X) : Shape;\n        private bool closed;\n        public bool Closed => closed;\n        void M()\n        {\n            var closed = true;\n            closed = false;\n            closed record x;\n            if (closed) { }\n        }\n    }\n    closed partial class P<T> where T : class { }\n    internal closed record struct S(int A);\n    closed interface I { }\n    public closed class Q : Shape { }\n}\n"),
+    ] {
+        assert_ws(input, expected, &test_options());
+    }
+}
+
+#[test]
+fn range_operator_joins_the_lines_of_its_operands() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): SpacingFormattingRule gives
+    // the `..` of a range expression and each operand no space with `ForceSpaces`, across a
+    // line break; not a spread element or a slice pattern, nor past a comment.
+    for (input, expected) in [
+        ("class C\n{\n    void M()\n    {\n        var b = r[\n            x..\n            y];\n        var c = r[x\n            ..y];\n        var d = x..\n            y;\n        var e = [..\n            y];\n        var f = x ..  y;\n        if (o is [1, ..\n            var z]) { }\n    }\n}\n", "class C\n{\n    void M()\n    {\n        var b = r[\n            x..y];\n        var c = r[x..y];\n        var d = x..y;\n        var e = [..\n            y];\n        var f = x..y;\n        if (o is [1, ..\n            var z]) { }\n    }\n}\n"),
+        ("class C\n{\n    void M()\n    {\n        var b = r[..\n            y];\n        var c = r[x..\n            ];\n        var d = ..\n            y;\n        var e = x\n            ..;\n        var f = r[^1\n            ..^0];\n        var g = r[x.. // c\n            y];\n        var h = x  ..  y;\n    }\n}\n", "class C\n{\n    void M()\n    {\n        var b = r[..y];\n        var c = r[x..\n            ];\n        var d = ..y;\n        var e = x..;\n        var f = r[^1..^0];\n        var g = r[x.. // c\n            y];\n        var h = x..y;\n    }\n}\n"),
+    ] {
+        assert_ws(input, expected, &test_options());
+    }
+}
+
+#[test]
+fn close_paren_before_a_word_is_spaced_unless_it_ends_a_cast() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): only a cast's `)` takes
+    // `csharp_space_after_cast`; after the `)` of a parameter list, an argument list or a
+    // parenthesized expression a keyword or name gets the usual space (`) where`, `) select`,
+    // `) is`, `) switch`).
+    let input = "class C\n{\n    C(int a):base(a){}\n    C():this(1){}\n    void M<T>(T t)where T:class{}\n    public static implicit operator int(C c)=>1;\n    int this[int i]=>i;\n    void N()\n    {\n        try { } catch (E e)when (e != null) { }\n        if (a)return;\n        while (b)continue;\n        foreach (var x in y)F();\n        using (a)F();\n        lock (o)F();\n        var q = from x in y where (x)select x;\n        var r = (a)?.b;\n        var s = (a)?b:c;\n        var t = (IDictionary<string, object>)Wrapped;\n        var u = ((IDictionary<string, object>)Wrapped);\n        var v = (Func<int>)delegate { return 1; };\n        var w = (a, b)switch { _ => 1 };\n        var z = (a)with { };\n        F(x)(y);\n        var l = (int x)=>x;\n        var m = async (x)=>x;\n        var n = typeof(int)is object;\n        var o = nameof(x)+\"\";\n        var p = default(int)+1;\n        var k = checked(x)+1;\n        var j = new C()is object;\n        var g = sizeof(int)*2;\n        var h = (x)true;\n        var hh = (x)null;\n        var hhh = (x)\"s\";\n        var i4 = (x)1;\n        var i5 = (x)this;\n        var i6 = (x)new C();\n        var i7 = (x)default;\n        var i8 = (A.B)c.d;\n    }\n    event EventHandler E{add{}remove{}}\n}\n";
+    let expected = "class C\n{\n    C(int a) : base(a) { }\n    C() : this(1) { }\n    void M<T>(T t) where T : class { }\n    public static implicit operator int(C c) => 1;\n    int this[int i] => i;\n    void N()\n    {\n        try { } catch (E e) when (e != null) { }\n        if (a) return;\n        while (b) continue;\n        foreach (var x in y) F();\n        using (a) F();\n        lock (o) F();\n        var q = from x in y where (x) select x;\n        var r = (a)?.b;\n        var s = (a) ? b : c;\n        var t = (IDictionary<string, object>)Wrapped;\n        var u = ((IDictionary<string, object>)Wrapped);\n        var v = (Func<int>)delegate { return 1; };\n        var w = (a, b) switch { _ => 1 };\n        var z = (a)with { }\n        ;\n        F(x)(y);\n        var l = (int x) => x;\n        var m = async (x) => x;\n        var n = typeof(int) is object;\n        var o = nameof(x) + \"\";\n        var p = default(int) + 1;\n        var k = checked(x) + 1;\n        var j = new C() is object;\n        var g = sizeof(int) * 2;\n        var h = (x)true;\n        var hh = (x)null;\n        var hhh = (x)\"s\";\n        var i4 = (x)1;\n        var i5 = (x)this;\n        var i6 = (x)new C();\n        var i7 = (x)default;\n        var i8 = (A.B)c.d;\n    }\n    event EventHandler E { add { } remove { } }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn missing_comma_in_argument_and_parameter_lists() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401), with spaces and tabs. Roslyn's
+    // ParseCommaSeparatedSyntaxList reads a token that can start an argument
+    // (IsPossibleArgumentExpression) or a parameter (IsPossibleParameter) after an element
+    // as the next element after a missing `,`, and skips other tokens up to a `,`, an
+    // element or a terminator (`)`, `;`, `{`, a member or statement keyword).
+    let mut tabs = test_options();
+    tabs.indent_style = IndentStyle::Tab;
+    for (input, expected, expected_tabs) in [
+        ("class C\n{\n    void M(int a int b, string c)\n    {\n        F(a b, c);\n        F(a\n          b,\n          c);\n        G(1 2 3);\n        var x = new[] { 1 2 };\n        H(x: 1 y: 2);\n        int[] arr = [1 2, 3];\n    }\n    void N(int a\n           int b)\n    {\n    }\n}\n", "class C\n{\n    void M(int a int b, string c)\n    {\n        F(a b, c);\n        F(a\n          b,\n          c);\n        G(1 2 3);\n        var x = new[] { 1 2 };\n        H(x: 1 y: 2);\n        int[] arr = [1 2, 3];\n    }\n    void N(int a\n           int b)\n    {\n    }\n}\n", "class C\n{\n\tvoid M(int a int b, string c)\n\t{\n\t\tF(a b, c);\n\t\tF(a\n\n\t\t  b,\n\t\t  c);\n\t\tG(1 2 3);\n\t\tvar x = new[] { 1 2 };\n\t\tH(x: 1 y: 2);\n\t\tint[] arr = [1 2, 3];\n\t}\n\tvoid N(int a\n\n\t\t   int b)\n\t{\n\t}\n}\n"),
+        ("class C\n{\n    void M(int a\n    {\n        var x = 1;\n    }\n    void N() { }\n}\n", "class C\n{\n    void M(int a\n    {\n        var x = 1;\n    }\n    void N() { }\n}\n", "class C\n{\n\tvoid M(int a\n\n\t{\n\t\tvar x = 1;\n\t}\n\tvoid N() { }\n}\n"),
+        ("class C\n{\n    void M(int a, + int b)\n    {\n        F(a, + );\n        G(a; b);\n        H(a ? b);\n    }\n}\n", "class C\n{\n    void M(int a, + int b)\n    {\n        F(a, + );\n        G(a; b);\n        H(a ? b);\n    }\n}\n", "class C\n{\n\tvoid M(int a, + int b)\n\t{\n\t\tF(a, + );\n\t\tG(a; b);\n\t\tH(a ? b);\n\t}\n}\n"),
+        ("class C\n{\n    void M(int a = 1 int b = 2)\n    {\n        F(new { A = 1 } new { B = 2 });\n        F(x => x y => y);\n        F(out var a out var b);\n        F(a)\n        G();\n    }\n}\n", "class C\n{\n    void M(int a = 1 int b = 2)\n    {\n        F(new { A = 1 } new { B = 2 });\n        F(x => x y => y);\n        F(out var a out var b);\n        F(a)\n        G();\n    }\n}\n", "class C\n{\n\tvoid M(int a = 1 int b = 2)\n\t{\n\t\tF(new { A = 1 } new { B = 2 });\n\t\tF(x => x y => y);\n\t\tF(out var a out var b);\n\t\tF(a)\n\n\t\tG();\n\t}\n}\n"),
+        ("class C\n{\n    void M()\n    {\n        F(a\n        if (x) { }\n        G(a b\n        return;\n    }\n    int P(int a { get; }\n    void Q(int a; int b) { }\n}\n", "class C\n{\n    void M()\n    {\n        F(a\n        if (x) { }\n        G(a b\n        return;\n    }\n    int P(int a { get; }\n    void Q(int a; int b) { }\n}\n", "class C\n{\n\tvoid M()\n\t{\n\t\tF(a\n\n\t\tif (x) { }\n\t\tG(a b\n\n\t\treturn;\n\t}\n\tint P(int a { get; }\n\tvoid Q(int a; int b) { }\n}\n"),
+    ] {
+        assert_ws(input, expected, &test_options());
+        assert_ws(input, expected_tabs, &tabs);
+    }
+}
+
+#[test]
+fn switch_expression_arms_stay_at_the_brace_when_a_missing_brace_follows_a_missing_comma() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): Roslyn's switch arm loop leaves
+    // the `}` missing only after a zero-width arm, so a `,` precedes it, missing when the
+    // arms end at `)` or `]`; the arms then stay at the level of the `{` line, as after a real
+    // `,`.
+    for (input, expected) in [
+        ("class C\n{\n    void M()\n    {\n        F(x switch\n        {\n            1 => 2);\n        G();\n    }\n}\n", "class C\n{\n    void M()\n    {\n        F(x switch\n        {\n        1 => 2);\n        G();\n    }\n}\n"),
+        ("class C\n{\n    void M()\n    {\n        F(x switch\n        {\n            1 => 2,\n            3 => 4);\n        G();\n    }\n}\n", "class C\n{\n    void M()\n    {\n        F(x switch\n        {\n        1 => 2,\n        3 => 4);\n        G();\n    }\n}\n"),
+        ("class C\n{\n    void M()\n    {\n        F(x switch\n        {\n            1 => 2\n            );\n        G();\n    }\n}\n", "class C\n{\n    void M()\n    {\n        F(x switch\n        {\n        1 => 2\n            );\n        G();\n    }\n}\n"),
+        ("class C\n{\n    void M()\n    {\n        var q = r[x switch\n        {\n            1 => 2];\n        G();\n    }\n}\n", "class C\n{\n    void M()\n    {\n        var q = r[x switch\n        {\n        1 => 2];\n        G();\n    }\n}\n"),
+        ("class C\n{\n    void M()\n    {\n        F(a, x switch\n            {\n                1 => 2,\n                _ => y switch\n                {\n                    3 => 4)), b);\n        G();\n    }\n}\n", "class C\n{\n    void M()\n    {\n        F(a, x switch\n        {\n        1 => 2,\n        _ => y switch\n        {\n        3 => 4)), b);\n        G();\n    }\n}\n"),
+    ] {
+        assert_ws(input, expected, &test_options());
+    }
+}
+
+#[test]
+fn continued_name_of_a_file_scoped_namespace_keeps_its_column() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): a file-scoped namespace is a
+    // member declaration, anchored by AnchorIndentationFormattingRule, and no indent block
+    // covers its name, so a line continuing the name keeps its place relative to `namespace`.
+    let mut tabs = test_options();
+    tabs.indent_style = IndentStyle::Tab;
+    for (input, expected) in [
+        ("namespace A.B.\n    recovery;\n\nclass C\n{\n    void M()\n    {\n        if (x is not ( { } record, var length)) { }\n        if (x is ( { } r, var l)) { }\n        if (x is ({ } r, var l)) { }\n        if (x is (  { } r, var l)) { }\n        if (x is ( 1, 2)) { }\n        if (x is ( var a, 2)) { }\n        if (x is (  [1], 2)) { }\n        if (x is ( (1, 2), 2)) { }\n    }\n}\n", "namespace A.B.\n\trecovery;\n\nclass C\n{\n\tvoid M()\n\t{\n\t\tif (x is not ({ } record, var length)) { }\n\t\tif (x is ({ } r, var l)) { }\n\t\tif (x is ({ } r, var l)) { }\n\t\tif (x is ({ } r, var l)) { }\n\t\tif (x is (1, 2)) { }\n\t\tif (x is (var a, 2)) { }\n\t\tif (x is ([1], 2)) { }\n\t\tif (x is ((1, 2), 2)) { }\n\t}\n}\n"),
+        ("  namespace A\n    .B\n  .C;\n\nclass C { }\n", "namespace A\n  .B\n.C;\n\nclass C { }\n"),
+    ] {
+        assert_ws(input, expected, &tabs);
+    }
+}
+
+#[test]
 fn opening_bracket_of_a_multi_line_collection_expression_is_spaced() {
     // Verified with `dotnet format whitespace` (SDK 10.0.401): Roslyn keeps the inside of a
     // multi-line collection expression, but spaces its `[` from the token before (after a

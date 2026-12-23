@@ -499,33 +499,6 @@ fn desired_spacing(
     {
         return bool_space(options.space_after_cast);
     }
-    // Fallback for complex generic casts like `((IDictionary<string, object>)Wrapped)`
-    // that the parser may wrap in a ParenthesizedExpression instead of CastExpression.
-    if prev.kind == SyntaxKind::CloseParen
-        && existing.is_empty()
-        && !options.space_after_cast
-        && !is_control_flow_header_node(prev_pk)
-        // `operator (int, int)()`: the parameter list of a conversion operator to a tuple type.
-        && next_pk != SyntaxKind::ParameterList
-        // `f(x)(y)`, `(x as F)()`: the argument list of an invocation takes `AfterMethodCallName`.
-        && !(next.kind == SyntaxKind::OpenParen
-            && next_pk == SyntaxKind::ArgumentList
-            && is_method_call_like(cst.parent_kind(next_parent)))
-        // `(int, int)t`: a tuple type is never a cast.
-        && prev_pk != SyntaxKind::TupleType
-        && matches!(
-            next.kind,
-            SyntaxKind::Identifier
-                | SyntaxKind::OpenParen
-                | SyntaxKind::Keyword
-                | SyntaxKind::ContextualKeyword
-                | SyntaxKind::NumericLiteral
-                | SyntaxKind::StringLiteral
-                | SyntaxKind::CharLiteral
-        )
-    {
-        return SpaceAction::None;
-    }
     if (prev.kind == SyntaxKind::OpenParen && prev_pk == SyntaxKind::CastExpression)
         || (next.kind == SyntaxKind::CloseParen && next_pk == SyntaxKind::CastExpression)
     {

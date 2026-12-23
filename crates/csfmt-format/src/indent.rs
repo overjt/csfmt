@@ -2585,10 +2585,9 @@ impl<'a> IndentCtx<'a> {
         cont_lines.clear();
         // Track the active statement/member anchor line for expression continuation checks.
         let mut active_stmt_anchor_line: Option<usize> = None;
-        // The line of the first token of the statement or member that set
-        // `active_stmt_anchor_line`, when it has attributes on earlier lines: Roslyn's
-        // anchor (`AnchorIndentationFormattingRule`) is that first token, the attribute's `[`.
-        let mut anchor_token_line: Option<usize> = None;
+        // For a declaration anchor whose attributes start on an earlier line: its header line
+        // and the line of its first `[`, whose delta the continuation lines take.
+        let mut anchor_delta_line: Option<(usize, usize)> = None;
         // With an initializer item as `active_stmt_anchor_line`, the anchor Roslyn uses for
         // the item's continuation lines.
         let mut item_outer_anchor_line: Option<(usize, usize)> = None;
@@ -2602,12 +2601,18 @@ impl<'a> IndentCtx<'a> {
             // 1. Brace-delimited containers
             // -----------------------------------------------------------------
             // A switch expression that ends with a `,` before its missing `}` puts its arms at
-            // the level of the line of its `{` (verified with `dotnet format`; without the
-            // `,`, they are indented).
+            // the level of the line of its `{` (verified with `dotnet format`). Roslyn's arm
+            // loop only leaves the `}` missing after a zero-width arm, so a `,` always comes
+            // before it: a real one, or a missing one when the arms end at a `)` or `]`
+            // (`F(x switch { 1 => 2);`). (csfmt also ends the arms at a `;`, which Roslyn takes
+            // for a `,` before going on; its arms are indented.)
             if kind == SyntaxKind::SwitchExpression
                 && let Some(open_idx) = cst.unclosed_brace(node_id)
                 && tok_idx > open_idx
-                && cst.tokens[node.last_tok - 1].token.kind == SyntaxKind::Comma
+                && (cst.tokens[node.last_tok - 1].token.kind == SyntaxKind::Comma
+                    || cst.tokens.get(node.last_tok).is_some_and(|t| {
+                        matches!(t.token.kind, SyntaxKind::CloseParen | SyntaxKind::CloseBracket)
+                    }))
             {
                 let open_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
                 return self.line_target(open_line, computed);
@@ -3031,7 +3036,6 @@ impl<'a> IndentCtx<'a> {
                 SyntaxKind::ElseClause | SyntaxKind::CatchClause | SyntaxKind::FinallyClause
             ) {
                 active_stmt_anchor_line = Some(declaration_header_line(cst, line_map, node_id));
-                anchor_token_line = None;
                 cont_lines.clear();
             }
 
@@ -3417,11 +3421,9 @@ impl<'a> IndentCtx<'a> {
             if active_stmt_anchor_line.is_none() {
                 if kind == SyntaxKind::AttributeList {
                     active_stmt_anchor_line = Some(first_token_line(cst, line_map, node_id));
-                    anchor_token_line = None;
                 } else if cst.parent_kind(node_id) == Some(SyntaxKind::InitializerExpression) {
                     let item_line = first_token_line(cst, line_map, node_id);
                     active_stmt_anchor_line = Some(item_line);
-                    anchor_token_line = None;
                     // An initializer item is no anchor for Roslyn
                     // (`AnchorIndentationFormattingRule`): its continuation lines keep their
                     // place relative to the innermost enclosing anchor, a lambda, a query
@@ -3457,8 +3459,16 @@ impl<'a> IndentCtx<'a> {
                 {
                     let header_line = declaration_header_line(cst, line_map, node_id);
                     active_stmt_anchor_line = Some(header_line);
-                    anchor_token_line = Some(first_token_line(cst, line_map, node_id))
-                        .filter(|&line| line < header_line);
+                    // Roslyn's anchor is the declaration's first token, its first attribute's
+                    // `[` (`AnchorIndentationFormattingRule`): the continuation lines move with
+                    // that line, which may move otherwise than the header (`[A]` kept after a
+                    // skipped `}`, or at another column).
+                    let first_line = first_token_line(cst, line_map, node_id);
+                    if first_line < header_line
+                        && self.first_tok_on_line[first_line] == Some(node.first_tok)
+                    {
+                        anchor_delta_line = Some((header_line, first_line));
+                    }
                 }
             }
         }
@@ -3470,8 +3480,11 @@ impl<'a> IndentCtx<'a> {
         if let Some(stmt_line) = active_stmt_anchor_line
             && tok_line > stmt_line
         {
-            let mut stmt_delta =
-                self.anchor_line_delta(anchor_token_line.unwrap_or(stmt_line), computed);
+            let delta_line = match anchor_delta_line {
+                Some((header, first)) if header == stmt_line => first,
+                _ => stmt_line,
+            };
+            let mut stmt_delta = self.anchor_line_delta(delta_line, computed);
             if let Some((item_line, outer)) = item_outer_anchor_line
                 && item_line == stmt_line
                 && !is_non_continuation_token(cst, tok_idx)
