@@ -3007,10 +3007,21 @@ impl<'a> IndentCtx<'a> {
                             from_offset.saturating_sub(line_map.starts[from_line]),
                             options.tab_width,
                         );
-                        let delta = self.line_delta(from_line, computed);
+                        let into = cst.tokens[tok_idx].token.text == "into";
+                        // The alignment block is relative to the column `from` has when the
+                        // clause's line operation runs: a `from` moved by its own line
+                        // operation (a nested query) has moved already, even in a declaration
+                        // whose suppressed spacing (`csharp_space_around_declaration_statements
+                        // = ignore`) stops anchor and base token deltas.
+                        let delta = if self.suppress_deltas.get() && !into {
+                            self.line_target(from_line, computed) as isize
+                                - self.orig_cols[from_line] as isize
+                        } else {
+                            self.line_delta(from_line, computed)
+                        };
                         // A query continuation (`into g`) keeps its column, shifted with
                         // the query's first line, like Roslyn.
-                        let col = if cst.tokens[tok_idx].token.text == "into" {
+                        let col = if into {
                             self.orig_cols[tok_line]
                         } else {
                             from_orig_col

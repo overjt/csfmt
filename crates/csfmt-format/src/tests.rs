@@ -6192,6 +6192,20 @@ fn from_clause_expression_other_than_a_query_keeps_its_line() {
 }
 
 #[test]
+fn nested_query_clauses_align_with_their_moved_from_in_ignored_declarations() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401), tabs and
+    // `csharp_space_around_declaration_statements = ignore`: a nested query's `from` moves by
+    // its own line operation, before its clauses take the column of `from` from their
+    // alignment block, even in a declaration whose suppressed spacing stops anchor deltas.
+    let mut opts = test_options();
+    opts.indent_style = IndentStyle::Tab;
+    opts.space_around_declaration_statements = DeclarationStatementSpacing::Ignore;
+    let input = "class C\n{\n    static int[] F = (from r in\n        from o in xs\n        where o > 1\n        select o\n        where r > 1\n        select r).ToArray();\n    void M()\n    {\n        var result = from r in\n            from o in db.Order\n              where o.X\n            select o.Freight * 1000\n            where r > 100000\n            select r / 1000;\n        var q =\n            from r in\n                    from o in db.Order\n                    join p in ps on o equals p\n                    select o into g\n                    select g\n            let z = r\n            select r;\n        int x = 1, y = (from a in\n            from b in c\n            select b\n            select a).Count();\n        result = from r in\n            from o in db.Order\n            select o\n            select r;\n    }\n}\n";
+    let expected = "class C\n{\n\tstatic int[] F = (from r in\n\t\t\t\t\t\t  from o in xs\n\t\t\t\t\t\t  where o > 1\n\t\t\t\t\t\t  select o\n\t\t\t\t\t  where r > 1\n\t\t\t\t\t  select r).ToArray();\n\tvoid M()\n\t{\n\t\tvar result = from r in\n\t\t\t\t\t\t from o in db.Order\n\t\t\t\t\t\t where o.X\n\t\t\t\t\t\t select o.Freight * 1000\n\t\t\t\t\t where r > 100000\n\t\t\t\t\t select r / 1000;\n\t\tvar q =\n\t\t\tfrom r in\n\t\t\t\tfrom o in db.Order\n\t\t\t\tjoin p in ps on o equals p\n\t\t\t\tselect o into g\n\t\t\t\tselect g\n\t\t\tlet z = r\n\t\t\tselect r;\n\t\tint x = 1, y = (from a in\n\t\t\t\t\t\t\tfrom b in c\n\t\t\t\t\t\t\tselect b\n\t\t\t\t\t\tselect a).Count();\n\t\tresult = from r in\n\t\t\t\t\t from o in db.Order\n\t\t\t\t\t select o\n\t\t\t\t select r;\n\t}\n}\n";
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
 fn query_clause_continuation_keeps_the_shift_to_the_original_from_column() {
     // Checked with `dotnet format whitespace` (SDK 10.0.401): the arguments of `select` are
     // anchored to it while it sits at the original column of `from`; moving `from` with
