@@ -1180,6 +1180,21 @@ fn top_level_statements_on_one_line_are_not_wrapped() {
     assert_ws(input, expected, &opts);
 }
 
+/// The initializer of a `with` expression is a `WithInitializerExpression`, which
+/// `NewLineUserSettingFormattingRule` gives the object initializer brace rule even when it is
+/// empty: with both preserve options off, `with { }` breaks like `with { X = 1 }` (an empty
+/// `new Foo { }` keeps the object creation's own suppression). Verified with
+/// `dotnet format whitespace`.
+#[test]
+fn empty_with_initializer_takes_the_object_initializer_brace_rule() {
+    let input = "class C\n{\n    object M(R input)\n    {\n        var a = input with { };\n        var c = new Foo { };\n        return input with { };\n    }\n}\n";
+    let mut opts = test_options();
+    opts.preserve_single_line_blocks = false;
+    opts.preserve_single_line_statements = false;
+    let expected = "class C\n{\n    object M(R input)\n    {\n        var a = input with\n        {\n        };\n        var c = new Foo { };\n        return input with\n        {\n        };\n    }\n}\n";
+    assert_ws(input, expected, &opts);
+}
+
 /// `csharp_space_around_declaration_statements = ignore`: Spacing is suppressed from the first to the last token of fields, events, local
 /// declarations (using declarations too) and enum members; properties, assignments and `for`
 /// headers are spaced as usual.
