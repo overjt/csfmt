@@ -6661,6 +6661,26 @@ fn a_comment_right_below_a_doc_comment_is_checked_at_the_doc_comments_indentatio
 }
 
 #[test]
+fn comment_lines_below_a_trailing_comment_align_with_it_when_a_blank_line_holds_spaces() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): a line of the trivia holding
+    // only whitespace (or whitespace after a token) makes `CodeShapeAnalyzer` format it, and
+    // the comment lines that follow a trailing comment then go to its column
+    // (`PreserveLinesWithFollowingPrecedingIndentation`), as in akka.net
+    // `PersistentFSMSpec.cs`. Trailing whitespace inside a comment is comment text.
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        F(); // trailing\n        // follows\n        // follows2\n    \n        G();\n        H(); // t2\n        // f3\n\n        I();\n        J(); // t3\n        // f4\n        K(); // t4   \n        // f5\n        L();\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        F(); // trailing\n             // follows\n             // follows2\n\n        G();\n        H(); // t2\n        // f3\n\n        I();\n        J(); // t3\n        // f4\n        K(); // t4   \n        // f5\n        L();\n    }\n}\n",
+        &options,
+    );
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        G();   \n      // c1\n        H(); // t2\n        // f3\n        /* b */\n        \n        I();\n        J(); /* t3 */\n        // f4\n\t\n        K(); // t4\n\n        // after blank\n    \n        L();\n    }\n    int f; // field\n           // more\n    \n    int g;\n}\n",
+        "class C\n{\n    void M()\n    {\n        G();\n        // c1\n        H(); // t2\n             // f3\n        /* b */\n\n        I();\n        J(); /* t3 */\n        // f4\n\n        K(); // t4\n\n        // after blank\n\n        L();\n    }\n    int f; // field\n           // more\n\n    int g;\n}\n",
+        &options,
+    );
+}
+
+#[test]
 fn indent_braces_moves_only_the_anonymous_method_braces_roslyn_places() {
     // Checked with `dotnet format whitespace` (SDK 10.0.401): `csharp_indent_braces` gives
     // the braces of an anonymous method (not of a lambda) an indent block, but a `{` already

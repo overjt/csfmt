@@ -671,6 +671,12 @@ pub(crate) fn format_indent_with_cst<'a>(
                             })
                             || tabs
                             || ctx.gap_indentation_has_tab(*owner_tok)
+                            // (A line of the trivia ending with whitespace: a blank line
+                            // holding spaces, or spaces after a token.)
+                            || owner_tok.is_some_and(|owner| {
+                                original.gap_has_whitespace_before_line_break(owner, cst.tokens.len())
+                                    == Some(true)
+                            })
                             || owner_tok.is_some_and(|owner| {
                                 original.comment_off_base_indentation(
                                     owner,
