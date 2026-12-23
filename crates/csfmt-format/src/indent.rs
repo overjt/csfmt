@@ -779,14 +779,19 @@ pub(crate) fn format_indent_with_cst<'a>(
                         // starts at `PreserveLinesWithDefaultIndentation`: the base
                         // indentation of its position, which differs from the token's own
                         // after a nested query (whose alignment block spans the trivia that
-                        // follows it).
+                        // follows it), and in a lambda body that the last pass shifts
+                        // (`ApplyBaseTokenIndentationChangesFromTo`): the trivia is formatted
+                        // after every phase, from the indentation tree over the final token
+                        // columns, while the statements were placed from the tree before the
+                        // shift and then moved with their base token.
                         aligned.or(at_construct_start).unwrap_or_else(|| {
                             let default = owner_tok
                                 .filter(|&owner| {
                                     matches!(
                                         trivia.kind,
                                         SyntaxKind::SingleLineComment | SyntaxKind::MultiLineComment
-                                    ) && query_clause_line_operation(cst, owner)
+                                    ) && (query_clause_line_operation(cst, owner)
+                                        || block_statement_line_operation(cst, owner))
                                 })
                                 .and_then(|owner| {
                                     original.base_indentation_before(
@@ -4381,6 +4386,49 @@ fn query_clause_line_operation(cst: &CstIndex<'_>, idx: usize) -> bool {
         return false;
     };
     cst.nodes[query].kind == SyntaxKind::QueryExpression && cst.nodes[query].first_tok != idx
+}
+
+/// Whether `TokenBasedFormattingRule.GetAdjustNewLinesOperation` gives token `idx` a new-line
+/// operation as a statement of a block or switch section, or a switch section (after the
+/// `{`, `;` or `}` before it, or after a switch label's `:`), or as the `}` of a block.
+fn block_statement_line_operation(cst: &CstIndex<'_>, idx: usize) -> bool {
+    let Some(prev) = idx.checked_sub(1) else {
+        return false;
+    };
+    if cst.tokens[prev].token.kind == SyntaxKind::Colon
+        && cst.nodes[cst.tokens[prev].parent].kind == SyntaxKind::SwitchLabel
+    {
+        return true;
+    }
+    if !matches!(
+        cst.tokens[prev].token.kind,
+        SyntaxKind::OpenBrace | SyntaxKind::Semicolon | SyntaxKind::CloseBrace
+    ) {
+        return false;
+    }
+    let entry = &cst.tokens[idx];
+    if entry.token.kind == SyntaxKind::CloseBrace {
+        return cst.nodes[entry.parent].kind == SyntaxKind::Block;
+    }
+    // The outermost node starting at `idx` that is a statement of a block or section.
+    let mut node = Some(entry.parent);
+    while let Some(id) = node {
+        let n = &cst.nodes[id];
+        if n.first_tok != idx {
+            return false;
+        }
+        if n.kind == SyntaxKind::SwitchSection {
+            return true;
+        }
+        if n.kind.is_statement()
+            && n.parent
+                .is_some_and(|p| matches!(cst.nodes[p].kind, SyntaxKind::Block | SyntaxKind::SwitchSection))
+        {
+            return true;
+        }
+        node = n.parent;
+    }
+    false
 }
 
 struct FormattedColumns<'c, 'a> {
