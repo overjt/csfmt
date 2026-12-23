@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-pub use glob::{GlobPattern, glob_match};
+pub use glob::{GlobPattern, editorconfig_section_match, glob_match};
 pub use naming::{
     Capitalization, NamingConfig, NamingRule, NamingStyle, NamingSymbolSpec, SymbolAccessibility,
     SymbolKind, SymbolModifier,
@@ -522,7 +522,7 @@ fn apply_editorconfig(
         .to_string_lossy()
         .replace('\\', "/");
     for section in &config.sections {
-        if glob_match(&section.pattern, &rel) {
+        if editorconfig_section_match(&section.pattern, &rel) {
             for (k, v) in &section.properties {
                 apply_property_tracked(k, v, options, indent_size_is_tab);
             }
@@ -3516,5 +3516,67 @@ dotnet_style_explicit_tuple_names = false:none
         assert!(!with("csharp_space_between_method_call_name_and_open_parenthesis", "true").space_between_method_call_name_and_open_parenthesis);
         // Keys are case-insensitive.
         assert!(!with("CSharp_New_Line_Before_Else", "false").new_line_before_else);
+    }
+
+    #[test]
+    fn using_group_options_take_no_severity_suffix() {
+        // `GenerationOptions` bools, read by the whitespace formatter too (probe.sh).
+        for value in ["true:none", "true:warning", "true : none", "bogus"] {
+            let opts = with("dotnet_separate_import_directive_groups", value);
+            assert!(!opts.separate_import_directive_groups, "{value}");
+            let opts = with("dotnet_sort_system_directives_first", value.replace("true", "false").as_str());
+            assert!(opts.sort_system_directives_first, "{value}");
+        }
+        assert!(with("dotnet_separate_import_directive_groups", "TRUE").separate_import_directive_groups);
+        let mut opts = with("dotnet_separate_import_directive_groups", "true");
+        opts.apply_property("dotnet_separate_import_directive_groups", "bogus");
+        assert!(!opts.separate_import_directive_groups);
+    }
+
+    #[test]
+    fn section_double_star_slash_needs_a_directory_like_roslyn() {
+        // `AnalyzerConfig` turns `**` into `.*` and keeps the `/` (probe.sh, files at several
+        // depths below the .editorconfig).
+        let m = editorconfig_section_match;
+        for (pattern, path, expected) in [
+            ("**/*.cs", "A.cs", false),
+            ("**/*.cs", "sub/A.cs", true),
+            ("/**/*.cs", "A.cs", false),
+            ("**/*", "A.cs", false),
+            ("**/A.cs", "A.cs", false),
+            ("**/{A,B}.cs", "A.cs", false),
+            ("**/*.{cs,vb}", "A.cs", false),
+            ("**/**/*.cs", "sub/A.cs", false),
+            ("**/**/*.cs", "a/b/c/A.cs", true),
+            ("src/**/*.cs", "src/A.cs", false),
+            ("src/**/*.cs", "src/sub/A.cs", true),
+            ("src/**/A.cs", "src/A.cs", false),
+            ("**/src/*.cs", "src/A.cs", false),
+            ("**/src/*.cs", "sub/src/A.cs", true),
+            ("*/**/*.cs", "src/A.cs", false),
+            ("*/**/*.cs", "src/sub/A.cs", true),
+            ("**/sub/**/*.cs", "src/sub/A.cs", false),
+            ("**/sub/**/*.cs", "a/sub/b/A.cs", true),
+            // Without `/`, a section matches at any depth; `**` alone matches everything.
+            ("**.cs", "A.cs", true),
+            ("**.cs", "a/b/c/A.cs", true),
+            ("**", "A.cs", true),
+            ("*.cs", "src/sub/A.cs", true),
+            ("{A,B}.cs", "sub/A.cs", true),
+            ("src/**.cs", "src/A.cs", true),
+            ("src/**", "src/sub/A.cs", true),
+            ("src/*.cs", "src/A.cs", true),
+            ("/src/*.cs", "src/A.cs", true),
+            ("src/*.cs", "src/sub/A.cs", false),
+        ] {
+            assert_eq!(m(pattern, path), expected, "[{pattern}] {path}");
+        }
+        // MSBuild-style globs (`glob_match`) keep `**/` matching zero directories.
+        assert!(glob_match("**/*.cs", "A.cs"));
+
+        let mut fs = MemoryConfigFs::default();
+        fs.insert("/r/.editorconfig", "root = true\n[**/*.cs]\nindent_size = 2\n");
+        assert_eq!(resolve_options(Path::new("/r/A.cs"), &fs).indent_size, 4);
+        assert_eq!(resolve_options(Path::new("/r/sub/A.cs"), &fs).indent_size, 2);
     }
 }
