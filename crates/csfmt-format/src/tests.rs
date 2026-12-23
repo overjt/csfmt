@@ -9336,3 +9336,109 @@ fn comments_before_an_indented_brace_stay_at_the_statement_level() {
         assert_ws(input, expected, &opts);
     }
 }
+
+#[test]
+fn comment_below_a_trailing_comment_aligns_when_its_token_moves() {
+    // Verified with dotnet format: a `//` line below a trailing comment aligns with it when
+    // Roslyn formats the trivia, also because the token after it moves (ComplexTrivia
+    // WithIndentation; Dapper SqlMapper.cs with csharp_indent_braces), and stays when
+    // CodeShapeAnalyzer leaves the trivia before a continuation token alone.
+    let input = r#"class C
+{
+    void M()
+    {
+        if (a)
+        {
+            x = 1; // first
+            // second
+        }
+        y = 2; // first
+        // second
+          z = 3;
+        w = 4; // first
+        // second
+        v = 5;
+        F(a, // first
+        // second
+            b);
+    }
+}
+"#;
+    {
+        let opts = test_options();
+        let expected = r#"class C
+{
+    void M()
+    {
+        if (a)
+        {
+            x = 1; // first
+            // second
+        }
+        y = 2; // first
+               // second
+        z = 3;
+        w = 4; // first
+        // second
+        v = 5;
+        F(a, // first
+        // second
+            b);
+    }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_braces = true;
+        let expected = r#"class C
+    {
+    void M()
+        {
+        if (a)
+            {
+            x = 1; // first
+                   // second
+            }
+        y = 2; // first
+               // second
+        z = 3;
+        w = 4; // first
+        // second
+        v = 5;
+        F(a, // first
+        // second
+            b);
+        }
+    }
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 2;
+        let expected = r#"class C
+{
+  void M()
+  {
+    if (a)
+    {
+      x = 1; // first
+             // second
+    }
+    y = 2; // first
+           // second
+    z = 3;
+    w = 4; // first
+           // second
+    v = 5;
+    F(a, // first
+         // second
+        b);
+  }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}

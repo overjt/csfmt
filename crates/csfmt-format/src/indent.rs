@@ -611,6 +611,20 @@ pub(crate) fn format_indent_with_cst<'a>(
                     let reformatted = trivia.kind == SyntaxKind::SingleLineComment
                         && line > 0
                         && (orig_cols[line] != normal
+                            // (A token that moves gets its trivia formatted:
+                            // `ComplexTrivia.WithIndentation`.)
+                            || owner_tok.is_some_and(|owner| {
+                                let owner_line =
+                                    line_map.line_of(cst.tokens[owner].token.range.start);
+                                first_tok_on_line[owner_line] == Some(owner)
+                                    && matches!(trailing_comment_cols[line - 1], Some((_, SyntaxKind::SingleLineComment)))
+                                    && ctx.indent_cols_of_token(
+                                        owner,
+                                        &line_target_cols,
+                                        &mut path_buf,
+                                        &mut cont_lines_buf,
+                                    ) != orig_cols[owner_line]
+                            })
                             || tabs
                             || ctx.gap_indentation_has_tab(*owner_tok)
                             || owner_tok.is_some_and(|owner| {
@@ -626,9 +640,36 @@ pub(crate) fn format_indent_with_cst<'a>(
                                     },
                                 ) == Some(true)
                             }));
+                    // Roslyn leaves the comments before a continuation token alone when
+                    // each one sits at the column its indentation tree gives for its
+                    // position (see `indentation_tree`).
+                    let analyzer_keeps = orig_cols[line] != normal
+                        && matches!(
+                            trivia.kind,
+                            SyntaxKind::SingleLineComment | SyntaxKind::MultiLineComment
+                        )
+                        && owner_tok.is_some_and(|owner| {
+                            // (A token that moves gets its trivia formatted anyway:
+                            // `ComplexTrivia.WithIndentation`.)
+                            normal
+                                == orig_cols[line_map.line_of(cst.tokens[owner].token.range.start)]
+                                && (ctx.continued_construct_start_line(owner).is_some()
+                                || ctx.closing_delimiter_stays(owner, &line_target_cols, &mut path_buf, &mut cont_lines_buf))
+                                && original.keeps_comments(
+                                    owner,
+                                    cst.tokens.len(),
+                                    &FormattedColumns {
+                                        cst,
+                                        line_map: &line_map,
+                                        line_target_cols: &line_target_cols,
+                                        first_tok_on_line: &first_tok_on_line,
+                                        tab_width: options.tab_width,
+                                    },
+                                )
+                        });
                     let aligned = if doc_col.is_some() {
                         doc_col
-                    } else if reformatted {
+                    } else if reformatted && !analyzer_keeps {
                         let prev = line - 1;
                         if let Some((col, SyntaxKind::SingleLineComment)) = trailing_comment_cols[prev] {
                             Some(shifted(prev, col))
@@ -657,35 +698,7 @@ pub(crate) fn format_indent_with_cst<'a>(
                             .and_then(|t| ctx.continued_construct_start_line(t))
                             .filter(|&start| start < line && orig_cols[start] == orig_cols[line])
                             .map(|start| ctx.line_target(start, &line_target_cols));
-                    // Roslyn leaves the comments before a continuation token alone when
-                    // each one sits at the column its indentation tree gives for its
-                    // position (see `indentation_tree`).
-                    let kept = aligned.is_none()
-                        && at_construct_start.is_none()
-                        && orig_cols[line] != normal
-                        && matches!(
-                            trivia.kind,
-                            SyntaxKind::SingleLineComment | SyntaxKind::MultiLineComment
-                        )
-                        && owner_tok.is_some_and(|owner| {
-                            // (A token that moves gets its trivia formatted anyway:
-                            // `ComplexTrivia.WithIndentation`.)
-                            normal
-                                == orig_cols[line_map.line_of(cst.tokens[owner].token.range.start)]
-                                && (ctx.continued_construct_start_line(owner).is_some()
-                                || ctx.closing_delimiter_stays(owner, &line_target_cols, &mut path_buf, &mut cont_lines_buf))
-                                && original.keeps_comments(
-                                    owner,
-                                    cst.tokens.len(),
-                                    &FormattedColumns {
-                                        cst,
-                                        line_map: &line_map,
-                                        line_target_cols: &line_target_cols,
-                                        first_tok_on_line: &first_tok_on_line,
-                                        tab_width: options.tab_width,
-                                    },
-                                )
-                        });
+                    let kept = aligned.is_none() && at_construct_start.is_none() && analyzer_keeps;
                     if kept {
                         keeps_comment_text = true;
                         orig_cols[line]
