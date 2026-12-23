@@ -1009,6 +1009,18 @@ fn can_pull_open_brace_onto_prev_line(cst: &CstIndex<'_>, open_idx: usize) -> bo
         return false;
     }
     let prev = cst.tokens[open_idx - 1].token;
+    // `for (;;) {`: SpacingFormattingRule's `IsEmptyForStatement` branch answers for every
+    // token after one of an empty for statement, `)` before the body included, with
+    // `ForceSpacesIfOnSingleLine` (before `NewLineUserSettingFormattingRule` can force the
+    // space): a `{` on the next line stays there.
+    if prev.kind == SyntaxKind::CloseParen {
+        let parent = cst.tokens[open_idx - 1].parent;
+        if cst.nodes[parent].kind == SyntaxKind::ForStatement
+            && crate::spacing::is_empty_for_statement(cst, parent)
+        {
+            return false;
+        }
+    }
     // Do not pull a standalone `{` onto a previous statement's `;`, `{`, `,`, or `:` (except `case`?).
     !matches!(
         prev.kind,

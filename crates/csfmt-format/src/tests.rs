@@ -7846,3 +7846,52 @@ fn kr_brace_left_on_its_line_keeps_its_column() {
 "#;
     assert_ws(input, expected, &opts);
 }
+
+#[test]
+fn kr_empty_for_statement_keeps_its_body_brace_on_its_own_line() {
+    // Verified with `dotnet format whitespace`: SpacingFormattingRule's `IsEmptyForStatement`
+    // branch gives `) {` of `for (;;)` `ForceSpacesIfOnSingleLine`, so a `{` on the next line is
+    // not pulled up by `control_blocks = false`; it moves with its anchor only.
+    let input = r#"class C {
+    void M() {
+        for (; ; )
+          {
+            Foo();
+        }
+        for (;;)
+        {
+        }
+        for (;;) {
+        }
+        for (;;) { Foo(); }
+        if (a) {
+        } else for (;;)
+        {
+        }
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    let expected = r#"class C {
+    void M() {
+        for (; ; )
+          {
+            Foo();
+        }
+        for (; ; )
+        {
+        }
+        for (; ; ) {
+        }
+        for (; ; ) { Foo(); }
+        if (a) {
+        }
+        else for (; ; )
+        {
+        }
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}
