@@ -8254,3 +8254,63 @@ fn kr_switch_arm_property_pattern_brace_is_not_indented_by_indent_braces() {
 "#;
     assert_ws(input, expected, &opts);
 }
+
+#[test]
+fn kr_one_line_property_pattern_joins_the_line_before() {
+    // Verified with `dotnet format whitespace`: with `object_collection_array_initializers` off,
+    // the space before a property pattern's `{` is forced for a one-line pattern too
+    // (`x is\n{ A: 1 }`, `case\n{ A: 1 }:` join), but not at the start of a switch expression
+    // arm, where the `{` keeps its column (`{ IsAbstract: true }` misindented stays).
+    let input = r#"class C
+{
+    object M(Type type) => type switch
+    {
+        { IsValueType: true } => 1,
+        Type s when s == null => 2,
+        {
+            IsInterface: true,
+            IsPublic: false
+        } => 3,
+          { IsAbstract: true } => 5,
+        _ => 4
+    };
+    void N()
+    {
+        if (x is
+            { Length: 1 })
+        {
+        }
+        switch (o)
+        {
+            case
+                { Length: 2 }:
+                break;
+        }
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    let expected = r#"class C {
+    object M(Type type) => type switch {
+        { IsValueType: true } => 1,
+        Type s when s == null => 2,
+        {
+            IsInterface: true,
+            IsPublic: false
+        } => 3,
+          { IsAbstract: true } => 5,
+        _ => 4
+    };
+    void N() {
+        if (x is { Length: 1 }) {
+        }
+        switch (o) {
+            case { Length: 2 }:
+                break;
+        }
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}

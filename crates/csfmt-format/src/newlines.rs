@@ -54,7 +54,20 @@ pub(crate) fn format_newlines_with_cst(
         .map(|&(open, close)| (open, close, true))
         .chain(unclosed)
     {
-        if open_idx == 0 || !cst.has_newline_within(open_idx, close_idx) {
+        if open_idx == 0 {
+            continue;
+        }
+        if !cst.has_newline_within(open_idx, close_idx) {
+            // With the option off, `NewLineUserSettingFormattingRule` forces the space before
+            // a one-line pattern's `{` too (`x is\n{ A: 1 }` joins), except at the start of a
+            // switch expression arm (after `,` or `{`: `ForceSpacesIfOnSingleLine`).
+            if !options
+                .new_line_before_open_brace
+                .object_collection_array_initializers
+                && can_pull_open_brace_onto_prev_line(cst, open_idx)
+            {
+                set_directive(&mut directives, open_idx, GapDirective::RemoveNewline);
+            }
             continue;
         }
         if options
