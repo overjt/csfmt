@@ -13346,3 +13346,18 @@ fn comments_in_a_block_after_a_multi_line_string_use_the_line_where_the_string_s
         "class C {\n    void M() {\n        var s = Do(@\"a\nb\", x => {\n            // c1\n            x.A();\n        });\n        Do($\"\"\"\n            {a}\n            \"\"\", () => {\n            // c2\n            B();\n        }, y => y switch {\n            // c3\n            1 => 2,\n            _ => 3\n        });\n        if (Check(\"\"\"\n            z\n            \"\"\")) {\n            // c4\n            Q();\n        }\n    }\n}\n"
     );
 }
+
+#[test]
+fn indent_braces_indents_the_first_of_several_property_patterns_starting_an_arm() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401; linq2db
+    // PostgreSQLProviderDetector under `indent_size = 2`): `IndentUserSettingsFormattingRule`
+    // indents the `{` of every property pattern clause by an indent block over the brace, so an
+    // arm starting with `{` is one level right of the other arms, also when a binary pattern
+    // holds several property patterns (`{ } or { }`).
+    let mut options = test_options();
+    options.indent_size = 2;
+    options.indent_braces = true;
+    let input = "class C\n{\n    int M(V v)\n    {\n        return v switch\n        {\n            { Major: >= 19 } => 1,\n            { Major: > 9 } or { Major: 9, Minor: > 4 } => 2,\n            { Major: > 9 } and { Minor: 3 } => 3,\n            not { Major: 3 } => 4,\n            ({ Major: 3 }) => 5,\n            { } or { } when true => 6,\n            V { Major: 3 } => 8,\n            { } or null => 9,\n            _ => 0,\n        };\n    }\n}\n";
+    let expected = "class C\n  {\n  int M(V v)\n    {\n    return v switch\n      {\n          { Major: >= 19 } => 1,\n          { Major: > 9 } or { Major: 9, Minor: > 4 } => 2,\n          { Major: > 9 } and { Minor: 3 } => 3,\n        not { Major: 3 } => 4,\n        ({ Major: 3 }) => 5,\n          { } or { } when true => 6,\n        V { Major: 3 } => 8,\n          { } or null => 9,\n        _ => 0,\n        };\n    }\n  }\n";
+    assert_ws(input, expected, &options);
+}

@@ -3141,7 +3141,21 @@ impl<'a> IndentCtx<'a> {
                 let open_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
                 return self.line_target(open_line, computed);
             }
-            if let Some((open_idx, close_idx)) = brace_pair_or_unclosed(cst, node_id) {
+            // A switch expression arm holding several property patterns (`{ } or { }`) has
+            // no single brace pair in the flat CST, but Roslyn's `IndentUserSettingsFormattingRule`
+            // indents the `{` of each property pattern clause by its own indent block: the
+            // arm's first `{` gets that level like the `{` of an arm with one pattern.
+            let arm_pattern_pair = || {
+                (kind == SyntaxKind::SwitchExpressionArm
+                    && node.first_tok == tok_idx
+                    && tok.kind == SyntaxKind::OpenBrace)
+                    .then(|| self.pattern_braces.innermost(tok_idx))
+                    .flatten()
+                    .filter(|&(open, _)| open == tok_idx)
+            };
+            if let Some((open_idx, close_idx)) =
+                brace_pair_or_unclosed(cst, node_id).or_else(arm_pattern_pair)
+            {
                 let open_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
                 // (A `{` left to its anchor does not place its block's contents or `}`.)
                 let open_starts_line = self.first_tok_on_line[open_line] == Some(open_idx)
