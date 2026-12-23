@@ -505,7 +505,19 @@ pub(crate) fn format_indent_with_cst<'a>(
                     .is_collection_expression_edge(cst, *owner)
                     .then(|| ctx.anchor_line(*owner))
                     .flatten()
-                    .map(|anchor| ctx.line_delta(anchor, &line_target_cols))
+                    .map(|anchor| {
+                        // (By its anchor's delta in the anchor phase, like the edge token:
+                        // without the shift an outer block gives the anchor in the last pass.)
+                        let delta = ctx.line_delta(anchor, &line_target_cols);
+                        cst.fill_path_from_root(cst.tokens[*owner].parent, &mut path_buf);
+                        match ctx
+                            .late_lambda_shift(anchor, &path_buf, &line_target_cols, false)
+                            .filter(|&late| late != delta)
+                        {
+                            Some(late) => delta - late,
+                            None => delta,
+                        }
+                    })
                     .filter(|&delta| delta != 0);
                 match delta {
                     // (A directive other than `#region` goes to column 0 then, as anywhere
@@ -516,6 +528,34 @@ pub(crate) fn format_indent_with_cst<'a>(
                                 .is_some_and(|k| k == "region" || k == "endregion") =>
                     {
                         0
+                    }
+                    // (`#region` and `#endregion` go to the base indentation of their
+                    // position, the expression's contents, like those before a frozen `}`.)
+                    Some(_) if trivia.kind == SyntaxKind::PreprocessorDirective => {
+                        let columns = FormattedColumns {
+                            cst,
+                            line_map: &line_map,
+                            line_target_cols: &line_target_cols,
+                            first_tok_on_line: &first_tok_on_line,
+                            tab_width: options.tab_width,
+                        };
+                        let base_before =
+                            |tok: usize| original.base_indentation_before(tok, cst.tokens.len(), &columns);
+                        let cols = match regions
+                            .get_or_insert_with(|| RegionRules::build(cst, source, options))
+                            .rule(trivia.range.start)
+                        {
+                            RegionRule::Preserve => Some(orig_cols[line]),
+                            RegionRule::NotRegion => Some(0),
+                            RegionRule::MatchRegion(region_owner) => {
+                                base_before(region_owner.unwrap_or(*owner))
+                            }
+                            RegionRule::Default => base_before(*owner),
+                        };
+                        match cols {
+                            Some(cols) => cols,
+                            None => continue,
+                        }
                     }
                     Some(delta) => {
                         let owner_line = line_map.line_of(cst.tokens[*owner].token.range.start);
@@ -1085,6 +1125,38 @@ pub(crate) fn format_indent_with_cst<'a>(
         reformatted_closes.push(close);
     }
 
+    // The pairs at the edges of a multi-line collection expression (after `[`, before `]`)
+    // are not suppressed either (`is_collection_expression_edge`): when the edge token moves
+    // with its anchor, Roslyn rewrites the complex trivia before it
+    // (`ComplexTrivia.WithIndentation`), which drops the whitespace before each line break
+    // in it (after the token before, after a comment) and empties whitespace-only lines.
+    let mut strip_trailing = vec![false; num_lines];
+    for idx in 1..cst.tokens.len() {
+        if !frozen.is_collection_expression_edge(cst, idx) || !complex_gap(cst, idx) {
+            continue;
+        }
+        let owner_line = line_map.line_of(cst.tokens[idx].token.range.start);
+        if first_tok_on_line[owner_line] != Some(idx)
+            || !line_target_cols[owner_line].is_some_and(|target| {
+                target != leading_ws_cols(line_map.line_content(owner_line), options.tab_width)
+            })
+        {
+            continue;
+        }
+        let trivia: Vec<&SyntaxTrivia> = cst.tokens[idx - 1]
+            .token
+            .trailing_trivia
+            .iter()
+            .chain(&cst.tokens[idx].token.leading_trivia)
+            .collect();
+        for pair in trivia.windows(2) {
+            if pair[0].kind == SyntaxKind::Whitespace && pair[1].kind == SyntaxKind::EndOfLine {
+                strip_trailing[line_map.line_of(pair[0].range.start)] = true;
+            }
+        }
+        reformatted_closes.push(idx);
+    }
+
     // A comment right below a `///` documentation comment shares its line with it for
     // `CodeShapeAnalyzer`: the documentation comment's last line break belongs to it, not to
     // an end-of-line trivia, so the comment is checked against the `///` line's indentation.
@@ -1331,9 +1403,9 @@ pub(crate) fn format_indent_with_cst<'a>(
                 out.push_str(line_map.line_eol(line - 1));
             }
             out.push_str(target_indent);
-            out.push_str(body);
+            out.push_str(strip_end(body, strip_trailing[line]));
         } else {
-            out.push_str(content);
+            out.push_str(strip_end(content, strip_trailing[line]));
         }
         out.push_str(eol);
     }
@@ -2364,6 +2436,20 @@ impl<'a> IndentCtx<'a> {
                 // by the `{`'s anchor delta in the last pass.
                 SyntaxKind::SwitchExpression => {
                     let Some((open, close)) = cst.brace_pair(id) else { continue };
+                    // Its braces are an alignment block relative to the first token on the
+                    // line of its first token (`SetAlignmentBlockOperation`): when an anchor
+                    // moved that line (`: x switch` continuing a `return`), the last pass
+                    // shifts `{`, the arms and `}` (and the arms' continuation lines their
+                    // anchor left where they were) by that delta.
+                    if (open..=close).contains(&tok_idx) {
+                        let base_line = first_token_line(cst, self.line_map, id);
+                        if self.anchored_line(base_line) {
+                            let delta = self.line_delta(base_line, computed);
+                            if delta != 0 {
+                                return Some(delta);
+                            }
+                        }
+                    }
                     if tok_idx <= open
                         || tok_idx > close
                         || cst.parent_kind(id) != Some(SyntaxKind::LambdaExpression)
@@ -3589,6 +3675,7 @@ impl<'a> IndentCtx<'a> {
                                 kind,
                                 SyntaxKind::AnonymousObjectCreationExpression
                                     | SyntaxKind::InitializerExpression
+                                    | SyntaxKind::SwitchExpression
                             )
                         {
                             self.lambda_brace_line_cols(path, pos, base_line, tok_idx, computed)
@@ -3714,10 +3801,10 @@ impl<'a> IndentCtx<'a> {
                         // `FirstTokenOfBaseTokenLine` goes on past a multi-line string that
                         // ends on that line.)
                         let base_line = self.string_owner_line(open_line);
-                        cols = if lambda_body {
+                        // (Like a lambda body's, from the place of that line before the
+                        // anchors when an outer block shifts it after them.)
+                        cols = if lambda_body || kind == SyntaxKind::SwitchExpression {
                             self.lambda_brace_line_cols(path, pos, base_line, tok_idx, computed)
-                        } else if kind == SyntaxKind::SwitchExpression {
-                            self.line_target(base_line, computed)
                         } else {
                             self.line_target(open_line, computed)
                         };
@@ -4862,6 +4949,15 @@ enum IndentGap {
 
 /// Whether the trivia between token `tok_idx` and the one before holds anything but
 /// whitespace and line breaks (Roslyn's `ComplexTrivia`).
+/// `text` without its trailing horizontal whitespace when `strip` is set.
+fn strip_end(text: &str, strip: bool) -> &str {
+    if strip {
+        text.trim_end_matches(csfmt_syntax::is_horizontal_whitespace)
+    } else {
+        text
+    }
+}
+
 pub(crate) fn complex_gap(cst: &CstIndex<'_>, tok_idx: usize) -> bool {
     tok_idx > 0
         && cst.tokens[tok_idx - 1]
