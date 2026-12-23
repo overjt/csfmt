@@ -6677,6 +6677,21 @@ fn switch_expression_arm_starting_with_property_pattern_is_indented_like_an_arm(
 }
 
 #[test]
+fn query_after_a_unary_operator_cast_await_or_binary_operator_is_a_query() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401), also under indent_size = 2 with
+    // csharp_indent_braces, tabs, and no spaces around binary operators. Roslyn's
+    // `parseUnaryOrPrimaryExpression` checks `IsQueryExpression` at every precedence, so the
+    // operand of `+`, `-`, `!`, a cast, `await` or a binary operator can be a query: its clauses
+    // get the query spacing and align with its `from`.
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n    static object main =>\n       +from frk in fork(inner)\n        from key  in readKey\n          where  key>0\n        orderby key  descending\n        select   key;\n    async void M()\n    {\n        var a = -from x  in xs\n                 let y  =  x\n             select y;\n        if (!from x in xs\n        select x)\n        {\n        }\n        var c = (int)from x  in xs\n            join  y in ys on x equals  y\n                  select x;\n        var d = q +\n            from x  in xs\n            group x  by x into g\n            select g;\n        var e = await from x  in xs\n        select x;\n        var f = [.. from x  in xs\n                    select x];\n        var g = from x in xs select -from y  in x select y;\n        var h = x is null ? 1 : +from y  in ys select y;\n    }\n}\n",
+        "class C\n{\n    static object main =>\n       +from frk in fork(inner)\n        from key in readKey\n        where key > 0\n        orderby key descending\n        select key;\n    async void M()\n    {\n        var a = -from x in xs\n                 let y = x\n                 select y;\n        if (!from x in xs\n             select x)\n        {\n        }\n        var c = (int)from x in xs\n                     join y in ys on x equals y\n                     select x;\n        var d = q +\n            from x in xs\n            group x by x into g\n            select g;\n        var e = await from x in xs\n                      select x;\n        var f = [.. from x  in xs\n                    select x];\n        var g = from x in xs select -from y in x select y;\n        var h = x is null ? 1 : +from y in ys select y;\n    }\n}\n",
+        &options,
+    );
+}
+
+#[test]
 fn nested_query_in_from_clause_is_indented_past_from() {
     // Roslyn's `QueryExpression2`/`QueryExpression4`, checked with `dotnet format whitespace`
     // (SDK 10.0.401): `QueryExpressionFormattingRule` indents the expression of

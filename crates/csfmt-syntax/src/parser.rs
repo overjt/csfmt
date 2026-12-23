@@ -4086,11 +4086,15 @@ impl Parser {
     }
 
     fn parse_expr_bp(&mut self, min_bp: u8) -> SyntaxElement {
+        // A query starts at any precedence: Roslyn's `parseUnaryOrPrimaryExpression` checks
+        // `IsQueryExpression` for every operand, so `+from x in xs ...`, `(T)from ...`,
+        // `await from ...` and `a + from ...` hold a query (`WRN_PrecedenceInversion`), whose
+        // body then runs as far as it does at the top.
+        if self.looks_like_query_expression() {
+            return SyntaxElement::Node(self.parse_query_expression());
+        }
         // High-level expression forms that start at assignment/conditional precedence
         if min_bp <= 3 {
-            if self.looks_like_query_expression() {
-                return SyntaxElement::Node(self.parse_query_expression());
-            }
             if self.looks_like_lambda_expression() {
                 return SyntaxElement::Node(self.parse_lambda_expression());
             }
