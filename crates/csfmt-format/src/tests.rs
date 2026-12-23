@@ -13359,3 +13359,16 @@ fn function_pointer_element_types_in_array_creations() {
         &options,
     );
 }
+
+#[test]
+fn comments_before_a_top_level_label_stay_at_the_statement_level() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): the `one_less_than_current`
+    // unindent block covers only the label's identifier and `:`, so a comment before the
+    // label sits at the statement level: column 0 in top-level code (or with
+    // `csharp_indent_block_contents = false`), where the label cannot go further left.
+    let mut options = test_options();
+    let input = "using System;\n\ngoto Case1;\n\n    // Link: a\nCase1: // first\nConsole.WriteLine(1);\n/* block */\nCase3: Console.WriteLine(3);\nif (x)\n{\n// c1\nL1:\n    F();\n}\nclass C\n{\n    void M()\n    {\n// c2\n        L2: ;\n    }\n}\n";
+    assert_ws(input, "using System;\n\ngoto Case1;\n\n// Link: a\nCase1: // first\nConsole.WriteLine(1);\n/* block */\nCase3: Console.WriteLine(3);\nif (x)\n{\n    // c1\nL1:\n    F();\n}\nclass C\n{\n    void M()\n    {\n        // c2\n    L2:;\n    }\n}\n", &options);
+    options.indent_block_contents = false;
+    assert_ws(input, "using System;\n\ngoto Case1;\n\n// Link: a\nCase1: // first\nConsole.WriteLine(1);\n/* block */\nCase3: Console.WriteLine(3);\nif (x)\n{\n// c1\nL1:\nF();\n}\nclass C\n{\n    void M()\n    {\n    // c2\nL2:;\n    }\n}\n", &options);
+}
