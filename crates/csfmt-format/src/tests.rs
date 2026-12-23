@@ -7523,3 +7523,51 @@ fn kr_plain_block_after_closing_line_is_indented_from_its_enclosing_block() {
 "#;
     assert_ws(input, expected, &opts);
 }
+
+#[test]
+fn kr_aligned_braces_in_constructor_initializer_follow_the_header_line() {
+    // Verified with `dotnet format whitespace`: an initializer, switch expression, lambda body
+    // or anonymous type opened on a constructor's header line is indented from that line, not
+    // as a continuation of `: base(...)` or of the primary constructor's base type.
+    let input = r#"public class P(int inner) : Base(new() {
+    Name = inner
+}) {
+    public P(long s) : this(s switch {
+        1 => 2,
+        _ => 3
+    }) {
+    }
+    public P(byte e) : base(x => {
+        Foo();
+    }, new {
+        A = 1
+    }) {
+    }
+    public P(int s) : this(s,
+            b) {
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    let expected = r#"public class P(int inner) : Base(new() {
+    Name = inner
+}) {
+    public P(long s) : this(s switch {
+        1 => 2,
+        _ => 3
+    }) {
+    }
+    public P(byte e) : base(x => {
+        Foo();
+    }, new {
+        A = 1
+    }) {
+    }
+    public P(int s) : this(s,
+            b) {
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}

@@ -2362,7 +2362,32 @@ impl<'a> IndentCtx<'a> {
             ) && let Some(parent_id) = node.parent
             {
                 let parent_line = declaration_header_line(cst, line_map, parent_id);
-                if tok_line > parent_line && !cont_lines.contains(&parent_line) {
+                // A brace construct with one of Roslyn's alignment blocks (an initializer, an
+                // anonymous type, a switch expression, a lambda body) opened on the header
+                // line (`: base(new() {`, K&R) is indented from that line's first token, not
+                // as a continuation of the clause.
+                let aligned_on_header = || {
+                    path[pos + 1..].iter().any(|&id| {
+                        let k = cst.nodes[id].kind;
+                        let aligned = matches!(
+                            k,
+                            SyntaxKind::InitializerExpression
+                                | SyntaxKind::AnonymousObjectCreationExpression
+                                | SyntaxKind::SwitchExpression
+                        ) || is_lambda_body_block(cst, id);
+                        aligned
+                            && cst.brace_pair(id).is_some_and(|(open, close)| {
+                                tok_idx > open
+                                    && tok_idx <= close
+                                    && line_map.line_of(cst.tokens[open].token.range.start)
+                                        == parent_line
+                            })
+                    })
+                };
+                if tok_line > parent_line
+                    && !cont_lines.contains(&parent_line)
+                    && !aligned_on_header()
+                {
                     cols += unit;
                     cont_lines.push(parent_line);
                 }
