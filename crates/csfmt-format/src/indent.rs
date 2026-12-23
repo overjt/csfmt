@@ -2280,6 +2280,124 @@ impl<'a> IndentCtx<'a> {
         start
     }
 
+    /// For the `{` of a property pattern in an element of a list pattern, the base token of
+    /// its alignment block (`IndentBlockFormattingRule`: the first token of the recursive
+    /// pattern's parent): the list's `[` when the recursive pattern is the element itself
+    /// (`[_, Foo\n{`), else the element's first token (`[not Foo\n{`, `[.. Foo\n{`,
+    /// `[A or B\n{`). `None` elsewhere, or when the element is not that simple.
+    fn list_pattern_brace_base(&self, open_idx: usize) -> Option<usize> {
+        let tokens = &self.cst.tokens;
+        // The first token of the recursive pattern: skip its positional clause and type.
+        let mut start = open_idx;
+        loop {
+            let p = start.checked_sub(1)?;
+            let tok = tokens[p].token;
+            let skip_to = |open: SyntaxKind, close: SyntaxKind| -> Option<usize> {
+                let mut depth = 0i32;
+                let mut i = p;
+                loop {
+                    let k = tokens[i].token.kind;
+                    if k == close {
+                        depth += 1;
+                    } else if k == open {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(i);
+                        }
+                    }
+                    i = i.checked_sub(1)?;
+                }
+            };
+            match tok.kind {
+                SyntaxKind::CloseParen if start == open_idx => {
+                    start = skip_to(SyntaxKind::OpenParen, SyntaxKind::CloseParen)?;
+                }
+                SyntaxKind::Operator if tok.text == ">" => {
+                    // A generic type's argument list.
+                    let mut depth = 0i32;
+                    let mut i = p;
+                    loop {
+                        match tokens[i].token.text.as_str() {
+                            ">" => depth += 1,
+                            "<" => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    break;
+                                }
+                            }
+                            ";" | "{" | "}" => return None,
+                            _ => {}
+                        }
+                        i = i.checked_sub(1)?;
+                    }
+                    start = i;
+                }
+                SyntaxKind::Operator if matches!(tok.text.as_str(), "?" | "::") => start = p,
+                SyntaxKind::Dot => start = p,
+                SyntaxKind::Identifier => start = p,
+                SyntaxKind::Keyword | SyntaxKind::ContextualKeyword
+                    if !matches!(tok.text.as_str(), "not" | "and" | "or" | "is" | "case" | "when") =>
+                {
+                    start = p;
+                }
+                _ => break,
+            }
+        }
+        let before = tokens[start.checked_sub(1)?].token;
+        let direct = matches!(before.kind, SyntaxKind::OpenBracket | SyntaxKind::Comma);
+        if !direct && !matches!(before.text.as_str(), "not" | "and" | "or" | "..") {
+            return None;
+        }
+        // The delimiter before the element: the list's `[` or a `,` directly inside it.
+        let mut depth = 0i32;
+        let mut i = start;
+        let delimiter = loop {
+            i = i.checked_sub(1)?;
+            match tokens[i].token.kind {
+                SyntaxKind::CloseBrace | SyntaxKind::CloseParen | SyntaxKind::CloseBracket => {
+                    depth += 1;
+                }
+                SyntaxKind::OpenBrace | SyntaxKind::OpenParen => {
+                    if depth == 0 {
+                        return None;
+                    }
+                    depth -= 1;
+                }
+                SyntaxKind::OpenBracket => {
+                    if depth == 0 {
+                        break i;
+                    }
+                    depth -= 1;
+                }
+                SyntaxKind::Comma if depth == 0 => break i,
+                SyntaxKind::Semicolon => return None,
+                _ => {}
+            }
+        };
+        // (`in_list_pattern` tells a list pattern's `[` from other brackets.)
+        if !self.in_list_pattern(delimiter + 1) {
+            return None;
+        }
+        if !direct {
+            return Some(delimiter + 1);
+        }
+        let mut depth = 0i32;
+        let mut i = delimiter + 1;
+        loop {
+            i = i.checked_sub(1)?;
+            match tokens[i].token.kind {
+                SyntaxKind::CloseBrace | SyntaxKind::CloseParen | SyntaxKind::CloseBracket => {
+                    depth += 1;
+                }
+                SyntaxKind::OpenBracket if depth == 0 => return Some(i),
+                SyntaxKind::OpenBrace | SyntaxKind::OpenParen | SyntaxKind::OpenBracket => {
+                    depth -= 1;
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn pattern_open_brace_cols(
         &self,
         open_idx: usize,
@@ -2289,8 +2407,48 @@ impl<'a> IndentCtx<'a> {
         let cst = self.cst;
         let line_map = self.line_map;
         let unit = self.unit_cols;
-        // Inside a list pattern (`is [..., T\n{`), Roslyn has no rule for a `{` that was
-        // already on its own line: it keeps its column relative to its anchor line.
+        // The `{` has a line operation (`TokenBasedFormattingRule`), so its column is
+        // `GetBaseIndentation` at its position: the indentation of the interval Roslyn's
+        // interval tree search finds there, the brace's own alignment block or another one
+        // (`&& xs is\n[\n    {` keeps the `{` where it is). Ask the emulated tree first; the
+        // rules below approximate it when the tree is not available (syntax errors).
+        if let Some(cols) = self.original.base_indentation_at(
+            open_idx,
+            cst.tokens.len(),
+            &FormattedColumns {
+                cst,
+                line_map,
+                line_target_cols: computed,
+                first_tok_on_line: self.first_tok_on_line,
+                tab_width: self.options.tab_width,
+            },
+        ) {
+            return cols;
+        }
+        // In an element of a list pattern, the brace aligns with the first token on the line
+        // of its alignment block's base token (`RelativeToFirstTokenOnBaseTokenLine`), one
+        // level deeper when that token starts an `if` or `while` statement whose condition
+        // holds the base (`IndentIfConditionOfAnchorToken`).
+        if let Some(base) = self.list_pattern_brace_base(open_idx) {
+            let base_line = line_map.line_of(cst.tokens[base].token.range.start);
+            let open_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
+            if base_line < open_line {
+                let first = self.first_tok_on_line[base_line];
+                let in_condition = path.iter().any(|&id| {
+                    matches!(
+                        cst.nodes[id].kind,
+                        SyntaxKind::IfStatement | SyntaxKind::WhileStatement
+                    ) && Some(cst.nodes[id].first_tok) == first
+                        && cst
+                            .delim_pair(id, SyntaxKind::OpenParen, SyntaxKind::CloseParen)
+                            .is_some_and(|(open_p, close_p)| open_p < base && base < close_p)
+                });
+                let extra = if in_condition { unit } else { 0 };
+                return self.line_target(base_line, computed) + extra;
+            }
+        }
+        // Inside a list pattern, a `{` whose base token `list_pattern_brace_base` does not
+        // find (a parenthesized element) keeps its column relative to its anchor line.
         let own_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
         let orig_open = self.orig_cols[own_line];
         let in_list_pattern = self.in_list_pattern(open_idx);
@@ -2967,10 +3125,23 @@ impl<'a> IndentCtx<'a> {
                         cont_lines.clear();
                         continue;
                     }
-                    // An embedded statement written on the header's line (`if (ok) Run(() =>`)
-                    // is not indented: its later lines are relative to that line, like Roslyn.
-                    if first_token_line(cst, line_map, child_id)
-                        != first_token_line(cst, line_map, node_id)
+                    // An embedded statement written on the header's line is not indented when it
+                    // owns an embedded statement itself (`IsEmbeddedStatementOwner`: `else
+                    // while (x)\n    F();`); others are, but only the lines of a statement
+                    // with its own braces take that level (`else switch (x)\n    {`, `else
+                    // try`, `if (a) checked`): what other statements spread over lines is
+                    // aligned to the first token of the header's line (lambda bodies,
+                    // initializers, switch expressions) or anchored to it.
+                    let braced = matches!(
+                        child_kind,
+                        SyntaxKind::SwitchStatement
+                            | SyntaxKind::TryStatement
+                            | SyntaxKind::CheckedStatement
+                            | SyntaxKind::UnsafeStatement
+                    );
+                    if braced
+                        || first_token_line(cst, line_map, child_id)
+                            != first_token_line(cst, line_map, node_id)
                     {
                         cols += unit;
                     }
@@ -3178,10 +3349,21 @@ impl<'a> IndentCtx<'a> {
                             from_offset.saturating_sub(line_map.starts[from_line]),
                             options.tab_width,
                         );
-                        let delta = self.line_delta(from_line, computed);
+                        let into = cst.tokens[tok_idx].token.text == "into";
+                        // The alignment block is relative to the column `from` has when the
+                        // clause's line operation runs: a `from` moved by its own line
+                        // operation (a nested query) has moved already, even in a declaration
+                        // whose suppressed spacing (`csharp_space_around_declaration_statements
+                        // = ignore`) stops anchor and base token deltas.
+                        let delta = if self.suppress_deltas.get() && !into {
+                            self.line_target(from_line, computed) as isize
+                                - self.orig_cols[from_line] as isize
+                        } else {
+                            self.line_delta(from_line, computed)
+                        };
                         // A query continuation (`into g`) keeps its column, shifted with
                         // the query's first line, like Roslyn.
-                        let col = if cst.tokens[tok_idx].token.text == "into" {
+                        let col = if into {
                             self.orig_cols[tok_line]
                         } else {
                             from_orig_col
@@ -3194,9 +3376,14 @@ impl<'a> IndentCtx<'a> {
             // The expression of a `from` clause (`QueryExpressionFormattingRule`'s indent
             // block on `from x in <expr>`, relative to `from`): when it starts its own line,
             // one level past `from` (a nested query, `from c in\n    from b in cs ...`).
+            // Only a nested query gets that line: `GetAdjustNewLinesOperation` gives the pair
+            // `in` / expression a line operation only when `IsNestedQueryExpression` (the
+            // expression is a query expression itself); any other expression on its own line
+            // (`(`, `db.Parent`, a call) just follows the clause's anchor.
             if kind == SyntaxKind::QueryClause
                 && cst.tokens[node.first_tok].token.text == "from"
                 && let Some(expr_id) = next_child_on_path
+                && cst.nodes[expr_id].kind == SyntaxKind::QueryExpression
                 && tok_idx == cst.nodes[expr_id].first_tok
                 && tok_idx > node.first_tok
                 && cst.tokens[tok_idx - 1].token.text == "in"
@@ -3213,8 +3400,15 @@ impl<'a> IndentCtx<'a> {
                             from_offset - line_map.starts[from_line],
                             options.tab_width,
                         );
-                        (from_orig_col as isize + self.line_delta(from_line, computed)).max(0)
-                            as usize
+                        // (The column `from` has by then: its line has moved by its own line
+                        // operation even where suppressed spacing stops anchor deltas.)
+                        let delta = if self.suppress_deltas.get() {
+                            self.line_target(from_line, computed) as isize
+                                - self.orig_cols[from_line] as isize
+                        } else {
+                            self.line_delta(from_line, computed)
+                        };
+                        (from_orig_col as isize + delta).max(0) as usize
                     };
                     return from_cols + unit;
                 }
@@ -3263,7 +3457,12 @@ impl<'a> IndentCtx<'a> {
                     let from_tok = node.first_tok;
                     // (When that first shift is zero, the line is not recorded as moved
                     // and the later move reaches it.)
-                    let delta = if self.first_tok_on_line[from_line] == Some(from_tok)
+                    // (In a declaration whose spacing is suppressed,
+                    // `csharp_space_around_declaration_statements = ignore`, the anchor does
+                    // not apply: the line stays.)
+                    let delta = if self.suppress_deltas.get() {
+                        0
+                    } else if self.first_tok_on_line[from_line] == Some(from_tok)
                         && cst.tokens[clause_first].token.text != "into"
                         && self.orig_cols[from_line] != self.orig_cols[clause_line]
                     {
@@ -3286,12 +3485,13 @@ impl<'a> IndentCtx<'a> {
                     active_stmt_anchor_line = Some(item_line);
                     // An initializer item is no anchor for Roslyn
                     // (`AnchorIndentationFormattingRule`): its continuation lines keep their
-                    // place relative to the innermost enclosing anchor, a lambda or the
-                    // statement or member.
+                    // place relative to the innermost enclosing anchor, a lambda, a query
+                    // clause (`QueryExpressionFormattingRule` anchors each one to its first
+                    // token) or the statement or member.
                     item_outer_anchor_line = if item_line < tok_line {
                         path[..pos].iter().rev().find_map(|&id| {
                             let k = cst.nodes[id].kind;
-                            if k == SyntaxKind::LambdaExpression {
+                            if k == SyntaxKind::LambdaExpression || k == SyntaxKind::QueryClause {
                                 Some(first_token_line(cst, line_map, id))
                             } else if is_continuation_anchor(k) {
                                 Some(declaration_header_line(cst, line_map, id))
