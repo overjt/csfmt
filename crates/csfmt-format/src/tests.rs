@@ -8066,3 +8066,127 @@ fn split_embedded_statement_keeps_continuations_anchored_to_the_header() {
         assert_ws(input, expected, &opts);
     }
 }
+
+#[test]
+fn lambda_first_in_a_collection_expression_moves_with_its_statement() {
+    // Verified with dotnet format: an anchor's span starts after its anchor token, so a lambda
+    // starting the first element line of a collection expression moves with its statement's
+    // anchor, like any edge line (CsvHelper ReaderOptionTests.cs).
+    let input = r#"class C
+{
+	void M()
+	{
+		Action<int>[] getters =
+		[
+			r => F(0), r => G(0),
+			r => H(0),
+		];
+		int[] a =
+		[
+			1, 2,
+			3,
+		];
+	}
+}
+"#;
+    {
+        let mut opts = test_options();
+        opts.indent_size = 2;
+        let expected = r#"class C
+{
+  void M()
+  {
+    Action<int>[] getters =
+    [
+        r => F(0), r => G(0),
+            r => H(0),
+        ];
+    int[] a =
+    [
+        1, 2,
+            3,
+        ];
+  }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.tab_width = 8;
+        let expected = r#"class C
+{
+    void M()
+    {
+        Action<int>[] getters =
+        [
+                r => F(0), r => G(0),
+                        r => H(0),
+                ];
+        int[] a =
+        [
+                1, 2,
+                        3,
+                ];
+    }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}
+
+#[test]
+fn lambdas_in_initializers_keep_their_lines_like_roslyn() {
+    // Verified with dotnet format: lambdas at the start of collection lines, array initializer
+    // items and interpolation holes.
+    let input = r#"class C
+{
+        void M()
+        {
+                F(1, [
+                        x => x, (y) => y,
+                        z => z]);
+                var a = new[]
+                {
+                    x => x,
+                };
+                Func<int>[] b =
+                [
+                    async () => 1, () => 2
+                ];
+                var s = $"{(
+                        x => x)}";
+        }
+}
+"#;
+    {
+        let mut opts = test_options();
+        opts.indent_size = 2;
+        let expected = r#"class C
+{
+  void M()
+  {
+    F(1, [
+            x => x, (y) => y,
+                        z => z]);
+    var a = new[]
+    {
+                    x => x,
+                };
+    Func<int>[] b =
+    [
+        async () => 1, () => 2
+    ];
+    var s = $"{(
+            x => x)}";
+  }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 8;
+        assert_ws(input, input, &opts);
+    }
+}

@@ -1346,7 +1346,8 @@ impl<'a> IndentCtx<'a> {
     /// The line of the anchor token of the smallest anchor operation
     /// (`AnchorIndentationFormattingRule`) around `tok_idx`, which is not its first token:
     /// the first token of the enclosing lambda, switch expression arm, statement, accessor
-    /// or member.
+    /// or member. (An anchor's span starts after its anchor token, so the first token of a
+    /// lambda belongs to the anchor around the lambda.)
     fn anchor_line(&self, tok_idx: usize) -> Option<usize> {
         let mut node = Some(self.cst.tokens[tok_idx].parent);
         while let Some(id) = node {
@@ -1360,6 +1361,10 @@ impl<'a> IndentCtx<'a> {
                 || n.kind.is_member_declaration()
             {
                 if n.first_tok == tok_idx {
+                    if n.kind == SyntaxKind::LambdaExpression {
+                        node = n.parent;
+                        continue;
+                    }
                     return None;
                 }
                 let start = self.cst.tokens[n.first_tok].token.range.start;
