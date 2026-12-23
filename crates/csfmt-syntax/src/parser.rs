@@ -2670,6 +2670,9 @@ impl Parser {
         if self.at(SyntaxKind::OpenBracket) && self.statement_brackets_are_attributes() {
             let mut children = Vec::new();
             self.parse_attribute_lists(&mut children);
+            if self.at_member_modifier_of_attributed_local() {
+                return self.parse_attributed_local_with_member_modifiers(children);
+            }
             let stmt = self.parse_statement_inner();
             let kind = stmt.kind();
             children.extend(stmt.into_children());
@@ -2683,6 +2686,73 @@ impl Parser {
         }
 
         self.parse_expression_statement()
+    }
+
+    /// After a statement's attribute lists: whether its modifiers (Roslyn's
+    /// `ParseLocalDeclarationStatementModifiers`: `IsDeclarationModifier` or
+    /// `IsAdditionalLocalFunctionModifier`) include one that only a member may take, an
+    /// accessibility modifier or `volatile`. Roslyn still reads a local declaration or
+    /// function: it only backs out of the statement list at such a modifier without
+    /// attributes (a member after a missing `}`).
+    fn at_member_modifier_of_attributed_local(&self) -> bool {
+        let mut idx = 0;
+        let mut member_only = false;
+        while let Some(t) = self.peek(idx).filter(|t| t.kind.is_keyword()) {
+            match t.text.as_str() {
+                "public" | "internal" | "protected" | "private" | "volatile" => member_only = true,
+                "const" | "static" | "readonly" | "unsafe" | "extern" => {}
+                _ => break,
+            }
+            idx += 1;
+        }
+        member_only
+    }
+
+    /// `[A] internal int x = 1;`, `[A] public void F() { }`, and `[A] internal` before a
+    /// token that cannot start a type (a local declaration whose type, name and `;` are
+    /// missing, as Roslyn's `ParseLocalDeclaration` makes it).
+    fn parse_attributed_local_with_member_modifiers(
+        &mut self,
+        mut children: Vec<SyntaxElement>,
+    ) -> SyntaxNode {
+        while self.peek(0).is_some_and(|t| {
+            t.kind.is_keyword()
+                && matches!(
+                    t.text.as_str(),
+                    "public"
+                        | "internal"
+                        | "protected"
+                        | "private"
+                        | "volatile"
+                        | "const"
+                        | "readonly"
+                        | "unsafe"
+                        | "extern"
+                )
+                // (`static` and `async` are read by the local function parse below.)
+        }) {
+            self.bump_into(&mut children);
+        }
+        if self.looks_like_local_function() {
+            let stmt = self.parse_local_function_statement();
+            children.extend(stmt.into_children());
+            return SyntaxNode::new(SyntaxKind::LocalFunctionStatement, children);
+        }
+        if self.at_kw("static") {
+            self.bump_into(&mut children);
+        }
+        if self.scan_type_lookahead(0).is_none() {
+            self.expected("expected type");
+            self.expected("expected ';' after local declaration");
+            return SyntaxNode::new(SyntaxKind::LocalDeclarationStatement, children);
+        }
+        self.parse_local_declaration_body(&mut children);
+        self.expect_kind(
+            SyntaxKind::Semicolon,
+            "expected ';' after local declaration",
+            &mut children,
+        );
+        SyntaxNode::new(SyntaxKind::LocalDeclarationStatement, children)
     }
 
     fn parse_empty_statement(&mut self) -> SyntaxNode {
@@ -3144,7 +3214,10 @@ impl Parser {
     fn parse_local_declaration_body(&mut self, children: &mut Vec<SyntaxElement>) {
         while self.peek(0).is_some_and(|t| {
             t.kind.is_keyword()
-                && matches!(t.text.as_str(), "const" | "ref" | "readonly" | "scoped")
+                && matches!(
+                    t.text.as_str(),
+                    "const" | "ref" | "readonly" | "scoped" | "static" | "volatile"
+                )
         }) {
             self.bump_into(children);
         }
@@ -3320,7 +3393,9 @@ impl Parser {
 
     fn looks_like_local_declaration(&self) -> bool {
         let mut idx = 0;
-        if self.at_n_kw(idx, "const") {
+        // Roslyn's `IsPossibleLocalDeclarationStatement`: a declaration modifier
+        // (`IsDeclarationModifier`) starts a local declaration (`static readonly int y;`).
+        if self.at_n_kw(idx, "const") || self.at_n_kw(idx, "static") || self.at_n_kw(idx, "volatile") {
             return true;
         }
         while self.peek(idx).is_some_and(|t| {

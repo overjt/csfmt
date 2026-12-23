@@ -5895,6 +5895,26 @@ fn continuation_lines_of_an_attributed_member_move_with_its_attribute_line() {
 }
 
 #[test]
+fn modifiers_starting_a_statement_make_a_local_declaration_or_function() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401), with spaces and tabs. Roslyn's
+    // IsPossibleLocalDeclarationStatement takes a declaration modifier (`static`, `volatile`)
+    // for a local declaration; after attribute lists, accessibility modifiers are local
+    // modifiers too (ParseLocalDeclarationStatementModifiers), and `[B] internal` before
+    // `sealed class` is a local declaration with a missing type, name and `;`.
+    let mut tabs = test_options();
+    tabs.indent_style = IndentStyle::Tab;
+    for (input, expected) in [
+        ("class S\n{\n    void M()\n    {\n            static readonly int y = 1;\n          volatile int z;\n        static int a = 1, b;\n        static int F() => 1;\n        static async Task G() { }\n        const int c = 1;\n        static\n        int d;\n        F();\n    }\n}\n", "class S\n{\n    void M()\n    {\n        static readonly int y = 1;\n        volatile int z;\n        static int a = 1, b;\n        static int F() => 1;\n        static async Task G() { }\n        const int c = 1;\n        static\n        int d;\n        F();\n    }\n}\n"),
+        ("namespace N\n{\n    class S\n    {\n        void M()\n        {\n            [B]\n            internal int x = 1;\n            [B] public void F() { }\n            [B]\n               public void G()\n               {\n               }\n            static readonly int y = 1;\n            volatile int z;\n            const int w = 2;\n            F();\n        }\n        void M2()\n        {\n        [B]\n        internal\n        Foo();\n        }\n    }\n}\n", "namespace N\n{\n    class S\n    {\n        void M()\n        {\n            [B]\n            internal int x = 1;\n            [B] public void F() { }\n            [B]\n            public void G()\n            {\n            }\n            static readonly int y = 1;\n            volatile int z;\n            const int w = 2;\n            F();\n        }\n        void M2()\n        {\n            [B]\n            internal\n            Foo();\n        }\n    }\n}\n"),
+        ("namespace N;\n\ninternal sealed class S\n{\n    private void F()\n    {\n    }\n}\n\n[A]\ninternal union InboxCommand(\n    InboxCommand.Accept,\n    InboxCommand.Resume)\n{\n    [B]\n    internal sealed class Accept(InboxMessage message)\n    {\n        public int X { get; } = message;\n    }\n}\n", "namespace N;\n\ninternal sealed class S\n{\n    private void F()\n    {\n    }\n}\n\n[A]\n    internal union InboxCommand(\n    InboxCommand.Accept,\n    InboxCommand.Resume)\n    {\n        [B]\n        internal sealed class Accept(InboxMessage message)\n{\n    public int X { get; } = message;\n}\n}\n"),
+    ] {
+        assert_ws(input, expected, &test_options());
+    }
+    let input = "class S\n{\n    void M()\n    {\n            static readonly int y = 1;\n          volatile int z;\n        static int a = 1, b;\n        static int F() => 1;\n        static async Task G() { }\n        const int c = 1;\n        static\n        int d;\n        F();\n    }\n}\n";
+    assert_ws(input, "class S\n{\n\tvoid M()\n\t{\n\t\tstatic readonly int y = 1;\n\t\tvolatile int z;\n\t\tstatic int a = 1, b;\n\t\tstatic int F() => 1;\n\t\tstatic async Task G() { }\n\t\tconst int c = 1;\n\t\tstatic\n\t\tint d;\n\t\tF();\n\t}\n}\n", &tabs);
+}
+
+#[test]
 fn opening_bracket_of_a_multi_line_collection_expression_is_spaced() {
     // Verified with `dotnet format whitespace` (SDK 10.0.401): Roslyn keeps the inside of a
     // multi-line collection expression, but spaces its `[` from the token before (after a
