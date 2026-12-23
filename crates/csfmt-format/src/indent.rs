@@ -2968,22 +2968,19 @@ impl<'a> IndentCtx<'a> {
                     }
                     // An embedded statement written on the header's line is not indented when it
                     // owns an embedded statement itself (`IsEmbeddedStatementOwner`: `else
-                    // while (x)\n    F();`); others are (`else switch (x)\n    {`, `else try`),
-                    // though what is aligned to that line stays relative to it (`if (ok)
-                    // Run(() =>\n{`).
-                    let same_line_owner = matches!(
+                    // while (x)\n    F();`); others are, but only the lines of a statement
+                    // with its own braces take that level (`else switch (x)\n    {`, `else
+                    // try`, `if (a) checked`): what other statements spread over lines is
+                    // aligned to the first token of the header's line (lambda bodies,
+                    // initializers, switch expressions) or anchored to it.
+                    let braced = matches!(
                         child_kind,
-                        SyntaxKind::IfStatement
-                            | SyntaxKind::WhileStatement
-                            | SyntaxKind::DoStatement
-                            | SyntaxKind::ForStatement
-                            | SyntaxKind::ForEachStatement
-                            | SyntaxKind::UsingStatement
-                            | SyntaxKind::FixedStatement
-                            | SyntaxKind::LockStatement
-                            | SyntaxKind::LabeledStatement
+                        SyntaxKind::SwitchStatement
+                            | SyntaxKind::TryStatement
+                            | SyntaxKind::CheckedStatement
+                            | SyntaxKind::UnsafeStatement
                     );
-                    if !same_line_owner
+                    if braced
                         || first_token_line(cst, line_map, child_id)
                             != first_token_line(cst, line_map, node_id)
                     {
