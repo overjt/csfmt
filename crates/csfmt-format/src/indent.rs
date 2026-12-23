@@ -306,7 +306,9 @@ pub(crate) fn format_indent_with_cst<'a>(
                 && !cst.nodes[cst.tokens[tok].parent].in_error
                 && let Some(anchor_line) = ctx.anchor_line(tok)
             {
-                let delta = ctx.line_delta(anchor_line, &line_target_cols);
+                // (By the anchor line's delta in the anchor phase: in a lambda body the last
+                // pass shifts that line after, but not this one, already moved.)
+                let delta = ctx.anchor_phase_delta(anchor_line, &line_target_cols);
                 if delta != 0 {
                     let cols = (orig_cols[line] as isize + delta).max(0) as usize;
                     line_target_cols[line] = Some(cols);
