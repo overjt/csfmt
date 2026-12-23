@@ -8362,3 +8362,75 @@ fn kr_subpattern_continuation_keeps_its_column_after_a_joined_brace() {
 "#;
     assert_ws(input, expected, &opts);
 }
+
+#[test]
+fn kr_top_level_property_pattern_close_brace_follows_its_parent_line() {
+    // Verified with `dotnet format whitespace`: a property pattern's braces are an alignment
+    // block relative to the first token on the line where the pattern's parent starts (`=> type
+    // is`, `(method... is`, `case`), so a `}` on its own line after a `{` that ends a line aligns
+    // with that line (one level further with `csharp_indent_braces`), whatever the pattern's
+    // original indentation; a case label's continuation level does not apply to it.
+    let input = r#"class C
+{
+    public static bool IsAnyMockInterface(ITypeSymbol? type)
+        => type is INamedTypeSymbol {
+            Name: "IMock" or "Mock",
+            ContainingNamespace: { Name: "Moq", ContainingNamespace.IsGlobalNamespace: true },
+        };
+    void M()
+    {
+        var isVerifyFactory = isVerify ||
+            (method.ContainingType is {
+                Name: "Verify",
+                ContainingNamespace: { Name: "Moq" },
+            } && method.Name is "Called");
+        switch (x)
+        {
+            case GenericNameSyntax {
+                Identifier.ValueText: "IMock" or "Mock" or
+                    "Verification"
+            } generic:
+                break;
+        }
+        var y = x switch {
+            Foo {
+                A: 1
+            } => 1,
+            _ => 2
+        };
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    opts.indent_braces = true;
+    let expected = r#"class C {
+    public static bool IsAnyMockInterface(ITypeSymbol? type)
+        => type is INamedTypeSymbol {
+            Name: "IMock" or "Mock",
+            ContainingNamespace: { Name: "Moq", ContainingNamespace.IsGlobalNamespace: true },
+            };
+    void M() {
+        var isVerifyFactory = isVerify ||
+            (method.ContainingType is {
+                Name: "Verify",
+                ContainingNamespace: { Name: "Moq" },
+                } && method.Name is "Called");
+        switch (x) {
+            case GenericNameSyntax {
+                Identifier.ValueText: "IMock" or "Mock" or
+                    "Verification"
+                } generic:
+                break;
+            }
+        var y = x switch {
+            Foo {
+                A: 1
+                } => 1,
+            _ => 2
+            };
+        }
+    }
+"#;
+    assert_ws(input, expected, &opts);
+}

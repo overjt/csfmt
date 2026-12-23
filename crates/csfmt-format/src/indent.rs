@@ -1700,6 +1700,17 @@ impl<'a> IndentCtx<'a> {
             }
         }
         if !open_starts_line && !unclosed {
+            // The `}` of a top-level pattern whose `{` ends a line: the braces are an
+            // alignment block relative to the first token on the line where the pattern's
+            // parent starts (`case`, the switch arm, the `is` expression).
+            if tok_idx == close_idx && self.pattern_braces.enclosing(open_idx).is_none() {
+                let holder = cst.tokens[open_idx].parent;
+                let base_line = self.string_owner_line(first_token_line(cst, line_map, holder));
+                if base_line < tok_line {
+                    let braces = if self.options.indent_braces { self.unit_cols } else { 0 };
+                    return Some(self.line_target(base_line, computed) + braces);
+                }
+            }
             self.pattern_braces.enclosing(open_idx)?;
             let line_cols = self.line_target(open_line, computed);
             return Some(if tok_idx == close_idx {
@@ -1995,6 +2006,12 @@ impl<'a> IndentCtx<'a> {
                 let open_line = line_map.line_of(cst.tokens[open].token.range.start);
                 self.first_tok_on_line[open_line] == Some(open)
                     && !label_when_precedes(cst, label, open)
+            })
+            // (Nor a pattern's `}` or the first token of one of its subpatterns: they get a
+            // line operation, `* }`, `{ *` or `, *`.)
+            && !self.pattern_braces.innermost(tok_idx).is_some_and(|(open, close)| {
+                open != tok_idx
+                    && (tok_idx == close || self.pattern_element_start(open, tok_idx) == tok_idx)
             })
         {
             return orig_tok_cols;
