@@ -403,6 +403,31 @@ fn desired_spacing(
         return action;
     }
 
+    // The calling conventions of a function pointer, `delegate* unmanaged[Cdecl, Thiscall]<`:
+    // SpacingFormattingRule spaces them the same way whatever the options (no space around
+    // the brackets nor before a comma, one after it).
+    let in_conventions = |tok: usize| {
+        let list = cst.tokens[tok].parent;
+        let list = if cst.nodes[list].kind == SyntaxKind::BracketedArgumentList {
+            Some(list)
+        } else {
+            // (An identifier, in its argument.)
+            std::iter::successors(Some(list), |&n| cst.nodes[n].parent)
+                .take(3)
+                .find(|&n| cst.nodes[n].kind == SyntaxKind::BracketedArgumentList)
+        };
+        list.is_some_and(|list| is_function_pointer_conventions(cst, list))
+    };
+    if next.kind == SyntaxKind::OpenBracket && in_conventions(j) {
+        return SpaceAction::None;
+    }
+    if in_conventions(i) && in_conventions(j) {
+        return match (prev.kind, next.kind) {
+            (SyntaxKind::Comma, _) => SpaceAction::Single,
+            _ => SpaceAction::None,
+        };
+    }
+
     // -------------------------------------------------------------------------
     // 1. Control-flow keyword followed by `(`
     // -------------------------------------------------------------------------
@@ -1522,6 +1547,16 @@ fn is_function_pointer_parameter_list(cst: &CstIndex<'_>, list: usize) -> bool {
         cst.nodes[name].kind == SyntaxKind::GenericName
             && cst.tokens[cst.nodes[name].first_tok].token.is_keyword("delegate")
     })
+}
+
+/// The `[...]` of a function pointer's unmanaged calling conventions, which the parser
+/// builds as a `BracketedArgumentList` in the `GenericName` led by `delegate`.
+fn is_function_pointer_conventions(cst: &CstIndex<'_>, list: usize) -> bool {
+    cst.nodes[list].kind == SyntaxKind::BracketedArgumentList
+        && cst.nodes[list].parent.is_some_and(|name| {
+            cst.nodes[name].kind == SyntaxKind::GenericName
+                && cst.tokens[cst.nodes[name].first_tok].token.is_keyword("delegate")
+        })
 }
 
 /// The parentheses of `__makeref(x)`, `__reftype(r)` or `__refvalue(r, T)`, which the parser

@@ -1151,6 +1151,21 @@ fn when_keyword_paren_takes_the_control_flow_keyword_option() {
     assert_ws(input, expected, &opts);
 }
 
+/// The unmanaged calling conventions of a function pointer are spaced the same way whatever
+/// the bracket and comma options (`SpacingFormattingRule`'s function pointer rules).
+/// Verified with `dotnet format whitespace`.
+#[test]
+fn function_pointer_calling_conventions_ignore_bracket_and_comma_options() {
+    let input = "unsafe class C\n{\n    delegate* unmanaged [ Cdecl ]<void> a;\n    delegate* unmanaged[Cdecl,Fastcall]< int , void > b;\n    delegate* unmanaged[ Cdecl  ,  Fastcall ]<void> c;\n    void M() { ((delegate* unmanaged[Stdcall]<int, void>)f)(42); }\n}\n";
+    let mut opts = test_options();
+    opts.space_before_open_square_brackets = true;
+    opts.space_between_square_brackets = true;
+    opts.space_before_comma = true;
+    opts.space_after_comma = false;
+    let expected = "unsafe class C\n{\n    delegate* unmanaged[Cdecl]<void> a;\n    delegate* unmanaged[Cdecl, Fastcall]<int ,void> b;\n    delegate* unmanaged[Cdecl, Fastcall]<void> c;\n    void M() { ((delegate* unmanaged[Stdcall]<int ,void>)f)(42); }\n}\n";
+    assert_ws(input, expected, &opts);
+}
+
 /// `csharp_space_around_declaration_statements = ignore`: Spacing is suppressed from the first to the last token of fields, events, local
 /// declarations (using declarations too) and enum members; properties, assignments and `for`
 /// headers are spaced as usual.
