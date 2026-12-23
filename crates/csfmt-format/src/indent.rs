@@ -1369,16 +1369,62 @@ impl<'a> IndentCtx<'a> {
         if base_line >= self.line_map.line_of(self.cst.tokens[tok].token.range.start) {
             return None;
         }
+        let delta = self.original_line_start_delta(base, computed)?;
+        Some((own as isize + delta).max(0) as usize)
+    }
+
+    /// How far `base`, the first token of a line before formatting, moves: its formatted
+    /// column minus its original one (`GetAnchorDeltaFromOriginalColumn`), also when the
+    /// newline pass joined it to the end of another line.
+    fn original_line_start_delta(&self, base: usize, computed: &[Option<usize>]) -> Option<isize> {
+        let base_line = self.line_map.line_of(self.cst.tokens[base].token.range.start);
         let new_col = if self.first_tok_on_line[base_line] == Some(base) {
             self.line_target(base_line, computed) as isize
         } else {
+            // (Where the line's first token goes, plus the distance to `base` on it.)
+            let content = self.line_map.line_content(base_line);
             let offset = self.cst.tokens[base].token.range.start - self.line_map.starts[base_line];
-            visual_col_at(self.line_map.line_content(base_line), offset, self.options.tab_width)
+            let indent = content.len()
+                - content.trim_start_matches(csfmt_syntax::is_horizontal_whitespace).len();
+            let current = visual_col_at(content, offset, self.options.tab_width);
+            let current_indent = visual_col_at(content, indent, self.options.tab_width);
+            (self.line_target(base_line, computed) + current.saturating_sub(current_indent))
                 as isize
-                + self.line_delta(base_line, computed)
         };
-        let delta = new_col - self.original.column(base, count)? as isize;
-        Some((own as isize + delta).max(0) as usize)
+        Some(new_col - self.original.column(base, self.cst.tokens.len())? as isize)
+    }
+
+    /// The delta of the anchor of a statement or switch expression arm continued by `tok`
+    /// whose original line began with a token the newline pass joined to the end of another
+    /// line (`{ a = 1; b = c\n    ? d : e; }` after `if (x)` with `{` moved up, or an arm
+    /// pulled onto `switch {`): Roslyn's anchor moves with that token's column.
+    fn joined_anchor_delta(
+        &self,
+        tok: usize,
+        stmt_line: usize,
+        computed: &[Option<usize>],
+    ) -> Option<isize> {
+        let count = self.cst.tokens.len();
+        let anchor = self.anchor_token(tok)?;
+        let anchor_line = self.line_map.line_of(self.cst.tokens[anchor].token.range.start);
+        if anchor_line != stmt_line {
+            return None;
+        }
+        let base = self.original.first_token_of_line(anchor, count)?;
+        let base_line = self.line_map.line_of(self.cst.tokens[base].token.range.start);
+        // (A joined `else`, `catch` or `finally` already shifted its clause's lines in the
+        // newline pass.)
+        let clause_keyword = ["else", "catch", "finally"]
+            .iter()
+            .any(|k| self.cst.tokens[base].token.is_keyword(k));
+        if clause_keyword
+            || self.first_tok_on_line[base_line] == Some(base)
+            || self.original.starts_line(base, count) != Some(true)
+            || base_line >= self.line_map.line_of(self.cst.tokens[tok].token.range.start)
+        {
+            return None;
+        }
+        self.original_line_start_delta(base, computed)
     }
 
     /// The line a line belongs to for Roslyn's "first token on the line": a line that begins
@@ -3675,14 +3721,19 @@ impl<'a> IndentCtx<'a> {
                 Some((header, first)) if header == stmt_line => first,
                 _ => stmt_line,
             };
-            let stmt_delta = self.anchored_stmt_delta(
-                stmt_line,
-                delta_line,
-                item_outer_anchor_line,
-                tok_idx,
-                path,
-                computed,
-            );
+            let stmt_delta = match self.joined_anchor_delta(tok_idx, stmt_line, computed) {
+                Some(delta) if item_outer_anchor_line.is_none() && anchor_delta_line.is_none() => {
+                    delta
+                }
+                _ => self.anchored_stmt_delta(
+                    stmt_line,
+                    delta_line,
+                    item_outer_anchor_line,
+                    tok_idx,
+                    path,
+                    computed,
+                ),
+            };
 
             if is_non_continuation_token(cst, tok_idx) {
                 // Closing `)` / `]` on its own line keeps its column relative to the anchor
