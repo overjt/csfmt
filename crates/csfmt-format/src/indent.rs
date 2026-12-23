@@ -2047,6 +2047,28 @@ impl<'a> IndentCtx<'a> {
                     // K&R lambda body (`}, y => {`, `.Then(() => {`) or braces on a line that
                     // starts by closing an earlier argument (`}, n => new {`): one level past
                     // the line holding `{`, like Roslyn.
+                    // Only braces with one of Roslyn's alignment blocks
+                    // (`IndentBlockFormattingRule.AddAlignmentBlockOperation`) are relative to
+                    // a line: the base token's (the object creation or `with` expression's
+                    // first token for its initializer). A plain block (a method or `foreach`
+                    // body after `) {`) or a `switch` section list is indented from its
+                    // enclosing block, whatever line holds its `{`.
+                    let aligned_to_open_line = || match kind {
+                        SyntaxKind::Block | SyntaxKind::SwitchStatement => false,
+                        SyntaxKind::InitializerExpression => node
+                            .parent
+                            .filter(|&p| {
+                                matches!(
+                                    cst.nodes[p].kind,
+                                    SyntaxKind::ObjectCreationExpression
+                                        | SyntaxKind::WithExpression
+                                )
+                            })
+                            .is_none_or(|p| {
+                                first_token_line(cst, line_map, p) == open_line
+                            }),
+                        _ => true,
+                    };
                     let open_line_closes = || {
                         self.first_tok_on_line[open_line].is_some_and(|t| {
                             matches!(
@@ -2055,7 +2077,7 @@ impl<'a> IndentCtx<'a> {
                                     | SyntaxKind::CloseParen
                                     | SyntaxKind::CloseBracket
                             )
-                        })
+                        }) && aligned_to_open_line()
                     };
                     if open_line < tok_line
                         && !open_starts_line

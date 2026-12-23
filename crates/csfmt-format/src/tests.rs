@@ -7444,3 +7444,82 @@ fn kr_case_label_block_brace_stays_on_label_line_without_single_line_statements(
 "#;
     assert_ws(input, expected, &opts);
 }
+
+#[test]
+fn kr_plain_block_after_closing_line_is_indented_from_its_enclosing_block() {
+    // Verified with `dotnet format whitespace`: a method, `foreach` or `switch` body opened by
+    // `) {` on a line of its own has no alignment block in Roslyn: it is indented from its
+    // enclosing block. An object initializer follows the line of its `new`, a lambda body or
+    // an anonymous type the line of its `{`.
+    let input = r#"class C {
+    public C(
+        string name) : base("test", new Dictionary<string, string> {
+            ["uid"] = name
+        }) {
+        _name = name;
+    }
+    void M(
+        int a
+        ) {
+        var p = new P(
+            a
+            ) {
+            X = 1
+        };
+        foreach (var x in Get(
+            a
+            )) {
+            Foo();
+        }
+        switch (Get(
+            a
+            )) {
+            case 1:
+                break;
+        }
+        Run(a, () => {
+            Foo();
+        }, x => new {
+            A = 1
+        });
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    let expected = r#"class C {
+    public C(
+        string name) : base("test", new Dictionary<string, string> {
+            ["uid"] = name
+        }) {
+        _name = name;
+    }
+    void M(
+        int a
+        ) {
+        var p = new P(
+            a
+            ) {
+            X = 1
+        };
+        foreach (var x in Get(
+            a
+            )) {
+            Foo();
+        }
+        switch (Get(
+            a
+            )) {
+            case 1:
+                break;
+        }
+        Run(a, () => {
+            Foo();
+        }, x => new {
+            A = 1
+        });
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}
