@@ -470,6 +470,12 @@ pub struct FormatOptions {
     /// on macOS/Linux gets the same mixed line endings as with `dotnet format`. `None` keeps
     /// the file's own line endings everywhere.
     pub rewritten_whitespace_newline: Option<&'static str>,
+
+    /// C# language version of the owning project (`major * 10 + minor`, see
+    /// [`crate::project_language_version`]). Code-style rules whose fix needs a newer
+    /// version (file-scoped namespaces need C# 10) do not run below it, like Roslyn's
+    /// analyzers. `None` (folder workspaces, loose files): the latest version.
+    pub language_version: Option<u16>,
 }
 
 impl Default for FormatOptions {
@@ -575,11 +581,17 @@ impl Default for FormatOptions {
             generated_code: None,
             preprocessor_symbols: None,
             rewritten_whitespace_newline: None,
+            language_version: None,
         }
     }
 }
 
 impl FormatOptions {
+    /// `true` when the project's C# version is at least `version` (`major * 10 + minor`).
+    pub fn language_at_least(&self, version: u16) -> bool {
+        self.language_version.is_none_or(|v| v >= version)
+    }
+
     /// Returns one indentation unit (`"\t"` for tab style, or `indent_size` spaces).
     ///
     /// With `indent_style = tab`, the `indent_size` columns are emitted as tabs of
@@ -941,7 +953,7 @@ impl FormatOptions {
             "csharp_style_prefer_not_pattern" => {
                 matched = assign_opt_bool(&mut self.prefer_not_pattern, val);
             }
-            "csharp_style_prefer_compound_assignment" => {
+            "dotnet_style_prefer_compound_assignment" => {
                 matched = assign_opt_bool(&mut self.prefer_compound_assignment, val);
             }
             "csharp_style_prefer_switch_expression" => {

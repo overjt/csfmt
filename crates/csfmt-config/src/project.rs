@@ -51,6 +51,13 @@ pub struct ProjectInfo {
     /// Preprocessor symbols `dotnet format` parses this project's documents with: the
     /// first target framework in `Debug|AnyCPU` (see [`crate::symbols`]).
     pub preprocessor_symbols: Vec<String>,
+    /// C# language version of the first target framework (see
+    /// [`crate::symbols::project_language_version`]).
+    pub language_version: crate::symbols::LanguageVersion,
+    /// Preprocessor symbols and C# version of every target framework after the first, in
+    /// order. `dotnet format style` runs the code-style analyzers on each target
+    /// framework's project and merges their fixes into the shared file.
+    pub other_targets: Vec<(Vec<String>, crate::symbols::LanguageVersion)>,
     pub default_item_excludes: Vec<String>,
     pub compile_includes: Vec<CompileItem>,
     pub compile_removes: Vec<String>,
@@ -670,6 +677,28 @@ impl ProjectEvaluator {
             &self.props,
         );
 
+        let language_version = crate::symbols::project_language_version(
+            self.props.get("langversion").map(String::as_str),
+            self.target_frameworks.first().map(String::as_str),
+        );
+        let other_targets = self
+            .target_frameworks
+            .iter()
+            .skip(1)
+            .map(|tfm| {
+                let symbols = project_symbols(
+                    self.sdk_style,
+                    Some(tfm),
+                    &self.define_constants_assignments,
+                    &self.props,
+                );
+                let version = crate::symbols::project_language_version(
+                    self.props.get("langversion").map(String::as_str),
+                    Some(tfm),
+                );
+                (symbols, version)
+            })
+            .collect();
         ProjectInfo {
             name: self.name,
             path: self.path,
@@ -683,6 +712,8 @@ impl ProjectEvaluator {
             implicit_usings: self.implicit_usings,
             define_constants: self.define_constants,
             preprocessor_symbols,
+            language_version,
+            other_targets,
             default_item_excludes: self.default_item_excludes,
             compile_includes: self.compile_includes,
             compile_removes: self.compile_removes,

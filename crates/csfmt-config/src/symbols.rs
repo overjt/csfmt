@@ -31,6 +31,62 @@ struct Tfm {
     platform: Option<String>,
 }
 
+/// C# language version, as `major * 10 + minor` (`73` = C# 7.3, `100` = C# 10).
+pub type LanguageVersion = u16;
+
+/// The latest C# version the SDK 10.0.401 compiler supports (`latest`, `default`,
+/// `latestMajor`): C# 14.
+pub const LATEST_LANGUAGE_VERSION: LanguageVersion = 140;
+
+/// `<LangVersion>preview</LangVersion>`: above every released version.
+pub const PREVIEW_LANGUAGE_VERSION: LanguageVersion = u16::MAX;
+
+/// The C# language version a project compiles with, like the SDK computes it: an explicit
+/// `<LangVersion>`, else `_MaxSupportedLangVersion` of the target framework
+/// (`Microsoft.CSharp.Core.targets`: 7.3 for .NET Framework, .NET Standard < 2.1,
+/// .NET Core < 3.0 and any other framework; 8.0 for .NET Core 3.x and .NET Standard 2.1;
+/// `9 + (major - 5)` for .NET 5+, capped at 14.0).
+pub fn project_language_version(
+    lang_version: Option<&str>,
+    target_framework: Option<&str>,
+) -> LanguageVersion {
+    if let Some(explicit) = lang_version.and_then(parse_lang_version) {
+        return explicit;
+    }
+    let Some(tfm) = target_framework.and_then(parse_tfm) else {
+        return 73;
+    };
+    let major = tfm.version.first().copied().unwrap_or(0);
+    let minor = tfm.version.get(1).copied().unwrap_or(0);
+    match tfm.identifier {
+        ".NETCoreApp" if major >= 5 => {
+            let v = (9 + (major - 5)).min(14);
+            (v * 10) as LanguageVersion
+        }
+        ".NETCoreApp" if major >= 3 => 80,
+        ".NETStandard" if major == 2 && minor == 1 => 80,
+        _ => 73,
+    }
+}
+
+/// Parses a `<LangVersion>` value (`latest`, `preview`, `9`, `7.3`, `ISO-2`, ...).
+fn parse_lang_version(raw: &str) -> Option<LanguageVersion> {
+    let v = raw.trim().to_ascii_lowercase();
+    match v.as_str() {
+        "" => None,
+        "latest" | "default" | "latestmajor" => Some(LATEST_LANGUAGE_VERSION),
+        "preview" => Some(PREVIEW_LANGUAGE_VERSION),
+        "iso-1" => Some(10),
+        "iso-2" => Some(20),
+        _ => {
+            let (major, minor) = v.split_once('.').unwrap_or((v.as_str(), "0"));
+            let major: u16 = major.parse().ok()?;
+            let minor: u16 = minor.parse().ok()?;
+            Some(major * 10 + minor)
+        }
+    }
+}
+
 fn parse_tfm(raw: &str) -> Option<Tfm> {
     let lower = raw.trim().to_ascii_lowercase();
     let (base, platform) = match lower.split_once('-') {
@@ -608,6 +664,24 @@ mod tests {
             Some(true)
         );
         assert_eq!(eval("Exists('foo.props')"), None);
+    }
+
+    #[test]
+    fn language_version_follows_langversion_then_the_sdk_defaults_per_framework() {
+        // `Microsoft.CSharp.Core.targets` of SDK 10.0.401 (`_MaxSupportedLangVersion`).
+        assert_eq!(project_language_version(None, Some("net10.0")), 140);
+        assert_eq!(project_language_version(None, Some("net8.0-windows")), 120);
+        assert_eq!(project_language_version(None, Some("net6.0")), 100);
+        assert_eq!(project_language_version(None, Some("net5.0")), 90);
+        assert_eq!(project_language_version(None, Some("netcoreapp3.1")), 80);
+        assert_eq!(project_language_version(None, Some("netstandard2.1")), 80);
+        assert_eq!(project_language_version(None, Some("netstandard2.0")), 73);
+        assert_eq!(project_language_version(None, Some("net472")), 73);
+        assert_eq!(project_language_version(None, None), 73);
+        assert_eq!(project_language_version(Some("latest"), Some("net472")), LATEST_LANGUAGE_VERSION);
+        assert_eq!(project_language_version(Some("preview"), None), PREVIEW_LANGUAGE_VERSION);
+        assert_eq!(project_language_version(Some("9"), Some("net10.0")), 90);
+        assert_eq!(project_language_version(Some("7.3"), Some("net10.0")), 73);
     }
 
     #[test]

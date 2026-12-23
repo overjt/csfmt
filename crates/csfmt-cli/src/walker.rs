@@ -102,6 +102,13 @@ pub struct DiscoveredFile {
     /// Preprocessor symbols of the first owning project (its first target framework in
     /// `Debug`), or empty for folder workspaces and loose files, like `dotnet format`.
     pub preprocessor_symbols: Vec<String>,
+    /// C# language version of the same project; `None` for folder workspaces and loose
+    /// files (the latest version).
+    pub language_version: Option<u16>,
+    /// Symbols and C# version of the other target frameworks of the owning projects
+    /// (distinct from the first): `dotnet format style` also fixes what their analyzers
+    /// report.
+    pub other_targets: Vec<(Vec<String>, u16)>,
 }
 
 /// Summary of a workspace discovery pass across one or more CLI targets.
@@ -185,16 +192,28 @@ fn discover_workspace_files_inner(
     let ScanAccumulator {
         file_map,
         mut symbol_map,
+        mut lang_map,
+        mut targets_map,
         all_globals,
         projects_count,
         workspaces,
     } = acc;
     let files = file_map
         .into_iter()
-        .map(|(path, globals)| DiscoveredFile {
-            preprocessor_symbols: symbol_map.remove(&path).unwrap_or_default(),
-            path,
-            global_configs: globals.into_iter().collect(),
+        .map(|(path, globals)| {
+            let preprocessor_symbols = symbol_map.remove(&path).unwrap_or_default();
+            let language_version = lang_map.remove(&path);
+            let mut other_targets = targets_map.remove(&path).unwrap_or_default();
+            if let Some(v) = language_version {
+                other_targets.retain(|(syms, lv)| !(syms == &preprocessor_symbols && *lv == v));
+            }
+            DiscoveredFile {
+                preprocessor_symbols,
+                language_version,
+                other_targets,
+                path,
+                global_configs: globals.into_iter().collect(),
+            }
         })
         .collect();
 
@@ -214,6 +233,10 @@ struct ScanAccumulator {
     file_map: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
     /// File -> preprocessor symbols of its first owning project.
     symbol_map: BTreeMap<PathBuf, Vec<String>>,
+    /// File -> C# language version of its first owning project.
+    lang_map: BTreeMap<PathBuf, u16>,
+    /// File -> other target frameworks of its owning projects.
+    targets_map: BTreeMap<PathBuf, Vec<(Vec<String>, u16)>>,
     all_globals: BTreeSet<PathBuf>,
     projects_count: usize,
     workspaces: Vec<(WorkspaceKind, PathBuf)>,
@@ -228,6 +251,8 @@ fn absorb_discovery(
     let ScanAccumulator {
         file_map,
         symbol_map,
+        lang_map,
+        targets_map,
         all_globals,
         projects_count,
         workspaces,
@@ -251,6 +276,14 @@ fn absorb_discovery(
                     symbol_map
                         .entry(file.clone())
                         .or_insert_with(|| proj.preprocessor_symbols.clone());
+                    lang_map.entry(file.clone()).or_insert(proj.language_version);
+                    let first = (proj.preprocessor_symbols.clone(), proj.language_version);
+                    let targets = targets_map.entry(file.clone()).or_default();
+                    for target in std::iter::once(&first).chain(&proj.other_targets) {
+                        if !targets.contains(target) {
+                            targets.push(target.clone());
+                        }
+                    }
                     let entry = file_map.entry(file.clone()).or_default();
                     for g in &proj.global_analyzer_config_files {
                         entry.insert(g.clone());

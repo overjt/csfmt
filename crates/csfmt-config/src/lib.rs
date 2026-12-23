@@ -42,6 +42,9 @@ pub use project::{
     WorkspaceTarget, find_directory_build_files, normalize_path, parse_csproj, parse_sln,
     parse_slnx, resolve_project_files,
 };
+pub use symbols::{
+    LATEST_LANGUAGE_VERSION, LanguageVersion, PREVIEW_LANGUAGE_VERSION, project_language_version,
+};
 pub use references::{
     ReferenceDiscovery, discover_dotnet_sdk_dlls, discover_project_references,
     discover_workspace_references, find_dotnet_sdk_root, is_managed_dll, parse_project_assets_json,
@@ -3150,7 +3153,7 @@ tab_width = 2
 root = true
 
 [*.cs]
-csharp_style_prefer_compound_assignment = true:suggestion
+dotnet_style_prefer_compound_assignment = true:suggestion
 csharp_style_prefer_switch_expression = true:warning
 dotnet_style_readonly_field = true:error
 dotnet_style_explicit_tuple_names = false:none
@@ -3160,7 +3163,7 @@ dotnet_style_explicit_tuple_names = false:none
         let opts = resolve_options(Path::new("/repo/Program.cs"), &fs);
         assert_eq!(opts.prefer_compound_assignment, Some(true));
         assert_eq!(
-            opts.severity_for("csharp_style_prefer_compound_assignment"),
+            opts.severity_for("dotnet_style_prefer_compound_assignment"),
             Some(Severity::Suggestion)
         );
         assert_eq!(opts.prefer_switch_expression, Some(true));
@@ -3187,7 +3190,7 @@ dotnet_style_explicit_tuple_names = false:none
         // Verify `unset` resets each option to `None` and clears its severity.
         let mut reset = opts;
         for key in [
-            "csharp_style_prefer_compound_assignment",
+            "dotnet_style_prefer_compound_assignment",
             "csharp_style_prefer_switch_expression",
             "dotnet_style_readonly_field",
             "dotnet_style_explicit_tuple_names",
