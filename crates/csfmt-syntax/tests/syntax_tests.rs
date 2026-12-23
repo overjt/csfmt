@@ -1502,3 +1502,23 @@ fn a_cast_operand_can_be_a_whole_query() {
         assert!(query.text().ends_with("select b") || query.text().ends_with("select g"));
     }
 }
+
+#[test]
+fn an_operator_operand_can_be_a_whole_query() {
+    // Roslyn's `ParseSubExpressionCore` checks for a query before anything else at every
+    // precedence: the right operand of a binary operator, and the operand of a prefix operator
+    // or `await`, is the whole query.
+    for (src, kind) in [
+        ("class C { object M() => a ?? from x in xs from y in ys select y; }", SyntaxKind::BinaryExpression),
+        ("class C { object M() => a + from x in xs from y in ys select y; }", SyntaxKind::BinaryExpression),
+        ("class C { object M() => +from x in xs from y in ys select y; }", SyntaxKind::PrefixUnaryExpression),
+        ("class C { async void M() { var q = await from x in xs from y in ys select y; } }", SyntaxKind::AwaitExpression),
+    ] {
+        let parsed = assert_clean_parse(src);
+        let node = parsed.syntax().descendants().find(|n| n.kind() == kind).expect("operator");
+        let query = node.children_by_kind(SyntaxKind::QueryExpression).next().expect("query operand");
+        assert!(query.text().ends_with("select y"), "{src}");
+    }
+    // `from` without a query shape stays a name.
+    assert_clean_parse("class C { void M(int from) { var a = b + from; var c = (T)from; F(-from * 2); } }");
+}

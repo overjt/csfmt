@@ -4057,11 +4057,14 @@ impl Parser {
     }
 
     fn parse_expr_bp(&mut self, min_bp: u8) -> SyntaxElement {
+        // Roslyn's `ParseSubExpressionCore` reads a query at any precedence (a precedence
+        // inversion is only a warning): `a ?? from x in xs ... select x`, `!from ...`, and the
+        // operand of a cast or `await`, take the whole query.
+        if self.looks_like_query_expression() {
+            return SyntaxElement::Node(self.parse_query_expression());
+        }
         // High-level expression forms that start at assignment/conditional precedence
         if min_bp <= 3 {
-            if self.looks_like_query_expression() {
-                return SyntaxElement::Node(self.parse_query_expression());
-            }
             if self.looks_like_lambda_expression() {
                 return SyntaxElement::Node(self.parse_lambda_expression());
             }
@@ -4339,13 +4342,8 @@ impl Parser {
             let ty = self.parse_type();
             children.push(ty);
             self.expect_kind(SyntaxKind::CloseParen, "expected ')' in cast", &mut children);
-            // Roslyn's `ParseSubExpressionCore` reads a query at any precedence (only warning
-            // about it), so `(T)from x in xs ... select x` casts the whole query.
-            let operand = if self.looks_like_query_expression() {
-                SyntaxElement::Node(self.parse_query_expression())
-            } else {
-                self.parse_expr_bp(27)
-            };
+            // (A query operand is the whole query: see `parse_expr_bp`.)
+            let operand = self.parse_expr_bp(27);
             children.push(operand);
             return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::CastExpression, children));
         }

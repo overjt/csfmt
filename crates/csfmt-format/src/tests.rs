@@ -13961,3 +13961,12 @@ fn a_query_cast_on_the_line_before_keeps_its_clauses_together() {
     let expected = "class C\n{\n\tvoid M()\n\t{\n\t\tvar app = (T<int>)\n\t\t\tfrom _1 in reset()\n\t\t\tfrom _2 in innerLoop(3)\n\t\t\tselect r;\n\t}\n}\n";
     assert_ws(input, expected, &options);
 }
+
+#[test]
+fn a_query_operand_of_any_operator_is_the_whole_query() {
+    // Verified with `dotnet format whitespace`: Roslyn reads a query at any precedence, so the
+    // clauses of a query after `+`, `await` or `!` are aligned with its `from`.
+    let input = "class C\n{\n    async void M()\n    {\n        var a = b ??\n            from x in xs\n            from y in ys\n            select y;\n        var c = d + from x in xs\n            from y in ys\n            select y;\n        var e = await from x in xs\n            from y in ys\n            select y;\n        var f = !from x in xs\n            from y in ys\n            select y;\n        var g = h is T && from x in xs\n            where x\n            select y;\n    }\n}\n";
+    let expected = "class C\n{\n    async void M()\n    {\n        var a = b ??\n            from x in xs\n            from y in ys\n            select y;\n        var c = d + from x in xs\n                    from y in ys\n                    select y;\n        var e = await from x in xs\n                      from y in ys\n                      select y;\n        var f = !from x in xs\n                 from y in ys\n                 select y;\n        var g = h is T && from x in xs\n                          where x\n                          select y;\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
