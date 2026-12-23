@@ -611,11 +611,16 @@ pub(crate) fn format_indent_with_cst<'a>(
                     // statement or member starts stays there (Roslyn keeps it), unless
                     // Roslyn formats the trivia anyway (`CodeShapeAnalyzer`: always with
                     // tabs, or for a tab in an indentation or whitespace before a line break).
+                    // (An anchor candidate the anchor moves gets its trivia formatted at its
+                    // new column: `ApplyAnchorIndentation`'s `WithIndentation`.)
                     let at_construct_start = (aligned.is_none() && orig_cols[line] != normal)
                         .then_some(*owner_tok)
                         .flatten()
                         .filter(|&owner| {
-                            !tabs
+                            !((ctx.kr_anchored_brace(owner) || ctx.kr_anchored_clause_keyword(owner))
+                                && normal
+                                    != orig_cols[line_map.line_of(cst.tokens[owner].token.range.start)])
+                                && !tabs
                                 && !ctx.gap_indentation_has_tab(Some(owner))
                                 && original.gap_has_whitespace_before_line_break(owner, cst.tokens.len())
                                     != Some(true)

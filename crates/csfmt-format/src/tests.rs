@@ -8067,3 +8067,76 @@ fn kr_anonymous_type_and_with_initializer_contents_follow_their_base_line() {
 "#;
     assert_ws(input, expected, &opts);
 }
+
+#[test]
+fn comments_before_an_anchor_moved_clause_keyword_move_with_it() {
+    // Verified with `dotnet format whitespace`: comment lines before an `else` that a comment
+    // keeps on its own line move with it when its anchor moves it (`ApplyAnchorIndentation`
+    // formats the trivia at the token's new column), instead of staying at the column where
+    // their statement starts.
+    let input = r#"class C
+{
+    void M()
+    {
+        if (a)
+        {
+            A();
+        }
+        else if (b)
+        {
+            B();
+        }
+        // comment one
+        // comment two
+        else if (c)
+        {
+            C();
+        }
+        try
+        {
+        }
+        /* block */
+        catch
+        {
+        }
+        if (a)
+        {
+        }
+            // misaligned
+        else
+        {
+        }
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    opts.new_line_before_else = false;
+    opts.new_line_before_catch = false;
+    let expected = r#"class C {
+    void M() {
+        if (a) {
+            A();
+        } else if (b) {
+            B();
+        }
+          // comment one
+          // comment two
+          else if (c) {
+            C();
+        }
+        try {
+        }
+        /* block */
+        catch {
+        }
+        if (a) {
+        }
+        // misaligned
+        else {
+        }
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}
