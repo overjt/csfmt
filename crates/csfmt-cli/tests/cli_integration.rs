@@ -546,7 +546,7 @@ fn whitespace_csproj_no_restore_globalconfig_and_json_report() {
 }
 
 #[test]
-fn style_subcommand_applies_expression_bodied_var_usings_and_braces() {
+fn style_subcommand_applies_expression_bodied_usings_and_braces_but_not_var() {
     let dir = TempDir::new("style_sub");
     dir.write(
         ".editorconfig",
@@ -609,10 +609,11 @@ public class Sample
         after.contains("public int Double(int x) => x * 2;"),
         "expected expression-bodied method:\n{after}"
     );
-    // `var` when type is apparent.
+    // `var` preferences need semantic analysis: `csfmt style` leaves them (`dotnet format
+    // style` binds the types).
     assert!(
-        after.contains("var item = new Sample();"),
-        "expected var for apparent type:\n{after}"
+        after.contains("Sample item = new Sample();"),
+        "expected the explicit type to stay:\n{after}"
     );
     // `prefer_braces` wraps single-line `if` body in braces.
     assert!(

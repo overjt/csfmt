@@ -87,8 +87,11 @@ fn print_help(topic: Option<&str>) {
             println!(
                 "csfmt style [OPTIONS] [WORKSPACE_OR_PATH...]\n\
                  \n\
-                 Apply C# syntactic style rules, using sorting, optional unused-using removal,\n\
-                 whitespace formatting, and .editorconfig IDE1006 naming checks.\n\
+                 Do what `dotnet format style` does: sort usings (when configured), apply the\n\
+                 syntactic code-style fixes enabled at --severity and above, remove unused usings\n\
+                 (IDE0005) and report .editorconfig IDE1006 naming violations. No whitespace,\n\
+                 line-ending, final-newline or charset formatting; rules that need semantic\n\
+                 analysis (var, this., readonly, ...) are not applied.\n\
                  \n\
                  OPTIONS:\n\
                      --folder                        Treat target path(s) as folders instead of .sln/.csproj workspaces\n\
@@ -98,12 +101,12 @@ fn print_help(topic: Option<&str>) {
                      --include-generated             Also format generated code (skipped by default, like dotnet format)\n\
                      --include-razor                 Also format @code/@functions blocks in .razor and .cshtml files\n\
                      --fix-naming                    Safely rename eligible file-local IDE1006 naming violations\n\
-                     --severity <info|warn|error>    Minimum severity of style/naming fixes (default warn, like dotnet format)\n\
+                     --severity <hidden|info|warn|error>  Minimum severity of style/naming fixes (default warn, like dotnet format)\n\
                      --diagnostics <IDS>             Only fix these diagnostic IDs (space or comma separated)\n\
                      --exclude-diagnostics <IDS>     Never fix these diagnostic IDs\n\
                      --report <PATH>                 Write dotnet-format-compatible JSON report to PATH\n\
                      -d, --define <SYMBOLS>          Extra preprocessor symbols for #if (added to the project's)\n\
-                     --skip-syntax-errors            Leave files with syntax errors untouched (default: format around them)\n\
+                     --skip-syntax-errors            Leave files with syntax errors untouched\n\
                      --binarylog <PATH>              Accepted for dotnet format compatibility (no MSBuild log)\n\
                      --remove-unused-usings          Safely remove confident unused `using` directives before formatting\n\
                      --ref <DLL_PATH>                Load referenced .NET assembly for --remove-unused-usings (repeatable)\n\
@@ -208,7 +211,7 @@ fn print_help(topic: Option<&str>) {
                  \n\
                  SUBCOMMANDS:\n\
                      whitespace, format   Format C# workspaces/files per .editorconfig (default)\n\
-                     style                Apply syntactic style rules, using sorting, and naming checks\n\
+                     style                Do what `dotnet format style` does (no whitespace formatting)\n\
                      lint                 Run fast syntactic C# lint rules (CSL*) and naming rules (IDE1006)\n\
                      parse-check          Verify lossless C# parsing and measure throughput\n\
                      inspect-dll          Inspect ECMA-335 metadata of a .NET .dll assembly\n\

@@ -42,6 +42,9 @@ use crate::cst::{CstIndex, apply_edits, overlaps_any_error, target_eol};
 
 /// Applies all enabled syntactic style transformations before whitespace formatting.
 ///
+/// Formats the whitespace a code fix touched: `after_fix(before, after)`.
+pub(crate) type AfterFix<'a> = dyn Fn(&str, &str) -> String + 'a;
+
 /// `after_fix` is `Some` for `dotnet format style` ([`crate::FormatMode::CodeStyle`]):
 /// rules that need semantic analysis do not run (see [`SEMANTIC_RULES`]), and every
 /// rule's output goes through `after_fix(before, after)`, which formats the whitespace
@@ -50,7 +53,7 @@ pub(crate) fn apply_style_rules(
     source: &str,
     options: &FormatOptions,
     mut tracker: Option<&mut ChangeTracker>,
-    after_fix: Option<&dyn Fn(&str, &str) -> String>,
+    after_fix: Option<&AfterFix<'_>>,
 ) -> String {
     let resolved = options.with_roslyn_style_defaults();
     let options = &resolved;

@@ -172,7 +172,7 @@ pub fn run(args: FormatArgs) -> ExitCode {
 
     // Unused usings are removed with `--remove-unused-usings`, or in style mode when
     // IDE0005 is enabled at or above the `--severity` threshold (like `dotnet format`).
-    let ide0005_enabled = mode == FormatMode::Style
+    let ide0005_enabled = matches!(mode, FormatMode::Style | FormatMode::CodeStyle)
         && parallel_map(&scan.files, jobs, |f| {
             let mut opts = config_cache.resolve_options_with_globals(
                 &absolutize_for_config(&f.path),
@@ -691,7 +691,7 @@ fn process_file(
         return outcome;
     }
     let remove_unused = settings.remove_unused_usings
-        || (mode == FormatMode::Style && !options.is_rule_disabled("IDE0005", None));
+        || (matches!(mode, FormatMode::Style | FormatMode::CodeStyle) && !options.is_rule_disabled("IDE0005", None));
 
     // Optional `--remove-unused-usings` pre-pass (only confident, non-auto-generated `.cs` files).
     let mut removed_usings = 0usize;
