@@ -4462,11 +4462,10 @@ fn switch_expression_brace_follows_object_collection_array_initializers() {
     let mut opts = test_options();
     opts.new_line_before_open_brace = csfmt_config::NewLineBeforeOpenBrace::parse(
         "methods, types, control_blocks, local_functions",
-    )
-    .unwrap();
+    );
     assert_ws(input, input, &opts);
     opts.new_line_before_open_brace =
-        csfmt_config::NewLineBeforeOpenBrace::parse("object_collection_array_initializers").unwrap();
+        csfmt_config::NewLineBeforeOpenBrace::parse("object_collection_array_initializers");
     let res = format_str(input, &opts);
     assert!(res.formatted.contains("k switch\n    {"), "got:\n{}", res.formatted);
     assert_ws(input, allman, &test_options());
@@ -4701,7 +4700,7 @@ fn multiline_property_pattern_brace_follows_initializer_flag() {
     let mut opts = test_options();
     assert_ws(input, input, &opts);
     opts.new_line_before_open_brace =
-        csfmt_config::NewLineBeforeOpenBrace::parse("methods, types, control_blocks").unwrap();
+        csfmt_config::NewLineBeforeOpenBrace::parse("methods, types, control_blocks");
     let res = format_str(input, &opts);
     assert!(res.formatted.contains("o is string {\n            Length: 1\n        };"), "{}", res.formatted);
 }
@@ -5477,11 +5476,11 @@ fn local_functions_indexers_and_events_follow_the_methods_and_properties_brace_f
     // `events` have no effect.
     let input = "class C {\n    void M() {\n        void L() {\n            F();\n        }\n    }\n    int this[int i] {\n        get => 1;\n    }\n    event A E {\n        add { }\n        remove { }\n    }\n}\n";
     let mut options = test_options();
-    options.new_line_before_open_brace = csfmt_config::NewLineBeforeOpenBrace::parse("methods").unwrap();
+    options.new_line_before_open_brace = csfmt_config::NewLineBeforeOpenBrace::parse("methods");
     assert_eq!(format_str(input, &options).formatted, "class C {\n    void M()\n    {\n        void L()\n        {\n            F();\n        }\n    }\n    int this[int i] {\n        get => 1;\n    }\n    event A E {\n        add { }\n        remove { }\n    }\n}\n");
-    options.new_line_before_open_brace = csfmt_config::NewLineBeforeOpenBrace::parse("local_functions, indexers, events").unwrap();
+    options.new_line_before_open_brace = csfmt_config::NewLineBeforeOpenBrace::parse("local_functions, indexers, events");
     assert_eq!(format_str(input, &options).formatted, input);
-    options.new_line_before_open_brace = csfmt_config::NewLineBeforeOpenBrace::parse("properties").unwrap();
+    options.new_line_before_open_brace = csfmt_config::NewLineBeforeOpenBrace::parse("properties");
     assert_eq!(format_str(input, &options).formatted, "class C {\n    void M() {\n        void L() {\n            F();\n        }\n    }\n    int this[int i]\n    {\n        get => 1;\n    }\n    event A E\n    {\n        add { }\n        remove { }\n    }\n}\n");
 }
 

@@ -503,14 +503,8 @@ fn apply_property_tracked(
     indent_size_is_tab: &mut bool,
 ) {
     if key.trim().eq_ignore_ascii_case("indent_size") {
-        let (val, _) = split_value_and_severity(value);
-        if val.eq_ignore_ascii_case("tab") {
-            *indent_size_is_tab = true;
-        } else if val.eq_ignore_ascii_case("unset")
-            || val.parse::<usize>().is_ok_and(|n| n > 0)
-        {
-            *indent_size_is_tab = false;
-        }
+        // The last `indent_size` wins, whatever its value (no `:severity` suffix).
+        *indent_size_is_tab = value.trim().eq_ignore_ascii_case("tab");
     }
     options.apply_property(key, value);
 }
@@ -1142,7 +1136,7 @@ insert_final_newline = true
 indent_style = space
 indent_size = 4
 csharp_new_line_before_open_brace = methods, types
-csharp_space_after_cast = true:warning
+csharp_space_after_cast = true
 "#,
         );
         fs.insert(
@@ -1169,10 +1163,6 @@ csharp_space_after_cast = true:warning
         assert!(!opts.new_line_before_open_brace.control_blocks);
         assert!(!opts.new_line_before_else);
         assert!(opts.space_after_cast);
-        assert_eq!(
-            opts.severity_for("csharp_space_after_cast"),
-            Some(Severity::Warning)
-        );
     }
 
     #[test]
@@ -3332,5 +3322,199 @@ dotnet_style_explicit_tuple_names = false:none
             assert_eq!(opts.readonly_field, Some(true));
             assert_eq!(opts.prefer_switch_expression, Some(true));
         }
+    }
+
+    // =========================================================================
+    // Formatting option values, parsed like Roslyn (checked with probe.sh)
+    // =========================================================================
+
+    fn with(key: &str, value: &str) -> FormatOptions {
+        let mut opts = FormatOptions::default();
+        opts.apply_property(key, value);
+        opts
+    }
+
+    #[test]
+    fn formatting_bools_take_no_severity_suffix() {
+        // `bool.TryParse` of the whole value: case-insensitive, but `false:none` (the
+        // rabbitmq-dotnet-client setting) does not parse and gives the default.
+        for (key, default) in [
+            ("csharp_preserve_single_line_statements", true),
+            ("csharp_new_line_before_else", true),
+            ("csharp_indent_switch_labels", true),
+            ("csharp_space_after_comma", true),
+            ("csharp_space_after_cast", false),
+            ("csharp_indent_braces", false),
+            ("csharp_space_before_dot", false),
+        ] {
+            let field = |o: &FormatOptions| match key {
+                "csharp_preserve_single_line_statements" => o.preserve_single_line_statements,
+                "csharp_new_line_before_else" => o.new_line_before_else,
+                "csharp_indent_switch_labels" => o.indent_switch_labels,
+                "csharp_space_after_comma" => o.space_after_comma,
+                "csharp_space_after_cast" => o.space_after_cast,
+                "csharp_indent_braces" => o.indent_braces,
+                _ => o.space_before_dot,
+            };
+            let other = if default { "false" } else { "true" };
+            assert_eq!(field(&with(key, other)), !default, "{key} = {other}");
+            for upper in [other.to_ascii_uppercase(), format!("{}{}", &other[..1].to_ascii_uppercase(), &other[1..])] {
+                assert_eq!(field(&with(key, &upper)), !default, "{key} = {upper}");
+            }
+            for bad in [":none", ":warning", " : none", ":"] {
+                let value = format!("{other}{bad}");
+                assert_eq!(field(&with(key, &value)), default, "{key} = {value}");
+            }
+            for bad in ["bogus", "unset", "", "\"false\"", "0", "yes"] {
+                assert_eq!(field(&with(key, bad)), default, "{key} = {bad}");
+            }
+        }
+        // No severity is recorded for a formatting option.
+        assert_eq!(with("csharp_space_after_cast", "true:warning").severity_for("csharp_space_after_cast"), None);
+    }
+
+    #[test]
+    fn unparsable_formatting_value_overrides_an_earlier_valid_one() {
+        // Roslyn merges the raw strings (last wins) before parsing: a later `bogus`,
+        // `unset`, empty or `value:severity` value means the default, whether it comes from
+        // a later section, a duplicate key or a nested .editorconfig.
+        for bad in ["bogus", "unset", "", "false:none"] {
+            let mut fs = MemoryConfigFs::default();
+            fs.insert(
+                "/r/.editorconfig",
+                "root = true\n[*.cs]\ncsharp_new_line_before_else = false\nindent_size = 2\ncsharp_indent_labels = flush_left\n",
+            );
+            fs.insert(
+                "/r/sub/.editorconfig",
+                format!("[*.cs]\ncsharp_new_line_before_else = {bad}\nindent_size = {bad}\ncsharp_indent_labels = {bad}\n"),
+            );
+            let opts = resolve_options(Path::new("/r/sub/A.cs"), &fs);
+            assert!(opts.new_line_before_else, "{bad}");
+            assert_eq!(opts.indent_size, 4, "{bad}");
+            assert_eq!(opts.indent_labels, LabelIndentation::NoChange, "{bad}");
+
+            let mut fs = MemoryConfigFs::default();
+            fs.insert(
+                "/r/.editorconfig",
+                format!("root = true\n[*.cs]\ncsharp_space_after_cast = true\n[*.cs]\ncsharp_space_after_cast = {bad}\n"),
+            );
+            assert!(!resolve_options(Path::new("/r/A.cs"), &fs).space_after_cast, "{bad}");
+        }
+    }
+
+    #[test]
+    fn core_editorconfig_values_take_no_severity_suffix() {
+        assert_eq!(with("indent_style", "tab").indent_style, IndentStyle::Tab);
+        assert_eq!(with("indent_style", "TAB").indent_style, IndentStyle::Tab);
+        for bad in ["tab:none", "tabs", "bogus", ""] {
+            let mut opts = with("indent_style", "tab");
+            opts.apply_property("indent_style", bad);
+            assert_eq!(opts.indent_style, IndentStyle::Space, "{bad}");
+        }
+        for (value, size) in [("2", 2), ("+2", 2), ("02", 2), ("1000", 1000), ("2:none", 4), ("2.0", 4), ("tab", 4), ("bogus", 4)] {
+            let mut opts = with("indent_size", "8");
+            opts.apply_property("indent_size", value);
+            assert_eq!(opts.indent_size, size, "indent_size = {value}");
+            let mut opts = with("tab_width", "8");
+            opts.apply_property("tab_width", value);
+            assert_eq!(opts.tab_width, size, "tab_width = {value}");
+        }
+        // `crlf:none` is no line ending dotnet format knows: `Environment.NewLine`.
+        let native = if cfg!(windows) { EndOfLine::CrLf } else { EndOfLine::Lf };
+        assert_eq!(with("end_of_line", "crlf:none").end_of_line, native);
+        assert_eq!(with("end_of_line", "CRLF").end_of_line, EndOfLine::CrLf);
+        // Unknown charsets and final-newline values leave the file alone.
+        assert_eq!(with("charset", "utf-8-bom").charset, Charset::Utf8Bom);
+        let mut opts = with("charset", "utf-8-bom");
+        opts.apply_property("charset", "utf-8-bom:none");
+        assert_eq!(opts.charset, Charset::Preserve);
+        let mut opts = with("insert_final_newline", "true");
+        opts.apply_property("insert_final_newline", "true:none");
+        assert_eq!(opts.insert_final_newline, None);
+    }
+
+    #[test]
+    fn open_brace_list_is_parsed_like_roslyn() {
+        let parse = NewLineBeforeOpenBrace::parse;
+        let mut methods = NewLineBeforeOpenBrace::none();
+        methods.methods = true;
+        let mut types = NewLineBeforeOpenBrace::none();
+        types.types = true;
+        let mut both = methods;
+        both.types = true;
+        // Parts are trimmed and case-sensitive; unknown ones (`kind:severity`, `ALL`,
+        // typos) are ignored, so a value with no known part means `none`.
+        assert_eq!(parse("methods, types:none"), methods);
+        assert_eq!(parse("methods:none, types"), types);
+        assert_eq!(parse(" methods ,types "), both);
+        assert_eq!(parse("methods,,types"), both);
+        assert_eq!(parse("methods, bogus"), methods);
+        assert_eq!(parse("methods , ALL"), methods);
+        for none in ["all:none", "ALL", "Methods", "bogus", "unset", "", "true", "false", "methods types", "control_blocks:warning"] {
+            assert_eq!(parse(none), NewLineBeforeOpenBrace::none(), "{none}");
+        }
+        // `all` wins over everything, then `none`.
+        for all in ["all", "all, none", "none, all", "bogus, all", "methods,all"] {
+            assert_eq!(parse(all), NewLineBeforeOpenBrace::all(), "{all}");
+        }
+        assert_eq!(parse("none, methods"), NewLineBeforeOpenBrace::none());
+        assert_eq!(parse("methods, none"), NewLineBeforeOpenBrace::none());
+        // Through apply_property, `methods, types:none` keeps `methods` only.
+        assert_eq!(with("csharp_new_line_before_open_brace", "methods, types:none").new_line_before_open_brace, methods);
+    }
+
+    #[test]
+    fn parentheses_spacing_list_is_parsed_like_roslyn() {
+        let parse = ParenthesesSpacing::parse;
+        let expressions = ParenthesesSpacing { expressions: true, ..Default::default() };
+        let control = ParenthesesSpacing { control_flow_statements: true, ..Default::default() };
+        assert_eq!(parse("expressions:none"), ParenthesesSpacing::default());
+        assert_eq!(parse("control_flow_statements, expressions:none"), control);
+        assert_eq!(parse("control_flow_statements:none, expressions"), expressions);
+        assert_eq!(parse("EXPRESSIONS"), ParenthesesSpacing::default());
+        assert_eq!(parse("TYPE_CASTS"), ParenthesesSpacing::default());
+        for v in ["expressions, bogus", "bogus, expressions", "expressions, false", "none, expressions", "expressions,", ",expressions"] {
+            assert_eq!(parse(v), expressions, "{v}");
+        }
+        assert_eq!(
+            parse("control_flow_statements ,  type_casts"),
+            ParenthesesSpacing { control_flow_statements: true, type_casts: true, ..Default::default() }
+        );
+    }
+
+    #[test]
+    fn formatting_enums_fall_back_like_roslyn_serializers() {
+        // csharp_indent_labels: case-sensitive map, `no_change` when it does not parse.
+        assert_eq!(with("csharp_indent_labels", "flush_left").indent_labels, LabelIndentation::FlushLeft);
+        for v in ["flush_left:none", "FLUSH_LEFT", "Flush_Left", "LEFTMOST", "bogus", "unset", ""] {
+            assert_eq!(with("csharp_indent_labels", v).indent_labels, LabelIndentation::NoChange, "{v}");
+        }
+        assert_eq!(FormatOptions::default().indent_labels, LabelIndentation::OneLessThanCurrent);
+        // csharp_space_around_binary_operators: case-sensitive, `before_and_after` otherwise.
+        assert_eq!(with("csharp_space_around_binary_operators", "ignore").space_around_binary_operators, BinaryOperatorSpacing::Ignore);
+        for v in ["none:none", "ignore:warning", "NONE", "Ignore", "bogus"] {
+            let mut opts = with("csharp_space_around_binary_operators", "none");
+            opts.apply_property("csharp_space_around_binary_operators", v);
+            assert_eq!(opts.space_around_binary_operators, BinaryOperatorSpacing::BeforeAndAfter, "{v}");
+        }
+        // csharp_space_around_declaration_statements: only `ignore`.
+        assert_eq!(with("csharp_space_around_declaration_statements", "ignore").space_around_declaration_statements, DeclarationStatementSpacing::Ignore);
+        for v in ["ignore:none", "IGNORE", "true", "bogus"] {
+            let mut opts = with("csharp_space_around_declaration_statements", "ignore");
+            opts.apply_property("csharp_space_around_declaration_statements", v);
+            assert_eq!(opts.space_around_declaration_statements, DeclarationStatementSpacing::False, "{v}");
+        }
+    }
+
+    #[test]
+    fn method_name_parenthesis_options_use_roslyn_key_names() {
+        // Roslyn names them `..._declaration_name_and_open_parenthesis` and
+        // `..._call_name_and_opening_parenthesis`; the swapped spellings are unknown keys.
+        assert!(with("csharp_space_between_method_declaration_name_and_open_parenthesis", "true").space_between_method_declaration_name_and_open_parenthesis);
+        assert!(!with("csharp_space_between_method_declaration_name_and_opening_parenthesis", "true").space_between_method_declaration_name_and_open_parenthesis);
+        assert!(with("csharp_space_between_method_call_name_and_opening_parenthesis", "true").space_between_method_call_name_and_open_parenthesis);
+        assert!(!with("csharp_space_between_method_call_name_and_open_parenthesis", "true").space_between_method_call_name_and_open_parenthesis);
+        // Keys are case-insensitive.
+        assert!(!with("CSharp_New_Line_Before_Else", "false").new_line_before_else);
     }
 }
