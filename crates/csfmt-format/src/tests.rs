@@ -13480,3 +13480,17 @@ fn complex_trivia_before_a_collection_expression_bracket_is_formatted() {
     }
 }
 
+#[test]
+fn directive_trailing_whitespace_is_trimmed_with_end_of_line_cr() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): with `end_of_line = cr` the
+    // lines end with lone CRs, and the directive's span is still rewritten.
+    let mut options = test_options();
+    options.end_of_line = EndOfLine::Cr;
+    options.rewritten_whitespace_newline = Some("\n");
+    options.preprocessor_symbols = Some(Vec::new());
+    assert_eq!(
+        format_str("class C\r\n{\n    /// <summary>\r\n    /// x\n    /// </summary>\r\n  #if DEBUG  \r\n    int a;\n#endif\r\n    string s = \"\"\"\r\n        raw\n        text\r\n        \"\"\";\r\n    string t = @\"a\r\nb\nc\";\r\n    void M()\r\n    {\n        var x = new[]\n        {\r\n            1, \n              // c\r\n            2,\r\n        };\r\n          // misaligned\n        int y = 1;  \r\n        /* block\r\n           more\n        */\r\n        int z = $\"\"\"\r\n            {y}\n            \"\"\";\r\n    }\r\n}\r\n", &options).formatted,
+        "class C\r{\r    /// <summary>\r    /// x\r    /// </summary>\r#if DEBUG\r    int a;\r#endif\r    string s = \"\"\"\r        raw\r        text\r        \"\"\";\r    string t = @\"a\rb\rc\";\r    void M()\r    {\r        var x = new[]\r        {\r            1, \r              // c\r            2,\r        };\r        // misaligned\r        int y = 1;\r        /* block\r           more\r        */\r        int z = $\"\"\"\r            {y}\r            \"\"\";\r    }\r}\r"
+    );
+}
+
