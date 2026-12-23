@@ -65,6 +65,47 @@ pub struct EditorConfigSection {
     pub properties: Vec<(String, String)>,
 }
 
+/// Roslyn's `AnalyzerConfig` section line, `^\s*\[(([^#;]|\\#|\\;)+)\]\s*([#;].*)?$`: the
+/// pattern between `[` and the last `]` before an optional `#`/`;` comment. The pattern holds
+/// no `#` or `;` unless escaped with `\`.
+fn section_header(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix('[')?;
+    let bytes = rest.as_bytes();
+    // The first unescaped `#` or `;` starts the comment (or ends the line).
+    let mut limit = bytes.len();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if matches!(bytes.get(i + 1), Some(b'#' | b';')) => i += 2,
+            b'#' | b';' => {
+                limit = i;
+                break;
+            }
+            _ => i += 1,
+        }
+    }
+    let head = rest[..limit].trim_end();
+    let pattern = head.strip_suffix(']')?;
+    (!pattern.is_empty()).then_some(pattern)
+}
+
+/// Roslyn's `AnalyzerConfig` property line, `^\s*([\w\.\-_]+)\s*[=:]\s*(.*?)\s*([#;].*)?$`: a
+/// key of word characters, `.` and `-`, then `=` or `:`, then the value up to the first `#`
+/// or `;` (a trailing comment), trimmed.
+fn property_line(line: &str) -> Option<(&str, &str)> {
+    let key_end = line
+        .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '.' | '-')))
+        .unwrap_or(line.len());
+    let key = &line[..key_end];
+    let rest = line[key_end..].trim_start();
+    let rest = rest.strip_prefix(['=', ':'])?;
+    if key.is_empty() {
+        return None;
+    }
+    let value = rest.find(['#', ';']).map_or(rest, |end| &rest[..end]);
+    Some((key, value.trim()))
+}
+
 impl EditorConfig {
     /// Parses the text contents of an `.editorconfig` or `.globalconfig` file
     /// according to the official EditorConfig / Roslyn AnalyzerConfig syntax.
@@ -82,23 +123,17 @@ impl EditorConfig {
             if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
                 continue;
             }
-            if line.starts_with('[') && line.ends_with(']') && line.len() >= 2 {
+            if let Some(pattern) = section_header(line) {
                 if let Some(section) = current_section.take() {
                     sections.push(section);
                 }
-                let pattern = line[1..line.len() - 1].to_string();
                 current_section = Some(EditorConfigSection {
-                    pattern,
+                    pattern: pattern.to_string(),
                     properties: Vec::new(),
                 });
                 continue;
             }
-            if let Some((k, v)) = line.split_once('=') {
-                let key = k.trim();
-                let value = v.trim();
-                if key.is_empty() {
-                    continue;
-                }
+            if let Some((key, value)) = property_line(line) {
                 if let Some(section) = current_section.as_mut() {
                     section.properties.push((key.to_string(), value.to_string()));
                 } else if key.eq_ignore_ascii_case("root") {
@@ -1231,6 +1266,38 @@ csharp_prefer_braces = false:none
                 ("indent_size".to_string(), "2".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn parser_strips_trailing_comments_and_accepts_colon_like_roslyn() {
+        // Roslyn's AnalyzerConfig grammar (checked with dotnet format): a value ends at the
+        // first `#` or `;`, `:` separates like `=`, a section header may be followed by a
+        // comment, and lines that match neither (a key with a space, a `#` in a pattern)
+        // are ignored.
+        let content = "[*.cs] # C# files\n\
+            csharp_new_line_before_members_in_object_initializers = false # does not work\n\
+            csharp_new_line_before_open_brace = types, methods;x\n\
+            indent_size: 2\n\
+            indent size = 8\n\
+            [*.c#]\n\
+            tab_width = 3\n\
+            [*.\\#x]  ; escaped\n";
+        let parsed = EditorConfig::parse(content);
+        assert_eq!(parsed.sections.len(), 2);
+        assert_eq!(parsed.sections[0].pattern, "*.cs");
+        assert_eq!(
+            parsed.sections[0].properties,
+            vec![
+                (
+                    "csharp_new_line_before_members_in_object_initializers".to_string(),
+                    "false".to_string()
+                ),
+                ("csharp_new_line_before_open_brace".to_string(), "types, methods".to_string()),
+                ("indent_size".to_string(), "2".to_string()),
+                ("tab_width".to_string(), "3".to_string()),
+            ]
+        );
+        assert_eq!(parsed.sections[1].pattern, "*.\\#x");
     }
 
     #[test]
