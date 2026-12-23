@@ -609,7 +609,7 @@ pub(crate) fn format_indent_with_cst<'a>(
                     // column of the comment above is its column shifted with its line.
                     let shifted = |prev: usize, col: usize| {
                         let delta = cont_delta[prev]
-                            .unwrap_or_else(|| ctx.line_delta(prev, &line_target_cols));
+                            .unwrap_or_else(|| ctx.own_line_delta(prev, &line_target_cols));
                         (col as isize + delta).max(0) as usize
                     };
                     // The `///` lines of a documentation comment are one trivia: Roslyn puts
@@ -708,7 +708,34 @@ pub(crate) fn format_indent_with_cst<'a>(
                         keeps_comment_text = true;
                         orig_cols[line]
                     } else {
-                        aligned.or(at_construct_start).unwrap_or(normal)
+                        // A comment group before a token that has a new-line operation
+                        // starts at `PreserveLinesWithDefaultIndentation`: the base
+                        // indentation of its position, which differs from the token's own
+                        // after a nested query (whose alignment block spans the trivia that
+                        // follows it).
+                        aligned.or(at_construct_start).unwrap_or_else(|| {
+                            let default = owner_tok
+                                .filter(|&owner| {
+                                    matches!(
+                                        trivia.kind,
+                                        SyntaxKind::SingleLineComment | SyntaxKind::MultiLineComment
+                                    ) && query_clause_line_operation(cst, owner)
+                                })
+                                .and_then(|owner| {
+                                    original.base_indentation_before(
+                                        owner,
+                                        cst.tokens.len(),
+                                        &FormattedColumns {
+                                            cst,
+                                            line_map: &line_map,
+                                            line_target_cols: &line_target_cols,
+                                            first_tok_on_line: &first_tok_on_line,
+                                            tab_width: options.tab_width,
+                                        },
+                                    )
+                                });
+                            default.unwrap_or(normal)
+                        })
                     }
                 }
             }
@@ -729,7 +756,7 @@ pub(crate) fn format_indent_with_cst<'a>(
                             - orig_open_cols as isize
                     }
                     CommentStart::AfterTrivia => cont_delta[open_line]
-                        .unwrap_or_else(|| ctx.line_delta(open_line, &line_target_cols)),
+                        .unwrap_or_else(|| ctx.own_line_delta(open_line, &line_target_cols)),
                 });
                 continue;
             }
@@ -1148,6 +1175,32 @@ impl<'a> IndentCtx<'a> {
     }
 
     fn line_delta(&self, line: usize, computed: &[Option<usize>]) -> isize {
+        if self.suppress_deltas.get() {
+            return 0;
+        }
+        // A line the newline pass split off moves what is anchored to it by the delta of the
+        // first token of its original line: `AddAnchorIndentationOperation` takes
+        // `FirstTokenOfBaseTokenLine` in the original text (`{     Foo(\n"a");` keeps `"a"`
+        // where it is when `{` stays, wherever `Foo` goes).
+        let count = self.cst.tokens.len();
+        if let Some(first) = self.first_tok_on_line[line]
+            && self.original.starts_line(first, count) == Some(false)
+        {
+            let mut base = first;
+            while base > 0 && self.original.starts_line(base, count) == Some(false) {
+                base -= 1;
+            }
+            let base_line = self.line_map.line_of(self.cst.tokens[base].token.range.start);
+            if base_line < line {
+                return self.line_delta(base_line, computed);
+            }
+        }
+        self.own_line_delta(line, computed)
+    }
+
+    /// How far `line` itself moves, for what moves with its tokens (a trailing comment, the
+    /// rest of a block comment that starts on it), not with its anchor.
+    fn own_line_delta(&self, line: usize, computed: &[Option<usize>]) -> isize {
         if self.suppress_deltas.get() {
             return 0;
         }
@@ -3254,6 +3307,29 @@ fn has_top_level_pattern_combinator(cst: &CstIndex<'_>, is_expr: usize) -> bool 
 
 /// Formatted token columns while the indentation pass runs: lines above the current one
 /// already have their target column.
+/// Whether `QueryExpressionFormattingRule.GetAdjustNewLinesOperation` gives token `idx` a
+/// new-line operation: the keyword starting a query clause (`from`, `where`, `let`, `join`,
+/// `orderby`, `group` or `select`), except the first `from` of a query expression.
+fn query_clause_line_operation(cst: &CstIndex<'_>, idx: usize) -> bool {
+    let entry = &cst.tokens[idx];
+    if !entry.token.kind.is_keyword()
+        || !matches!(
+            entry.token.text.as_str(),
+            "from" | "where" | "let" | "join" | "orderby" | "group" | "select"
+        )
+    {
+        return false;
+    }
+    let clause = &cst.nodes[entry.parent];
+    if clause.kind != SyntaxKind::QueryClause || clause.first_tok != idx {
+        return false;
+    }
+    let Some(query) = clause.parent else {
+        return false;
+    };
+    cst.nodes[query].kind == SyntaxKind::QueryExpression && cst.nodes[query].first_tok != idx
+}
+
 struct FormattedColumns<'c, 'a> {
     cst: &'c CstIndex<'a>,
     line_map: &'c LineMap<'c>,

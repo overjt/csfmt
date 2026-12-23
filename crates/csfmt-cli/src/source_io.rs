@@ -1,9 +1,14 @@
 //! Reading and writing C# source files: encoding detection and atomic writes.
 //!
 //! Like Roslyn (`EncodedStringText`), a file is decoded from its byte order mark
-//! (UTF-8, UTF-16 LE/BE), otherwise as UTF-8 when valid, otherwise with the legacy
-//! Windows-1252 code page. It is written back in the same encoding unless `charset` in
-//! `.editorconfig` asks for another one, as `dotnet format` does.
+//! (UTF-8, UTF-16 LE/BE), otherwise as UTF-8 when valid, otherwise with Roslyn's fallback
+//! encoding: `Encoding.GetEncoding(0)`, the operating system's ANSI code page. That is
+//! Windows-1252 on (western) Windows, and UTF-8 everywhere else. Every decoder replaces
+//! invalid sequences with `U+FFFD` (.NET's replacement fallback, which, like
+//! `String::from_utf8_lossy`, replaces each maximal invalid subpart). A file is written
+//! back in the same encoding unless `charset` in `.editorconfig` asks for another one, as
+//! `dotnet format` does; a file whose text and encoding do not change is not written, so
+//! its invalid bytes stay.
 
 use std::fs;
 use std::io::{self, Write};
@@ -43,37 +48,47 @@ pub fn decode(bytes: Vec<u8>) -> Result<SourceText, String> {
         return Err("UTF-32 encoded files are not supported".to_string());
     }
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
-        return decode_utf16(rest, u16::from_le_bytes).map(|text| SourceText {
-            text,
+        return Ok(SourceText {
+            text: decode_utf16(rest, u16::from_le_bytes),
             encoding: SourceEncoding::Utf16Le,
         });
     }
     if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
-        return decode_utf16(rest, u16::from_be_bytes).map(|text| SourceText {
-            text,
+        return Ok(SourceText {
+            text: decode_utf16(rest, u16::from_be_bytes),
             encoding: SourceEncoding::Utf16Be,
         });
     }
+    let has_bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
     match String::from_utf8(bytes) {
         Ok(text) => Ok(SourceText {
             text,
             encoding: SourceEncoding::Utf8,
         }),
-        Err(err) => Ok(SourceText {
+        // Without a byte order mark, Roslyn's fallback is the ANSI code page.
+        Err(err) if cfg!(windows) && !has_bom => Ok(SourceText {
             text: err.as_bytes().iter().map(|&b| windows_1252_to_char(b)).collect(),
             encoding: SourceEncoding::Windows1252,
+        }),
+        Err(err) => Ok(SourceText {
+            text: String::from_utf8_lossy(err.as_bytes()).into_owned(),
+            encoding: SourceEncoding::Utf8,
         }),
     }
 }
 
-fn decode_utf16(bytes: &[u8], from: fn([u8; 2]) -> u16) -> Result<String, String> {
-    if !bytes.len().is_multiple_of(2) {
-        return Err("invalid UTF-16 file (odd number of bytes)".to_string());
+/// Decodes UTF-16 like .NET's `UnicodeEncoding`: a lone surrogate, or a trailing odd byte,
+/// becomes `U+FFFD`.
+fn decode_utf16(bytes: &[u8], from: fn([u8; 2]) -> u16) -> String {
+    let (pairs, odd) = bytes.as_chunks::<2>();
+    let units = pairs.iter().map(|&pair| from(pair));
+    let mut text: String = char::decode_utf16(units)
+        .map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect();
+    if !odd.is_empty() {
+        text.push(char::REPLACEMENT_CHARACTER);
     }
-    let units = bytes.as_chunks::<2>().0.iter().map(|&pair| from(pair));
-    char::decode_utf16(units)
-        .collect::<Result<String, _>>()
-        .map_err(|err| format!("invalid UTF-16 file: {err}"))
+    text
 }
 
 /// The encoding a file is written with: the `charset` from `.editorconfig`, or the
@@ -212,14 +227,48 @@ mod tests {
             assert_eq!(encode(&decoded.text, enc), bytes);
         }
 
-        // Invalid UTF-8 falls back to Windows-1252 and round-trips byte for byte.
+        // Windows-1252 text still round-trips byte for byte when written as such.
         let legacy: Vec<u8> = b"// caf\xE9 \x80 \x81\nclass C { }\n".to_vec();
-        let decoded = decode(legacy.clone()).unwrap();
-        assert_eq!(decoded.encoding, SourceEncoding::Windows1252);
-        assert!(decoded.text.contains("café €"));
-        assert_eq!(encode(&decoded.text, decoded.encoding), legacy);
+        let text: String = legacy.iter().map(|&b| windows_1252_to_char(b)).collect();
+        assert!(text.contains("café €"));
+        assert_eq!(encode(&text, SourceEncoding::Windows1252), legacy);
 
         assert!(decode(vec![0xFF, 0xFE, 0x00, 0x00]).is_err());
+    }
+
+    #[test]
+    fn invalid_utf8_falls_back_to_the_ansi_code_page() {
+        // Checked with dotnet format on macOS: every maximal invalid subpart becomes one
+        // U+FFFD (an overlong or surrogate sequence one per byte, a truncated sequence one).
+        let bytes = b"// \xE9\x85 \xC0\x80 \xED\xA0\x80 \xF4\x90 \xF0\x9F\x98 \xFF\n// \xE2\x82".to_vec();
+        let decoded = decode(bytes.clone()).unwrap();
+        if cfg!(windows) {
+            assert_eq!(decoded.encoding, SourceEncoding::Windows1252);
+            assert_eq!(encode(&decoded.text, decoded.encoding), bytes);
+        } else {
+            assert_eq!(decoded.encoding, SourceEncoding::Utf8);
+            let r = '\u{FFFD}';
+            assert_eq!(
+                decoded.text,
+                format!("// {r} {r}{r} {r}{r}{r} {r}{r} {r} {r}\n// {r}")
+            );
+        }
+
+        // With a byte order mark the encoding is UTF-8 on every platform.
+        let bom = b"\xEF\xBB\xBF// caf\xE9\n".to_vec();
+        let decoded = decode(bom).unwrap();
+        assert_eq!(decoded.encoding, SourceEncoding::Utf8);
+        assert_eq!(decoded.text, "\u{feff}// caf\u{FFFD}\n");
+    }
+
+    #[test]
+    fn invalid_utf16_is_replaced() {
+        // A lone surrogate and a trailing odd byte become U+FFFD (checked with dotnet format).
+        let mut bytes = vec![0xFF, 0xFE, b'a', 0, 0x00, 0xD8, b'b', 0];
+        bytes.push(b'A');
+        let decoded = decode(bytes).unwrap();
+        assert_eq!(decoded.encoding, SourceEncoding::Utf16Le);
+        assert_eq!(decoded.text, "a\u{FFFD}b\u{FFFD}");
     }
 
     #[test]
