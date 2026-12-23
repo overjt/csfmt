@@ -6764,6 +6764,156 @@ fn indentation_below_doc_comments_is_kept_only_when_roslyn_leaves_the_trivia_alo
 }
 
 #[test]
+fn a_comment_right_below_a_doc_comment_is_checked_at_the_doc_comments_indentation() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401), default options. A `///`
+    // comment's last line break belongs to it, so `CodeShapeAnalyzer` compares a comment right
+    // below it with the `///` line's indentation: when nothing else asks for formatting,
+    // the comment stays where it is (`// ReSharper ...` at column 0 in akka.net). A moved token
+    // (`WithIndentation`), a misplaced `///` line, a second comment line off its column or
+    // tabs reformat the whole trivia.
+    let options = test_options();
+    assert_ws(
+        "namespace N\n{\n    /// <summary>\n    /// x\n    /// </summary>\n// ReSharper disable once InconsistentNaming\n    public interface I\n    {\n    }\n\n    /// <summary>x</summary>\n  // two spaces\n    public interface J { }\n\n    class C\n    {\n        /// <summary>x</summary>\n// col0 member\n        void M() { }\n\n        /// <summary>x</summary>\n        // normal\n        void M2() { }\n\n        /// <summary>x</summary>\n/* block */\n        void M3() { }\n\n        /// <summary>x</summary>\n// a\n// b\n        void M4() { }\n    }\n}\n",
+        "namespace N\n{\n    /// <summary>\n    /// x\n    /// </summary>\n// ReSharper disable once InconsistentNaming\n    public interface I\n    {\n    }\n\n    /// <summary>x</summary>\n  // two spaces\n    public interface J { }\n\n    class C\n    {\n        /// <summary>x</summary>\n// col0 member\n        void M() { }\n\n        /// <summary>x</summary>\n        // normal\n        void M2() { }\n\n        /// <summary>x</summary>\n/* block */\n        void M3() { }\n\n        /// <summary>x</summary>\n        // a\n        // b\n        void M4() { }\n    }\n}\n",
+        &options,
+    );
+    assert_ws(
+        "namespace N\n{\n    /// <summary>x</summary>\n// moved token\n  public interface I\n    {\n    }\n\n  /// <summary>x</summary>\n// doc misplaced\n    public interface J { }\n\n    /// <summary>x</summary>\n// trailing ws   \n    public interface K { }\n\n    /// <summary>x</summary>\n        // deeper\n    public interface L { }\n\n    /// <summary>x</summary>\n/* multi\n   line */\n    public interface M { }\n\n    /// a\n    /// b\n// after two\n    public interface O { }\n\n    class C\n    {\n        void F()\n        {\n            /// in body\n// col0 in body\n            int x = 1;\n            /// in body\n    // indented in body\n            x++;\n        }\n\n        /// <summary>x</summary>\n// c1\n        // c2\n        int P { get; }\n\n        /// <summary>x</summary>\n        [Obsolete]\n// after attr\n        int Q { get; }\n    }\n}\n",
+        "namespace N\n{\n    /// <summary>x</summary>\n    // moved token\n    public interface I\n    {\n    }\n\n    /// <summary>x</summary>\n    // doc misplaced\n    public interface J { }\n\n    /// <summary>x</summary>\n// trailing ws   \n    public interface K { }\n\n    /// <summary>x</summary>\n        // deeper\n    public interface L { }\n\n    /// <summary>x</summary>\n/* multi\n   line */\n    public interface M { }\n\n    /// a\n    /// b\n// after two\n    public interface O { }\n\n    class C\n    {\n        void F()\n        {\n            /// in body\n// col0 in body\n            int x = 1;\n            /// in body\n    // indented in body\n            x++;\n        }\n\n        /// <summary>x</summary>\n// c1\n        // c2\n        int P { get; }\n\n        /// <summary>x</summary>\n        [Obsolete]\n        // after attr\n        int Q { get; }\n    }\n}\n",
+        &options,
+    );
+    // (Before a token continuing its declaration, `GetBaseIndentation` is not the token's
+    // column: the record parameter's comment is reformatted.)
+    assert_ws(
+        "namespace N\n{\n    enum E\n    {\n        /// <summary>x</summary>\n// enum member\n        A,\n        /// <summary>x</summary>\n  /* b */ // c\n        B,\n    }\n\n    /// <summary>x</summary>\n// one\n    #region R\n    class D { }\n    #endregion\n\n    /// <summary>x</summary>\n// one\n\n    class F { }\n\n    /// <summary>x</summary>\n    /// <remarks>y</remarks>\n// one\n// two\n    class G { }\n\n    record R(\n        /// <summary>p</summary>\n// param\n        int X);\n}\n",
+        "namespace N\n{\n    enum E\n    {\n        /// <summary>x</summary>\n// enum member\n        A,\n        /// <summary>x</summary>\n  /* b */ // c\n        B,\n    }\n\n    /// <summary>x</summary>\n// one\n    #region R\n    class D { }\n    #endregion\n\n    /// <summary>x</summary>\n// one\n\n    class F { }\n\n    /// <summary>x</summary>\n    /// <remarks>y</remarks>\n    // one\n    // two\n    class G { }\n\n    record R(\n        /// <summary>p</summary>\n        // param\n        int X);\n}\n",
+        &options,
+    );
+    let mut tabs = test_options();
+    tabs.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "class C\n{\n\t/// <summary>x</summary>\n// col0\n\tvoid M() { }\n}\n",
+        "class C\n{\n\t/// <summary>x</summary>\n\t// col0\n\tvoid M() { }\n}\n",
+        &tabs,
+    );
+}
+
+#[test]
+fn comment_lines_below_a_trailing_comment_align_with_it_when_a_blank_line_holds_spaces() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): a line of the trivia holding
+    // only whitespace (or whitespace after a token) makes `CodeShapeAnalyzer` format it, and
+    // the comment lines that follow a trailing comment then go to its column
+    // (`PreserveLinesWithFollowingPrecedingIndentation`), as in akka.net
+    // `PersistentFSMSpec.cs`. Trailing whitespace inside a comment is comment text.
+    let options = test_options();
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        F(); // trailing\n        // follows\n        // follows2\n    \n        G();\n        H(); // t2\n        // f3\n\n        I();\n        J(); // t3\n        // f4\n        K(); // t4   \n        // f5\n        L();\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        F(); // trailing\n             // follows\n             // follows2\n\n        G();\n        H(); // t2\n        // f3\n\n        I();\n        J(); // t3\n        // f4\n        K(); // t4   \n        // f5\n        L();\n    }\n}\n",
+        &options,
+    );
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        G();   \n      // c1\n        H(); // t2\n        // f3\n        /* b */\n        \n        I();\n        J(); /* t3 */\n        // f4\n\t\n        K(); // t4\n\n        // after blank\n    \n        L();\n    }\n    int f; // field\n           // more\n    \n    int g;\n}\n",
+        "class C\n{\n    void M()\n    {\n        G();\n        // c1\n        H(); // t2\n             // f3\n        /* b */\n\n        I();\n        J(); /* t3 */\n        // f4\n\n        K(); // t4\n\n        // after blank\n\n        L();\n    }\n    int f; // field\n           // more\n\n    int g;\n}\n",
+        &options,
+    );
+}
+
+#[test]
+fn doc_comment_lines_on_a_missing_tokens_line_follow_the_first_one() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): a block whose `}` is missing
+    // before a type declaration puts the `///` comment on the missing token's line, where it
+    // keeps its column; Roslyn (`FormatDocumentComment`) puts its following lines at that
+    // column (orleans `IRelationalStorage.cs`, where the namespace is chosen by `#if`).
+    let options = test_options();
+    assert_ws(
+        "{\n    /// <summary>\n    /// A.\n    /// </summary>\n#if X\n#endif\n    interface I\n    {\n    }\n}\n",
+        "{\n    /// <summary>\n    /// A.\n    /// </summary>\n#if X\n#endif\n    interface I\n{\n}\n}\n",
+        &options,
+    );
+    assert_ws(
+        "{\n    /// <summary>\n        /// A.\n  /// </summary>\n#if X\n#endif\n    interface I\n    {\n    }\n}\n",
+        "{\n    /// <summary>\n    /// A.\n    /// </summary>\n#if X\n#endif\n    interface I\n{\n}\n}\n",
+        &options,
+    );
+    let mut tabs = test_options();
+    tabs.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "{\n    /// <summary>\n        /// A.\n  /// </summary>\n#if X\n#endif\n    interface I\n    {\n    }\n}\n",
+        "{\n\t/// <summary>\n\t/// A.\n\t/// </summary>\n#if X\n#endif\n\tinterface I\n{\n}\n}\n",
+        &tabs,
+    );
+}
+
+#[test]
+fn blank_lines_with_whitespace_stay_in_comment_trivia_of_a_declaration_with_ignored_spacing() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): with
+    // `csharp_space_around_declaration_statements = ignore`, spacing is suppressed in a
+    // declaration, so `ComplexTrivia.ShouldFormat` leaves trivia holding a comment or a
+    // directive alone when no operation moves its token: its whitespace-only lines keep
+    // their tabs or spaces (linq2db `JoinOptimizeTests.cs`, `#region` lines in a query).
+    // Plain whitespace trivia and trivia outside a declaration are still rewritten.
+    let mut options = test_options();
+    options.space_around_declaration_statements = DeclarationStatementSpacing::Ignore;
+    let input = "class C\n{\n\tint f = 1 +\n\t\t// c\n\t\t\n\t\t2;\n\tvoid M()\n\t{\n\t\tvar a = 1 +   \n\t\t\t// c\n\t\t\t\n\t\t\t2;\n\t\tvar b = 1 +\n#if X\n\t\t\t\n#endif\n\t\t\t\n\t\t\t2;\n\t\tvar c = 1 +\n\t\t\t\n\t\t\t2;\n\t\tvar d = 1 +\n\t\t\t/* b */\n   \n          3;\n\t\tvar e = from x in y\n\t\t\t\t// c\n\t\t\t\t\n\t\t\t\tselect x;\n\t\tFoo(1,\n\t\t\t// c\n\t\t\t\n\t\t\t2);\n\t}\n}\n";
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(input, "class C\n{\n\tint f = 1 +\n\t\t// c\n\t\t\n\t\t2;\n\tvoid M()\n\t{\n\t\tvar a = 1 +   \n\t\t\t// c\n\t\t\t\n\t\t\t2;\n\t\tvar b = 1 +\n#if X\n\t\t\t\n#endif\n\t\t\t\n\t\t\t2;\n\t\tvar c = 1 +\n\n\t\t\t2;\n\t\tvar d = 1 +\n\t\t\t/* b */\n   \n          3;\n\t\tvar e = from x in y\n\t\t\t\t// c\n\t\t\t\t\n\t\t\t\tselect x;\n\t\tFoo(1,\n\t\t\t// c\n\n\t\t\t2);\n\t}\n}\n", &options);
+    options.indent_style = IndentStyle::Space;
+    assert_ws(input, "class C\n{\n    int f = 1 +\n\t\t// c\n\t\t\n\t\t2;\n    void M()\n    {\n        var a = 1 +   \n\t\t\t// c\n\t\t\t\n\t\t\t2;\n        var b = 1 +\n#if X\n\t\t\t\n#endif\n\t\t\t\n\t\t\t2;\n        var c = 1 +\n\n            2;\n        var d = 1 +\n\t\t\t/* b */\n   \n          3;\n        var e = from x in y\n\t\t\t\t// c\n\t\t\t\t\n\t\t\t\tselect x;\n        Foo(1,\n            // c\n\n            2);\n    }\n}\n", &options);
+}
+
+#[test]
+fn continuation_lines_of_a_file_scoped_namespace_name_keep_their_place() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): a file-scoped namespace is a
+    // member declaration for `AnchorIndentationFormattingRule`, so the continuation lines
+    // of its name keep their column relative to `namespace` (EventStore
+    // `namespace A.B.\n\trecovery;`), written again with tabs under `indent_style = tab`.
+    let options = test_options();
+    assert_ws(
+        "namespace A.B.\n      recovery;\n\nclass C { }\n",
+        "namespace A.B.\n      recovery;\n\nclass C { }\n",
+        &options,
+    );
+    let mut tabs = test_options();
+    tabs.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "namespace A.B.\n      recovery;\n\nclass C { }\n",
+        "namespace A.B.\n\t  recovery;\n\nclass C { }\n",
+        &tabs,
+    );
+    assert_ws(
+        "  namespace A.B.\n      recovery;\n\nclass C { }\n",
+        "namespace A.B.\n\trecovery;\n\nclass C { }\n",
+        &tabs,
+    );
+    assert_ws(
+        "namespace A.B. // c\n      recovery // d\n  ;\n\nclass C { }\n",
+        "namespace A.B. // c\n\t  recovery // d\n  ;\n\nclass C { }\n",
+        &tabs,
+    );
+    assert_ws(
+        "namespace A.\n    B.\n        C;\nclass C\n{\n    int x =\n        1;\n}\n",
+        "namespace A.\n\tB.\n\t\tC;\n\nclass C\n{\n\tint x =\n\t\t1;\n}\n",
+        &tabs,
+    );
+}
+
+#[test]
+fn a_nullable_type_argument_in_a_lambda_does_not_take_the_conditionals_colon() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401), `indent_style = tab`: in
+    // `b\n? (_, _) => F<object?>(null)\n: (d, h) => ...` the `?` of `object?` is a type
+    // argument's, so the `:` closes the conditional and `b ?` is no nullable lambda return
+    // type. Its `:` line is rewritten with tabs like the `?` line (EventStore
+    // `SystemConsumer.cs`).
+    let mut tabs = test_options();
+    tabs.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "class C\n{\n\tvoid M()\n\t{\n        D = O.S\n            ? (_, _) => V.F<object?>(null)\n            : (d, h) => O.S(d, h);\n\t}\n}\n",
+        "class C\n{\n\tvoid M()\n\t{\n\t\tD = O.S\n\t\t\t? (_, _) => V.F<object?>(null)\n\t\t\t: (d, h) => O.S(d, h);\n\t}\n}\n",
+        &tabs,
+    );
+}
+
+#[test]
 fn indent_braces_moves_only_the_anonymous_method_braces_roslyn_places() {
     // Checked with `dotnet format whitespace` (SDK 10.0.401): `csharp_indent_braces` gives
     // the braces of an anonymous method (not of a lambda) an indent block, but a `{` already
