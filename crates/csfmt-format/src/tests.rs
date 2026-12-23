@@ -7472,3 +7472,15 @@ fn stray_close_brace_in_a_type_ends_it() {
     let input = "class C\n{\n    int x;\n    }\n    public int P { get; }\n}\n";
     assert_ws(input, input, &test_options());
 }
+
+#[test]
+fn comment_after_a_skipped_close_brace_is_left_as_written() {
+    // Verified with `dotnet format whitespace`: the type's `}` is skipped trivia of the moved
+    // method, and the comment after it in that trivia keeps its column.
+    let input = "namespace N\n{\n    class C\n    {\n    }\n      // lead\n    void M() { }\n}\n";
+    let expected = "namespace N\n{\n    class C\n    {\n    }\n      // lead\n    void M() { }\n    }\n";
+    assert_ws(input, expected, &test_options());
+    let input = "namespace N\n{\n    class C\n    {\n    }\n        void M()\n    {\n    F();\n    }\n\n    // comment\n    public int X;\n    class D\n    {\n        void N() { }\n    }\n}\n";
+    let expected = "namespace N\n{\n    class C\n    {\n    }\n        void M()\n        {\n            F();\n        }\n\n        // comment\n        public int X;\n    class D\n    {\n        void N() { }\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}

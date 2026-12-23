@@ -479,6 +479,10 @@ pub(crate) fn format_indent_with_cst<'a>(
                 }
             }
             LineAnchor::LeadingTrivia { trivia, owner_tok } => {
+                // Trivia holding a skipped token is left as written (`ComplexTrivia`).
+                if skipped.keeps_gap_before(owner_tok.unwrap_or(cst.tokens.len())) {
+                    continue;
+                }
                 if trivia.kind == SyntaxKind::PreprocessorDirective {
                     let trimmed_after_hash = trivia.text.trim_start_matches('#').trim_start();
                     if trimmed_after_hash.starts_with("region")
