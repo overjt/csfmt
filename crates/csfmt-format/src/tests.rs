@@ -1225,6 +1225,20 @@ fn unmoved_else_keeps_the_directives_before_it() {
     assert_ws(input, expected, &opts);
 }
 
+/// A clause keyword left to its anchor moves with its whole line: a `/* */` comment before it
+/// on that line shifts by the anchor's delta too (`/* f */ else` after a joined `} else if`
+/// moves 2 columns). Verified with `dotnet format whitespace`.
+#[test]
+fn block_comment_before_an_anchored_clause_keyword_moves_with_its_line() {
+    let input = "class C\n{\n    void M()\n    {\n        try\n        {\n        }\n        // c\n        /* d */ catch\n        {\n        }\n        /* e */ finally\n        {\n        }\n        if (a)\n        {\n        }\n        else if (b)\n        {\n        }\n          /* f */ else\n        {\n        }\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        try\n        {\n        }\n        // c\n        /* d */ catch\n        {\n        }\n        /* e */ finally\n        {\n        }\n        if (a)\n        {\n        } else if (b)\n        {\n        }\n            /* f */ else\n        {\n        }\n    }\n}\n";
+    let mut opts = test_options();
+    opts.new_line_before_else = false;
+    opts.new_line_before_catch = false;
+    opts.new_line_before_finally = false;
+    assert_ws(input, expected, &opts);
+}
+
 /// `csharp_space_around_declaration_statements = ignore`: Spacing is suppressed from the first to the last token of fields, events, local
 /// declarations (using declarations too) and enum members; properties, assignments and `for`
 /// headers are spaced as usual.

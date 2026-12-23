@@ -2105,7 +2105,13 @@ impl<'a> IndentCtx<'a> {
             || self.kr_anchored_pattern_brace(tok_idx))
             && let Some(cols) = self.anchored_cols(tok_idx, computed)
         {
-            return cols;
+            // The whole line moves by the anchor's delta, also a `/* */` comment before the
+            // token on it: the line starts that much before the token's new column.
+            let before = self
+                .original
+                .column(tok_idx, cst.tokens.len())
+                .map_or(0, |own| own.saturating_sub(orig_tok_cols));
+            return cols.saturating_sub(before);
         }
 
         if let Some(cols) = self.property_pattern_indent(tok_idx, tok_line, path, computed) {
