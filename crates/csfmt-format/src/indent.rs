@@ -284,6 +284,7 @@ pub(crate) fn format_indent_with_cst<'a>(
     let pattern_braces = PatternBraces::build(cst, &missing);
     let skipped = SkippedTokens::build(cst, errors);
     let declaration_pairs = crate::spacing::suppressed_declaration_gaps(cst, options, true);
+    let nesting_cols: Vec<std::cell::Cell<Option<usize>>> = vec![std::cell::Cell::new(None); num_lines];
     let ctx = IndentCtx {
         cst,
         line_map: &line_map,
@@ -296,6 +297,7 @@ pub(crate) fn format_indent_with_cst<'a>(
         for_trivia: std::cell::Cell::new(false),
         suppress_deltas: std::cell::Cell::new(false),
         declaration_pairs: &declaration_pairs,
+        nesting_cols: &nesting_cols,
     };
     let declarations = crate::spacing::suppressed_declaration_gaps(cst, options, false);
     let parameters = SuppressedParameters::build(cst, options.preprocessor_symbols.is_some());
@@ -352,18 +354,6 @@ pub(crate) fn format_indent_with_cst<'a>(
             matches!(anchors[line], LineAnchor::Token(t) if declaration_pairs[t]),
         );
         let target_cols = match &anchors[line] {
-            // A line whose leading whitespace touches a `#pragma warning disable format`
-            // region (the first line after `restore` too) keeps its column: the lines Roslyn
-            // places relative to it see it there.
-            LineAnchor::Token(tok_idx)
-                if *tok_idx > 0
-                    && suppressed_ranges.iter().any(|&(start, end)| {
-                        start < cst.tokens[*tok_idx].token.range.start
-                            && cst.tokens[*tok_idx - 1].token.range.end < end
-                    }) =>
-            {
-                orig_cols[line]
-            }
             LineAnchor::Token(tok_idx)
                 if frozen.freezes_line_starting_at(*tok_idx)
                     && !frozen.is_collection_expression_open(cst, *tok_idx) =>
@@ -915,6 +905,24 @@ pub(crate) fn format_indent_with_cst<'a>(
             LineAnchor::None => continue,
         };
 
+        // A line whose leading whitespace touches a `#pragma warning disable format` region
+        // (the first line after `restore` too) keeps its column: the lines Roslyn places
+        // relative to it (anchored to it, or in a relative indent block based on one of its
+        // tokens) see it there. The contents and `}` of a block opened by a `{` there are
+        // indented by nesting levels, from the column it would have had.
+        let target_cols = match anchors[line] {
+            LineAnchor::Token(tok_idx)
+                if tok_idx > 0
+                    && suppressed_ranges.iter().any(|&(start, end)| {
+                        start < cst.tokens[tok_idx].token.range.start
+                            && cst.tokens[tok_idx - 1].token.range.end < end
+                    }) =>
+            {
+                nesting_cols[line].set(Some(target_cols));
+                orig_cols[line]
+            }
+            _ => target_cols,
+        };
         line_target_cols[line] = Some(target_cols);
         let keeps_text = match anchors[line] {
             LineAnchor::Token(tok_idx) => {
@@ -1463,6 +1471,9 @@ struct IndentCtx<'a> {
     suppress_deltas: std::cell::Cell<bool>,
     /// Per token, whether the pair before it is in such a suppressed declaration.
     declaration_pairs: &'a [bool],
+    /// For a line that keeps its column because it touches a `#pragma warning disable
+    /// format` region, the column it would have had (see `nesting_target`).
+    nesting_cols: &'a [std::cell::Cell<Option<usize>>],
 }
 
 impl<'a> IndentCtx<'a> {
@@ -1772,6 +1783,16 @@ impl<'a> IndentCtx<'a> {
 
     fn line_target(&self, line: usize, computed: &[Option<usize>]) -> usize {
         computed[line].unwrap_or(self.orig_cols[line])
+    }
+
+    /// The column of the `{` line from which csfmt places a block's contents and `}` that
+    /// Roslyn indents by nesting levels (indent blocks without a base token) rather than from
+    /// a token's column: a `{` kept in place by a `#pragma warning disable format` region
+    /// counts at the column it would have had.
+    fn nesting_target(&self, line: usize, computed: &[Option<usize>]) -> usize {
+        self.nesting_cols[line]
+            .get()
+            .unwrap_or_else(|| self.line_target(line, computed))
     }
 
 
@@ -3515,8 +3536,14 @@ impl<'a> IndentCtx<'a> {
                                 + switch_braces;
                         }
                         // (An anonymous method's `{` keeps its place: its `}` gets the
-                        // `csharp_indent_braces` level relative to it.)
-                        return self.line_target(open_line, computed)
+                        // `csharp_indent_braces` level relative to it. A switch expression's
+                        // `}` is aligned with its `{`, the base of its alignment block.)
+                        let open_cols = if kind == SyntaxKind::SwitchExpression {
+                            self.line_target(open_line, computed)
+                        } else {
+                            self.nesting_target(open_line, computed)
+                        };
+                        return open_cols
                             + switch_braces
                             + if self.anonymous_method_braces_indented(node_id) { unit } else { 0 };
                     }
@@ -3708,8 +3735,10 @@ impl<'a> IndentCtx<'a> {
                             self.anchored_switch_brace_shift(path, pos, open_idx, tok_idx, computed)
                         {
                             (self.orig_cols[open_line] as isize + shift).max(0) as usize
-                        } else {
+                        } else if kind == SyntaxKind::SwitchExpression {
                             self.line_target(open_line, computed)
+                        } else {
+                            self.nesting_target(open_line, computed)
                         };
                         cols = if self.braces_indented(node_id)
                             && !braces_align_with_open_brace_line(cst, node_id)
