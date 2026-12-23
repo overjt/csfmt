@@ -1059,6 +1059,29 @@ impl<'a> IndentCtx<'a> {
         })
     }
 
+    /// The delta of the anchor whose base token starts `line`, for the lines anchored to it:
+    /// `FormattingContext.AddAnchorIndentationOperation` takes the first token of the base
+    /// token's line in the original text, so when the newline pass broke the line before
+    /// that token, the anchored lines move with the first token of its original line (when
+    /// that token still starts a line), not with the new line.
+    fn anchor_line_delta(&self, line: usize, computed: &[Option<usize>]) -> isize {
+        let cst = self.cst;
+        let count = cst.tokens.len();
+        if let Some(first) = self.first_tok_on_line[line]
+            && self.original.starts_line(first, count) == Some(false)
+        {
+            let mut base = first;
+            while base > 0 && self.original.starts_line(base, count) == Some(false) {
+                base -= 1;
+            }
+            let base_line = self.line_map.line_of(cst.tokens[base].token.range.start);
+            if base_line < line && self.first_tok_on_line[base_line] == Some(base) {
+                return self.line_delta(base_line, computed);
+            }
+        }
+        self.line_delta(line, computed)
+    }
+
     fn line_delta(&self, line: usize, computed: &[Option<usize>]) -> isize {
         if self.suppress_deltas.get() {
             return 0;
@@ -2508,7 +2531,7 @@ impl<'a> IndentCtx<'a> {
         if let Some(stmt_line) = active_stmt_anchor_line
             && tok_line > stmt_line
         {
-            let mut stmt_delta = self.line_delta(stmt_line, computed);
+            let mut stmt_delta = self.anchor_line_delta(stmt_line, computed);
             if let Some((item_line, outer)) = item_outer_anchor_line
                 && item_line == stmt_line
                 && !is_non_continuation_token(cst, tok_idx)

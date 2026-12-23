@@ -7838,3 +7838,231 @@ fn multi_line_attributed_parameter_keeps_its_inner_lines() {
         assert_ws(input, expected, &opts);
     }
 }
+
+#[test]
+fn continuation_after_a_broken_line_moves_with_its_original_line() {
+    // Verified with dotnet format: AddAnchorIndentationOperation takes the first token of the
+    // base token's line in the original text, so continuation lines of a statement the newline
+    // pass moves to a new line move with that original line (reactive FromAsyncPatternTests.cs).
+    let input = r#"class C
+{
+    void M()
+    {
+        Func<int, int> begin = (a) => { cb(
+            x); return x; };
+        Func<int, int> end = (a) => { cb(a,
+                x, () => {
+                    y(); });
+            return x; };
+        if (a) { F(1,
+            2); }
+        if (a) { F(1,
+                    2); G(3,
+              4); }
+        F(() => { return G(1,
+            2); });
+    }
+}
+"#;
+    {
+        let opts = test_options();
+        let expected = r#"class C
+{
+    void M()
+    {
+        Func<int, int> begin = (a) =>
+        {
+            cb(
+            x); return x;
+        };
+        Func<int, int> end = (a) =>
+        {
+            cb(a,
+                x, () =>
+                {
+                    y();
+                });
+            return x;
+        };
+        if (a)
+        {
+            F(1,
+            2);
+        }
+        if (a)
+        {
+            F(1,
+                    2); G(3,
+              4);
+        }
+        F(() =>
+        {
+            return G(1,
+            2);
+        });
+    }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 2;
+        let expected = r#"class C
+{
+  void M()
+  {
+    Func<int, int> begin = (a) =>
+    {
+      cb(
+        x); return x;
+    };
+    Func<int, int> end = (a) =>
+    {
+      cb(a,
+            x, () =>
+            {
+              y();
+            });
+      return x;
+    };
+    if (a)
+    {
+      F(1,
+        2);
+    }
+    if (a)
+    {
+      F(1,
+                2); G(3,
+          4);
+    }
+    F(() =>
+    {
+      return G(1,
+        2);
+    });
+  }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.preserve_single_line_statements = false;
+        let expected = r#"class C
+{
+    void M()
+    {
+        Func<int, int> begin = (a) =>
+        {
+            cb(
+            x);
+            return x;
+        };
+        Func<int, int> end = (a) =>
+        {
+            cb(a,
+                x, () =>
+                {
+                    y();
+                });
+            return x;
+        };
+        if (a)
+        {
+            F(1,
+            2);
+        }
+        if (a)
+        {
+            F(1,
+                    2);
+            G(3,
+              4);
+        }
+        F(() =>
+        {
+            return G(1,
+            2);
+        });
+    }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}
+
+#[test]
+fn split_embedded_statement_keeps_continuations_anchored_to_the_header() {
+    // Verified with dotnet format: csharp_preserve_single_line_statements = false moves an
+    // embedded statement to its own line, but its continuation lines stay anchored to the first
+    // token of its original line (`else`, `if`, `while`).
+    let input = r#"class C
+{
+    void M()
+    {
+        if (a) F(a,
+            b);
+        else F(a,
+            b);
+        if (a) { } else G(1,
+                2);
+        while (x) Run(() =>
+            3);
+    }
+}
+"#;
+    {
+        let mut opts = test_options();
+        opts.preserve_single_line_statements = false;
+        let expected = r#"class C
+{
+    void M()
+    {
+        if (a)
+            F(a,
+            b);
+        else
+            F(a,
+            b);
+        if (a)
+        { }
+        else
+            G(1,
+                2);
+        while (x)
+            Run(() =>
+            3);
+    }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.preserve_single_line_statements = false; opts.indent_size = 2;
+        let expected = r#"class C
+{
+  void M()
+  {
+    if (a)
+      F(a,
+        b);
+    else
+      F(a,
+        b);
+    if (a)
+    { }
+    else
+      G(1,
+            2);
+    while (x)
+      Run(() =>
+        3);
+  }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}
