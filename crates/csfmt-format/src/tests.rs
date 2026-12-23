@@ -13996,3 +13996,35 @@ fn collection_expression_edge_trivia_is_rewritten_when_the_edge_moves() {
         &options,
     );
 }
+
+#[test]
+fn collection_expression_edge_trivia_with_directives_and_comments_is_rewritten() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401). Whatever the trivia before a
+    // moved edge holds (documentation comments, multi-line comments, directives, disabled
+    // text), Roslyn rewrites it: comments go to the edge token's column, `#region` and
+    // `#endregion` to the base indentation of their position (the expression's contents),
+    // other directives to column 0. Inside a nested collection expression, nothing changes.
+    let mut options = test_options();
+    options.preprocessor_symbols = Some(Vec::new());
+    assert_ws(
+        "class C\n{\n      void M()\n      {\n            int[] a = [ \n              /// d\n                1,\n                2 \n                ];\n            int[] b = \n                [ \n#if X\n                1,\n#endif\n                2 \n                    #region r\n                    #endregion\n                ];\n            int[][] c = [ \n                    // x\n                    [1, \n                     2 \n                    // y\n                    ],\n                [3] \n                   /* z */ \n                ];\n            F([ \n                  // p\n                  1 \n                  /* q\n                     r */\n              ]);\n            int[] d = [\t\n\t\t\t\t// t\n\t\t\t\t1\t\n\t\t\t\t];\n      }\n}\n",
+        "class C\n{\n    void M()\n    {\n        int[] a = [\n            /// d\n            1,\n                2\n            ];\n        int[] b =\n            [\n#if X\n                1,\n#endif\n            2\n            #region r\n            #endregion\n            ];\n        int[][] c = [\n                // x\n                [1,\n                     2 \n                    // y\n                    ],\n                [3]\n            /* z */\n            ];\n        F([\n              // p\n              1\n          /* q\n             r */\n          ]);\n        int[] d = [\n            // t\n            1\n            ];\n    }\n}\n",
+        &options,
+    );
+    assert_ws(
+        "class C\n{\n      object M()\n      {\n            int[] b = \n                [ \n                    #region r\n                    // c \n                1,\n                2 \n                    #endregion\n                ];\n            return x switch\n                   {\n                       1 =>\n                           [ \n                              #region r\n                              1,\n                              2 \n                              #endregion\n   \n                           ],\n                       _ => [ \n#if X\n                              1\n#endif\n                            ]\n                   };\n      }\n}\n",
+        "class C\n{\n    object M()\n    {\n        int[] b =\n            [\n            #region r\n            // c \n            1,\n                2\n            #endregion\n            ];\n        return x switch\n        {\n            1 =>\n                [\n                #region r\n                   1,\n                              2\n                #endregion\n\n                ],\n            _ => [\n#if X\n                              1\n#endif\n                 ]\n        };\n    }\n}\n",
+        &options,
+    );
+    options.indent_size = 2;
+    assert_ws(
+        "class C\n{\n      void M()\n      {\n            int[] a = [ \n              /// d\n                1,\n                2 \n                ];\n            int[] b = \n                [ \n#if X\n                1,\n#endif\n                2 \n                    #region r\n                    #endregion\n                ];\n            int[][] c = [ \n                    // x\n                    [1, \n                     2 \n                    // y\n                    ],\n                [3] \n                   /* z */ \n                ];\n            F([ \n                  // p\n                  1 \n                  /* q\n                     r */\n              ]);\n            int[] d = [\t\n\t\t\t\t// t\n\t\t\t\t1\t\n\t\t\t\t];\n      }\n}\n",
+        "class C\n{\n  void M()\n  {\n    int[] a = [\n        /// d\n        1,\n                2\n        ];\n    int[] b =\n        [\n#if X\n                1,\n#endif\n        2\n      #region r\n      #endregion\n        ];\n    int[][] c = [\n            // x\n            [1,\n                     2 \n                    // y\n                    ],\n                [3]\n        /* z */\n        ];\n    F([\n          // p\n          1\n      /* q\n         r */\n      ]);\n    int[] d = [\n        // t\n        1\n        ];\n  }\n}\n",
+        &options,
+    );
+    assert_ws(
+        "class C\n{\n      void M()\n      {\n            int[] b = \n                [1,\n                2\n                    #region r\n                    #endregion\n                ];\n            int[] c = [1,\n                2\n                    #region r\n                    #endregion\n                ];\n      }\n}\n",
+        "class C\n{\n  void M()\n  {\n    int[] b =\n        [1,\n                2\n      #region r\n      #endregion\n        ];\n    int[] c = [1,\n                2\n      #region r\n      #endregion\n        ];\n  }\n}\n",
+        &options,
+    );
+}

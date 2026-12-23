@@ -521,6 +521,34 @@ pub(crate) fn format_indent_with_cst<'a>(
                     {
                         0
                     }
+                    // (`#region` and `#endregion` go to the base indentation of their
+                    // position, the expression's contents, like those before a frozen `}`.)
+                    Some(_) if trivia.kind == SyntaxKind::PreprocessorDirective => {
+                        let columns = FormattedColumns {
+                            cst,
+                            line_map: &line_map,
+                            line_target_cols: &line_target_cols,
+                            first_tok_on_line: &first_tok_on_line,
+                            tab_width: options.tab_width,
+                        };
+                        let base_before =
+                            |tok: usize| original.base_indentation_before(tok, cst.tokens.len(), &columns);
+                        let cols = match regions
+                            .get_or_insert_with(|| RegionRules::build(cst, source, options))
+                            .rule(trivia.range.start)
+                        {
+                            RegionRule::Preserve => Some(orig_cols[line]),
+                            RegionRule::NotRegion => Some(0),
+                            RegionRule::MatchRegion(region_owner) => {
+                                base_before(region_owner.unwrap_or(*owner))
+                            }
+                            RegionRule::Default => base_before(*owner),
+                        };
+                        match cols {
+                            Some(cols) => cols,
+                            None => continue,
+                        }
+                    }
                     Some(delta) => {
                         let owner_line = line_map.line_of(cst.tokens[*owner].token.range.start);
                         (orig_cols[owner_line] as isize + delta).max(0) as usize
@@ -1077,15 +1105,6 @@ pub(crate) fn format_indent_with_cst<'a>(
             .iter()
             .chain(&cst.tokens[idx].token.leading_trivia)
             .collect();
-        // (Directives, disabled text and comments over several lines are left to the other
-        // rules.)
-        if trivia.iter().any(|t| match t.kind {
-            SyntaxKind::Whitespace | SyntaxKind::EndOfLine | SyntaxKind::SingleLineComment => false,
-            SyntaxKind::MultiLineComment => line_map.line_of(t.range.start) != line_map.line_of(t.range.end),
-            _ => true,
-        }) {
-            continue;
-        }
         for pair in trivia.windows(2) {
             if pair[0].kind == SyntaxKind::Whitespace && pair[1].kind == SyntaxKind::EndOfLine {
                 strip_trailing[line_map.line_of(pair[0].range.start)] = true;
