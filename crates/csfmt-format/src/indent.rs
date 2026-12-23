@@ -4434,10 +4434,12 @@ fn block_statement_line_operation(cst: &CstIndex<'_>, idx: usize, options: &Form
     if let Some(new_line) = clause {
         return new_line && cst.tokens[prev].token.kind == SyntaxKind::CloseBrace;
     }
+    // (A section's block `{` after the label gets its new line from
+    // `csharp_new_line_before_open_brace`, or none.)
     if cst.tokens[prev].token.kind == SyntaxKind::Colon
         && cst.nodes[cst.tokens[prev].parent].kind == SyntaxKind::SwitchLabel
     {
-        return true;
+        return cst.tokens[idx].token.kind != SyntaxKind::OpenBrace;
     }
     if !matches!(
         cst.tokens[prev].token.kind,

@@ -12692,3 +12692,26 @@ fn comments_before_clause_keywords_and_in_other_blocks_of_a_shifted_lambda_body(
         &options,
     );
 }
+
+#[test]
+fn a_comment_between_a_switch_label_and_its_section_block_follows_the_brace_option() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401). A statement after a switch
+    // label's `:` gets a new-line operation, so a comment before it goes to its base
+    // indentation; a section's block `{` only gets one from
+    // `csharp_new_line_before_open_brace`. Without it, the comment takes the `{`'s column.
+    let mut options = test_options();
+    options.indent_size = 2;
+    options.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        switch (c)\n        {\n            case 1:\n            case 2:\n            // between label and block\n            //case 3:\n            {\n                Go();\n                break;\n            }\n            case 4:\n                // before statement\n                Go();\n                break;\n        }\n        Run(() =>\n        {\n            switch (c)\n            {\n                case 1:\n                // in lambda between label and block\n                {\n                    Go();\n                    break;\n                }\n            }\n        });\n    }\n}\n",
+        "class C {\n  void M() {\n    switch (c) {\n      case 1:\n      case 2:\n      // between label and block\n      //case 3:\n      {\n          Go();\n          break;\n        }\n      case 4:\n        // before statement\n        Go();\n        break;\n    }\n    Run(() => {\n      switch (c) {\n        case 1:\n        // in lambda between label and block\n        {\n            Go();\n            break;\n          }\n      }\n    });\n  }\n}\n",
+        &options,
+    );
+    let mut options = test_options();
+    options.indent_size = 2;
+    assert_ws(
+        "class C\n{\n    void M()\n    {\n        switch (c)\n        {\n            case 1:\n            case 2:\n            // between label and block\n            //case 3:\n            {\n                Go();\n                break;\n            }\n            case 4:\n                // before statement\n                Go();\n                break;\n        }\n        Run(() =>\n        {\n            switch (c)\n            {\n                case 1:\n                // in lambda between label and block\n                {\n                    Go();\n                    break;\n                }\n            }\n        });\n    }\n}\n",
+        "class C\n{\n  void M()\n  {\n    switch (c)\n    {\n      case 1:\n      case 2:\n        // between label and block\n        //case 3:\n        {\n          Go();\n          break;\n        }\n      case 4:\n        // before statement\n        Go();\n        break;\n    }\n    Run(() =>\n    {\n      switch (c)\n      {\n        case 1:\n          // in lambda between label and block\n          {\n            Go();\n            break;\n          }\n      }\n    });\n  }\n}\n",
+        &options,
+    );
+}
