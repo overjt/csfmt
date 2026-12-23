@@ -6707,6 +6707,23 @@ fn doc_comment_lines_on_a_missing_tokens_line_follow_the_first_one() {
 }
 
 #[test]
+fn blank_lines_with_whitespace_stay_in_comment_trivia_of_a_declaration_with_ignored_spacing() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): with
+    // `csharp_space_around_declaration_statements = ignore`, spacing is suppressed in a
+    // declaration, so `ComplexTrivia.ShouldFormat` leaves trivia holding a comment or a
+    // directive alone when no operation moves its token: its whitespace-only lines keep
+    // their tabs or spaces (linq2db `JoinOptimizeTests.cs`, `#region` lines in a query).
+    // Plain whitespace trivia and trivia outside a declaration are still rewritten.
+    let mut options = test_options();
+    options.space_around_declaration_statements = DeclarationStatementSpacing::Ignore;
+    let input = "class C\n{\n\tint f = 1 +\n\t\t// c\n\t\t\n\t\t2;\n\tvoid M()\n\t{\n\t\tvar a = 1 +   \n\t\t\t// c\n\t\t\t\n\t\t\t2;\n\t\tvar b = 1 +\n#if X\n\t\t\t\n#endif\n\t\t\t\n\t\t\t2;\n\t\tvar c = 1 +\n\t\t\t\n\t\t\t2;\n\t\tvar d = 1 +\n\t\t\t/* b */\n   \n          3;\n\t\tvar e = from x in y\n\t\t\t\t// c\n\t\t\t\t\n\t\t\t\tselect x;\n\t\tFoo(1,\n\t\t\t// c\n\t\t\t\n\t\t\t2);\n\t}\n}\n";
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(input, "class C\n{\n\tint f = 1 +\n\t\t// c\n\t\t\n\t\t2;\n\tvoid M()\n\t{\n\t\tvar a = 1 +   \n\t\t\t// c\n\t\t\t\n\t\t\t2;\n\t\tvar b = 1 +\n#if X\n\t\t\t\n#endif\n\t\t\t\n\t\t\t2;\n\t\tvar c = 1 +\n\n\t\t\t2;\n\t\tvar d = 1 +\n\t\t\t/* b */\n   \n          3;\n\t\tvar e = from x in y\n\t\t\t\t// c\n\t\t\t\t\n\t\t\t\tselect x;\n\t\tFoo(1,\n\t\t\t// c\n\n\t\t\t2);\n\t}\n}\n", &options);
+    options.indent_style = IndentStyle::Space;
+    assert_ws(input, "class C\n{\n    int f = 1 +\n\t\t// c\n\t\t\n\t\t2;\n    void M()\n    {\n        var a = 1 +   \n\t\t\t// c\n\t\t\t\n\t\t\t2;\n        var b = 1 +\n#if X\n\t\t\t\n#endif\n\t\t\t\n\t\t\t2;\n        var c = 1 +\n\n            2;\n        var d = 1 +\n\t\t\t/* b */\n   \n          3;\n        var e = from x in y\n\t\t\t\t// c\n\t\t\t\t\n\t\t\t\tselect x;\n        Foo(1,\n            // c\n\n            2);\n    }\n}\n", &options);
+}
+
+#[test]
 fn indent_braces_moves_only_the_anonymous_method_braces_roslyn_places() {
     // Checked with `dotnet format whitespace` (SDK 10.0.401): `csharp_indent_braces` gives
     // the braces of an anonymous method (not of a lambda) an indent block, but a `{` already

@@ -942,8 +942,11 @@ pub(crate) fn format_indent_with_cst<'a>(
         }
     }
 
-    // Lines of the trivia before a token of a frozen initializer when it holds a comment.
-    let frozen_comment_lines = (!frozen.is_empty()).then(|| {
+    // Lines of the trivia before a token of a frozen initializer when it holds a comment, and
+    // of the trivia holding a comment or directive before a token of a declaration whose
+    // spacing is suppressed, when that token's line does not move: Roslyn leaves such trivia
+    // alone (`ComplexTrivia.ShouldFormat`), whitespace-only lines included.
+    let frozen_comment_lines = (!frozen.is_empty() || declarations.iter().any(|&d| d)).then(|| {
         let mut lines = vec![false; num_lines];
         for idx in 1..cst.tokens.len() {
             let token = cst.tokens[idx].token;
@@ -953,7 +956,14 @@ pub(crate) fn format_indent_with_cst<'a>(
                 .iter()
                 .chain(&token.leading_trivia)
                 .any(|t| matches!(t.kind, SyntaxKind::SingleLineComment | SyntaxKind::MultiLineComment));
-            if has_comment && frozen.freezes_gap_before(idx) {
+            let declaration_kept = declarations[idx] && complex_gap(cst, idx) && {
+                let owner_line = line_map.line_of(token.range.start);
+                first_tok_on_line[owner_line] == Some(idx)
+                    && line_target_cols[owner_line].is_some_and(|target| {
+                        target == leading_ws_cols(line_map.line_content(owner_line), options.tab_width)
+                    })
+            };
+            if (has_comment && frozen.freezes_gap_before(idx)) || declaration_kept {
                 let first = line_map.line_of(cst.tokens[idx - 1].token.range.end);
                 let last = line_map.line_of(token.range.start);
                 for slot in &mut lines[first..=last] {
