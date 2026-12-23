@@ -7091,6 +7091,32 @@ fn endregion_takes_the_indentation_of_its_region_when_reformatted() {
 }
 
 #[test]
+fn endregion_at_its_base_indentation_moves_when_its_trivia_is_reformatted_anyway() {
+    // Verified with `dotnet format whitespace`: `CodeShapeAnalyzer` formats the trivia for
+    // a blank line holding spaces, a line ending with spaces, a comment away from its base
+    // indentation, or a token that moves (`ComplexTrivia.WithIndentation`); the `#endregion`
+    // then gets its `#region`'s base indentation (`CSharpTriviaFormatter`) even when it was
+    // already at its own.
+    let input = "#region a\npublic class C\n{\n    void M()\n    {\n        F();\n    }\n\n    #endregion\n    \n    int x;\n}\n";
+    let expected = "#region a\npublic class C\n{\n    void M()\n    {\n        F();\n    }\n\n#endregion\n\n    int x;\n}\n";
+    assert_ws(input, expected, &test_options());
+    let head = "class C\n{\n    void M()\n    {\n        #region a\n        F(o =>\n        {\n            o.X = 1;";
+    let tail = "            o.Y();\n        });\n    }\n}\n";
+    for (gap, expected_gap) in [
+        ("\n            \n            #endregion\n", "\n\n        #endregion\n"),
+        ("   \n            #endregion\n", "\n        #endregion\n"),
+        ("\n            // c\n           // d\n            #endregion\n", "\n            // c\n            // d\n        #endregion\n"),
+    ] {
+        assert_ws(&format!("{head}{gap}{tail}"), &format!("{head}{expected_gap}{tail}"), &test_options());
+    }
+    let input = format!("{head}\n            #endregion\n  {tail}");
+    assert_ws(&input, &format!("{head}\n        #endregion\n{tail}"), &test_options());
+    // Without such a reason the `#endregion` stays at its base indentation.
+    let kept = format!("{head}\n\n            #endregion\n{tail}");
+    assert_ws(&kept, &kept, &test_options());
+}
+
+#[test]
 fn whitespace_after_block_comments_before_line_breaks_is_removed() {
     // Verified with `dotnet format whitespace`.
     let input = "class C\n{\n    int a; /* x */   \n    /* y */   \n    /* z\n     */   \n    int b;\n    int c; /* w\n */   \n    int d;\n}\n";
@@ -14375,4 +14401,25 @@ fn a_block_opened_by_a_kept_brace_is_indented_by_nesting_levels() {
     options.indent_size = 2;
     options.indent_braces = true;
     assert_ws(input, "class C\n  {\n#pragma warning disable IDE0055\n        public C(int x)\n#pragma warning restore IDE0055\n        {\n    }\n\n  void K()\n    {\n#pragma warning disable format\n          if (a) {\n#pragma warning restore format\n          H();\n      }\n#pragma warning disable format\n          if (a)\n#pragma warning restore format\n          {\n      F(() =>\n      {\n        G();\n      });\n      }\n    }\n  }\n", &options);
+}
+
+#[test]
+fn a_query_cast_on_the_line_before_keeps_its_clauses_together() {
+    // Verified with `dotnet format whitespace`: `(T)` then a query on the next lines is a cast
+    // of the whole query (no missing token before its second clause, so no blank line when
+    // the indentation changes).
+    let mut options = test_options();
+    options.indent_style = IndentStyle::Tab;
+    let input = "class C\n{\n    void M()\n    {\n        var app = (T<int>)\n            from _1 in reset()\n            from _2 in innerLoop(3)\n            select r;\n    }\n}\n";
+    let expected = "class C\n{\n\tvoid M()\n\t{\n\t\tvar app = (T<int>)\n\t\t\tfrom _1 in reset()\n\t\t\tfrom _2 in innerLoop(3)\n\t\t\tselect r;\n\t}\n}\n";
+    assert_ws(input, expected, &options);
+}
+
+#[test]
+fn a_query_operand_of_any_operator_is_the_whole_query() {
+    // Verified with `dotnet format whitespace`: Roslyn reads a query at any precedence, so the
+    // clauses of a query after `+`, `await` or `!` are aligned with its `from`.
+    let input = "class C\n{\n    async void M()\n    {\n        var a = b ??\n            from x in xs\n            from y in ys\n            select y;\n        var c = d + from x in xs\n            from y in ys\n            select y;\n        var e = await from x in xs\n            from y in ys\n            select y;\n        var f = !from x in xs\n            from y in ys\n            select y;\n        var g = h is T && from x in xs\n            where x\n            select y;\n    }\n}\n";
+    let expected = "class C\n{\n    async void M()\n    {\n        var a = b ??\n            from x in xs\n            from y in ys\n            select y;\n        var c = d + from x in xs\n                    from y in ys\n                    select y;\n        var e = await from x in xs\n                      from y in ys\n                      select y;\n        var f = !from x in xs\n                 from y in ys\n                 select y;\n        var g = h is T && from x in xs\n                          where x\n                          select y;\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
 }

@@ -4112,10 +4112,10 @@ impl Parser {
     }
 
     fn parse_expr_bp(&mut self, min_bp: u8) -> SyntaxElement {
-        // A query starts at any precedence: Roslyn's `parseUnaryOrPrimaryExpression` checks
-        // `IsQueryExpression` for every operand, so `+from x in xs ...`, `(T)from ...`,
-        // `await from ...` and `a + from ...` hold a query (`WRN_PrecedenceInversion`), whose
-        // body then runs as far as it does at the top.
+        // Roslyn's `ParseSubExpressionCore` reads a query at any precedence (a precedence
+        // inversion is only a warning: `WRN_PrecedenceInversion`): `a ?? from x in xs ...
+        // select x`, `+from ...`, `!from ...`, `a + from ...`, and the operand of a cast or
+        // `await`, take the whole query.
         if self.looks_like_query_expression() {
             return SyntaxElement::Node(self.parse_query_expression());
         }
@@ -4402,6 +4402,7 @@ impl Parser {
             let ty = self.parse_type();
             children.push(ty);
             self.expect_kind(SyntaxKind::CloseParen, "expected ')' in cast", &mut children);
+            // (A query operand is the whole query: see `parse_expr_bp`.)
             let operand = self.parse_expr_bp(27);
             children.push(operand);
             return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::CastExpression, children));

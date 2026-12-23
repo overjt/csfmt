@@ -1495,3 +1495,45 @@ fn branch_directives_follow_roslyns_directive_nesting() {
     let branches = csfmt_syntax::branch_directives(&source[offset(6)..], &[]);
     assert_eq!(branches.taken, vec![0, offset(15) - offset(6)]);
 }
+
+#[test]
+fn a_cast_operand_can_be_a_whole_query() {
+    // Roslyn's `ParseSubExpressionCore` reads a query at any precedence (a precedence
+    // inversion is only a warning): the cast applies to the whole query, all its clauses.
+    for src in [
+        "class C { object M() => (T<U>)\n    from a in xs\n    from b in ys\n    select b; }",
+        "class C { void M() { var q = (int)from x in xs let y = x group y by x into g select g; } }",
+    ] {
+        let parsed = assert_clean_parse(src);
+        let cast = parsed
+            .syntax()
+            .descendants()
+            .find(|n| n.kind() == SyntaxKind::CastExpression)
+            .expect("cast");
+        let query = cast
+            .children_by_kind(SyntaxKind::QueryExpression)
+            .next()
+            .expect("query operand");
+        assert!(query.text().ends_with("select b") || query.text().ends_with("select g"));
+    }
+}
+
+#[test]
+fn an_operator_operand_can_be_a_whole_query() {
+    // Roslyn's `ParseSubExpressionCore` checks for a query before anything else at every
+    // precedence: the right operand of a binary operator, and the operand of a prefix operator
+    // or `await`, is the whole query.
+    for (src, kind) in [
+        ("class C { object M() => a ?? from x in xs from y in ys select y; }", SyntaxKind::BinaryExpression),
+        ("class C { object M() => a + from x in xs from y in ys select y; }", SyntaxKind::BinaryExpression),
+        ("class C { object M() => +from x in xs from y in ys select y; }", SyntaxKind::PrefixUnaryExpression),
+        ("class C { async void M() { var q = await from x in xs from y in ys select y; } }", SyntaxKind::AwaitExpression),
+    ] {
+        let parsed = assert_clean_parse(src);
+        let node = parsed.syntax().descendants().find(|n| n.kind() == kind).expect("operator");
+        let query = node.children_by_kind(SyntaxKind::QueryExpression).next().expect("query operand");
+        assert!(query.text().ends_with("select y"), "{src}");
+    }
+    // `from` without a query shape stays a name.
+    assert_clean_parse("class C { void M(int from) { var a = b + from; var c = (T)from; F(-from * 2); } }");
+}

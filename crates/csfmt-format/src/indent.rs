@@ -689,6 +689,30 @@ pub(crate) fn format_indent_with_cst<'a>(
                                 ctx.continued_construct_start_line(owner).is_some()
                                     && original.keeps_comments(owner, cst.tokens.len(), &columns)
                             });
+                        // `MatchRegion`: any other reason `CodeShapeAnalyzer` (or a token that
+                        // moves: `ComplexTrivia.WithIndentation`) has to format the
+                        // trivia: a line ending with whitespace (a blank line holding
+                        // spaces), a comment or region away from its base
+                        // indentation.
+                        let count = cst.tokens.len();
+                        let rewritten = matches!(rule, RegionRule::MatchRegion(_))
+                            && owner_tok.is_some_and(|owner| {
+                                original.gap_has_whitespace_before_line_break(owner, count)
+                                    == Some(true)
+                                    || original.comment_off_base_indentation(owner, count, &columns)
+                                        == Some(true)
+                                    || {
+                                        let owner_line = line_map
+                                            .line_of(cst.tokens[owner].token.range.start);
+                                        first_tok_on_line[owner_line] == Some(owner)
+                                            && ctx.indent_cols_of_token(
+                                                owner,
+                                                &line_target_cols,
+                                                &mut path_buf,
+                                                &mut cont_lines_buf,
+                                            ) != orig_cols[owner_line]
+                                    }
+                            });
                         // `GetBaseIndentation` at a directive before `owner`: before a token
                         // that continues its statement, the statement's level.
                         let mut base_at = |owner: Option<usize>| {
@@ -717,6 +741,7 @@ pub(crate) fn format_indent_with_cst<'a>(
                             RegionRule::MatchRegion(region_owner) => {
                                 let default = base_at(*owner_tok);
                                 if orig_cols[line] == default
+                                    && !rewritten
                                     && !tabs
                                     && !ctx.gap_indentation_has_tab(*owner_tok)
                                 {
