@@ -12672,3 +12672,22 @@ fn anchors_move_with_the_original_line_start_joined_to_another_line() {
         assert_eq!(format_str(input, &options).formatted, expected);
     }
 }
+
+fn wrap_battery_options() -> FormatOptions {
+    let mut options = test_options();
+    options.preserve_single_line_statements = false;
+    options.preserve_single_line_blocks = false;
+    options.space_around_binary_operators = csfmt_config::BinaryOperatorSpacing::Ignore;
+    options
+}
+
+#[test]
+fn empty_initializer_after_new_is_an_object_initializer() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401), preserve options off: an
+    // empty `{ }` after `new(...)` is an object initializer whose `{` gets the line
+    // operation; `new T(...) { }` stays (`SuppressFormattingRule` suppresses the whole
+    // creation, which `WrappingFormattingRule` only removes for `new(...)`, whose braces
+    // `GetBraces` knows).
+    let options = wrap_battery_options();
+    assert_eq!(format_str("class C\n{\n    void M()\n    {\n        KernelArguments sut = new(executionSettings)\n        {\n        };\n        KernelArguments s2 = new K(executionSettings)\n        {\n        };\n        KernelArguments s3 = new()\n        {\n        };\n        F(new([]) { Kernel = kernel });\n        F(new K([]) { Kernel = kernel });\n        F(new() { Kernel = kernel });\n        F(new(1) { Kernel = kernel, B = 2 });\n        var x = new(1) { Kernel = kernel };\n        var y = new() { 1, 2 };\n        var z = new(1) { 1, 2 };\n    }\n}\n", &options).formatted, "class C\n{\n    void M()\n    {\n        KernelArguments sut = new(executionSettings)\n        {\n        };\n        KernelArguments s2 = new K(executionSettings)\n        {\n        };\n        KernelArguments s3 = new()\n        {\n        };\n        F(new([])\n        {\n            Kernel = kernel\n        });\n        F(new K([]) { Kernel = kernel });\n        F(new()\n        {\n            Kernel = kernel\n        });\n        F(new(1)\n        {\n            Kernel = kernel,\n            B = 2\n        });\n        var x = new(1)\n        {\n            Kernel = kernel\n        };\n        var y = new() { 1, 2 };\n        var z = new(1) { 1, 2 };\n    }\n}\n");
+}

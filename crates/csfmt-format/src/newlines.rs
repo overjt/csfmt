@@ -1096,10 +1096,15 @@ fn inside_single_line_brace_container(cst: &CstIndex<'_>, mut node_id: usize) ->
 fn is_object_initializer(cst: &CstIndex<'_>, node_id: usize) -> bool {
     // (The initializer of a `with` expression is always a `WithInitializerExpression`, which
     // the brace rules treat like an object initializer, also when empty: `with { }`.)
+    // (An empty `{ }` after `new T(...)` or `new(...)` is an `ObjectInitializerExpression` too.)
     cst.parent_kind(node_id) == Some(SyntaxKind::WithExpression)
         || cst
             .direct_child_nodes_iter(node_id)
             .any(|c| cst.nodes[c].kind == SyntaxKind::AssignmentExpression)
+        || (cst.parent_kind(node_id) == Some(SyntaxKind::ObjectCreationExpression)
+            && cst
+                .brace_pair(node_id)
+                .is_some_and(|(open, close)| open + 1 == close))
 }
 
 fn can_pull_open_brace_onto_prev_line(cst: &CstIndex<'_>, open_idx: usize) -> bool {
