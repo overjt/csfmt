@@ -8869,3 +8869,123 @@ fn frozen_initializer_close_brace_moves_with_an_enclosing_initializer() {
         assert_ws(input, expected, &opts);
     }
 }
+
+#[test]
+fn empty_statement_after_a_block_moves_with_the_block_anchor() {
+    // Verified with dotnet format: the `;` of an empty statement after a `}` gets
+    // ForceLinesIfOnSingleLine, so on a line of its own it moves with the anchor of its block
+    // (AutoMapper FlatteningMapper.cs); after a `;` it gets a line operation.
+    let input = r#"class C
+{
+    void M()
+    {
+        foreach (var x in y)
+        {
+        }
+            ;
+        if (a)
+        {
+            F();
+        ;
+            {
+                G();
+            }
+              ;
+        }
+        F(); ;
+        G();
+    ;
+        while (a) { } ;
+    }
+}
+"#;
+    {
+        let opts = test_options();
+        let expected = r#"class C
+{
+    void M()
+    {
+        foreach (var x in y)
+        {
+        }
+            ;
+        if (a)
+        {
+            F();
+            ;
+            {
+                G();
+            }
+              ;
+        }
+        F(); ;
+        G();
+        ;
+        while (a) { }
+        ;
+    }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 2;
+        let expected = r#"class C
+{
+  void M()
+  {
+    foreach (var x in y)
+    {
+    }
+          ;
+    if (a)
+    {
+      F();
+      ;
+      {
+        G();
+      }
+          ;
+    }
+    F(); ;
+    G();
+    ;
+    while (a) { }
+    ;
+  }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 8;
+        let expected = r#"class C
+{
+        void M()
+        {
+                foreach (var x in y)
+                {
+                }
+                ;
+                if (a)
+                {
+                        F();
+                        ;
+                        {
+                                G();
+                        }
+                      ;
+                }
+                F(); ;
+                G();
+                ;
+                while (a) { }
+                ;
+        }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}

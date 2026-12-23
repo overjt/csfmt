@@ -492,6 +492,9 @@ pub(crate) fn format_indent_with_cst<'a>(
                     // its statement (`? () =>\n{\n}\n: () =>` puts `:` at the statement's
                     // level).
                     cols
+                } else if let Some(anchor) = ctx.empty_statement_anchor_line(*tok_idx) {
+                    (orig_cols[line] as isize + ctx.line_delta(anchor, &line_target_cols)).max(0)
+                        as usize
                 } else if let Some(start) = follows_lambda_attributes(cst, *tok_idx)
                     .then(|| ctx.enclosing_construct_start_line(*tok_idx))
                     .flatten()
@@ -1468,6 +1471,49 @@ impl<'a> IndentCtx<'a> {
             node = n.parent;
         }
         None
+    }
+
+    /// For the `;` of an empty statement after a `}` that ends a statement, already on a
+    /// line of its own: `TokenBasedFormattingRule` gives it `ForceLinesIfOnSingleLine`, so it
+    /// is left to its anchor, the anchor of the block holding it
+    /// (`AnchorIndentationFormattingRule`: a nested block's `{`, else the first token of the
+    /// block's owner). The line of that anchor's base token.
+    fn empty_statement_anchor_line(&self, tok_idx: usize) -> Option<usize> {
+        let cst = self.cst;
+        let statement = cst.tokens[tok_idx].parent;
+        if cst.tokens[tok_idx].token.kind != SyntaxKind::Semicolon
+            || cst.nodes[statement].kind != SyntaxKind::EmptyStatement
+            || tok_idx == 0
+            || cst.tokens[tok_idx - 1].token.kind != SyntaxKind::CloseBrace
+            || self.original.starts_line(tok_idx, cst.tokens.len()) != Some(true)
+        {
+            return None;
+        }
+        // (The `}` must end a statement: not an initializer or a lambda in an expression.)
+        let mut node = Some(cst.tokens[tok_idx - 1].parent);
+        let mut ends_statement = false;
+        while let Some(id) = node {
+            if cst.nodes[id].last_tok != tok_idx {
+                break;
+            }
+            if cst.nodes[id].kind.is_statement() {
+                ends_statement = true;
+                break;
+            }
+            node = cst.nodes[id].parent;
+        }
+        if !ends_statement {
+            return None;
+        }
+        let block = cst.nodes[statement].parent?;
+        if cst.nodes[block].kind != SyntaxKind::Block {
+            return None;
+        }
+        let anchor = match cst.nodes[block].parent {
+            Some(owner) if cst.nodes[owner].kind != SyntaxKind::Block => cst.nodes[owner].first_tok,
+            _ => cst.nodes[block].first_tok,
+        };
+        Some(self.line_map.line_of(cst.tokens[anchor].token.range.start))
     }
 
     /// The line where the statement or member containing `tok_idx` starts, unless `tok_idx`
