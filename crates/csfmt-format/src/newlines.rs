@@ -86,6 +86,17 @@ pub(crate) fn format_newlines_with_cst(
         }
     }
 
+    // `x is int[]\n    ? a : b`: the `ForceSpaces` of "no space between an array type and ?"
+    // joins the lines.
+    for j in 1..cst.tokens.len() {
+        if crate::spacing::question_after_array_type(cst, j)
+            && !cst.is_in_error_node(j)
+            && !missing.before(j)
+        {
+            set_directive(&mut directives, j, GapDirective::RemoveNewline);
+        }
+    }
+
     for node_id in 0..cst.nodes.len() {
         let kind = cst.nodes[node_id].kind;
         if kind == SyntaxKind::Error {
@@ -94,7 +105,11 @@ pub(crate) fn format_newlines_with_cst(
 
         // 1. Open/close brace newline rules (all 12 contexts + single-line block preservation).
         if let Some((open_idx, close_idx)) = cst.brace_pair(node_id) {
-            handle_brace_container(cst, node_id, open_idx, close_idx, options, exact, &mut directives);
+            handle_brace_container(cst, node_id, open_idx, Some(close_idx), options, exact, &mut directives);
+        } else if let Some((open_idx, _)) = crate::indent::brace_pair_or_unclosed(cst, node_id) {
+            // A `}` that is missing: the pair is still valid for Roslyn's brace rules, which
+            // stop at the missing token.
+            handle_brace_container(cst, node_id, open_idx, None, options, exact, &mut directives);
         }
 
         // 2. `else`, `catch`, `finally` newline rules.
@@ -756,18 +771,26 @@ fn handle_brace_container(
     cst: &CstIndex<'_>,
     node_id: usize,
     open_idx: usize,
-    close_idx: usize,
+    close: Option<usize>,
     options: &FormatOptions,
     exact: bool,
     directives: &mut BTreeMap<usize, GapDirective>,
 ) {
+    let closed = close.is_some();
+    let close_idx = close.unwrap_or(cst.nodes[node_id].last_tok);
     let Some(want_newline) = brace_newline_setting(cst, node_id, options) else {
         return;
     };
 
     // Like Roslyn, a line break inside a token (a multi-line string) does not make the
-    // block multi-line.
-    let is_single_line = !cst.has_line_break_between(open_idx, close_idx);
+    // block multi-line. Without `close` (`close_idx` is then the token after the node), the
+    // missing `}` follows the trailing trivia of the node's last token.
+    let is_single_line = if closed {
+        !cst.has_line_break_between(open_idx, close_idx)
+    } else {
+        let last = close_idx - 1;
+        !cst.has_line_break_between(open_idx, last) && !cst.tokens[last].token.has_trailing_newline()
+    };
     let expand_initializer = should_expand_initializer_members(cst, node_id, options);
 
     // If this is an object or anonymous type initializer whose members should be on separate lines,
@@ -869,7 +892,11 @@ fn handle_brace_container(
     }
 
     // Ensure non-empty multi-line blocks have newlines after `{` and before `}`.
-    if open_idx + 1 < close_idx {
+    if !closed {
+        if open_idx + 1 < close_idx {
+            set_directive(directives, open_idx + 1, GapDirective::EnsureNewline);
+        }
+    } else if open_idx + 1 < close_idx {
         set_directive(directives, open_idx + 1, GapDirective::EnsureNewline);
         set_directive(directives, close_idx, GapDirective::EnsureNewline);
     } else if open_idx + 1 == close_idx

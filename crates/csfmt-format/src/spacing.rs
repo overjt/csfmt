@@ -374,6 +374,29 @@ fn trailing_eol_whitespace_range(tok: &SyntaxToken, at_eof: bool) -> Option<Text
     None
 }
 
+/// Whether token `j` is a `?` right after the `]` of an array type (`x is int[] ? a : b`,
+/// `new int[3] ? a : b`). `TokenBasedFormattingRule` ("No space between an array type and ?")
+/// gives the pair no space with `ForceSpaces`, which also joins the lines when the `?` starts
+/// one, whatever the `?` is (the `?` of a conditional too).
+pub(crate) fn question_after_array_type(cst: &CstIndex<'_>, j: usize) -> bool {
+    if j == 0 || cst.tokens[j].token.text != "?" {
+        return false;
+    }
+    let i = j - 1;
+    if cst.tokens[i].token.kind != SyntaxKind::CloseBracket {
+        return false;
+    }
+    let parent = cst.tokens[i].parent;
+    match cst.nodes[parent].kind {
+        SyntaxKind::ArrayType => true,
+        // csfmt reads the sized rank of `new int[3]` as an argument list of the creation.
+        SyntaxKind::BracketedArgumentList => {
+            cst.parent_kind(parent) == Some(SyntaxKind::ArrayCreationExpression)
+        }
+        _ => false,
+    }
+}
+
 fn desired_spacing(
     cst: &CstIndex<'_>,
     roles: &PatternRoles,
@@ -426,6 +449,10 @@ fn desired_spacing(
             (SyntaxKind::Comma, _) => SpaceAction::Single,
             _ => SpaceAction::None,
         };
+    }
+
+    if question_after_array_type(cst, j) {
+        return SpaceAction::None;
     }
 
     // -------------------------------------------------------------------------
@@ -897,6 +924,10 @@ fn desired_spacing(
                 return bool_space(options.space_after_semicolon_in_for_statement);
             }
             return bool_space(options.space_before_semicolon_in_for_statement);
+        }
+        // `[A] ;`: `SpacingFormattingRule`'s "attribute case ] *" comes before the `;` rule.
+        if prev.kind == SyntaxKind::CloseBracket && prev_pk == SyntaxKind::AttributeList {
+            return SpaceAction::Single;
         }
         // An empty statement after another statement on the same line (`x = 1; ;`) or as the
         // body of a control statement (`for (...) ;`); not after `else`, `do`, `{` or a label.

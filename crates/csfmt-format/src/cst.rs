@@ -29,6 +29,8 @@ pub(crate) struct IndexedNode<'a> {
     next_sibling_node: Option<usize>,
     first_direct_tok: Option<usize>,
     brace_pair: Option<(usize, usize)>,
+    /// The `{` of a brace pair whose `}` is missing (see [`CstIndex::unclosed_brace`]).
+    unclosed_brace: Option<usize>,
     paren_pair: Option<(usize, usize)>,
     bracket_pair: Option<(usize, usize)>,
     pub in_error: bool,
@@ -132,6 +134,7 @@ impl<'a> CstIndex<'a> {
             next_sibling_node: None,
             first_direct_tok: None,
             brace_pair: None,
+            unclosed_brace: None,
             paren_pair: None,
             bracket_pair: None,
             in_error,
@@ -148,6 +151,9 @@ impl<'a> CstIndex<'a> {
         let mut open_bracket = None;
         let mut close_bracket = None;
         let mut has_error_desc = kind == SyntaxKind::Error;
+        // Whether a member follows the last `}`: in a type declaration, that `}` is skipped
+        // (the parser's recovery for a `}` typed before members) and the type's is missing.
+        let mut close_brace_before_node = false;
 
         for child in node.children() {
             match child {
@@ -161,6 +167,7 @@ impl<'a> CstIndex<'a> {
                     if self.nodes[child_id].has_error_descendant {
                         has_error_desc = true;
                     }
+                    close_brace_before_node = close_brace.is_some();
                     if let Some(prev) = last_child_node {
                         self.nodes[prev].next_sibling_node = Some(child_id);
                     } else {
@@ -189,7 +196,10 @@ impl<'a> CstIndex<'a> {
                             SyntaxKind::OpenBrace if open_brace.is_none() => {
                                 open_brace = Some(tok_idx);
                             }
-                            SyntaxKind::CloseBrace => close_brace = Some(tok_idx),
+                            SyntaxKind::CloseBrace => {
+                                close_brace = Some(tok_idx);
+                                close_brace_before_node = false;
+                            }
                             SyntaxKind::OpenParen if open_paren.is_none() => {
                                 open_paren = Some(tok_idx);
                             }
@@ -209,8 +219,21 @@ impl<'a> CstIndex<'a> {
         let slot = &mut self.nodes[node_id];
         slot.last_tok = last_tok;
         slot.has_error_descendant = has_error_desc;
-        if let (Some(o), Some(c)) = (open_brace, close_brace) {
-            slot.brace_pair = Some((o, c));
+        if close_brace_before_node
+            && matches!(
+                kind,
+                SyntaxKind::ClassDeclaration
+                    | SyntaxKind::StructDeclaration
+                    | SyntaxKind::RecordDeclaration
+                    | SyntaxKind::InterfaceDeclaration
+            )
+        {
+            close_brace = None;
+        }
+        match (open_brace, close_brace) {
+            (Some(o), Some(c)) => slot.brace_pair = Some((o, c)),
+            (Some(o), None) => slot.unclosed_brace = Some(o),
+            _ => {}
         }
         if let (Some(o), Some(c)) = (open_paren, close_paren) {
             slot.paren_pair = Some((o, c));
@@ -335,6 +358,14 @@ impl<'a> CstIndex<'a> {
     /// Finds the direct child `OpenBrace` and `CloseBrace` token indices of `node_id` (O(1)).
     pub fn brace_pair(&self, node_id: usize) -> Option<(usize, usize)> {
         self.nodes[node_id].brace_pair
+    }
+
+    /// The `{` of `node_id` when its `}` is missing: Roslyn's parser puts a zero-width
+    /// missing `}` at the end of the node, and its brace rules still apply
+    /// (`IsValidBracketOrBracePair` only needs a real `{`). The pair ends before the token
+    /// after the node (`nodes[node_id].last_tok`).
+    pub fn unclosed_brace(&self, node_id: usize) -> Option<usize> {
+        self.nodes[node_id].unclosed_brace
     }
 
     /// Finds the direct child delimiter pair of `node_id` (O(1) for `()`, `[]`, `{}`).

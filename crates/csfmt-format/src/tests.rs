@@ -7568,6 +7568,256 @@ fn conditional_element_access_keeps_its_spacing_in_an_ignored_declaration() {
 }
 
 #[test]
+fn type_and_block_with_missing_close_brace_indent_their_contents() {
+    // Verified with `dotnet format whitespace`: a brace pair whose `}` is missing still
+    // indents its contents (Roslyn's `IsValidBracketOrBracePair` accepts a missing `}`).
+    let input = "class C\n{\nvoid M()\n{\nif (x) {\nF();\n}\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        if (x)\n        {\n            F();\n        }\n    }\n";
+    assert_ws(input, expected, &test_options());
+    let input = "namespace N;\nclass C\n{\nvoid M()\n{\nF();\n}\n";
+    let expected = "namespace N;\n\nclass C\n{\n    void M()\n    {\n        F();\n    }\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn members_after_a_type_in_a_namespace_move_into_it() {
+    // Verified with `dotnet format whitespace`: Roslyn's `ParseNamespaceBody` moves the
+    // type-only members that follow a type into it; the type's `}` becomes skipped trivia and
+    // the type takes the namespace's `}`.
+    let input = "namespace N\n{\n    class C\n    {\n        int a;\n    }\n    void M()\n    {\n        F();\n    }\n    int P { get; set; }\n}\n";
+    let expected = "namespace N\n{\n    class C\n    {\n        int a;\n    }\n    void M()\n        {\n            F();\n        }\n        int P { get; set; }\n    }\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn members_after_a_type_in_a_file_scoped_namespace_move_into_it() {
+    // Verified with `dotnet format whitespace`: a doc comment before a moved member is
+    // indented with it.
+    let input = "namespace N;\n\nclass C\n{\n    void A()\n    {\n    }\n}\n\nvoid B()\n{\n    if (x)\n    {\n        F();\n    }\n}\n\n/// <summary>doc</summary>\nint Z => 1;\n\nclass D\n{\n}\n";
+    let expected = "namespace N;\n\nclass C\n{\n    void A()\n    {\n    }\n}\n\nvoid B()\n    {\n        if (x)\n        {\n            F();\n        }\n    }\n\n    /// <summary>doc</summary>\n    int Z => 1;\n\nclass D\n{\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn top_level_members_with_modifiers_are_parsed_like_roslyn() {
+    // Verified with `dotnet format whitespace`: a method with modifiers at the top level is a
+    // local function statement, fields and properties stay members, and without the unions
+    // language version `public union U(int?, int);` is a method whose parameters have no names.
+    let input = "using System;\n[A] public void F() {  }\npublic int X;\npublic int P { get; set; }\npublic union U(int?, int);\nclass C { }\n";
+    let expected = "using System;\n[A] public void F() { }\npublic int X;\npublic int P { get; set; }\npublic union U(int?, int);\nclass C { }\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn parameters_without_names_keep_their_spacing() {
+    // Verified with `dotnet format whitespace`: the gap before a missing parameter name is
+    // left as written.
+    let input = "class C\n{\n    void M(int  , string )\n    {\n    }\n    void N(Foo  , Bar )\n    {\n    }\n}\n";
+    assert_ws(input, input, &test_options());
+}
+
+#[test]
+fn union_declaration_is_a_method_with_missing_parameter_names() {
+    // Verified with `dotnet format whitespace`: the attributes of `public union Outer(...)`
+    // after `[A] public class Data { }` belong to a member Roslyn moves into the namespace's
+    // last type (missing parameter names keep the method from being a valid member).
+    let input = "namespace N;\n\n[A]\n[UnionTag<int>(0)]\npublic union IntOrString(int, string);\n\n[A]\npublic class Data\n{\n}\n\n[A]\n[UnionTag<IntOrString>(0)]\n[UnionTag<Windows>(1)]\npublic union Outer(IntOrString, Windows);\n\npublic class P { }\n";
+    let expected = "namespace N;\n\n[A]\n[UnionTag<int>(0)]\npublic union IntOrString(int, string);\n\n[A]\npublic class Data\n{\n}\n\n[A]\n    [UnionTag<IntOrString>(0)]\n    [UnionTag<Windows>(1)]\n    public union Outer(IntOrString, Windows);\n\npublic class P { }\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn members_after_a_type_at_the_top_level_move_into_it() {
+    // Verified with `dotnet format whitespace`: the type then misses its `}` (no namespace
+    // `}` to take); `public int X;` right after the type's `}` is moved too.
+    let input = "class C\n{\n}\npublic int X;\n  public int Y { get; }\nclass D { }\n";
+    let expected = "class C\n{\n}\npublic int X;\n    public int Y { get; }\nclass D { }\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn stray_close_brace_in_a_type_ends_it() {
+    // Verified with `dotnet format whitespace`: the members after the stray `}` are top-level
+    // members, and the last `}` is skipped text.
+    let input = "class C\n{\n    int x;\n    }\n    public int P { get; }\n}\n";
+    assert_ws(input, input, &test_options());
+}
+
+#[test]
+fn comment_after_a_skipped_close_brace_is_left_as_written() {
+    // Verified with `dotnet format whitespace`: the type's `}` is skipped trivia of the moved
+    // method, and the comment after it in that trivia keeps its column.
+    let input = "namespace N\n{\n    class C\n    {\n    }\n      // lead\n    void M() { }\n}\n";
+    let expected = "namespace N\n{\n    class C\n    {\n    }\n      // lead\n    void M() { }\n    }\n";
+    assert_ws(input, expected, &test_options());
+    let input = "namespace N\n{\n    class C\n    {\n    }\n        void M()\n    {\n    F();\n    }\n\n    // comment\n    public int X;\n    class D\n    {\n        void N() { }\n    }\n}\n";
+    let expected = "namespace N\n{\n    class C\n    {\n    }\n        void M()\n        {\n            F();\n        }\n\n        // comment\n        public int X;\n    class D\n    {\n        void N() { }\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn semicolon_separates_initializer_and_enum_members() {
+    // Verified with `dotnet format whitespace`: in object and collection initializers and
+    // enums Roslyn takes a `;` for the `,` (`EatTokenEvenWithIncorrectKind`) and spaces it
+    // like one.
+    let input = "class C\n{\n    void M()\n    {\n        var x = new Foo { A = 1;B = 2 };\n        var y = new Foo { A = 1 ;  B = 2; };\n        var z = new List<int> { 1; 2 };\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var x = new Foo { A = 1; B = 2 };\n        var y = new Foo { A = 1; B = 2; };\n        var z = new List<int> { 1; 2 };\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+    let input = "enum E { A;B ; C }\nenum F\n{\n    A;\n    B;\n}\n";
+    let expected = "enum E { A; B; C }\nenum F\n{\n    A;\n    B;\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn semicolon_after_a_member_body_belongs_to_the_member() {
+    // Verified with `dotnet format whitespace`: Roslyn eats a `;` after the block of a method
+    // or the accessor list of a property into the member, not after a local function's.
+    let input = "class C\n{\n    void M() { }  ;\n    int P { get; }  ;\n    void N()\n    {\n        void L() { };\n    }\n}\n";
+    let expected = "class C\n{\n    void M() { };\n    int P { get; };\n    void N()\n    {\n        void L() { }\n        ;\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+    // The anonymous object ends at its `;` (no `;` separator there), and the method takes
+    // the `;` after its `}`.
+    let input = "class C\n{\n    void M()\n    {\n        var x = new { A = 1; B = 2 };\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var x = new { A = 1; B = 2 };\n}\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn accessor_list_with_missing_close_brace_stops_at_a_member() {
+    // Verified with `dotnet format whitespace`: `SkipBadAccessorListTokens` stops at a token
+    // that can start a member, and the accessor list misses its `}`.
+    let input = "class C\n{\n    int P { get; set;\n    void M() { }\n}\n";
+    let expected = "class C\n{\n    int P\n    {\n        get; set;\n    void M() { }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn question_after_an_array_type_is_joined_to_it() {
+    // Verified with `dotnet format whitespace`: "No space between an array type and ?"
+    // (`TokenBasedFormattingRule`, `ForceSpaces`) also applies to a conditional's `?`, and
+    // joins the lines.
+    let input = "class C\n{\n    object M(int[] x) => e is int[]\n        ? 1\n        : new int[3]  ? x?[0] : null;\n}\n";
+    let expected = "class C\n{\n    object M(int[] x) => e is int[]? 1\n        : new int[3]? x?[0] : null;\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn question_before_a_bracket_starts_a_conditional_when_a_colon_follows() {
+    // Verified with `dotnet format whitespace`: `c ?[1] : [2]` is a conditional whose
+    // when-true part is a collection expression, while `c ? x?[0] : 1` keeps the conditional
+    // access (`containsTernaryCollectionToReinterpret`).
+    let input = "class C\n{\n    object M(bool c, int[] x)\n    {\n        int[] a = c ?[1] : [2];\n        int[] b = c?[1, 2] :[];\n        var d = c ? x?[0] : 1;\n        var e = c ? d ?[1] : [2] : null;\n        return F(c ?[1] : [2], x?[1]);\n    }\n}\n";
+    let expected = "class C\n{\n    object M(bool c, int[] x)\n    {\n        int[] a = c ? [1] : [2];\n        int[] b = c ? [1, 2] : [];\n        var d = c ? x?[0] : 1;\n        var e = c ? d ? [1] : [2] : null;\n        return F(c ? [1] : [2], x?[1]);\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn brackets_starting_a_statement_are_attributes_unless_an_expression_continues() {
+    // Verified with `dotnet format whitespace`: `ParseStatementAttributeDeclarations` reads
+    // `[A, B]` before `return` as attributes (spaced as such, `[A] ;` included), and
+    // `[1, 2]` before `.` as a collection expression.
+    let input = "class C\n{\n    void M()\n    {\n        [A, B]  return;\n        [A]  [B]  G();\n        [1, 2] .ToString();\n        [A]  ;\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        [A, B] return;\n        [A][B] G();\n        [1, 2].ToString();\n        [A] ;\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn collection_expression_starting_a_statement_aligns_with_the_line_before() {
+    // Verified with `dotnet format whitespace`: Roslyn aligns the `[` of a collection
+    // expression with the first token on the line of the token before it, so after a block's
+    // `{` the statement is at the column of the `{`. An embedded statement keeps its level.
+    let input = "class C\n{\n    void M()\n    {\n        F();\n        [1].ToString();\n        if (x)\n        {\n            [1].ToString();\n                [2].ToString();\n        }\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        F();\n        [1].ToString();\n        if (x)\n        {\n        [1].ToString();\n        [2].ToString();\n        }\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+    let input = "class C\n{\n    void M()\n    {\n        if (x)\n            [1].ToString();\n        [2].ToString();\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        if (x)\n            [1].ToString();\n            [2].ToString();\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn type_at_the_end_of_a_line_before_a_call_has_a_missing_name() {
+    // Verified with `dotnet format whitespace`: `ParseVariableDeclarator` gives `int` a
+    // missing name when the next line's name is followed by `(` or `.`, so `F();` is a
+    // statement of its own; `L() { }` is a local function.
+    let input = "class C\n{\n    void M()\n    {\n        int\n        F();\n        Foo\n        x.Y();\n        int\n        L() { }\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        int\n        F();\n        Foo\n        x.Y();\n        int\n        L()\n        { }\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn close_brace_ends_an_argument_list() {
+    // Verified with `dotnet format whitespace`: the `}` after `F(` closes the block (the
+    // argument list misses its `)`), so the type and namespace keep their braces.
+    let input = "namespace N\n{\n    class C\n    {\n        void M()\n        {\n            F(\n        }\n    }\n}\n";
+    assert_ws(input, input, &test_options());
+}
+
+#[test]
+fn rewritten_indentation_after_a_missing_token_gets_a_blank_line() {
+    // Verified with `dotnet format whitespace`: a missing token at the end of a line sits
+    // after its line break; rewriting the next line's spaces with tabs writes another one.
+    let input = "class C\n{\n    void M()\n    {\n        int\n      F();\n        F(\n    }\n}\n";
+    let expected = "class C\n{\n\tvoid M()\n\t{\n\t\tint\n\n\t  F();\n\t\tF(\n\n\t}\n}\n";
+    let mut opts = test_options();
+    opts.indent_style = IndentStyle::Tab;
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn extern_alias_directives_are_parsed_before_other_elements() {
+    // Verified with `dotnet format whitespace`: an extern alias after a using directive is
+    // skipped text and keeps its line.
+    let input = "extern   alias A;\nusing System;\n  extern alias B;\nnamespace N\n{\n  extern  alias C;\n    using X;\n    class D { }\n}\n";
+    let expected = "extern alias A;\nusing System;\n  extern alias B;\nnamespace N\n{\n    extern alias C;\n    using X;\n    class D { }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn switch_expression_ending_with_a_comma_before_a_missing_brace_keeps_arms_at_the_brace() {
+    // Verified with `dotnet format whitespace`.
+    let input = "class C\n{\n    void M()\n    {\n        var z = x switch\n        {\n            1 => 2,\n        ;\n        var w = x switch\n        {\n            1 => 2\n        ;\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var z = x switch\n        {\n        1 => 2,\n        ;\n        var w = x switch\n        {\n            1 => 2\n        ;\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+}
+
+#[test]
+fn comment_on_the_line_of_a_missing_token_keeps_its_column() {
+    // Verified with `dotnet format whitespace`: the first comment after the line break that
+    // a missing token follows keeps its column (rewritten with tabs); the next one is
+    // indented.
+    let input = "class C\n{\n    void M()\n    {\n        F(\n  // c\n            /* d */\n    }\n    int x = 1\n        // e\n  int y;\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        F(\n  // c\n        /* d */\n    }\n    int x = 1\n        // e\n  int y;\n}\n";
+    assert_ws(input, expected, &test_options());
+    let expected = "class C\n{\n\tvoid M()\n\t{\n\t\tF(\n  // c\n\t\t/* d */\n\t}\n\tint x = 1\n\t\t// e\n  int y;\n}\n";
+    let mut opts = test_options();
+    opts.indent_style = IndentStyle::Tab;
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn array_initializer_with_missing_close_brace_leaves_its_contents() {
+    // Verified with `dotnet format whitespace`: unlike object and collection initializers,
+    // an array initializer whose `}` is missing does not indent its contents.
+    let input = "class C\n{\n    void M()\n    {\n        int[] a = new int[] { 1, 2,\n        G();\n        int[] b = { 1,\n        2\n        ;\n    }\n}\n";
+    assert_ws(input, input, &test_options());
+}
+
+#[test]
+fn initializer_member_after_a_missing_comma_stays_in_the_initializer() {
+    // Verified with `dotnet format whitespace`: `ParseCommaSeparatedSyntaxList` reads a token
+    // that can start a member as the next member, after a missing `,`.
+    let input = "class C\n{\n    void M()\n    {\n        var a = new Foo\n        {\n            A = 1\n            B = 2,\n        };\n        var b = new List<int> { 1 2 };\n        var c = new { X = 1\n        Y = 2 };\n    }\n}\n";
+    let expected = "class C\n{\n    void M()\n    {\n        var a = new Foo\n        {\n            A = 1\n            B = 2,\n        };\n        var b = new List<int> { 1 2 };\n        var c = new\n        {\n            X = 1\n        Y = 2\n        };\n    }\n}\n";
+    assert_ws(input, expected, &test_options());
+    // The list then runs to the method's `}`: `Foo(list);` is in it.
+    let input = "public class C\n{\n    public void M()\n    {\n        var list = new List<int> { 1, 2, 3\n        Foo(list);\n    }\n}\n";
+    let expected = "public class C {\n    public void M() {\n        var list = new List<int> { 1, 2, 3\n        Foo(list);\n    }\n}\n";
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
 fn kr_case_label_block_brace_stays_on_label_line_without_single_line_statements() {
     // Verified with `dotnet format whitespace`: `NewLineUserSettingFormattingRule` replaces the
     // `: *` line operation of a `case` label's block with `control_blocks`'s (none when off),

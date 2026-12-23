@@ -42,6 +42,7 @@ pub enum SyntaxKind {
     // --- Composite Nodes: Compilation Unit, Namespaces & Attributes ---
     CompilationUnit,
     UsingDirective,
+    ExternAliasDirective,
     NamespaceDeclaration,
     FileScopedNamespaceDeclaration,
     AttributeList,

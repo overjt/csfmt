@@ -70,6 +70,9 @@ struct Parser {
     /// `TerminatorState.IsPossibleMemberStartOrStop`), which widens the tokens that end a
     /// statement list (`ends_statement_list`).
     in_type_member: bool,
+    /// Conditional expressions of the expression being parsed whose `:` is still to come
+    /// (inside their when-true part), for [`Parser::question_bracket_is_ternary`].
+    ternary_pending: usize,
     stack_base: usize,
     stack_budget: usize,
     max_expression_chain: usize,
@@ -90,6 +93,7 @@ impl Parser {
             in_query: 0,
             in_switch_arm_when: false,
             in_type_member: false,
+            ternary_pending: 0,
             stack_base: stack_position(),
             stack_budget,
             max_expression_chain: (stack_budget / STACK_BYTES_PER_TREE_LEVEL)
@@ -309,6 +313,30 @@ impl Parser {
         self.bump_into(children);
     }
 
+    /// Steps over a `;` that Roslyn's `ParseCommaSeparatedSyntaxList` takes for the `,` of a
+    /// list that allows it (`allowSemicolonAsSeparator`: initializers and enum members).
+    fn bump_semicolon_as_separator(&mut self, children: &mut Vec<SyntaxElement>) {
+        self.errors.push(SyntaxError {
+            message: "expected ',' instead of ';'".into(),
+            range: self.current_range(),
+            recovery: Recovery::KeptToken,
+        });
+        self.bump_into(children);
+    }
+
+    /// A `;` after the block body or accessor list of a member: Roslyn's parser keeps it in
+    /// the member, with a diagnostic (`EatTokenWithPrejudice(ERR_UnexpectedSemicolon)`).
+    fn bump_unexpected_semicolon(&mut self, children: &mut Vec<SyntaxElement>) {
+        if self.at(SyntaxKind::Semicolon) {
+            self.errors.push(SyntaxError {
+                message: "unexpected ';' after a member body".into(),
+                range: self.current_range(),
+                recovery: Recovery::KeptToken,
+            });
+            self.bump_into(children);
+        }
+    }
+
     fn too_deep(&self) -> bool {
         self.depth >= MAX_RECURSION_DEPTH
             || stack_position().abs_diff(self.stack_base) > self.stack_budget
@@ -322,12 +350,19 @@ impl Parser {
         let mut children = Vec::new();
 
         while !self.at_eof() {
+            // A stray `}` in the global namespace is skipped (`ParseNamespaceBodyWorker`).
+            if self.at(SyntaxKind::CloseBrace) {
+                self.skip_token("unexpected '}' in compilation unit", &mut children);
+                continue;
+            }
             let before = self.steps;
             self.parse_top_level_item(&mut children);
             if self.steps == before {
                 self.skip_token("unexpected token in compilation unit", &mut children);
             }
         }
+
+        self.move_members_into_preceding_types(&mut children, 0);
 
         // Preserve terminal Eof token (with any trailing file trivia) and any leftover tokens.
         while let Some(tok) = self.tokens.pop_front() {
@@ -338,6 +373,27 @@ impl Parser {
     }
 
     fn parse_top_level_item(&mut self, out: &mut Vec<SyntaxElement>) {
+        // `extern alias X;` before any using directive or member (`ScanExternAliasDirective`);
+        // after them, it is skipped text (`ERR_ExternAfterElements`).
+        if self.at_kw("extern")
+            && self.at_n_text(1, "alias")
+            && self.at_n(2, SyntaxKind::Identifier)
+            && self.at_n(3, SyntaxKind::Semicolon)
+        {
+            let seen = out.iter().any(|e| {
+                e.as_node().is_some_and(|n| {
+                    !matches!(n.kind(), SyntaxKind::ExternAliasDirective | SyntaxKind::EmptyStatement)
+                })
+            });
+            if seen {
+                for _ in 0..4 {
+                    self.skip_token("extern alias after other elements", out);
+                }
+            } else {
+                out.push(SyntaxElement::Node(self.parse_extern_alias_directive()));
+            }
+            return;
+        }
         if self.is_using_directive() {
             out.push(SyntaxElement::Node(self.parse_using_directive()));
         } else if self.at_kw("namespace") {
@@ -348,8 +404,54 @@ impl Parser {
             out.push(SyntaxElement::Node(self.parse_type_declaration(Vec::new())));
         } else if self.at_top_level_name_without_declarator() {
             out.push(SyntaxElement::Node(self.parse_top_level_declaration_without_name()));
+        } else if self.at_top_level_member_with_modifiers() {
+            out.push(self.parse_top_level_member());
         } else {
             out.push(SyntaxElement::Node(self.parse_statement()));
+        }
+    }
+
+    /// A top-level member whose modifiers (after its attributes) include one that cannot start
+    /// a statement (`public`, `override`...). Roslyn's `ParseMemberDeclarationOrStatementCore`
+    /// eats the modifiers and, with modifiers, never tries a statement: it reads a member.
+    fn at_top_level_member_with_modifiers(&self) -> bool {
+        let mut idx = self.skip_attributes_lookahead(0);
+        while self.is_member_modifier_at(idx) {
+            if self.peek(idx).is_some_and(|t| {
+                matches!(
+                    t.text.as_str(),
+                    "public"
+                        | "private"
+                        | "protected"
+                        | "internal"
+                        | "abstract"
+                        | "sealed"
+                        | "virtual"
+                        | "override"
+                        | "volatile"
+                        | "required"
+                )
+            }) {
+                return true;
+            }
+            idx += 1;
+        }
+        false
+    }
+
+    /// The member of [`Parser::at_top_level_member_with_modifiers`]. Roslyn first tries a
+    /// local function there (its modifiers are not checked by the parser), so a method is a
+    /// global statement holding a local function; fields, properties and the like stay
+    /// members of the compilation unit.
+    fn parse_top_level_member(&mut self) -> SyntaxElement {
+        let outer = std::mem::replace(&mut self.in_type_member, false);
+        let member = self.parse_member_declaration();
+        self.in_type_member = outer;
+        match member {
+            SyntaxElement::Node(node) if node.kind() == SyntaxKind::MethodDeclaration => {
+                SyntaxElement::Node(node.with_kind(SyntaxKind::LocalFunctionStatement))
+            }
+            other => other,
         }
     }
 
@@ -541,6 +643,7 @@ impl Parser {
         // File-scoped namespace: `namespace Foo.Bar;`
         if self.at(SyntaxKind::Semicolon) {
             self.bump_into(&mut children);
+            let body_start = children.len();
             let mut body = NamespaceBody::default();
             while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
                 let before = self.steps;
@@ -550,6 +653,7 @@ impl Parser {
                 }
             }
             children.append(&mut body.pending);
+            self.move_members_into_preceding_types(&mut children, body_start);
             return SyntaxNode::new(SyntaxKind::FileScopedNamespaceDeclaration, children);
         }
 
@@ -559,6 +663,7 @@ impl Parser {
             "expected '{' or ';' in namespace declaration",
             &mut children,
         ) {
+            let body_start = children.len();
             let mut body = NamespaceBody::default();
             while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
                 let before = self.steps;
@@ -568,6 +673,7 @@ impl Parser {
                 }
             }
             children.append(&mut body.pending);
+            self.move_members_into_preceding_types(&mut children, body_start);
             self.expect_kind(
                 SyntaxKind::CloseBrace,
                 "expected '}' to close namespace",
@@ -581,7 +687,29 @@ impl Parser {
         SyntaxNode::new(SyntaxKind::NamespaceDeclaration, children)
     }
 
+    /// `extern alias X;` (Roslyn's `ParseExternAliasDirective`).
+    fn parse_extern_alias_directive(&mut self) -> SyntaxNode {
+        let mut children = Vec::new();
+        self.bump_into(&mut children); // extern
+        self.bump_into(&mut children); // alias
+        if self.at_ident_like() {
+            self.bump_into(&mut children);
+        } else {
+            self.expected("expected identifier");
+        }
+        self.expect_kind(SyntaxKind::Semicolon, "expected ';'", &mut children);
+        SyntaxNode::new(SyntaxKind::ExternAliasDirective, children)
+    }
+
     fn parse_namespace_member(&mut self, out: &mut Vec<SyntaxElement>, body: &mut NamespaceBody) {
+        if self.at_kw("extern") && self.at_n_text(1, "alias") && !body.seen_past_extern_aliases {
+            self.reduce_incomplete_members(out, body);
+            out.push(SyntaxElement::Node(self.parse_extern_alias_directive()));
+            return;
+        }
+        if !(self.at(SyntaxKind::Semicolon) || (self.at_kw("extern") && self.at_n_text(1, "alias"))) {
+            body.seen_past_extern_aliases = true;
+        }
         if self.is_using_directive() {
             self.reduce_incomplete_members(out, body);
             out.push(SyntaxElement::Node(self.parse_using_directive()));
@@ -629,6 +757,109 @@ impl Parser {
                 out.push(member);
                 body.seen_members = true;
             }
+        }
+    }
+
+    /// Roslyn's `ParseNamespaceBody` recovery for a `}` typed too early: members that are only
+    /// valid in a type (methods, fields, properties...) right after a type declaration that
+    /// ended with a real `}` (and no `;`) move into it. The `}` becomes skipped-tokens trivia
+    /// of the first of them, and the type ends with a missing `}` before the next namespace
+    /// member; when nothing follows, it takes the next token if that is a `}` (the
+    /// namespace's own, which goes missing then).
+    ///
+    /// `children[start..]` are the body's elements: member nodes, skipped tokens and the
+    /// empty statements csfmt makes of `;` (both trivia in Roslyn's tree).
+    fn move_members_into_preceding_types(&mut self, children: &mut Vec<SyntaxElement>, start: usize) {
+        let is_type_only_member = |e: &SyntaxElement| {
+            e.as_node().is_some_and(|n| {
+                matches!(
+                    n.kind(),
+                    SyntaxKind::ConstructorDeclaration
+                        | SyntaxKind::DestructorDeclaration
+                        | SyntaxKind::EventDeclaration
+                        | SyntaxKind::FieldDeclaration
+                        | SyntaxKind::IndexerDeclaration
+                        | SyntaxKind::MethodDeclaration
+                        | SyntaxKind::OperatorDeclaration
+                        | SyntaxKind::PropertyDeclaration
+                )
+            })
+        };
+        if !children[start.min(children.len())..].iter().any(is_type_only_member) {
+            return;
+        }
+        let is_trivia = |e: &SyntaxElement| match e {
+            SyntaxElement::Token(_) => true,
+            SyntaxElement::Node(n) => n.kind() == SyntaxKind::EmptyStatement,
+        };
+        let mut i = start;
+        while i < children.len() {
+            let closes_cleanly = children[i].as_node().is_some_and(|n| {
+                matches!(
+                    n.kind(),
+                    SyntaxKind::ClassDeclaration
+                        | SyntaxKind::StructDeclaration
+                        | SyntaxKind::RecordDeclaration
+                        | SyntaxKind::InterfaceDeclaration
+                ) && n
+                    .children()
+                    .last()
+                    .and_then(SyntaxElement::as_token)
+                    .is_some_and(|close| close.kind == SyntaxKind::CloseBrace)
+            });
+            // (A token skipped right after the type is trailing trivia of its `}`, which then
+            // has a diagnostic: the members stay.)
+            let first = i + 1;
+            if !closes_cleanly || !children.get(first).is_some_and(is_type_only_member) {
+                i += 1;
+                continue;
+            }
+            // The run of type-only members (and the trivia between them).
+            let mut end = first + 1;
+            let mut last_member = first;
+            while end < children.len() {
+                if is_type_only_member(&children[end]) {
+                    last_member = end;
+                } else if !is_trivia(&children[end]) {
+                    break;
+                }
+                end += 1;
+            }
+            let is_last = end == children.len();
+            let run_end = if is_last { end } else { last_member + 1 };
+
+            let moved: Vec<SyntaxElement> = children.drain(i + 1..run_end).collect();
+            let SyntaxElement::Node(ty) = children.remove(i) else {
+                unreachable!("checked above");
+            };
+            let kind = ty.kind();
+            let mut members = ty.into_children();
+            if let Some(SyntaxElement::Token(close)) = members.last() {
+                self.errors.push(SyntaxError {
+                    message: "unexpected '}' before a member".into(),
+                    range: close.range,
+                    recovery: Recovery::SkippedToken,
+                });
+            }
+            members.extend(moved);
+            if is_last {
+                if self.at(SyntaxKind::CloseBrace) {
+                    self.bump_into(&mut members);
+                } else {
+                    self.expected("expected '}' to close type body");
+                }
+            } else if let Some(next) = children[i..].iter().find_map(|e| match e {
+                SyntaxElement::Node(n) => n.first_token(),
+                SyntaxElement::Token(t) => Some(t),
+            }) {
+                self.errors.push(SyntaxError {
+                    message: "expected '}' to close type body".into(),
+                    range: TextRange::new(next.range.start, next.range.start),
+                    recovery: Recovery::MissingToken,
+                });
+            }
+            children.insert(i, SyntaxElement::Node(SyntaxNode::new(kind, members)));
+            i += 1;
         }
     }
 
@@ -945,6 +1176,8 @@ impl Parser {
                 children.push(SyntaxElement::Node(self.parse_enum_member_declaration()));
                 if self.at(SyntaxKind::Comma) {
                     self.bump_into(&mut children);
+                } else if self.at(SyntaxKind::Semicolon) {
+                    self.bump_semicolon_as_separator(&mut children);
                 } else if !self.at(SyntaxKind::CloseBrace) {
                     if self.steps == before {
                         self.skip_token("unexpected token in enum body", &mut children);
@@ -1129,7 +1362,7 @@ impl Parser {
             if self.at(SyntaxKind::OpenParen) {
                 children.push(SyntaxElement::Node(self.parse_parameter_list()));
             }
-            self.parse_method_or_accessor_body(&mut children);
+            self.parse_method_or_accessor_body(&mut children, true);
             return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::DestructorDeclaration, children));
         }
 
@@ -1165,7 +1398,7 @@ impl Parser {
             if self.at(SyntaxKind::OpenParen) {
                 children.push(SyntaxElement::Node(self.parse_parameter_list()));
             }
-            self.parse_method_or_accessor_body(&mut children);
+            self.parse_method_or_accessor_body(&mut children, true);
             return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::OperatorDeclaration, children));
         }
 
@@ -1176,7 +1409,7 @@ impl Parser {
             if self.at(SyntaxKind::Colon) {
                 children.push(SyntaxElement::Node(self.parse_constructor_initializer()));
             }
-            self.parse_method_or_accessor_body(&mut children);
+            self.parse_method_or_accessor_body(&mut children, true);
             return SyntaxElement::Node(SyntaxNode::new(
                 SyntaxKind::ConstructorDeclaration,
                 children,
@@ -1269,7 +1502,7 @@ impl Parser {
                     self.parse_type_parameter_constraint_clause(),
                 ));
             }
-            self.parse_method_or_accessor_body(&mut children);
+            self.parse_method_or_accessor_body(&mut children, true);
             return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::MethodDeclaration, children));
         }
 
@@ -1314,7 +1547,7 @@ impl Parser {
             children.push(SyntaxElement::Node(self.parse_type_parameter_list()));
         }
         if self.at(SyntaxKind::OpenParen) {
-            children.push(SyntaxElement::Node(self.parse_parameter_list()));
+            children.push(SyntaxElement::Node(self.parse_lambda_parameter_list()));
         }
         while self.at_kw("where") {
             children.push(SyntaxElement::Node(
@@ -1396,7 +1629,7 @@ impl Parser {
         if self.at(SyntaxKind::OpenParen) {
             children.push(SyntaxElement::Node(self.parse_parameter_list()));
         }
-        self.parse_method_or_accessor_body(children);
+        self.parse_method_or_accessor_body(children, true);
     }
 
     fn parse_member_name(&mut self, children: &mut Vec<SyntaxElement>) -> bool {
@@ -1486,7 +1719,14 @@ impl Parser {
         SyntaxNode::new(SyntaxKind::ConstructorInitializer, children)
     }
 
-    fn parse_method_or_accessor_body(&mut self, children: &mut Vec<SyntaxElement>) {
+    /// The body of a method, constructor, operator, accessor or local function. Except for a
+    /// local function, a `;` after a block body belongs to the member, with a diagnostic
+    /// (`ParseBlockAndExpressionBodiesWithSemicolon`, `parseSemicolonAfterBlock`).
+    fn parse_method_or_accessor_body(
+        &mut self,
+        children: &mut Vec<SyntaxElement>,
+        semicolon_after_block: bool,
+    ) {
         if !self.at(SyntaxKind::OpenBrace)
             && !self.at_text("=>")
             && !self.at(SyntaxKind::Semicolon)
@@ -1496,6 +1736,9 @@ impl Parser {
         }
         if self.at(SyntaxKind::OpenBrace) {
             children.push(SyntaxElement::Node(self.parse_block()));
+            if semicolon_after_block {
+                self.bump_unexpected_semicolon(children);
+            }
         } else if self.at_text("=>") {
             children.push(SyntaxElement::Node(self.parse_arrow_expression_clause()));
             self.expect_kind(
@@ -1533,6 +1776,8 @@ impl Parser {
                     "expected ';' after property initializer",
                     children,
                 );
+            } else {
+                self.bump_unexpected_semicolon(children);
             }
         } else if self.at_text("=>") {
             children.push(SyntaxElement::Node(self.parse_arrow_expression_clause()));
@@ -1550,12 +1795,18 @@ impl Parser {
     fn parse_accessor_list(&mut self) -> SyntaxNode {
         let mut children = Vec::new();
         self.expect_kind(SyntaxKind::OpenBrace, "expected '{'", &mut children);
+        // Roslyn's `ParseAccessorList`: what cannot start an accessor is skipped
+        // (`SkipBadAccessorListTokens`) up to a token that ends the list with a missing `}`
+        // (`IsTerminator`): the start of a type member or of a namespace member.
         while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
-            // A member start that is no accessor modifier ends the list (missing `}`).
-            if self.ends_statement_list()
-                && !matches!(self.current_text(), "private" | "protected" | "internal")
-            {
-                break;
+            if !self.is_possible_accessor() {
+                if self.at_namespace_member_start_or_stop()
+                    || (self.in_type_member && self.can_start_member())
+                {
+                    break;
+                }
+                self.skip_token("unexpected token in accessor list", &mut children);
+                continue;
             }
             let before = self.steps;
             children.push(SyntaxElement::Node(self.parse_accessor_declaration()));
@@ -1569,6 +1820,114 @@ impl Parser {
             &mut children,
         );
         SyntaxNode::new(SyntaxKind::AccessorList, children)
+    }
+
+    /// Roslyn's `IsPossibleAccessor`: an identifier (`get`...), `[`, `{`, `;`, or modifiers
+    /// followed by an accessor keyword, a `}` or the end of the file
+    /// (`IsPossibleAccessorModifier`).
+    fn is_possible_accessor(&self) -> bool {
+        if self.at_ident_like()
+            || matches!(
+                self.current(),
+                SyntaxKind::OpenBracket | SyntaxKind::OpenBrace | SyntaxKind::Semicolon
+            )
+        {
+            return true;
+        }
+        let is_modifier = |idx: usize| {
+            self.peek(idx).is_some_and(|t| {
+                t.kind.is_keyword()
+                    && matches!(
+                        t.text.as_str(),
+                        "public"
+                            | "private"
+                            | "protected"
+                            | "internal"
+                            | "static"
+                            | "abstract"
+                            | "sealed"
+                            | "virtual"
+                            | "override"
+                            | "extern"
+                            | "new"
+                            | "readonly"
+                            | "volatile"
+                            | "unsafe"
+                            | "async"
+                            | "ref"
+                            | "required"
+                    )
+            })
+        };
+        if !is_modifier(0) {
+            return false;
+        }
+        let mut idx = 1;
+        while is_modifier(idx) {
+            idx += 1;
+        }
+        self.peek(idx).is_none_or(|t| {
+            matches!(t.kind, SyntaxKind::CloseBrace | SyntaxKind::Eof)
+                || matches!(t.text.as_str(), "get" | "set" | "init" | "add" | "remove")
+        })
+    }
+
+    /// Roslyn's `CanStartMember`.
+    fn can_start_member(&self) -> bool {
+        let Some(t) = self.peek(0) else {
+            return false;
+        };
+        match t.kind {
+            SyntaxKind::Identifier
+            | SyntaxKind::OpenBracket
+            | SyntaxKind::OpenParen => true,
+            SyntaxKind::Operator => t.text == "~",
+            _ if t.kind.is_keyword() => matches!(
+                t.text.as_str(),
+                "abstract"
+                    | "bool"
+                    | "byte"
+                    | "char"
+                    | "class"
+                    | "const"
+                    | "decimal"
+                    | "delegate"
+                    | "double"
+                    | "enum"
+                    | "event"
+                    | "extern"
+                    | "fixed"
+                    | "float"
+                    | "int"
+                    | "interface"
+                    | "internal"
+                    | "long"
+                    | "new"
+                    | "object"
+                    | "override"
+                    | "private"
+                    | "protected"
+                    | "public"
+                    | "readonly"
+                    | "sbyte"
+                    | "sealed"
+                    | "short"
+                    | "static"
+                    | "string"
+                    | "struct"
+                    | "uint"
+                    | "ulong"
+                    | "unsafe"
+                    | "ushort"
+                    | "virtual"
+                    | "void"
+                    | "volatile"
+                    | "implicit"
+                    | "explicit"
+                    | "ref"
+            ),
+            _ => false,
+        }
     }
 
     fn parse_accessor_declaration(&mut self) -> SyntaxNode {
@@ -1590,7 +1949,7 @@ impl Parser {
             || self.at_kw("remove")
         {
             self.bump_into(&mut children);
-            self.parse_method_or_accessor_body(&mut children);
+            self.parse_method_or_accessor_body(&mut children, true);
         } else if !self.at(SyntaxKind::CloseBrace) && !self.at_eof() {
             self.expected("expected accessor ('get', 'set', 'init', 'add', 'remove')");
             self.bump_into(&mut children);
@@ -1641,7 +2000,7 @@ impl Parser {
 
     fn parse_variable_initializer(&mut self) -> SyntaxElement {
         if self.at(SyntaxKind::OpenBrace) {
-            SyntaxElement::Node(self.parse_initializer_expression())
+            SyntaxElement::Node(self.parse_initializer_expression(false))
         } else {
             self.parse_expression()
         }
@@ -1652,11 +2011,22 @@ impl Parser {
     // -------------------------------------------------------------------------
 
     fn parse_parameter_list(&mut self) -> SyntaxNode {
+        self.parse_parameter_list_ex(false)
+    }
+
+    /// The parameter list of a lambda or an extension block, whose parameters need no name:
+    /// a lone identifier is the parameter's name (a lambda's) or its type (Roslyn's
+    /// `forExtensionOrUnion`).
+    fn parse_lambda_parameter_list(&mut self) -> SyntaxNode {
+        self.parse_parameter_list_ex(true)
+    }
+
+    fn parse_parameter_list_ex(&mut self, names_optional: bool) -> SyntaxNode {
         let mut children = Vec::new();
         self.expect_kind(SyntaxKind::OpenParen, "expected '('", &mut children);
         while !self.at_eof() && !self.at(SyntaxKind::CloseParen) {
             let before = self.steps;
-            children.push(SyntaxElement::Node(self.parse_parameter()));
+            children.push(SyntaxElement::Node(self.parse_parameter(names_optional)));
             if self.at(SyntaxKind::Comma) {
                 self.bump_into(&mut children);
             } else if !self.at(SyntaxKind::CloseParen) {
@@ -1680,7 +2050,7 @@ impl Parser {
         self.expect_kind(SyntaxKind::OpenBracket, "expected '['", &mut children);
         while !self.at_eof() && !self.at(SyntaxKind::CloseBracket) {
             let before = self.steps;
-            children.push(SyntaxElement::Node(self.parse_parameter()));
+            children.push(SyntaxElement::Node(self.parse_parameter(false)));
             if self.at(SyntaxKind::Comma) {
                 self.bump_into(&mut children);
             } else if !self.at(SyntaxKind::CloseBracket) {
@@ -1699,7 +2069,9 @@ impl Parser {
         SyntaxNode::new(SyntaxKind::BracketedParameterList, children)
     }
 
-    fn parse_parameter(&mut self) -> SyntaxNode {
+    /// A parameter. Unless `names_optional`, a parameter missing its name gets a missing
+    /// identifier, like Roslyn's `ParseParameter` (`M(int, string)` while typing).
+    fn parse_parameter(&mut self, names_optional: bool) -> SyntaxNode {
         let mut children = Vec::new();
         self.parse_attribute_lists(&mut children);
         while self.peek(0).is_some_and(|t| {
@@ -1719,7 +2091,11 @@ impl Parser {
                 Some(SyntaxKind::Comma | SyntaxKind::CloseParen | SyntaxKind::CloseBracket)
             )
         {
+            let arglist = self.at_text("__arglist");
             self.bump_into(&mut children);
+            if !names_optional && !arglist {
+                self.expected("expected parameter name");
+            }
         } else if !self.at(SyntaxKind::CloseParen)
             && !self.at(SyntaxKind::CloseBracket)
             && !self.at(SyntaxKind::Comma)
@@ -1729,6 +2105,13 @@ impl Parser {
             children.push(ty);
             if self.at_ident_like() {
                 self.bump_into(&mut children);
+            } else if !names_optional
+                && matches!(
+                    self.current(),
+                    SyntaxKind::Comma | SyntaxKind::CloseParen | SyntaxKind::CloseBracket
+                )
+            {
+                self.expected("expected parameter name");
             }
         }
 
@@ -1745,7 +2128,11 @@ impl Parser {
         let prev_when = self.in_switch_arm_when;
         self.in_switch_arm_when = false;
         self.expect_kind(SyntaxKind::OpenParen, "expected '('", &mut children);
-        while !self.at_eof() && !self.at(SyntaxKind::CloseParen) {
+        // A `}` ends the list (missing `)`): Roslyn's `SkipBadArgumentListTokens` stops at a
+        // terminator, and a `}` is one in any type or namespace (`IsPossibleMemberStartOrStop`,
+        // `IsNamespaceMemberStartOrStop`).
+        while !self.at_eof() && !self.at(SyntaxKind::CloseParen) && !self.at(SyntaxKind::CloseBrace)
+        {
             let before = self.steps;
             children.push(SyntaxElement::Node(self.parse_argument()));
             if self.at(SyntaxKind::Comma) {
@@ -1776,7 +2163,10 @@ impl Parser {
         } else {
             self.expected("expected '['");
         }
-        while !self.at_eof() && !self.at(SyntaxKind::CloseBracket) {
+        while !self.at_eof()
+            && !self.at(SyntaxKind::CloseBracket)
+            && !self.at(SyntaxKind::CloseBrace)
+        {
             let before = self.steps;
             children.push(SyntaxElement::Node(self.parse_argument()));
             if self.at(SyntaxKind::Comma) {
@@ -2277,6 +2667,14 @@ impl Parser {
         if self.looks_like_local_function() {
             return self.parse_local_function_statement();
         }
+        if self.at(SyntaxKind::OpenBracket) && self.statement_brackets_are_attributes() {
+            let mut children = Vec::new();
+            self.parse_attribute_lists(&mut children);
+            let stmt = self.parse_statement_inner();
+            let kind = stmt.kind();
+            children.extend(stmt.into_children());
+            return SyntaxNode::new(kind, children);
+        }
         if self.looks_like_local_declaration() {
             return self.parse_local_declaration_statement();
         }
@@ -2728,7 +3126,7 @@ impl Parser {
                 self.parse_type_parameter_constraint_clause(),
             ));
         }
-        self.parse_method_or_accessor_body(&mut children);
+        self.parse_method_or_accessor_body(&mut children, false);
         SyntaxNode::new(SyntaxKind::LocalFunctionStatement, children)
     }
 
@@ -2751,7 +3149,16 @@ impl Parser {
             self.bump_into(children);
         }
         let ty = self.parse_type();
+        let type_ends_line = match &ty {
+            SyntaxElement::Token(t) => Some(t),
+            SyntaxElement::Node(n) => n.last_token(),
+        }
+        .is_some_and(|t| t.has_trailing_newline());
         children.push(ty);
+        if type_ends_line && self.name_starts_next_statement() {
+            self.expected("expected identifier");
+            return;
+        }
 
         loop {
             if self.at_ident_like() {
@@ -2770,6 +3177,71 @@ impl Parser {
                 break;
             }
         }
+    }
+
+    /// After the type of a declaration that ends its line: whether the name on the next line
+    /// starts the next statement (Roslyn's `ParseVariableDeclarator`, for `int` then
+    /// `Console.WriteLine();`): a `.`, `(`, `->` or binary operator other than `=` follows
+    /// it, and a `(` or `<` does not open the parameters of a local function (followed by
+    /// `{`, `=>` or `where`: `IsLocalFunctionAfterIdentifier`). The declaration then has a
+    /// missing name and `;`.
+    fn name_starts_next_statement(&self) -> bool {
+        if !self.at_n(0, SyntaxKind::Identifier) {
+            return false;
+        }
+        let Some(next) = self.peek(1) else {
+            return false;
+        };
+        let starts = next.kind == SyntaxKind::Dot
+            || next.kind == SyntaxKind::OpenParen
+            || (next.kind == SyntaxKind::Keyword && matches!(next.text.as_str(), "is" | "as"))
+            || (next.kind == SyntaxKind::Operator
+                && matches!(
+                    next.text.as_str(),
+                    "." | "->"
+                        | "??"
+                        | "||"
+                        | "&&"
+                        | "|"
+                        | "^"
+                        | "&"
+                        | "=="
+                        | "!="
+                        | "<"
+                        | "<="
+                        | ">"
+                        | ">="
+                        | "<<"
+                        | ">>"
+                        | ">>>"
+                        | "+"
+                        | "-"
+                        | "*"
+                        | "/"
+                        | "%"
+                ));
+        if !starts {
+            return false;
+        }
+        if next.kind == SyntaxKind::OpenParen || next.text == "<" {
+            let mut idx = 1;
+            if next.text == "<" {
+                let Some(after) = self.scan_angle_brackets(idx) else {
+                    return true;
+                };
+                idx = after;
+            }
+            let Some(after_params) =
+                self.scan_balanced_delim(idx, SyntaxKind::OpenParen, SyntaxKind::CloseParen)
+            else {
+                return true;
+            };
+            let local_function = self.at_n(after_params, SyntaxKind::OpenBrace)
+                || self.at_n_text(after_params, "=>")
+                || self.at_n_text(after_params, "where");
+            return !local_function;
+        }
+        true
     }
 
     fn parse_expression_statement(&mut self) -> SyntaxNode {
@@ -2879,6 +3351,90 @@ impl Parser {
             || (self.is_predefined_type_at(idx)
                 && !self.at_n(idx + 1, SyntaxKind::Dot)
                 && !self.at_n(idx + 1, SyntaxKind::OpenParen))
+    }
+
+    /// At a `[` that starts a statement: whether the brackets are attribute lists rather than
+    /// a collection expression (Roslyn's `ParseStatementAttributeDeclarations`). After the
+    /// first `[...]` and any `[...]` that follow it, a token that continues an expression
+    /// (`.`, `?`, `!`, `++`, `--`, `->`, a binary or assignment operator, `switch {`,
+    /// `with {`) makes them a collection expression. So does a `(` after more than one
+    /// `[...]`, unless a type and an identifier follow it (`[A][B] (int, int) F()`).
+    fn statement_brackets_are_attributes(&self) -> bool {
+        let Some(mut idx) = self.scan_bracket_delim(0) else {
+            return false;
+        };
+        let mut had_bracket_argument_list = false;
+        while self.at_n(idx, SyntaxKind::OpenBracket) {
+            let Some(after) = self.scan_bracket_delim(idx) else {
+                return false;
+            };
+            idx = after;
+            had_bracket_argument_list = true;
+        }
+        let Some(next) = self.peek(idx) else {
+            return false;
+        };
+        let continues_expression = match next.kind {
+            SyntaxKind::Dot => true,
+            SyntaxKind::Keyword if matches!(next.text.as_str(), "is" | "as") => true,
+            SyntaxKind::Operator => matches!(
+                next.text.as_str(),
+                "." | ".."
+                    | "?"
+                    | "?."
+                    | "?["
+                    | "!"
+                    | "++"
+                    | "--"
+                    | "->"
+                    | "??"
+                    | "||"
+                    | "&&"
+                    | "|"
+                    | "^"
+                    | "&"
+                    | "=="
+                    | "!="
+                    | "<"
+                    | "<="
+                    | ">"
+                    | ">="
+                    | "<<"
+                    | ">>"
+                    | ">>>"
+                    | "+"
+                    | "-"
+                    | "*"
+                    | "/"
+                    | "%"
+                    | "="
+                    | "+="
+                    | "-="
+                    | "*="
+                    | "/="
+                    | "%="
+                    | "&="
+                    | "|="
+                    | "^="
+                    | "<<="
+                    | ">>="
+                    | ">>>="
+                    | "??="
+            ),
+            _ => {
+                matches!(next.text.as_str(), "switch" | "with")
+                    && self.at_n(idx + 1, SyntaxKind::OpenBrace)
+            }
+        };
+        if continues_expression {
+            return false;
+        }
+        if had_bracket_argument_list && next.kind == SyntaxKind::OpenParen {
+            return self
+                .scan_type_lookahead(idx)
+                .is_some_and(|after| self.at_n_ident_like(after));
+        }
+        true
     }
 
     fn skip_attributes_lookahead(&self, mut idx: usize) -> usize {
@@ -3163,7 +3719,9 @@ impl Parser {
             return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::Error, Vec::new()));
         }
         self.depth += 1;
+        let outer_ternaries = std::mem::take(&mut self.ternary_pending);
         let res = self.parse_expr_bp(0);
+        self.ternary_pending = outer_ternaries;
         self.depth -= 1;
         res
     }
@@ -3228,10 +3786,9 @@ impl Parser {
                     continue;
                 }
                 if self.at(SyntaxKind::OpenBracket)
-                    || self.at_text("?[")
-                    || (self.at_text("?")
-                        && self.at_n(1, SyntaxKind::OpenBracket)
-                        && !self.question_starts_ternary(0))
+                    || ((self.at_text("?[")
+                        || (self.at_text("?") && self.at_n(1, SyntaxKind::OpenBracket)))
+                        && !self.question_bracket_is_ternary())
                 {
                     let mut children = vec![lhs];
                     if self.at_text("?") && self.at_n(1, SyntaxKind::OpenBracket) {
@@ -3263,21 +3820,24 @@ impl Parser {
                 if self.at_kw("with") && self.at_n(1, SyntaxKind::OpenBrace) {
                     let mut children = vec![lhs];
                     self.bump_into(&mut children); // with
-                    children.push(SyntaxElement::Node(self.parse_initializer_expression()));
+                    children.push(SyntaxElement::Node(self.parse_initializer_expression(false)));
                     lhs = SyntaxElement::Node(SyntaxNode::new(SyntaxKind::WithExpression, children));
                     continue;
                 }
             }
 
             // Conditional ternary `? true_expr : false_expr` (right-assoc, bp = 4)
-            if self.at_text("?") {
+            if self.at_text("?") || self.at_text("?[") {
                 let (l_bp, r_bp) = (4u8, 3u8);
                 if l_bp < min_bp {
                     break;
                 }
                 let mut children = vec![lhs];
-                self.bump_into(&mut children); // ?
+                // (`c ?[1] : [2]`: the `[` starts a collection expression.)
+                self.bump_question_split_into(&mut children); // ?
+                self.ternary_pending += 1;
                 let when_true = self.parse_expr_bp(0);
+                self.ternary_pending -= 1;
                 children.push(when_true);
                 self.expect_kind(
                     SyntaxKind::Colon,
@@ -3357,7 +3917,7 @@ impl Parser {
             let mut children = vec![lhs];
             self.bump_into(&mut children); // operator
             let rhs = if is_assign && self.at(SyntaxKind::OpenBrace) {
-                SyntaxElement::Node(self.parse_initializer_expression())
+                SyntaxElement::Node(self.parse_initializer_expression(true))
             } else {
                 self.parse_expr_bp(r_bp)
             };
@@ -3465,7 +4025,7 @@ impl Parser {
                 return SyntaxElement::Node(self.parse_collection_expression());
             }
             SyntaxKind::OpenBrace => {
-                return SyntaxElement::Node(self.parse_initializer_expression());
+                return SyntaxElement::Node(self.parse_initializer_expression(false));
             }
             _ => {}
         }
@@ -3642,7 +4202,7 @@ impl Parser {
 
         // 1. Anonymous object creation: `new { A = 1, b.C }`
         if self.at(SyntaxKind::OpenBrace) {
-            children.push(SyntaxElement::Node(self.parse_initializer_expression()));
+            children.push(SyntaxElement::Node(self.parse_initializer_expression(false)));
             return SyntaxNode::new(SyntaxKind::AnonymousObjectCreationExpression, children);
         }
 
@@ -3651,7 +4211,7 @@ impl Parser {
         if self.at(SyntaxKind::OpenParen) && !self.looks_like_new_tuple_type() {
             children.push(SyntaxElement::Node(self.parse_argument_list()));
             if self.at(SyntaxKind::OpenBrace) {
-                children.push(SyntaxElement::Node(self.parse_initializer_expression()));
+                children.push(SyntaxElement::Node(self.parse_initializer_expression(true)));
             }
             return SyntaxNode::new(SyntaxKind::ObjectCreationExpression, children);
         }
@@ -3664,7 +4224,7 @@ impl Parser {
             }
             self.expect_kind(SyntaxKind::CloseBracket, "expected ']'", &mut children);
             if self.at(SyntaxKind::OpenBrace) {
-                children.push(SyntaxElement::Node(self.parse_initializer_expression()));
+                children.push(SyntaxElement::Node(self.parse_initializer_expression(false)));
             }
             return SyntaxNode::new(SyntaxKind::ArrayCreationExpression, children);
         }
@@ -3680,7 +4240,7 @@ impl Parser {
                 children.push(SyntaxElement::Node(self.parse_bracketed_argument_list()));
             }
             if self.at(SyntaxKind::OpenBrace) {
-                children.push(SyntaxElement::Node(self.parse_initializer_expression()));
+                children.push(SyntaxElement::Node(self.parse_initializer_expression(false)));
             }
             return SyntaxNode::new(SyntaxKind::ArrayCreationExpression, children);
         }
@@ -3689,7 +4249,7 @@ impl Parser {
             children.push(SyntaxElement::Node(self.parse_argument_list()));
         }
         if self.at(SyntaxKind::OpenBrace) {
-            children.push(SyntaxElement::Node(self.parse_initializer_expression()));
+            children.push(SyntaxElement::Node(self.parse_initializer_expression(true)));
         }
         SyntaxNode::new(SyntaxKind::ObjectCreationExpression, children)
     }
@@ -3768,12 +4328,15 @@ impl Parser {
             }
         }
         if self.at(SyntaxKind::OpenBrace) {
-            children.push(SyntaxElement::Node(self.parse_initializer_expression()));
+            children.push(SyntaxElement::Node(self.parse_initializer_expression(false)));
         }
         SyntaxNode::new(SyntaxKind::ArrayCreationExpression, children)
     }
 
-    fn parse_initializer_expression(&mut self) -> SyntaxNode {
+    /// An initializer (`{ ... }`). With `allow_semicolon` (an object or collection
+    /// initializer: `ParseObjectOrCollectionInitializer`), a `;` separates the members like a
+    /// `,`; an array, anonymous object, `with` or complex element initializer stops there.
+    fn parse_initializer_expression(&mut self, allow_semicolon: bool) -> SyntaxNode {
         let mut children = Vec::new();
         let prev_when = self.in_switch_arm_when;
         self.in_switch_arm_when = false;
@@ -3781,7 +4344,7 @@ impl Parser {
         while !self.at_eof() && !self.at(SyntaxKind::CloseBrace) {
             let before = self.steps;
             if self.at(SyntaxKind::OpenBrace) {
-                children.push(SyntaxElement::Node(self.parse_initializer_expression()));
+                children.push(SyntaxElement::Node(self.parse_initializer_expression(false)));
             } else if self.at(SyntaxKind::OpenBracket) && self.looks_like_indexer_initializer() {
                 // Dictionary/indexer initializer: `["key"] = value`
                 let mut assign = Vec::new();
@@ -3800,11 +4363,17 @@ impl Parser {
 
             if self.at(SyntaxKind::Comma) {
                 self.bump_into(&mut children);
+            } else if allow_semicolon && self.at(SyntaxKind::Semicolon) {
+                self.bump_semicolon_as_separator(&mut children);
             } else if !self.at(SyntaxKind::CloseBrace) {
                 if self.token_starts_else_or_elif_branch(0) {
                     self.consume_preprocessor_alt_branch(&mut children);
                 } else if self.steps == before {
                     self.skip_token("unexpected token in initializer", &mut children);
+                } else if self.can_start_expression_at(0) {
+                    // Roslyn's `ParseCommaSeparatedSyntaxList` takes a token that can start
+                    // another member for one, after a missing `,`.
+                    self.expected("expected ','");
                 } else {
                     break;
                 }
@@ -4054,7 +4623,7 @@ impl Parser {
         if self.at_ident_like() && self.at_n_text(1, "=>") {
             self.bump_into(&mut children); // single param
         } else if self.at(SyntaxKind::OpenParen) && !self.tuple_return_type_lambda_at(0) {
-            children.push(SyntaxElement::Node(self.parse_parameter_list()));
+            children.push(SyntaxElement::Node(self.parse_lambda_parameter_list()));
         } else {
             // Explicit return type on lambda
             if self.at_kw("ref") {
@@ -4066,7 +4635,7 @@ impl Parser {
             let ret_ty = self.parse_type();
             children.push(ret_ty);
             if self.at(SyntaxKind::OpenParen) {
-                children.push(SyntaxElement::Node(self.parse_parameter_list()));
+                children.push(SyntaxElement::Node(self.parse_lambda_parameter_list()));
             }
         }
 
@@ -4854,6 +5423,59 @@ impl Parser {
 
     /// Disambiguates `?` after a type in `is`/`as` expressions: returns `true` when `?`
     /// begins a ternary conditional (`x is Foo ? a : b`) rather than a `NullableType`.
+    /// At `?[` (or `?` then `[`): whether the `?` starts a conditional expression whose
+    /// when-true part is a collection expression (`c ? [1] : [2]`) rather than a conditional
+    /// element access (`x?[1]`). Roslyn's `isStartOfElementBindingExpression` parses what
+    /// follows the `?` as a conditional's when-true part and takes the `?` for a conditional
+    /// if a `:` comes next. When that leaves an enclosing conditional without its `:`
+    /// (`a ? b?[c] : d`), `consumeConditionalExpression` parses it again as an element access
+    /// (`containsTernaryCollectionToReinterpret`): the `:` must be one more than those the
+    /// enclosing conditionals still need.
+    fn question_bracket_is_ternary(&self) -> bool {
+        let joined = self.at_text("?[");
+        let mut needed = self.ternary_pending + 1;
+        let mut i = 1;
+        let mut paren_depth = 0usize;
+        let mut bracket_depth = usize::from(joined);
+        let mut brace_depth = 0usize;
+        let mut ternary_depth = 0usize;
+        while let Some(tok) = self.peek(i) {
+            let top = paren_depth == 0 && bracket_depth == 0 && brace_depth == 0;
+            match tok.kind {
+                SyntaxKind::Eof => return false,
+                SyntaxKind::OpenParen => paren_depth += 1,
+                SyntaxKind::OpenBracket => bracket_depth += 1,
+                SyntaxKind::OpenBrace => brace_depth += 1,
+                SyntaxKind::CloseParen if paren_depth == 0 => return false,
+                SyntaxKind::CloseBracket if bracket_depth == 0 => return false,
+                SyntaxKind::CloseBrace if brace_depth == 0 => return false,
+                SyntaxKind::CloseParen => paren_depth -= 1,
+                SyntaxKind::CloseBracket => bracket_depth -= 1,
+                SyntaxKind::CloseBrace => brace_depth -= 1,
+                SyntaxKind::Semicolon | SyntaxKind::Comma if top => return false,
+                SyntaxKind::Colon if top => {
+                    if ternary_depth > 0 {
+                        ternary_depth -= 1;
+                    } else {
+                        needed -= 1;
+                        if needed == 0 {
+                            return true;
+                        }
+                    }
+                }
+                SyntaxKind::Operator if tok.text == "?[" => bracket_depth += 1,
+                SyntaxKind::Operator
+                    if tok.text == "?" && top && self.can_start_expression_at(i + 1) =>
+                {
+                    ternary_depth += 1;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        false
+    }
+
     fn question_starts_ternary(&self, start: usize) -> bool {
         if !self.at_n_text(start, "?") {
             return false;
@@ -5103,6 +5725,8 @@ fn preprocessor_directive_name(text: &str) -> &str {
 /// body.
 #[derive(Default)]
 struct NamespaceBody {
+    /// A using directive or a member has been added (`seen > NamespaceParts.ExternAliases`).
+    seen_past_extern_aliases: bool,
     /// A member, type or namespace has been added (`seen >= NamespaceParts.MembersAndStatements`).
     seen_members: bool,
     /// Incomplete members not added yet (`pendingIncompleteMembers`).

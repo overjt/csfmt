@@ -542,7 +542,22 @@ pub(crate) fn format_indent_with_cst<'a>(
                 }
             }
             LineAnchor::LeadingTrivia { trivia, owner_tok } => {
-                if trivia.kind == SyntaxKind::PreprocessorDirective {
+                // Trivia holding a skipped token is left as written (`ComplexTrivia`).
+                if skipped.keeps_gap_before(owner_tok.unwrap_or(cst.tokens.len())) {
+                    continue;
+                }
+                // A comment on the line where a missing token sits (after the line break that
+                // ends the line above) is on the missing token's line for Roslyn: it keeps its
+                // column, written with the configured indent style.
+                if owner_tok.is_some_and(|t| {
+                    missing.before(t)
+                        && !cst.tokens[t].token.leading_trivia.iter().any(|piece| {
+                            piece.kind == SyntaxKind::EndOfLine
+                                && piece.range.start < trivia.range.start
+                        })
+                }) {
+                    orig_cols[line]
+                } else if trivia.kind == SyntaxKind::PreprocessorDirective {
                     let trimmed_after_hash = trivia.text.trim_start_matches('#').trim_start();
                     if trimmed_after_hash.starts_with("region")
                         || trimmed_after_hash.starts_with("endregion")
@@ -969,6 +984,22 @@ pub(crate) fn format_indent_with_cst<'a>(
 
         if let Some(ref target_indent) = line_indents[line] {
             let body = content.trim_start_matches(csfmt_syntax::is_horizontal_whitespace);
+            // A missing token at the end of the line above sits after that line's break, in
+            // the gap before this token, which then holds no line break. When Roslyn rewrites
+            // the indentation there (indented with tabs while it uses spaces, or the other
+            // way), it writes the line break the gap needs in front of it: a blank line.
+            if let LineAnchor::Token(tok) = anchors[line]
+                && line > 0
+                && missing.before(tok)
+                && !cst.tokens[tok]
+                    .token
+                    .leading_trivia
+                    .iter()
+                    .any(|t| t.kind == SyntaxKind::EndOfLine)
+                && target_indent.as_str() != &content[..content.len() - body.len()]
+            {
+                out.push_str(line_map.line_eol(line - 1));
+            }
             out.push_str(target_indent);
             out.push_str(body);
         } else {
@@ -2339,7 +2370,18 @@ impl<'a> IndentCtx<'a> {
             // -----------------------------------------------------------------
             // 1. Brace-delimited containers
             // -----------------------------------------------------------------
-            if let Some((open_idx, close_idx)) = cst.brace_pair(node_id) {
+            // A switch expression that ends with a `,` before its missing `}` puts its arms at
+            // the level of the line of its `{` (verified with `dotnet format`; without the
+            // `,`, they are indented).
+            if kind == SyntaxKind::SwitchExpression
+                && let Some(open_idx) = cst.unclosed_brace(node_id)
+                && tok_idx > open_idx
+                && cst.tokens[node.last_tok - 1].token.kind == SyntaxKind::Comma
+            {
+                let open_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
+                return self.line_target(open_line, computed);
+            }
+            if let Some((open_idx, close_idx)) = brace_pair_or_unclosed(cst, node_id) {
                 let open_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
                 // (A `{` left to its anchor does not place its block's contents or `}`.)
                 let open_starts_line = self.first_tok_on_line[open_line] == Some(open_idx)
@@ -2820,6 +2862,14 @@ impl<'a> IndentCtx<'a> {
                 let open_b_line = line_map.line_of(cst.tokens[open_b].token.range.start);
                 let open_b_starts_line = self.first_tok_on_line[open_b_line] == Some(open_b);
 
+                if tok_idx == open_b && open_b_starts_line && starts_expression_statement(cst, node_id) {
+                    // Roslyn aligns the `[` of a collection expression with the first token on
+                    // the line of the token before it (as the `{` of an initializer), which a
+                    // statement that starts with one also gets: after a block's `{`, the
+                    // statement is at the column of the `{`.
+                    let prev_line = line_map.line_of(cst.tokens[tok_idx - 1].token.range.start);
+                    return self.line_target(prev_line, computed);
+                }
                 if tok_idx == open_b {
                     if let Some(stmt_line) = active_stmt_anchor_line
                         && tok_line > stmt_line
@@ -3830,6 +3880,78 @@ impl TokenColumns for FormattedColumns<'_, '_> {
         let start = self.cst.tokens[tok].token.range.start;
         self.first_tok_on_line[self.line_map.line_of(start)].unwrap_or(tok)
     }
+}
+
+/// Whether `node_id` is the leftmost expression of an expression statement (its first token
+/// starts the statement) in a block, a switch section or after a label. An embedded statement
+/// (`if (x)` then the statement) keeps its indentation.
+fn starts_expression_statement(cst: &CstIndex<'_>, node_id: usize) -> bool {
+    let first = cst.nodes[node_id].first_tok;
+    let mut id = node_id;
+    while let Some(parent) = cst.nodes[id].parent {
+        if cst.nodes[parent].first_tok != first {
+            return false;
+        }
+        if cst.nodes[parent].kind == SyntaxKind::ExpressionStatement {
+            return matches!(
+                cst.parent_kind(parent),
+                Some(
+                    SyntaxKind::Block
+                        | SyntaxKind::SwitchSection
+                        | SyntaxKind::LabeledStatement
+                )
+            );
+        }
+        id = parent;
+    }
+    false
+}
+
+/// Whether `node_id` is an array initializer: the `{ ... }` of an array creation, of a
+/// declaration (`int[] a = { 1 }`) or nested in another array initializer.
+fn is_array_initializer(cst: &CstIndex<'_>, node_id: usize) -> bool {
+    cst.nodes[node_id].kind == SyntaxKind::InitializerExpression
+        && match cst.nodes[node_id].parent {
+            Some(parent) => match cst.nodes[parent].kind {
+                SyntaxKind::ArrayCreationExpression
+                | SyntaxKind::LocalDeclarationStatement
+                | SyntaxKind::FieldDeclaration => true,
+                SyntaxKind::InitializerExpression => is_array_initializer(cst, parent),
+                _ => false,
+            },
+            None => false,
+        }
+}
+
+/// The brace pair of `node_id`, also when its `}` is missing ([`CstIndex::unclosed_brace`]):
+/// then the second index is the token after the node, which the pair does not hold.
+pub(crate) fn brace_pair_or_unclosed(cst: &CstIndex<'_>, node_id: usize) -> Option<(usize, usize)> {
+    cst.brace_pair(node_id).or_else(|| {
+        let open = cst.unclosed_brace(node_id)?;
+        // An array initializer whose `}` is missing leaves its contents where the enclosing
+        // constructs put them (verified with `dotnet format`), unlike an object or collection
+        // initializer.
+        if is_array_initializer(cst, node_id) {
+            return None;
+        }
+        matches!(
+            cst.nodes[node_id].kind,
+            SyntaxKind::NamespaceDeclaration
+                | SyntaxKind::ClassDeclaration
+                | SyntaxKind::StructDeclaration
+                | SyntaxKind::RecordDeclaration
+                | SyntaxKind::InterfaceDeclaration
+                | SyntaxKind::EnumDeclaration
+                | SyntaxKind::ExtensionDeclaration
+                | SyntaxKind::AccessorList
+                | SyntaxKind::Block
+                | SyntaxKind::SwitchStatement
+                | SyntaxKind::AnonymousObjectCreationExpression
+                | SyntaxKind::InitializerExpression
+                | SyntaxKind::SwitchExpression
+        )
+        .then_some((open, cst.nodes[node_id].last_tok))
+    })
 }
 
 /// Brace containers whose braces Roslyn makes an alignment block relative to the first token

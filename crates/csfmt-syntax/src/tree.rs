@@ -46,6 +46,11 @@ pub enum Recovery {
     /// The parser could not use the token at `range` and stepped over it: Roslyn makes such a
     /// token `SkippedTokensTrivia` of the next token.
     SkippedToken,
+    /// The token at `range` is kept in Roslyn's tree, with a diagnostic: a `;` that stands
+    /// for the `,` between the members of an initializer or an enum
+    /// (`EatTokenEvenWithIncorrectKind`), or a `;` after the block body of a member
+    /// (`EatTokenWithPrejudice`). The formatter treats it as the token it is.
+    KeptToken,
 }
 
 /// Leading or trailing trivia attached to a `SyntaxToken` (Roslyn model).
@@ -187,6 +192,17 @@ impl SyntaxNode {
             children,
             missing_end: false,
         }
+    }
+
+    /// The same node with another kind.
+    pub(crate) fn with_kind(mut self, kind: SyntaxKind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    /// The node's children, to rebuild it with other children.
+    pub(crate) fn into_children(self) -> Vec<SyntaxElement> {
+        self.children
     }
 
     /// Marks this node as ending with a missing token in Roslyn's tree.
