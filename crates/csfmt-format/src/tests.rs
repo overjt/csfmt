@@ -7525,6 +7525,41 @@ fn kr_plain_block_after_closing_line_is_indented_from_its_enclosing_block() {
 }
 
 #[test]
+fn switch_expression_arm_starting_with_property_pattern_stays_after_comma() {
+    // Verified with `dotnet format whitespace`: `AddBraceSuppressOperations` starts a property
+    // pattern's suppress operation at the token before its `{`, so `, { } v => v` written on
+    // one line is not broken.
+    let input = r#"class C {
+    object M(object value) {
+        return value switch {
+            1 => null, { } v => v,
+            2 => null, { Length: 2 } and { Count: 3 } => 2,
+            3 => null, int i => i,
+            _ => null
+        };
+    }
+}
+"#;
+    let opts = test_options();
+    let expected = r#"class C
+{
+    object M(object value)
+    {
+        return value switch
+        {
+            1 => null, { } v => v,
+            2 => null, { Length: 2 } and { Count: 3 } => 2,
+            3 => null,
+            int i => i,
+            _ => null
+        };
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
 fn kr_aligned_braces_in_constructor_initializer_follow_the_header_line() {
     // Verified with `dotnet format whitespace`: an initializer, switch expression, lambda body
     // or anonymous type opened on a constructor's header line is indented from that line, not

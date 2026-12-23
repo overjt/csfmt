@@ -221,7 +221,7 @@ pub(crate) fn format_newlines_with_cst(
     // inside one that was on one line is never broken. `RoslynLineBreak` gaps always follow them.
     let suppression = (exact
         || directives.values().any(|&d| d == GapDirective::RoslynLineBreak))
-    .then(|| WrappingSuppression::build(cst, options));
+    .then(|| WrappingSuppression::build(cst, options, &pattern_braces.pairs));
     let mut edits = Vec::new();
     let mut clause_shifts = Vec::new();
     for (&next_idx, &directive) in &directives {
