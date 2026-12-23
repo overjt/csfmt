@@ -12690,3 +12690,16 @@ fn region_in_disabled_code_off_its_base_indentation_rewrites_the_trivia() {
     options.space_around_binary_operators = BinaryOperatorSpacing::None;
     assert_ws("#if X\nnamespace N\n{\n    class C\n    {\n#if DEBUG || TESTING\n        int a;\n#endif\n\n        #region Role\n\n        #endregion\n    }\n}\n#endif\n", "#if X\nnamespace N\n{\n    class C\n    {\n#if DEBUG||TESTING\n        int a;\n#endif\n\n        #region Role\n\n        #endregion\n    }\n}\n#endif\n", &options);
 }
+
+#[test]
+fn comment_lines_in_interpolation_hole_edges_align_to_the_next_token() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): in the gap after a hole's `{`
+    // or before its end, a comment starting a line moves to the column of the token after
+    // the gap (the first expression token, the hole's `}`), which keeps its own column; with
+    // tabs, those columns are written with tabs.
+    let mut options = test_options();
+    let input = "class C\n{\n    void M()\n    {\n        var a = $@\"{x+1\n      // c\n  }\";\n        var c = $@\"{\n   /* c */\n         x+1}\";\n        var f = $\"\"\"\n            {F( 1 ,2 ) // c\n     }\n            \"\"\";\n    }\n}\n";
+    assert_ws(input, "class C\n{\n    void M()\n    {\n        var a = $@\"{x + 1\n  // c\n  }\";\n        var c = $@\"{\n         /* c */\n         x + 1}\";\n        var f = $\"\"\"\n            {F(1, 2) // c\n     }\n            \"\"\";\n    }\n}\n", &options);
+    options.indent_style = IndentStyle::Tab;
+    assert_ws(input, "class C\n{\n\tvoid M()\n\t{\n\t\tvar a = $@\"{x + 1\n  // c\n  }\";\n\t\tvar c = $@\"{\n\t\t /* c */\n\t\t x + 1}\";\n\t\tvar f = $\"\"\"\n            {F(1, 2) // c\n\t }\n            \"\"\";\n\t}\n}\n", &options);
+}

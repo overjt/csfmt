@@ -136,8 +136,16 @@ fn format_expression(
     // last token and the hole's end, are trivia of those tokens: Roslyn removes their
     // whitespace but leaves a gap holding a comment as written (`{ /* c */x}`, `{x // c\n}`).
     let (lead, trimmed, trail) = split_edge_trivia(expression)?;
-    let lead = if lead.trim().is_empty() { "" } else { lead };
-    let edge_trail = if trail.trim().is_empty() { "" } else { trail };
+    let lead = if lead.trim().is_empty() {
+        String::new()
+    } else {
+        layout_edge_gap(lead, options)?
+    };
+    let edge_trail = if trail.trim().is_empty() {
+        String::new()
+    } else {
+        layout_edge_gap(trail, options)?
+    };
     // (A first token on its own line after a comment would need the hole's layout.)
     if lead.contains('\n') && trimmed.contains('\n') {
         return None;
@@ -170,7 +178,7 @@ fn format_expression(
         (e.recovery == Recovery::MissingToken && e.range.start == body_end)
             || (e.recovery == Recovery::SkippedToken && e.range.end == body_end)
     });
-    let trailing = if keeps_trailing { trail } else { edge_trail };
+    let trailing = if keeps_trailing { trail } else { edge_trail.as_str() };
     let formatted = format_impl(&wrapped, &inner, FormatMode::Whitespace, false).formatted;
     if !non_trivia_tokens_match(&wrapped, &formatted) {
         return None;
@@ -190,6 +198,43 @@ fn format_expression(
         return (!body.contains('\n')).then(|| format!("{lead}{body}{trailing}"));
     }
     shift_lines(body, -delta, newline, &inner).map(|body| format!("{lead}{body}{trailing}"))
+}
+
+/// An edge gap of a hole that holds a comment, as Roslyn's trivia formatter lays it out: the
+/// text on the gap's first line stays, a comment starting a later line moves to the column
+/// of the token after the gap (which keeps its own column), and with tabs those columns
+/// are written with tabs. `None` (leave the hole alone) for a comment line that continues a
+/// trailing comment (aligned to it) or a block comment over several lines.
+fn layout_edge_gap(gap: &str, options: &FormatOptions) -> Option<String> {
+    if !gap.contains('\n') {
+        return Some(gap.to_string());
+    }
+    if gap.contains("/*") && gap.split("/*").skip(1).any(|c| c.split("*/").next().is_some_and(|c| c.contains('\n'))) {
+        return None;
+    }
+    let lines: Vec<&str> = gap.split('\n').collect();
+    let last = lines.len() - 1;
+    let target = indentation_cols(lines[last], options.tab_width);
+    let mut out = String::with_capacity(gap.len());
+    out.push_str(lines[0]);
+    for (k, line) in lines.iter().enumerate().skip(1) {
+        out.push('\n');
+        if k == last {
+            out.push_str(&crate::indent::render_indent(target, options));
+            break;
+        }
+        let (body, cr) = line.strip_suffix('\r').map_or((*line, ""), |b| (b, "\r"));
+        let content = body.trim_start_matches([' ', '\t']);
+        if !content.is_empty() {
+            if k == 1 && !lines[0].trim().is_empty() {
+                return None;
+            }
+            out.push_str(&crate::indent::render_indent(target, options));
+            out.push_str(content);
+        }
+        out.push_str(cr);
+    }
+    Some(out)
 }
 
 /// Splits a hole expression into the trivia before its first token, the text from its first
