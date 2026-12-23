@@ -3585,9 +3585,11 @@ impl<'a> IndentCtx<'a> {
                                 .and_then(|&clause| {
                                     let first = cst.nodes[clause].first_tok;
                                     let line = line_map.line_of(cst.tokens[first].token.range.start);
-                                    (self.first_tok_on_line[line] == Some(first))
-                                        .then(|| self.query_clause_first_pass_delta(line))
+                                    (self.first_tok_on_line[line] == Some(first)
+                                        && !self.suppress_deltas.get())
+                                        .then(|| self.line_first_pass_delta(line, 0))
                                         .flatten()
+                                        .filter(|&delta| delta != 0)
                                 })
                         {
                             // (`into` in a query nested in an outer clause is anchored to
