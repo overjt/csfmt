@@ -272,6 +272,7 @@ pub(crate) fn format_indent_with_cst<'a>(
     let missing = MissingTokens::build(cst, errors);
     let pattern_braces = PatternBraces::build(cst, &missing);
     let skipped = SkippedTokens::build(cst, errors);
+    let declaration_pairs = crate::spacing::suppressed_declaration_gaps(cst, options, true);
     let ctx = IndentCtx {
         cst,
         line_map: &line_map,
@@ -283,9 +284,9 @@ pub(crate) fn format_indent_with_cst<'a>(
         original,
         for_trivia: std::cell::Cell::new(false),
         suppress_deltas: std::cell::Cell::new(false),
+        declaration_pairs: &declaration_pairs,
     };
     let declarations = crate::spacing::suppressed_declaration_gaps(cst, options, false);
-    let declaration_pairs = crate::spacing::suppressed_declaration_gaps(cst, options, true);
     let parameters = SuppressedParameters::build(cst);
     let mut path_buf: Vec<usize> = Vec::with_capacity(32);
     let mut cont_lines_buf: Vec<usize> = Vec::with_capacity(16);
@@ -1148,6 +1149,8 @@ struct IndentCtx<'a> {
     /// `ApplyIndentationDeltaFromTo` skip suppressed pairs), so lines move only by their own
     /// line operations.
     suppress_deltas: std::cell::Cell<bool>,
+    /// Per token, whether the pair before it is in such a suppressed declaration.
+    declaration_pairs: &'a [bool],
 }
 
 impl<'a> IndentCtx<'a> {
@@ -1866,8 +1869,12 @@ impl<'a> IndentCtx<'a> {
         }
         // In a declaration whose spacing `ignore` suppresses, no base token delta reaches the
         // brace: it stays where the first pass put it, from the line's place before the last
-        // pass shifted it.
-        if !self.for_trivia.get() && self.suppress_deltas.get() {
+        // pass shifted it, when that line starts with the declaration's first token (whose pair
+        // is not suppressed, so the line itself got the shift).
+        if !self.for_trivia.get()
+            && self.suppress_deltas.get()
+            && self.first_tok_on_line[open_line].is_some_and(|t| !self.declaration_pairs[t])
+        {
             self.suppress_deltas.set(false);
             let late = self.late_line_shift(open_line, computed);
             self.suppress_deltas.set(true);
