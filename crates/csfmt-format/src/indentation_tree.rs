@@ -2005,6 +2005,22 @@ impl<'s> OriginalLayout<'s> {
         layout.tree.base_indentation(position, columns).map(|c| c.max(0) as usize)
     }
 
+    /// `GetBaseIndentation` at byte `offset` of the document before the whitespace passes
+    /// (with the caller's formatted token columns), when known.
+    pub(crate) fn base_indentation_at_offset(
+        &self,
+        offset: usize,
+        token_count: usize,
+        columns: &dyn TokenColumns,
+    ) -> Option<usize> {
+        let layout = self.layout()?;
+        if layout.token_count != token_count {
+            return None;
+        }
+        let position = self.source.get(..offset)?.encode_utf16().count();
+        layout.tree.base_indentation(position, columns).map(|c| c.max(0) as usize)
+    }
+
     /// `true` when Roslyn leaves the comment lines before token `tok` exactly where they
     /// are: the trivia needs no other change and every comment sits at the column
     /// `GetBaseIndentation` gives for its position. `token_count` is the number of tokens of
