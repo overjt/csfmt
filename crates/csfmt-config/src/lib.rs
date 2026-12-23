@@ -252,8 +252,6 @@ pub fn resolve_options_with_globals_and_sources(
             }
         }
     }
-    parsed_globals.sort_by_key(|(_, cfg)| cfg.global_level);
-
     let mut chain: Vec<(PathBuf, PathBuf, EditorConfig)> = Vec::new();
     let mut dir = file_path.parent();
 
@@ -261,6 +259,13 @@ pub fn resolve_options_with_globals_and_sources(
         let candidate = current_dir.join(".editorconfig");
         if let Some(content) = fs.read_to_string(&candidate) {
             let parsed = EditorConfig::parse(&content);
+            // Roslyn reads `is_global` from any analyzer config: such an `.editorconfig`
+            // is a global config, not a section-matched one.
+            if parsed.is_global {
+                parsed_globals.push((candidate, parsed));
+                dir = current_dir.parent();
+                continue;
+            }
             let is_root = parsed.root;
             chain.push((current_dir.to_path_buf(), candidate, parsed));
             if is_root {
@@ -269,6 +274,7 @@ pub fn resolve_options_with_globals_and_sources(
         }
         dir = current_dir.parent();
     }
+    parsed_globals.sort_by_key(|(_, cfg)| cfg.global_level);
 
     let mut options = FormatOptions::default();
     let mut sources = Vec::with_capacity(parsed_globals.len() + chain.len());
@@ -436,12 +442,16 @@ impl EditorConfigCache {
                 parsed_globals.push((path.clone(), cfg));
             }
         }
-        parsed_globals.sort_by_key(|(_, cfg)| cfg.global_level);
-
         let mut chain: Vec<(PathBuf, PathBuf, Arc<EditorConfig>)> = Vec::new();
         let mut dir = file_path.parent();
         while let Some(current_dir) = dir {
             if let Some(cfg) = self.get_dir_config(current_dir, fs) {
+                // An `.editorconfig` with `is_global = true` is a global config to Roslyn.
+                if cfg.is_global {
+                    parsed_globals.push((current_dir.join(".editorconfig"), cfg));
+                    dir = current_dir.parent();
+                    continue;
+                }
                 let is_root = cfg.root;
                 chain.push((
                     current_dir.to_path_buf(),
@@ -454,6 +464,7 @@ impl EditorConfigCache {
             }
             dir = current_dir.parent();
         }
+        parsed_globals.sort_by_key(|(_, cfg)| cfg.global_level);
 
         let mut options = FormatOptions::default();
         let mut sources = Vec::with_capacity(parsed_globals.len() + chain.len());
@@ -3578,5 +3589,27 @@ dotnet_style_explicit_tuple_names = false:none
         fs.insert("/r/.editorconfig", "root = true\n[**/*.cs]\nindent_size = 2\n");
         assert_eq!(resolve_options(Path::new("/r/A.cs"), &fs).indent_size, 4);
         assert_eq!(resolve_options(Path::new("/r/sub/A.cs"), &fs).indent_size, 2);
+    }
+
+    #[test]
+    fn editorconfig_with_is_global_is_a_global_config() {
+        // Roslyn reads `is_global` from any analyzer config file: its preamble properties
+        // apply (below every regular .editorconfig) and the file is no regular one (probe.sh).
+        let mut fs = MemoryConfigFs::default();
+        fs.insert(
+            "/r/.editorconfig",
+            "is_global = true\ncsharp_new_line_before_else = false\nindent_size = 2\n",
+        );
+        fs.insert("/r/sub/.editorconfig", "[*.cs]\nindent_size = 8\n");
+        let opts = resolve_options(Path::new("/r/A.cs"), &fs);
+        assert!(!opts.new_line_before_else);
+        assert_eq!(opts.indent_size, 2);
+        let opts = resolve_options(Path::new("/r/sub/A.cs"), &fs);
+        assert!(!opts.new_line_before_else);
+        assert_eq!(opts.indent_size, 8);
+        let cache = EditorConfigCache::default();
+        let opts = cache.resolve_options(Path::new("/r/sub/A.cs"), &fs);
+        assert!(!opts.new_line_before_else);
+        assert_eq!(opts.indent_size, 8);
     }
 }
