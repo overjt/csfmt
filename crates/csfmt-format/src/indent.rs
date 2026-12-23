@@ -1584,6 +1584,59 @@ impl<'a> IndentCtx<'a> {
         self.original_line_start_delta(base, computed)
     }
 
+    /// For a line continuing the header of an `else`, `catch` or `finally` clause whose
+    /// keyword started a line before formatting and was joined to the `}` before it: the
+    /// delta that keeps the line where Roslyn's anchor puts it. The clause is anchored to its
+    /// keyword (`AnchorIndentationFormattingRule`: a catch block from `catch`, the `if` of an
+    /// `else if` on the keyword's line), so the line moves by the keyword's column change from
+    /// the original text. (The newline pass shifted it by the column the keyword gets after
+    /// the `}`, which is wrong when that `}` is itself moved to a new line: `+ d; }`.)
+    fn joined_clause_header_delta(
+        &self,
+        tok: usize,
+        path: &[usize],
+        computed: &[Option<usize>],
+    ) -> Option<isize> {
+        let cst = self.cst;
+        let count = cst.tokens.len();
+        let pos = path.iter().rposition(|&id| {
+            matches!(
+                cst.nodes[id].kind,
+                SyntaxKind::ElseClause | SyntaxKind::CatchClause | SyntaxKind::FinallyClause
+            )
+        })?;
+        let clause = path[pos];
+        let keyword = cst.nodes[clause].first_tok;
+        if tok <= keyword
+            || cst.tokens[keyword - 1].token.kind != SyntaxKind::CloseBrace
+            || self.original.starts_line(keyword, count) != Some(true)
+            || self.original.starts_line(tok, count) != Some(true)
+            || self.original.starts_line(keyword - 1, count) != Some(false)
+        {
+            return None;
+        }
+        let keyword_line = self.line_map.line_of(cst.tokens[keyword].token.range.start);
+        if self.first_tok_on_line[keyword_line] == Some(keyword) {
+            return None;
+        }
+        // (Only the header: no block or other construct with its own lines between. An
+        // expression lambda's anchor is on a line of the header, which moves the same way.)
+        if path[pos + 1..].iter().any(|&id| {
+            let k = cst.nodes[id].kind;
+            k == SyntaxKind::Block
+                || k == SyntaxKind::SwitchExpression
+                || k == SyntaxKind::InitializerExpression
+                || k == SyntaxKind::AnonymousObjectCreationExpression
+                || (k.is_statement() && cst.nodes[id].first_tok != keyword + 1)
+        }) {
+            return None;
+        }
+        let keyword_delta = self.original_line_start_delta(keyword, computed)?;
+        let tok_line = self.line_map.line_of(cst.tokens[tok].token.range.start);
+        let shifted = self.orig_cols[tok_line] as isize - self.original.column(tok, count)? as isize;
+        Some(keyword_delta - shifted)
+    }
+
     /// The line a line belongs to for Roslyn's "first token on the line": a line that begins
     /// inside a multi-line string belongs to the line where that string starts.
     fn string_owner_line(&self, mut line: usize) -> usize {
@@ -4244,6 +4297,9 @@ impl<'a> IndentCtx<'a> {
                 Some((header, first)) if header == stmt_line => first,
                 _ => stmt_line,
             };
+            if let Some(delta) = self.joined_clause_header_delta(tok_idx, path, computed) {
+                return (orig_tok_cols as isize + delta).max(0) as usize;
+            }
             let stmt_delta = match self.joined_anchor_delta(tok_idx, stmt_line, computed) {
                 Some(delta) if item_outer_anchor_line.is_none() && anchor_delta_line.is_none() => {
                     delta
