@@ -1017,6 +1017,138 @@ impl<'a> IndentCtx<'a> {
             && self.cst.parent_kind(node_id) == Some(SyntaxKind::LambdaExpression)
     }
 
+    /// Whether `open` is the `{` of a block, type, accessor list or `switch` that a
+    /// `csharp_new_line_before_open_brace` value leaves on the line before, but that stays on
+    /// its own line (after a comment or a directive): `NewLineUserSettingFormattingRule`
+    /// gives it no line operation, so Roslyn only moves it with its anchor
+    /// (`AnchorOperationCandidate`) and indents the block's contents and `}` from the
+    /// enclosing block.
+    fn kr_anchored_brace(&self, open: usize) -> bool {
+        let cst = self.cst;
+        let node = cst.tokens[open].parent;
+        let kind = cst.nodes[node].kind;
+        let governed = match kind {
+            SyntaxKind::Block => {
+                !is_lambda_body_block(cst, node)
+                    && cst.parent_kind(node) != Some(SyntaxKind::LambdaExpression)
+            }
+            SyntaxKind::SwitchStatement | SyntaxKind::AccessorList => true,
+            _ => {
+                kind.is_type_declaration()
+                    || matches!(
+                        kind,
+                        SyntaxKind::NamespaceDeclaration | SyntaxKind::ExtensionDeclaration
+                    )
+            }
+        };
+        governed
+            && cst.brace_pair(node).is_some_and(|(o, _)| o == open)
+            && crate::newlines::brace_newline_setting(cst, node, self.options) == Some(false)
+            && self.starts_line_now_and_before(open)
+    }
+
+    /// Whether `tok` is an `else`, `catch` or `finally` after a `}` that
+    /// `csharp_new_line_before_*` leaves on the line of that `}`, but that stays on its own
+    /// line (after a comment or a directive): it has no line operation either.
+    fn kr_anchored_clause_keyword(&self, tok: usize) -> bool {
+        let cst = self.cst;
+        let token = cst.tokens[tok].token;
+        let clause = cst.tokens[tok].parent;
+        let options = self.options;
+        let joined = match cst.nodes[clause].kind {
+            SyntaxKind::ElseClause => {
+                token.is_keyword("else")
+                    && !options.new_line_before_else
+                    && crate::newlines::close_brace_belongs_to_if(cst, clause)
+            }
+            SyntaxKind::CatchClause => token.is_keyword("catch") && !options.new_line_before_catch,
+            SyntaxKind::FinallyClause => {
+                token.is_keyword("finally") && !options.new_line_before_finally
+            }
+            _ => false,
+        };
+        joined
+            && cst.nodes[clause].first_tok == tok
+            && tok > 0
+            && cst.tokens[tok - 1].token.kind == SyntaxKind::CloseBrace
+            && self.starts_line_now_and_before(tok)
+    }
+
+    fn starts_line_now_and_before(&self, tok: usize) -> bool {
+        let line = self.line_map.line_of(self.cst.tokens[tok].token.range.start);
+        self.first_tok_on_line[line] == Some(tok)
+            && self.original.starts_line(tok, self.cst.tokens.len()) == Some(true)
+    }
+
+    /// The anchor token of the smallest of Roslyn's anchor operations
+    /// (`AnchorIndentationFormattingRule`) holding `tok`: each starts after its anchor token.
+    /// The block of an `else`, `catch`, `finally` or switch section is anchored to its
+    /// clause's first token; a statement, member, accessor, lambda or switch expression arm
+    /// to its own first token.
+    fn anchor_token(&self, tok: usize) -> Option<usize> {
+        let cst = self.cst;
+        let mut node = Some(cst.tokens[tok].parent);
+        while let Some(id) = node {
+            let n = &cst.nodes[id];
+            let anchors = matches!(
+                n.kind,
+                SyntaxKind::LambdaExpression
+                    | SyntaxKind::SwitchExpressionArm
+                    | SyntaxKind::AccessorDeclaration
+            ) || n.kind.is_statement() && n.kind != SyntaxKind::Block
+                || n.kind.is_member_declaration()
+                || n.kind == SyntaxKind::NamespaceDeclaration
+                || (n.kind == SyntaxKind::Block
+                    && n.parent.is_some_and(|p| {
+                        matches!(
+                            cst.nodes[p].kind,
+                            SyntaxKind::ElseClause
+                                | SyntaxKind::CatchClause
+                                | SyntaxKind::FinallyClause
+                                | SyntaxKind::SwitchSection
+                        )
+                    }));
+            if anchors {
+                let first = if n.kind == SyntaxKind::Block {
+                    cst.nodes[n.parent?].first_tok
+                } else {
+                    n.first_tok
+                };
+                if first < tok {
+                    return Some(first);
+                }
+            }
+            node = n.parent;
+        }
+        None
+    }
+
+    /// For an anchor candidate `tok` (a token starting a line with no line operation): its
+    /// original column plus the column change of the first token of its anchor's original
+    /// line (`ApplyAnchorIndentation`, `GetAnchorDeltaFromOriginalColumn`).
+    fn anchored_cols(&self, tok: usize, computed: &[Option<usize>]) -> Option<usize> {
+        let count = self.cst.tokens.len();
+        let own = self.original.column(tok, count)?;
+        let Some(anchor) = self.anchor_token(tok) else {
+            return Some(own);
+        };
+        let base = self.original.first_token_of_line(anchor, count)?;
+        let base_line = self.line_map.line_of(self.cst.tokens[base].token.range.start);
+        if base_line >= self.line_map.line_of(self.cst.tokens[tok].token.range.start) {
+            return None;
+        }
+        let new_col = if self.first_tok_on_line[base_line] == Some(base) {
+            self.line_target(base_line, computed) as isize
+        } else {
+            let offset = self.cst.tokens[base].token.range.start - self.line_map.starts[base_line];
+            visual_col_at(self.line_map.line_content(base_line), offset, self.options.tab_width)
+                as isize
+                + self.line_delta(base_line, computed)
+        };
+        let delta = new_col - self.original.column(base, count)? as isize;
+        Some((own as isize + delta).max(0) as usize)
+    }
+
     fn line_target(&self, line: usize, computed: &[Option<usize>]) -> usize {
         computed[line].unwrap_or(self.orig_cols[line])
     }
@@ -1811,6 +1943,12 @@ impl<'a> IndentCtx<'a> {
             return cols;
         }
 
+        if (self.kr_anchored_brace(tok_idx) || self.kr_anchored_clause_keyword(tok_idx))
+            && let Some(cols) = self.anchored_cols(tok_idx, computed)
+        {
+            return cols;
+        }
+
         let mut cols: usize = 0;
         // Track lines that already contributed a `+unit` continuation indent so nested constructs
         // opened on the same line (e.g., `Foo(Bar(\n    x))`) never double-indent.
@@ -1831,7 +1969,9 @@ impl<'a> IndentCtx<'a> {
             // -----------------------------------------------------------------
             if let Some((open_idx, close_idx)) = cst.brace_pair(node_id) {
                 let open_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
-                let open_starts_line = self.first_tok_on_line[open_line] == Some(open_idx);
+                // (A `{` left to its anchor does not place its block's contents or `}`.)
+                let open_starts_line = self.first_tok_on_line[open_line] == Some(open_idx)
+                    && !self.kr_anchored_brace(open_idx);
                 let lambda_body = kind == SyntaxKind::Block
                     && cst.parent_kind(node_id) == Some(SyntaxKind::LambdaExpression);
 

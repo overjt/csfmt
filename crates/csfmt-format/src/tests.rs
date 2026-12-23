@@ -7670,3 +7670,179 @@ fn switch_expression_braces_follow_the_line_of_their_open_brace() {
 "#;
     assert_ws(input, expected, &opts);
 }
+
+#[test]
+fn kr_brace_and_clause_keyword_left_on_their_line_move_with_their_anchor() {
+    // Verified with `dotnet format whitespace`: a `{` (or `else`, `catch`, `finally`) the brace
+    // and new-line options leave on the line before, but that a comment or a directive keeps on
+    // its own line, has no line operation: Roslyn moves it with its anchor
+    // (`AnchorOperationCandidate`), the column change of `else` joined to `}` here.
+    let input = r#"class C
+{
+    void M()
+    {
+        if (a)
+        {
+            A();
+        }
+        else // comment
+        {
+            B();
+        }
+        try
+        {
+            A();
+        }
+        catch (E) // comment
+        {
+            B();
+        }
+        finally // comment
+        {
+            C();
+        }
+        if (a)
+        {
+            A();
+        }
+        else if (b)
+        {
+            B();
+        }
+#region r
+#endregion
+        else
+        {
+            D();
+        }
+        if (a)
+        {
+            A();
+        }
+        else /* c */ if (b) // c
+        {
+            B();
+        }
+        else
+            // comment
+        {
+            D();
+        }
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    opts.new_line_before_else = false;
+    opts.new_line_before_catch = false;
+    opts.new_line_before_finally = false;
+    let expected = r#"class C {
+    void M() {
+        if (a) {
+            A();
+        } else // comment
+          {
+            B();
+        }
+        try {
+            A();
+        } catch (E) // comment
+          {
+            B();
+        } finally // comment
+          {
+            C();
+        }
+        if (a) {
+            A();
+        } else if (b) {
+            B();
+        }
+        #region r
+        #endregion
+          else {
+            D();
+        }
+        if (a) {
+            A();
+        } else /* c */ if (b) // c
+          {
+            B();
+        } else
+          // comment
+          {
+            D();
+        }
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}
+
+#[test]
+fn kr_brace_left_on_its_line_keeps_its_column() {
+    // Verified with `dotnet format whitespace`: such a `{` keeps its original column when its
+    // anchor does not move; the block's contents and `}` are indented from the enclosing block.
+    let input = r#"class C // c
+      {
+    void M() // c
+  {
+        if (a) // comment
+             {
+            B();
+        }
+        foreach (var x in y) // c
+     {
+        }
+        Run(() => // c
+               {
+                   A();
+               });
+       if (b) {
+        } else // c
+     {
+        }
+    }
+    int P // c
+         {
+        get // c
+           {
+            return 1;
+        }
+    }
+}
+"#;
+    let mut opts = test_options();
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    opts.new_line_before_else = false;
+    let expected = r#"class C // c
+      {
+    void M() // c
+  {
+        if (a) // comment
+             {
+            B();
+        }
+        foreach (var x in y) // c
+     {
+        }
+        Run(() => // c
+               {
+                   A();
+               });
+        if (b) {
+        } else // c
+     {
+        }
+    }
+    int P // c
+         {
+        get // c
+           {
+            return 1;
+        }
+    }
+}
+"#;
+    assert_ws(input, expected, &opts);
+}
