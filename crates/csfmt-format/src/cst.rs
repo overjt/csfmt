@@ -893,9 +893,10 @@ impl SuppressedParameters {
             let open = cst.nodes[attributes].first_tok;
             let last = node.last_tok - 1;
             // (Not across a directive: without the project's symbols, the attributes may be
-            // in a branch Roslyn reads as disabled text.)
+            // in a branch Roslyn reads as disabled text. Only line breaks between tokens count,
+            // `TwoTokensOriginallyOnSameLine`: not those inside a multi-line raw string.)
             if cst.tokens[open].token.kind == SyntaxKind::OpenBracket
-                && cst.has_newline_within(open, last)
+                && cst.has_line_break_between(open, last)
                 && !(open..last).any(|t| {
                     cst.tokens[t + 1]
                         .token
