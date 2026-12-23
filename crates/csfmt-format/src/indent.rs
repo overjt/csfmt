@@ -886,6 +886,51 @@ pub(crate) fn format_indent_with_cst<'a>(
         }
     }
 
+    // A comment right below a `///` documentation comment shares its line with it for
+    // `CodeShapeAnalyzer`: the documentation comment's last line break belongs to it, not to
+    // an end-of-line trivia, so the comment is checked against the `///` line's indentation.
+    // When nothing else in the trivia asks for formatting, Roslyn leaves the comment where it
+    // is, even at column 0. With tabs the trivia is always formatted, and so it is when its
+    // token moves (`ComplexTrivia.WithIndentation`).
+    if !tabs {
+        for line in 1..num_lines {
+            let LineAnchor::LeadingTrivia {
+                trivia,
+                owner_tok: Some(owner),
+            } = anchors[line]
+            else {
+                continue;
+            };
+            if !matches!(trivia.kind, SyntaxKind::SingleLineComment | SyntaxKind::MultiLineComment)
+                || line_indents[line].is_none()
+                || !matches!(anchors[line - 1], LineAnchor::LeadingTrivia { trivia: above, owner_tok: Some(o) }
+                    if o == owner && above.kind == SyntaxKind::XmlDocComment)
+            {
+                continue;
+            }
+            let owner_line = line_map.line_of(cst.tokens[owner].token.range.start);
+            if first_tok_on_line[owner_line] == Some(owner)
+                && line_target_cols[owner_line].is_some_and(|target| {
+                    target == leading_ws_cols(line_map.line_content(owner_line), options.tab_width)
+                })
+                && !ctx.gap_indentation_has_tab(Some(owner))
+                && original.gap_has_whitespace_before_line_break(owner, cst.tokens.len()) != Some(true)
+                && !shape_analyzer_formats_gap(cst, owner, &line_map, &line_target_cols, options)
+            {
+                line_indents[line] = None;
+                // The lines of a block comment stay with it.
+                for next in line + 1..num_lines {
+                    match anchors[next] {
+                        LineAnchor::MultilineCommentContinuation { open_line, .. } if open_line == line => {
+                            cont_delta[next] = Some(0);
+                        }
+                        _ => break,
+                    }
+                }
+            }
+        }
+    }
+
     // Lines of the trivia before a token of a frozen initializer when it holds a comment.
     let frozen_comment_lines = (!frozen.is_empty()).then(|| {
         let mut lines = vec![false; num_lines];
@@ -3461,9 +3506,20 @@ fn shape_analyzer_formats_gap(
                 continue;
             }
             SyntaxKind::SingleLineComment | SyntaxKind::MultiLineComment => {
+                // Roslyn compares the indentation counted since the last line break trivia
+                // with the comment's base indentation. After a documentation comment (whose
+                // last line break belongs to it, not to an end-of-line trivia) that is the
+                // indentation of the `///` line, not the comment's own column: a comment
+                // right below it is left at its column when the `///` line is in place.
+                let misplaced = if noisy {
+                    let (line, _) = col_of(t);
+                    line_target_cols[line].is_some_and(|target| target != indentation)
+                } else {
+                    moves(t)
+                };
                 noisy = true;
                 trailing_space = false;
-                if use_indentation && moves(t) {
+                if use_indentation && misplaced {
                     return true;
                 }
             }

@@ -6633,6 +6633,34 @@ fn indentation_below_doc_comments_is_kept_only_when_roslyn_leaves_the_trivia_alo
 }
 
 #[test]
+fn a_comment_right_below_a_doc_comment_is_checked_at_the_doc_comments_indentation() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401), default options. A `///`
+    // comment's last line break belongs to it, so `CodeShapeAnalyzer` compares a comment right
+    // below it with the `///` line's indentation: when nothing else asks for formatting,
+    // the comment stays where it is (`// ReSharper ...` at column 0 in akka.net). A moved token
+    // (`WithIndentation`), a misplaced `///` line, a second comment line off its column or
+    // tabs reformat the whole trivia.
+    let options = test_options();
+    assert_ws(
+        "namespace N\n{\n    /// <summary>\n    /// x\n    /// </summary>\n// ReSharper disable once InconsistentNaming\n    public interface I\n    {\n    }\n\n    /// <summary>x</summary>\n  // two spaces\n    public interface J { }\n\n    class C\n    {\n        /// <summary>x</summary>\n// col0 member\n        void M() { }\n\n        /// <summary>x</summary>\n        // normal\n        void M2() { }\n\n        /// <summary>x</summary>\n/* block */\n        void M3() { }\n\n        /// <summary>x</summary>\n// a\n// b\n        void M4() { }\n    }\n}\n",
+        "namespace N\n{\n    /// <summary>\n    /// x\n    /// </summary>\n// ReSharper disable once InconsistentNaming\n    public interface I\n    {\n    }\n\n    /// <summary>x</summary>\n  // two spaces\n    public interface J { }\n\n    class C\n    {\n        /// <summary>x</summary>\n// col0 member\n        void M() { }\n\n        /// <summary>x</summary>\n        // normal\n        void M2() { }\n\n        /// <summary>x</summary>\n/* block */\n        void M3() { }\n\n        /// <summary>x</summary>\n        // a\n        // b\n        void M4() { }\n    }\n}\n",
+        &options,
+    );
+    assert_ws(
+        "namespace N\n{\n    /// <summary>x</summary>\n// moved token\n  public interface I\n    {\n    }\n\n  /// <summary>x</summary>\n// doc misplaced\n    public interface J { }\n\n    /// <summary>x</summary>\n// trailing ws   \n    public interface K { }\n\n    /// <summary>x</summary>\n        // deeper\n    public interface L { }\n\n    /// <summary>x</summary>\n/* multi\n   line */\n    public interface M { }\n\n    /// a\n    /// b\n// after two\n    public interface O { }\n\n    class C\n    {\n        void F()\n        {\n            /// in body\n// col0 in body\n            int x = 1;\n            /// in body\n    // indented in body\n            x++;\n        }\n\n        /// <summary>x</summary>\n// c1\n        // c2\n        int P { get; }\n\n        /// <summary>x</summary>\n        [Obsolete]\n// after attr\n        int Q { get; }\n    }\n}\n",
+        "namespace N\n{\n    /// <summary>x</summary>\n    // moved token\n    public interface I\n    {\n    }\n\n    /// <summary>x</summary>\n    // doc misplaced\n    public interface J { }\n\n    /// <summary>x</summary>\n// trailing ws   \n    public interface K { }\n\n    /// <summary>x</summary>\n        // deeper\n    public interface L { }\n\n    /// <summary>x</summary>\n/* multi\n   line */\n    public interface M { }\n\n    /// a\n    /// b\n// after two\n    public interface O { }\n\n    class C\n    {\n        void F()\n        {\n            /// in body\n// col0 in body\n            int x = 1;\n            /// in body\n    // indented in body\n            x++;\n        }\n\n        /// <summary>x</summary>\n// c1\n        // c2\n        int P { get; }\n\n        /// <summary>x</summary>\n        [Obsolete]\n        // after attr\n        int Q { get; }\n    }\n}\n",
+        &options,
+    );
+    let mut tabs = test_options();
+    tabs.indent_style = IndentStyle::Tab;
+    assert_ws(
+        "class C\n{\n\t/// <summary>x</summary>\n// col0\n\tvoid M() { }\n}\n",
+        "class C\n{\n\t/// <summary>x</summary>\n\t// col0\n\tvoid M() { }\n}\n",
+        &tabs,
+    );
+}
+
+#[test]
 fn indent_braces_moves_only_the_anonymous_method_braces_roslyn_places() {
     // Checked with `dotnet format whitespace` (SDK 10.0.401): `csharp_indent_braces` gives
     // the braces of an anonymous method (not of a lambda) an indent block, but a `{` already
