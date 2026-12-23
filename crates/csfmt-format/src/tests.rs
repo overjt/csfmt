@@ -6944,6 +6944,32 @@ fn endregion_takes_the_indentation_of_its_region_when_reformatted() {
 }
 
 #[test]
+fn endregion_at_its_base_indentation_moves_when_its_trivia_is_reformatted_anyway() {
+    // Verified with `dotnet format whitespace`: `CodeShapeAnalyzer` formats the trivia for
+    // a blank line holding spaces, a line ending with spaces, a comment away from its base
+    // indentation, or a token that moves (`ComplexTrivia.WithIndentation`); the `#endregion`
+    // then gets its `#region`'s base indentation (`CSharpTriviaFormatter`) even when it was
+    // already at its own.
+    let input = "#region a\npublic class C\n{\n    void M() { }\n\n    #endregion\n    \n    int x;\n}\n";
+    let expected = "#region a\npublic class C\n{\n    void M() { }\n\n#endregion\n\n    int x;\n}\n";
+    assert_ws(input, expected, &test_options());
+    let head = "class C\n{\n    void M()\n    {\n        #region a\n        var h = F(o =>\n        {\n            o.X = 1;";
+    let tail = "            o.Y();\n        });\n    }\n}\n";
+    for (gap, expected_gap) in [
+        ("\n            \n\n            #endregion\n", "\n\n\n        #endregion\n"),
+        ("   \n            #endregion\n", "\n        #endregion\n"),
+        ("\n            // c\n           // d\n            #endregion\n", "\n            // c\n            // d\n        #endregion\n"),
+    ] {
+        assert_ws(&format!("{head}{gap}{tail}"), &format!("{head}{expected_gap}{tail}"), &test_options());
+    }
+    let input = format!("{head}\n            #endregion\n  {tail}");
+    assert_ws(&input, &format!("{head}\n        #endregion\n{tail}"), &test_options());
+    // Without such a reason the `#endregion` stays at its base indentation.
+    let kept = format!("{head}\n\n            #endregion\n{tail}");
+    assert_ws(&kept, &kept, &test_options());
+}
+
+#[test]
 fn whitespace_after_block_comments_before_line_breaks_is_removed() {
     // Verified with `dotnet format whitespace`.
     let input = "class C\n{\n    int a; /* x */   \n    /* y */   \n    /* z\n     */   \n    int b;\n    int c; /* w\n */   \n    int d;\n}\n";
