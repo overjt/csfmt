@@ -299,6 +299,11 @@ pub(crate) fn format_indent_with_cst<'a>(
     };
     let declarations = crate::spacing::suppressed_declaration_gaps(cst, options, false);
     let parameters = SuppressedParameters::build(cst, options.preprocessor_symbols.is_some());
+    let suppressed_ranges = if source.contains("pragma") {
+        crate::suppression::suppressed_ranges(cst.nodes[0].node)
+    } else {
+        Vec::new()
+    };
     let mut path_buf: Vec<usize> = Vec::with_capacity(32);
     let mut cont_lines_buf: Vec<usize> = Vec::with_capacity(16);
     let mut regions: Option<RegionRules> = None;
@@ -347,6 +352,18 @@ pub(crate) fn format_indent_with_cst<'a>(
             matches!(anchors[line], LineAnchor::Token(t) if declaration_pairs[t]),
         );
         let target_cols = match &anchors[line] {
+            // A line whose leading whitespace touches a `#pragma warning disable format`
+            // region (the first line after `restore` too) keeps its column: the lines Roslyn
+            // places relative to it see it there.
+            LineAnchor::Token(tok_idx)
+                if *tok_idx > 0
+                    && suppressed_ranges.iter().any(|&(start, end)| {
+                        start < cst.tokens[*tok_idx].token.range.start
+                            && cst.tokens[*tok_idx - 1].token.range.end < end
+                    }) =>
+            {
+                orig_cols[line]
+            }
             LineAnchor::Token(tok_idx)
                 if frozen.freezes_line_starting_at(*tok_idx)
                     && !frozen.is_collection_expression_open(cst, *tok_idx) =>
@@ -373,8 +390,9 @@ pub(crate) fn format_indent_with_cst<'a>(
                 {
                     continue;
                 }
-                let edge_anchor = start
-                    .is_none()
+                // (Not inside a parameter whose attributes span several lines: its suppress
+                // operation covers the pair, which `IsSpacingSuppressed(pairIndex)` finds.)
+                let edge_anchor = (start.is_none() && !parameters.suppresses_pair_before(*tok_idx))
                     .then(|| frozen.is_collection_expression_edge(cst, *tok_idx))
                     .filter(|&edge| edge)
                     .and_then(|_| ctx.anchor_line(*tok_idx))
@@ -1536,7 +1554,16 @@ impl<'a> IndentCtx<'a> {
         if base_line >= self.line_map.line_of(self.cst.tokens[tok].token.range.start) {
             return None;
         }
-        let delta = self.original_line_start_delta(base, computed)?;
+        let mut delta = self.original_line_start_delta(base, computed)?;
+        // (By the delta the anchor's line has in the anchor phase: an outer lambda body
+        // shifts that line in the last pass, but not this token, already moved then. When
+        // the anchor did not move, the token is not recorded and takes the shift too.)
+        if self.first_tok_on_line[base_line] == Some(base) {
+            let anchored = delta - self.late_line_shift(base_line, computed);
+            if anchored != 0 {
+                delta = anchored;
+            }
+        }
         Some((own as isize + delta).max(0) as usize)
     }
 
@@ -1592,6 +1619,59 @@ impl<'a> IndentCtx<'a> {
             return None;
         }
         self.original_line_start_delta(base, computed)
+    }
+
+    /// For a line continuing the header of an `else`, `catch` or `finally` clause whose
+    /// keyword started a line before formatting and was joined to the `}` before it: the
+    /// delta that keeps the line where Roslyn's anchor puts it. The clause is anchored to its
+    /// keyword (`AnchorIndentationFormattingRule`: a catch block from `catch`, the `if` of an
+    /// `else if` on the keyword's line), so the line moves by the keyword's column change from
+    /// the original text. (The newline pass shifted it by the column the keyword gets after
+    /// the `}`, which is wrong when that `}` is itself moved to a new line: `+ d; }`.)
+    fn joined_clause_header_delta(
+        &self,
+        tok: usize,
+        path: &[usize],
+        computed: &[Option<usize>],
+    ) -> Option<isize> {
+        let cst = self.cst;
+        let count = cst.tokens.len();
+        let pos = path.iter().rposition(|&id| {
+            matches!(
+                cst.nodes[id].kind,
+                SyntaxKind::ElseClause | SyntaxKind::CatchClause | SyntaxKind::FinallyClause
+            )
+        })?;
+        let clause = path[pos];
+        let keyword = cst.nodes[clause].first_tok;
+        if tok <= keyword
+            || cst.tokens[keyword - 1].token.kind != SyntaxKind::CloseBrace
+            || self.original.starts_line(keyword, count) != Some(true)
+            || self.original.starts_line(tok, count) != Some(true)
+            || self.original.starts_line(keyword - 1, count) != Some(false)
+        {
+            return None;
+        }
+        let keyword_line = self.line_map.line_of(cst.tokens[keyword].token.range.start);
+        if self.first_tok_on_line[keyword_line] == Some(keyword) {
+            return None;
+        }
+        // (Only the header: no block or other construct with its own lines between. An
+        // expression lambda's anchor is on a line of the header, which moves the same way.)
+        if path[pos + 1..].iter().any(|&id| {
+            let k = cst.nodes[id].kind;
+            k == SyntaxKind::Block
+                || k == SyntaxKind::SwitchExpression
+                || k == SyntaxKind::InitializerExpression
+                || k == SyntaxKind::AnonymousObjectCreationExpression
+                || (k.is_statement() && cst.nodes[id].first_tok != keyword + 1)
+        }) {
+            return None;
+        }
+        let keyword_delta = self.original_line_start_delta(keyword, computed)?;
+        let tok_line = self.line_map.line_of(cst.tokens[tok].token.range.start);
+        let shifted = self.orig_cols[tok_line] as isize - self.original.column(tok, count)? as isize;
+        Some(keyword_delta - shifted)
     }
 
     /// The line a line belongs to for Roslyn's "first token on the line": a line that begins
@@ -2035,6 +2115,20 @@ impl<'a> IndentCtx<'a> {
         self.outer_block_shift(&path[..pos], tok_idx, computed)
     }
 
+    /// Whether `line` starts with the `]` of a collection expression whose `[` is on an
+    /// earlier line.
+    fn starts_with_collection_close(&self, line: usize) -> bool {
+        let cst = self.cst;
+        self.first_tok_on_line[line].is_some_and(|first| {
+            let node = cst.tokens[first].parent;
+            cst.tokens[first].token.kind == SyntaxKind::CloseBracket
+                && cst.nodes[node].kind == SyntaxKind::CollectionExpression
+                && cst.nodes[node].last_tok == first + 1
+                && self.line_map.line_of(cst.tokens[cst.nodes[node].first_tok].token.range.start)
+                    < line
+        })
+    }
+
     /// Whether the first token of `line` is one Roslyn's first pass leaves where it was, for
     /// its anchor to move it (`AnchorOperationCandidate`): a token continuing its statement
     /// that already started a line (no line operation, or `ForceLinesIfOnSingleLine` between
@@ -2173,7 +2267,10 @@ impl<'a> IndentCtx<'a> {
                     let base_line = self.string_owner_line(
                         self.line_map.line_of(cst.tokens[base].token.range.start),
                     );
-                    if self.anchored_line(base_line) {
+                    // (Also when that line starts with the `]` of a multi-line collection
+                    // expression that moved: by its anchor, or earlier in this pass. Either way
+                    // it is in `previousChangesMap`: `( [\n..\n], [\n..\n] )`.)
+                    if self.anchored_line(base_line) || self.starts_with_collection_close(base_line) {
                         let delta = self.line_delta(base_line, computed);
                         if delta != 0 {
                             return Some(delta);
@@ -3168,7 +3265,21 @@ impl<'a> IndentCtx<'a> {
                 let open_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
                 return self.line_target(open_line, computed);
             }
-            if let Some((open_idx, close_idx)) = brace_pair_or_unclosed(cst, node_id) {
+            // A switch expression arm holding several property patterns (`{ } or { }`) has
+            // no single brace pair in the flat CST, but Roslyn's `IndentUserSettingsFormattingRule`
+            // indents the `{` of each property pattern clause by its own indent block: the
+            // arm's first `{` gets that level like the `{` of an arm with one pattern.
+            let arm_pattern_pair = || {
+                (kind == SyntaxKind::SwitchExpressionArm
+                    && node.first_tok == tok_idx
+                    && tok.kind == SyntaxKind::OpenBrace)
+                    .then(|| self.pattern_braces.innermost(tok_idx))
+                    .flatten()
+                    .filter(|&(open, _)| open == tok_idx)
+            };
+            if let Some((open_idx, close_idx)) =
+                brace_pair_or_unclosed(cst, node_id).or_else(arm_pattern_pair)
+            {
                 let open_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
                 // (A `{` left to its anchor does not place its block's contents or `}`.)
                 let open_starts_line = self.first_tok_on_line[open_line] == Some(open_idx)
@@ -3430,7 +3541,11 @@ impl<'a> IndentCtx<'a> {
                     // operation, so Roslyn leaves it where it is, moved only with its
                     // alignment block's base token (the creation expression's line) or, in an
                     // enum, with its anchor (`AnchorIndentationFormattingRule`: the enum
-                    // declaration's, as the members' anchors end before the `,`).
+                    // declaration's, as the members' anchors end before the `,`). As an anchor
+                    // candidate, it moves by the delta that line has in the anchor phase,
+                    // before the last pass shifts it. (A query clause, `select new T`, has its
+                    // first-pass delta then: its `from`, in an outer clause, is only shifted in
+                    // the last pass.)
                     if tok.kind == SyntaxKind::Comma
                         && cst.tokens[tok_idx].parent == node_id
                         && self.original.starts_line(tok_idx, cst.tokens.len()) == Some(true)
@@ -3445,8 +3560,10 @@ impl<'a> IndentCtx<'a> {
                         }
                     {
                         let base_line = line_map.line_of(cst.tokens[base].token.range.start);
-                        return (orig_tok_cols as isize + self.line_delta(base_line, computed))
-                            .max(0) as usize;
+                        let delta = self
+                            .query_clause_first_pass_delta(base_line)
+                            .unwrap_or_else(|| self.anchor_phase_delta(base_line, computed));
+                        return (orig_tok_cols as isize + delta).max(0) as usize;
                     }
                     // K&R lambda body (`}, y => {`, `.Then(() => {`) or braces on a line that
                     // starts by closing an earlier argument (`}, n => new {`): one level past
@@ -3709,8 +3826,36 @@ impl<'a> IndentCtx<'a> {
                 {
                     let open_line = line_map.line_of(cst.tokens[open_p].token.range.start);
                     let child_start_line = first_token_line(cst, line_map, child_id);
+                    // A brace construct nested in the condition places its own lines (line
+                    // operations of a block's statements, the alignment blocks of a switch
+                    // expression or an initializer, the `}` of a block): only the `{` of a
+                    // lambda body, which has none, is left to the statement's anchor. So does
+                    // a query (`foreach (var x in\n    from y in ys\n    select y)`): its
+                    // clauses get line operations and its alignment block, only its first
+                    // token is a continuation.
+                    let in_inner_braces = || {
+                        path[pos + 1..].iter().any(|&id| {
+                            if cst.nodes[id].kind == SyntaxKind::QueryExpression {
+                                return tok_idx > cst.nodes[id].first_tok;
+                            }
+                            let Some((open, close)) = cst.brace_pair(id) else {
+                                return false;
+                            };
+                            if cst.nodes[id].kind == SyntaxKind::Block {
+                                open < tok_idx && tok_idx <= close
+                            } else {
+                                matches!(
+                                    cst.nodes[id].kind,
+                                    SyntaxKind::SwitchExpression
+                                        | SyntaxKind::InitializerExpression
+                                        | SyntaxKind::AnonymousObjectCreationExpression
+                                ) && open <= tok_idx
+                                    && tok_idx <= close
+                            }
+                        })
+                    };
                     if child_start_line > open_line {
-                        if orig_tok_cols > self.orig_cols[open_line] {
+                        if orig_tok_cols > self.orig_cols[open_line] && !in_inner_braces() {
                             // (No line operation: it moves with the statement's anchor, by the
                             // delta of the statement's line then, not of the line of `(`:
                             // `} while (` moves otherwise than `do` with
@@ -4020,7 +4165,17 @@ impl<'a> IndentCtx<'a> {
                 let from_offset = cst.tokens[from_tok].token.range.start;
                 let from_line = line_map.line_of(from_offset);
                 if tok_line > from_line {
-                    let from_cols = if self.first_tok_on_line[from_line] == Some(from_tok) {
+                    let from_cols = if self.first_tok_on_line[from_line] == Some(from_tok)
+                        && !self.suppress_deltas.get()
+                        && self.anchored_line(from_line)
+                        && let Some(late) = self.outer_block_shift(&path[..pos], tok_idx, computed)
+                    {
+                        // (A `from` left to its anchor is still at its original column in
+                        // the first pass, and the last pass takes the relative blocks in start
+                        // order: an outer lambda body whose base moved shifts the nested query
+                        // before the `from` clause's own block can.)
+                        (self.orig_cols[from_line] as isize + late).max(0) as usize
+                    } else if self.first_tok_on_line[from_line] == Some(from_tok) {
                         self.line_target(from_line, computed)
                     } else {
                         let from_orig_col = visual_col_at(
@@ -4184,6 +4339,9 @@ impl<'a> IndentCtx<'a> {
                 Some((header, first)) if header == stmt_line => first,
                 _ => stmt_line,
             };
+            if let Some(delta) = self.joined_clause_header_delta(tok_idx, path, computed) {
+                return (orig_tok_cols as isize + delta).max(0) as usize;
+            }
             let stmt_delta = match self.joined_anchor_delta(tok_idx, stmt_line, computed) {
                 Some(delta) if item_outer_anchor_line.is_none() && anchor_delta_line.is_none() => {
                     delta
