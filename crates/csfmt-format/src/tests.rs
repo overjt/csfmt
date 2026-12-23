@@ -14090,6 +14090,22 @@ fn joined_clause_header_lines_follow_the_keyword_when_the_close_brace_is_split_o
 }
 
 #[test]
+fn a_block_opened_by_a_kept_brace_is_indented_by_nesting_levels() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401; YamlDotNet YamlSerializable under
+    // the `indent_size = 2` + `csharp_indent_braces` battery): a `{` touching a
+    // `#pragma warning disable format` (or `IDE0055`) region keeps its column, but the pair
+    // after it is formatted: its block's contents and `}` get the levels of the indent blocks
+    // around them (no base token), not a column relative to the kept `{`. A lambda in it is
+    // still placed from its own line.
+    let input = "class C\n{\n#pragma warning disable IDE0055\n        public C(int x)\n#pragma warning restore IDE0055\n        {\n        }\n\n    void K()\n    {\n#pragma warning disable format\n          if (a) {\n#pragma warning restore format\n          H();\n          }\n#pragma warning disable format\n          if (a)\n#pragma warning restore format\n          {\n          F(() =>\n          {\n          G();\n          });\n          }\n    }\n}\n";
+    let mut options = test_options();
+    assert_ws(input, "class C\n{\n#pragma warning disable IDE0055\n        public C(int x)\n#pragma warning restore IDE0055\n        {\n    }\n\n    void K()\n    {\n#pragma warning disable format\n          if (a) {\n#pragma warning restore format\n          H();\n        }\n#pragma warning disable format\n          if (a)\n#pragma warning restore format\n          {\n            F(() =>\n            {\n                G();\n            });\n        }\n    }\n}\n", &options);
+    options.indent_size = 2;
+    options.indent_braces = true;
+    assert_ws(input, "class C\n  {\n#pragma warning disable IDE0055\n        public C(int x)\n#pragma warning restore IDE0055\n        {\n    }\n\n  void K()\n    {\n#pragma warning disable format\n          if (a) {\n#pragma warning restore format\n          H();\n      }\n#pragma warning disable format\n          if (a)\n#pragma warning restore format\n          {\n      F(() =>\n      {\n        G();\n      });\n      }\n    }\n  }\n", &options);
+}
+
+#[test]
 fn a_query_cast_on_the_line_before_keeps_its_clauses_together() {
     // Verified with `dotnet format whitespace`: `(T)` then a query on the next lines is a cast
     // of the whole query (no missing token before its second clause, so no blank line when
