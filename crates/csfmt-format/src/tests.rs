@@ -5952,6 +5952,27 @@ fn close_paren_before_a_word_is_spaced_unless_it_ends_a_cast() {
 }
 
 #[test]
+fn missing_comma_in_argument_and_parameter_lists() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401), with spaces and tabs. Roslyn's
+    // ParseCommaSeparatedSyntaxList reads a token that can start an argument
+    // (IsPossibleArgumentExpression) or a parameter (IsPossibleParameter) after an element
+    // as the next element after a missing `,`, and skips other tokens up to a `,`, an
+    // element or a terminator (`)`, `;`, `{`, a member or statement keyword).
+    let mut tabs = test_options();
+    tabs.indent_style = IndentStyle::Tab;
+    for (input, expected, expected_tabs) in [
+        ("class C\n{\n    void M(int a int b, string c)\n    {\n        F(a b, c);\n        F(a\n          b,\n          c);\n        G(1 2 3);\n        var x = new[] { 1 2 };\n        H(x: 1 y: 2);\n        int[] arr = [1 2, 3];\n    }\n    void N(int a\n           int b)\n    {\n    }\n}\n", "class C\n{\n    void M(int a int b, string c)\n    {\n        F(a b, c);\n        F(a\n          b,\n          c);\n        G(1 2 3);\n        var x = new[] { 1 2 };\n        H(x: 1 y: 2);\n        int[] arr = [1 2, 3];\n    }\n    void N(int a\n           int b)\n    {\n    }\n}\n", "class C\n{\n\tvoid M(int a int b, string c)\n\t{\n\t\tF(a b, c);\n\t\tF(a\n\n\t\t  b,\n\t\t  c);\n\t\tG(1 2 3);\n\t\tvar x = new[] { 1 2 };\n\t\tH(x: 1 y: 2);\n\t\tint[] arr = [1 2, 3];\n\t}\n\tvoid N(int a\n\n\t\t   int b)\n\t{\n\t}\n}\n"),
+        ("class C\n{\n    void M(int a\n    {\n        var x = 1;\n    }\n    void N() { }\n}\n", "class C\n{\n    void M(int a\n    {\n        var x = 1;\n    }\n    void N() { }\n}\n", "class C\n{\n\tvoid M(int a\n\n\t{\n\t\tvar x = 1;\n\t}\n\tvoid N() { }\n}\n"),
+        ("class C\n{\n    void M(int a, + int b)\n    {\n        F(a, + );\n        G(a; b);\n        H(a ? b);\n    }\n}\n", "class C\n{\n    void M(int a, + int b)\n    {\n        F(a, + );\n        G(a; b);\n        H(a ? b);\n    }\n}\n", "class C\n{\n\tvoid M(int a, + int b)\n\t{\n\t\tF(a, + );\n\t\tG(a; b);\n\t\tH(a ? b);\n\t}\n}\n"),
+        ("class C\n{\n    void M(int a = 1 int b = 2)\n    {\n        F(new { A = 1 } new { B = 2 });\n        F(x => x y => y);\n        F(out var a out var b);\n        F(a)\n        G();\n    }\n}\n", "class C\n{\n    void M(int a = 1 int b = 2)\n    {\n        F(new { A = 1 } new { B = 2 });\n        F(x => x y => y);\n        F(out var a out var b);\n        F(a)\n        G();\n    }\n}\n", "class C\n{\n\tvoid M(int a = 1 int b = 2)\n\t{\n\t\tF(new { A = 1 } new { B = 2 });\n\t\tF(x => x y => y);\n\t\tF(out var a out var b);\n\t\tF(a)\n\n\t\tG();\n\t}\n}\n"),
+        ("class C\n{\n    void M()\n    {\n        F(a\n        if (x) { }\n        G(a b\n        return;\n    }\n    int P(int a { get; }\n    void Q(int a; int b) { }\n}\n", "class C\n{\n    void M()\n    {\n        F(a\n        if (x) { }\n        G(a b\n        return;\n    }\n    int P(int a { get; }\n    void Q(int a; int b) { }\n}\n", "class C\n{\n\tvoid M()\n\t{\n\t\tF(a\n\n\t\tif (x) { }\n\t\tG(a b\n\n\t\treturn;\n\t}\n\tint P(int a { get; }\n\tvoid Q(int a; int b) { }\n}\n"),
+    ] {
+        assert_ws(input, expected, &test_options());
+        assert_ws(input, expected_tabs, &tabs);
+    }
+}
+
+#[test]
 fn opening_bracket_of_a_multi_line_collection_expression_is_spaced() {
     // Verified with `dotnet format whitespace` (SDK 10.0.401): Roslyn keeps the inside of a
     // multi-line collection expression, but spaces its `[` from the token before (after a

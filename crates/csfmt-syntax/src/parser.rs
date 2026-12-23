@@ -2035,7 +2035,7 @@ impl Parser {
             } else if !self.at(SyntaxKind::CloseParen) {
                 if self.steps == before {
                     self.skip_token("unexpected token in parameter list", &mut children);
-                } else {
+                } else if !self.recover_parameter_separator(SyntaxKind::CloseParen, &mut children) {
                     break;
                 }
             }
@@ -2059,7 +2059,8 @@ impl Parser {
             } else if !self.at(SyntaxKind::CloseBracket) {
                 if self.steps == before {
                     self.skip_token("unexpected token in indexer parameter list", &mut children);
-                } else {
+                } else if !self.recover_parameter_separator(SyntaxKind::CloseBracket, &mut children)
+                {
                     break;
                 }
             }
@@ -2070,6 +2071,62 @@ impl Parser {
             &mut children,
         );
         SyntaxNode::new(SyntaxKind::BracketedParameterList, children)
+    }
+
+    /// After a parameter that no `,` or closer follows, Roslyn's `ParseCommaSeparatedSyntaxList`
+    /// in `ParseParameterList`: a token that can start a parameter (`IsPossibleParameter`)
+    /// follows a missing `,`; other tokens are skipped up to a `,` or a parameter start.
+    /// Returns `false` when the list ends there instead: at `close`, or a terminator
+    /// (`IsEndOfParameterList`, a member start, `}`).
+    fn recover_parameter_separator(
+        &mut self,
+        close: SyntaxKind,
+        children: &mut Vec<SyntaxElement>,
+    ) -> bool {
+        if self.is_possible_parameter_at(0) {
+            self.expected("expected ','");
+            return true;
+        }
+        while !self.at_eof() && !self.at(SyntaxKind::Comma) && !self.is_possible_parameter_at(0) {
+            if self.at(close)
+                || matches!(
+                    self.current(),
+                    SyntaxKind::CloseParen
+                        | SyntaxKind::CloseBracket
+                        | SyntaxKind::Semicolon
+                        | SyntaxKind::CloseBrace
+                        // (`IsEndOfMethodSignature`)
+                        | SyntaxKind::OpenBrace
+                )
+                || self.at_argument_list_terminator()
+            {
+                return false;
+            }
+            self.skip_token("unexpected token in parameter list", children);
+        }
+        if self.at(SyntaxKind::Comma) {
+            self.bump_into(children);
+        }
+        !self.at_eof()
+    }
+
+    /// Roslyn's `IsPossibleParameter`.
+    fn is_possible_parameter_at(&self, idx: usize) -> bool {
+        let Some(tok) = self.peek(idx) else {
+            return false;
+        };
+        match tok.kind {
+            SyntaxKind::OpenBracket | SyntaxKind::OpenParen => true,
+            SyntaxKind::Identifier | SyntaxKind::ContextualKeyword => true,
+            SyntaxKind::Keyword => {
+                matches!(
+                    tok.text.as_str(),
+                    "__arglist" | "this" | "params" | "ref" | "out" | "in" | "readonly" | "scoped"
+                ) || (tok.text == "delegate" && self.at_n_text(idx + 1, "*"))
+                    || self.is_roslyn_predefined_type_at(idx)
+            }
+            _ => false,
+        }
     }
 
     /// A parameter. Unless `names_optional`, a parameter missing its name gets a missing
@@ -2143,7 +2200,7 @@ impl Parser {
             } else if !self.at(SyntaxKind::CloseParen) {
                 if self.steps == before {
                     self.skip_token("unexpected token in argument list", &mut children);
-                } else {
+                } else if !self.recover_argument_separator(&mut children) {
                     break;
                 }
             }
@@ -2155,6 +2212,177 @@ impl Parser {
         );
         self.in_switch_arm_when = prev_when;
         SyntaxNode::new(SyntaxKind::ArgumentList, children)
+    }
+
+    /// After an argument that no `,` or closer follows, Roslyn's `ParseCommaSeparatedSyntaxList`:
+    /// a token that can start an argument (`IsPossibleArgumentExpression`) follows a missing
+    /// `,`; other tokens are skipped (`SkipBadArgumentListTokens`) up to a `,` (eaten) or an
+    /// argument start. Returns `false` when the list ends there instead: at `)`, `]`, `;`, `}`
+    /// or another terminator (the closer is then missing).
+    fn recover_argument_separator(&mut self, children: &mut Vec<SyntaxElement>) -> bool {
+        if self.is_possible_argument_at(0) {
+            self.expected("expected ','");
+            return true;
+        }
+        let mut skipped = false;
+        while !self.at_eof() && !self.at(SyntaxKind::Comma) && !self.is_possible_argument_at(0) {
+            if matches!(
+                self.current(),
+                SyntaxKind::CloseParen
+                    | SyntaxKind::CloseBracket
+                    | SyntaxKind::Semicolon
+                    | SyntaxKind::CloseBrace
+                    | SyntaxKind::OpenBrace
+            ) || self.at_argument_list_terminator()
+            {
+                return false;
+            }
+            self.skip_token("unexpected token in argument list", children);
+            skipped = true;
+        }
+        if self.at(SyntaxKind::Comma) {
+            self.bump_into(children);
+        }
+        skipped || !self.at_eof()
+    }
+
+    /// `IsTerminator` inside a list of a member or a statement: a token that starts a member
+    /// (`IsPossibleMemberStartOrStop`) or a statement (`IsPossibleStatementStartOrStop`)
+    /// ends the list.
+    fn at_argument_list_terminator(&self) -> bool {
+        self.peek(0).is_some_and(|t| {
+            t.kind == SyntaxKind::Keyword
+                && matches!(
+                    t.text.as_str(),
+                    "if" | "else"
+                        | "while"
+                        | "for"
+                        | "foreach"
+                        | "do"
+                        | "switch"
+                        | "case"
+                        | "try"
+                        | "catch"
+                        | "finally"
+                        | "lock"
+                        | "return"
+                        | "goto"
+                        | "break"
+                        | "continue"
+                        | "fixed"
+                        | "public"
+                        | "private"
+                        | "protected"
+                        | "internal"
+                        | "class"
+                        | "struct"
+                        | "interface"
+                        | "enum"
+                        | "namespace"
+                        | "abstract"
+                        | "sealed"
+                        | "override"
+                        | "virtual"
+                        | "event"
+                        | "const"
+                        | "readonly"
+                        | "volatile"
+                        | "extern"
+                        | "implicit"
+                        | "explicit"
+                        | "operator"
+                        | "using"
+                )
+        })
+    }
+
+    /// Roslyn's `IsPossibleArgumentExpression`: an argument ref kind or `IsPossibleExpression`
+    /// (an identifier, a literal, `(`, `[`, an expression keyword, a predefined type, or a
+    /// unary, binary or assignment operator).
+    fn is_possible_argument_at(&self, idx: usize) -> bool {
+        let Some(tok) = self.peek(idx) else {
+            return false;
+        };
+        match tok.kind {
+            SyntaxKind::Identifier
+            | SyntaxKind::ContextualKeyword
+            | SyntaxKind::NumericLiteral
+            | SyntaxKind::StringLiteral
+            | SyntaxKind::CharLiteral
+            | SyntaxKind::OpenParen
+            | SyntaxKind::OpenBracket => true,
+            SyntaxKind::Keyword => {
+                matches!(
+                    tok.text.as_str(),
+                    "typeof"
+                        | "default"
+                        | "sizeof"
+                        | "__makeref"
+                        | "__reftype"
+                        | "checked"
+                        | "unchecked"
+                        | "unsafe"
+                        | "__refvalue"
+                        | "__arglist"
+                        | "base"
+                        | "false"
+                        | "this"
+                        | "true"
+                        | "null"
+                        | "new"
+                        | "delegate"
+                        | "throw"
+                        | "stackalloc"
+                        | "ref"
+                        | "out"
+                        | "in"
+                        | "is"
+                        | "as"
+                ) || self.is_roslyn_predefined_type_at(idx)
+            }
+            SyntaxKind::Operator => matches!(
+                tok.text.as_str(),
+                "+" | "-"
+                    | "!"
+                    | "~"
+                    | "++"
+                    | "--"
+                    | "&"
+                    | "*"
+                    | "^"
+                    | ".."
+                    | "::"
+                    | "/"
+                    | "%"
+                    | "<<"
+                    | ">>"
+                    | ">>>"
+                    | "<"
+                    | ">"
+                    | "<="
+                    | ">="
+                    | "=="
+                    | "!="
+                    | "|"
+                    | "&&"
+                    | "||"
+                    | "??"
+                    | "="
+                    | "+="
+                    | "-="
+                    | "*="
+                    | "/="
+                    | "%="
+                    | "&="
+                    | "|="
+                    | "^="
+                    | "<<="
+                    | ">>="
+                    | ">>>="
+                    | "??="
+            ),
+            _ => false,
+        }
     }
 
     fn parse_bracketed_argument_list(&mut self) -> SyntaxNode {
@@ -2177,7 +2405,7 @@ impl Parser {
             } else if !self.at(SyntaxKind::CloseBracket) {
                 if self.steps == before {
                     self.skip_token("unexpected token in bracketed argument list", &mut children);
-                } else {
+                } else if !self.recover_argument_separator(&mut children) {
                     break;
                 }
             }
