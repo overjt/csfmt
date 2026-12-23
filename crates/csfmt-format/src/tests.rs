@@ -12777,3 +12777,15 @@ fn parameter_attribute_suppress_holds_across_non_conditional_directives() {
     options.indent_style = IndentStyle::Tab;
     assert_eq!(format_str(input, &options).formatted, "class C\n{\n\tpublic async Task<string> M(\n\t\t[Description(\"x\")]\n        // ReSharper disable once InconsistentNaming\n#pragma warning disable CA1707 // c\n        string email_address,\n#pragma warning restore CA1707 // c\n\t\tKernelArguments arguments)\n\t{\n\t}\n\tpublic void N(\n\t\t[A]\n#region r\n          int a,\n\t#endregion\n\t\t[B(1 ,2)]\n#nullable enable\n          string?   b)\n\t{\n\t}\n}\n");
 }
+
+#[test]
+fn initializer_members_holding_a_multi_line_string_stay_on_one_line() {
+    // Verified with `dotnet format whitespace` (SDK 10.0.401): a line break inside a raw,
+    // verbatim or interpolated string does not make an initializer multi-line, so
+    // `new() { A = F("""\n...\n""") }` keeps its members where they are.
+    let input = "class C\n{\n    async Task M()\n    {\n        await client.GetResponseAsync(messages, new() { ResponseFormat = ChatResponseFormat.ForJsonSchema(JsonElement.Parse(\"\"\"\n            {\"type\": \"string\"}\n            \"\"\")) });\n        var a = new C { A = \"\"\"\n            x\n            \"\"\", B = 1 };\n        var b = new { A = \"\"\"\n            x\n            \"\"\", B = 1 };\n        var c = new C { A = @\"\n            x\" };\n        var d = new C { A = $\"\"\"\n            {x}\n            \"\"\" };\n        var e = x with { A = \"\"\"\n            x\n            \"\"\", B = 2 };\n    }\n}\n";
+    assert_eq!(format_str(input, &test_options()).formatted, "class C\n{\n    async Task M()\n    {\n        await client.GetResponseAsync(messages, new() { ResponseFormat = ChatResponseFormat.ForJsonSchema(JsonElement.Parse(\"\"\"\n            {\"type\": \"string\"}\n            \"\"\")) });\n        var a = new C { A = \"\"\"\n            x\n            \"\"\", B = 1 };\n        var b = new { A = \"\"\"\n            x\n            \"\"\", B = 1 };\n        var c = new C { A = @\"\n            x\" };\n        var d = new C { A = $\"\"\"\n            {x}\n            \"\"\" };\n        var e = x with { A = \"\"\"\n            x\n            \"\"\", B = 2 };\n    }\n}\n");
+    let mut options = test_options();
+    options.preserve_single_line_blocks = false;
+    assert_eq!(format_str(input, &options).formatted, "class C\n{\n    async Task M()\n    {\n        await client.GetResponseAsync(messages, new() { ResponseFormat = ChatResponseFormat.ForJsonSchema(JsonElement.Parse(\"\"\"\n            {\"type\": \"string\"}\n            \"\"\")) });\n        var a = new C { A = \"\"\"\n            x\n            \"\"\", B = 1 };\n        var b = new { A = \"\"\"\n            x\n            \"\"\", B = 1 };\n        var c = new C { A = @\"\n            x\" };\n        var d = new C { A = $\"\"\"\n            {x}\n            \"\"\" };\n        var e = x with { A = \"\"\"\n            x\n            \"\"\", B = 2 };\n    }\n}\n");
+}

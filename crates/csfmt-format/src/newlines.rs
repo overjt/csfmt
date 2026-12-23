@@ -1238,7 +1238,8 @@ fn should_expand_initializer_members(
     let Some((open_idx, close_idx)) = cst.brace_pair(node_id) else {
         return false;
     };
-    let already_multiline = cst.has_newline_within(open_idx, close_idx);
+    // (A line break inside a token, a multi-line raw string, does not count.)
+    let already_multiline = cst.has_line_break_between(open_idx, close_idx);
 
     // Roslyn preserves single-line object/anonymous initializers when `preserve_single_line_blocks`
     // is enabled (and expands their members when already multiline or when single-line blocks are disabled).
