@@ -11124,3 +11124,13 @@ fn continuation_after_a_clause_keyword_moves_by_its_anchor_phase_delta() {
     options.indent_braces = true;
     assert_ws("class C\n{\n    async Task M()\n    {\n        return await console.RunExclusive(async () =>\n        {\n            while (true)\n            {\n                if (Choices.Count > 0)\n                {\n                    F();\n                }\n                else if (!TypeConverterHelper.TryConvert(input) ||\n                         result == null)\n                {\n                    continue;\n                }\n                try\n                {\n                    G();\n                }\n                catch (Exception ex) when (\n                    ex is InvalidOperationException\n                    || ex is InvalidDataException)\n                {\n                }\n            }\n        });\n    }\n}\n", "class C\n  {\n  async Task M()\n    {\n    return await console.RunExclusive(async () =>\n    {\n      while (true)\n        {\n        if (Choices.Count > 0)\n          {\n          F();\n          }\n        else if (!TypeConverterHelper.TryConvert(input) ||\n                     result == null)\n          {\n          continue;\n          }\n        try\n          {\n          G();\n          }\n        catch (Exception ex) when (\n                ex is InvalidOperationException\n                || ex is InvalidDataException)\n          {\n          }\n        }\n    });\n    }\n  }\n", &options);
 }
+
+#[test]
+fn directive_before_a_moved_collection_expression_edge_stays_at_column_zero() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): the trivia before the `]` of a
+    // frozen collection expression that its anchor moves is formatted (its pair is not
+    // suppressed): a comment there moves with `]`, a directive other than `#region` goes to
+    // column 0.
+    let options = test_options();
+    assert_ws("class C\n{\n    int[] M()\n    {\n            return [\n                1,\n#if !A\n                2\n#endif\n            ];\n    }\n    void N()\n    {\n            F(a,\n                b\n#if !A\n                , c\n#endif\n            );\n            return [\n                1,\n                2\n                // c\n            ];\n    }\n}\n", "class C\n{\n    int[] M()\n    {\n        return [\n            1,\n#if !A\n                2\n#endif\n        ];\n    }\n    void N()\n    {\n        F(a,\n            b\n#if !A\n            , c\n#endif\n        );\n        return [\n            1,\n                2\n        // c\n        ];\n    }\n}\n", &options);
+}

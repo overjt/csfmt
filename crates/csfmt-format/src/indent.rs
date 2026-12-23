@@ -457,7 +457,7 @@ pub(crate) fn format_indent_with_cst<'a>(
             // (`ComplexTrivia.ShouldFormat`): its comment lines stay as written.
             LineAnchor::LeadingTrivia {
                 owner_tok: Some(owner),
-                ..
+                trivia,
             } if frozen.freezes_inside(*owner)
                 || (cst.tokens[*owner].token.kind == SyntaxKind::OpenBrace
                     && frozen.is_outer_delimiter(*owner)) =>
@@ -475,6 +475,15 @@ pub(crate) fn format_indent_with_cst<'a>(
                     .map(|anchor| ctx.line_delta(anchor, &line_target_cols))
                     .filter(|&delta| delta != 0);
                 match delta {
+                    // (A directive other than `#region` goes to column 0 then, as anywhere
+                    // Roslyn formats trivia.)
+                    Some(_)
+                        if trivia.kind == SyntaxKind::PreprocessorDirective
+                            && !directive_keyword(trivia)
+                                .is_some_and(|k| k == "region" || k == "endregion") =>
+                    {
+                        0
+                    }
                     Some(delta) => {
                         let owner_line = line_map.line_of(cst.tokens[*owner].token.range.start);
                         (orig_cols[owner_line] as isize + delta).max(0) as usize
