@@ -1774,7 +1774,23 @@ impl<'a> IndentCtx<'a> {
         let lambda_open = cst.tokens[first].token.kind == SyntaxKind::OpenBrace
             && cst.nodes[cst.tokens[first].parent].kind == SyntaxKind::Block
             && cst.parent_kind(cst.tokens[first].parent) == Some(SyntaxKind::LambdaExpression);
+        // (After the `]` of a member's or accessor's attribute list, `TokenBasedFormattingRule`
+        // gives the next token a line operation.)
+        let after_member_attributes = first.checked_sub(1).is_some_and(|prev| {
+            let list = cst.tokens[prev].parent;
+            cst.tokens[prev].token.kind == SyntaxKind::CloseBracket
+                && cst.nodes[list].kind == SyntaxKind::AttributeList
+                && cst.nodes[list].parent.is_some_and(|owner| {
+                    let kind = cst.nodes[owner].kind;
+                    kind.is_member_declaration()
+                        || matches!(
+                            kind,
+                            SyntaxKind::AccessorDeclaration | SyntaxKind::CompilationUnit
+                        )
+                })
+        });
         !item
+            && !after_member_attributes
             && !follows_lambda_body(cst, first)
             && (lambda_open || self.continued_construct_start_line(first).is_some())
             && self.original.starts_line(first, cst.tokens.len()).unwrap_or(true)
