@@ -1845,7 +1845,25 @@ impl<'a> IndentCtx<'a> {
         let lambda_open = cst.tokens[first].token.kind == SyntaxKind::OpenBrace
             && cst.nodes[cst.tokens[first].parent].kind == SyntaxKind::Block
             && cst.parent_kind(cst.tokens[first].parent) == Some(SyntaxKind::LambdaExpression);
+        // A query clause has a line operation, aligned with `from`: it moves after the
+        // anchors only with a `from` that its own anchor moves (one starting a line or after
+        // `(`s on an anchored line), not with one on a line the first pass placed.
+        let unmoved_clause = is_query_clause_line_op(cst, first) && {
+            let query = cst.nodes[cst.tokens[first].parent].parent;
+            query.is_none_or(|q| {
+                let from_tok = cst.nodes[q].first_tok;
+                let from_line = self.line_map.line_of(cst.tokens[from_tok].token.range.start);
+                from_line >= line
+                    || self.first_tok_on_line[from_line].is_none_or(|from_first| {
+                        follows_nested_query_in(cst, from_first)
+                            || !(from_first..from_tok)
+                                .all(|t| cst.tokens[t].token.kind == SyntaxKind::OpenParen)
+                            || (from_first != from_tok && !self.anchored_line(from_line))
+                    })
+            })
+        };
         !item
+            && !unmoved_clause
             && !follows_lambda_body(cst, first)
             && (lambda_open || self.continued_construct_start_line(first).is_some())
             && self.original.starts_line(first, cst.tokens.len()).unwrap_or(true)
