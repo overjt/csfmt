@@ -1872,7 +1872,9 @@ impl<'a> IndentCtx<'a> {
             let anchor = self.anchor_line(tok_idx).filter(|&l| l >= item_line).unwrap_or(outer);
             // (By the delta its anchor's line has when the anchors apply: before an outer
             // lambda body or initializer shifts that line in the last pass.)
-            stmt_delta = self.anchor_phase_delta(anchor, computed);
+            stmt_delta = self
+                .query_clause_first_pass_delta(anchor)
+                .unwrap_or_else(|| self.anchor_phase_delta(anchor, computed));
         } else if let Some(late) = self.late_lambda_shift(stmt_line, path, computed, false) {
             // (A line the anchor leaves where it is is not recorded as moved, so the
             // later shift reaches it: it then moves like its statement.)
@@ -1888,6 +1890,75 @@ impl<'a> IndentCtx<'a> {
             }
         }
         stmt_delta
+    }
+
+    /// For a line starting with a query clause that has a line operation (not the first
+    /// `from` nor `into`): the delta the clause's alignment block gives the line in the first
+    /// pass, when `from`'s column then is known (`line_first_pass_delta`): `from` has no line
+    /// operation (`var q =\n    (from x in xs\n    orderby\n        x.A`), or its line is
+    /// itself a clause of an outer query. The lines anchored to the clause move by that delta
+    /// in the anchor phase; when it is zero, they are not recorded as moved (`None`).
+    fn query_clause_first_pass_delta(&self, clause_line: usize) -> Option<isize> {
+        let clause_first = self.first_tok_on_line[clause_line]?;
+        // (No anchor applies where spacing is suppressed.)
+        if self.suppress_deltas.get() || !is_query_clause_line_op(self.cst, clause_first) {
+            return None;
+        }
+        self.line_first_pass_delta(clause_line, 0)
+            .filter(|&delta| delta != 0)
+    }
+
+    /// How far Roslyn's first pass (the line operations) moves `line`, when that is known
+    /// without the anchors: not at all for a continuation line with no line operation, and
+    /// for a query clause, to the column its query's `from` has then.
+    fn line_first_pass_delta(&self, line: usize, depth: usize) -> Option<isize> {
+        let cst = self.cst;
+        let first = self.first_tok_on_line[line]?;
+        if depth > 16 || self.original.starts_line(first, cst.tokens.len()) != Some(true) {
+            return None;
+        }
+        if is_query_clause_line_op(cst, first) {
+            let query = cst.nodes[cst.tokens[first].parent].parent?;
+            let from_tok = cst.nodes[query].first_tok;
+            let from_offset = cst.tokens[from_tok].token.range.start;
+            let from_line = self.line_map.line_of(from_offset);
+            if from_line >= line {
+                return None;
+            }
+            let from_delta = self.line_first_pass_delta(from_line, depth + 1)?;
+            let from_orig_col = visual_col_at(
+                self.line_map.line_content(from_line),
+                from_offset - self.line_map.starts[from_line],
+                self.options.tab_width,
+            );
+            return Some(
+                from_orig_col as isize + from_delta - self.orig_cols[line] as isize,
+            );
+        }
+        if follows_nested_query_in(cst, first) {
+            // (A nested query's `from` after `in` and a line break: one level past the outer
+            // `from`, from that token's column then: `AddIndentBlockOperationsForFromClause`.)
+            let outer_from = cst.nodes[cst.tokens[first - 1].parent].first_tok;
+            let outer_offset = cst.tokens[outer_from].token.range.start;
+            let outer_line = self.line_map.line_of(outer_offset);
+            if outer_line >= line {
+                return None;
+            }
+            let outer_delta = self.line_first_pass_delta(outer_line, depth + 1)?;
+            let outer_col = visual_col_at(
+                self.line_map.line_content(outer_line),
+                outer_offset - self.line_map.starts[outer_line],
+                self.options.tab_width,
+            );
+            return Some(
+                (outer_col + self.unit_cols) as isize + outer_delta - self.orig_cols[line] as isize,
+            );
+        }
+        let no_line_op = !starts_statement_or_member(cst, first)
+            && (cst.tokens[first].token.kind == SyntaxKind::OpenParen
+                || is_first_from_of_query(cst, first)
+                || self.anchored_line(line));
+        no_line_op.then_some(0)
     }
 
     /// The delta `line` has when the anchors apply (Roslyn's anchor phase), from its final
@@ -2155,8 +2226,12 @@ impl<'a> IndentCtx<'a> {
         tok_idx: usize,
         computed: &[Option<usize>],
     ) -> usize {
+        // (A query clause has a line operation: the brace is aligned with the clause's column
+        // in the first pass, and both take the same later shifts.)
         if !self.for_trivia.get()
             && self.anchored_line(open_line)
+            && !self.first_tok_on_line[open_line]
+                .is_some_and(|first| is_query_clause_line_op(self.cst, first))
             && let Some(shift) = self.outer_block_shift(&path[..pos], tok_idx, computed)
         {
             return (self.orig_cols[open_line] as isize + shift).max(0) as usize;
@@ -3788,9 +3863,49 @@ impl<'a> IndentCtx<'a> {
                         // operation (a nested query) has moved already, even in a declaration
                         // whose suppressed spacing (`csharp_space_around_declaration_statements
                         // = ignore`) stops anchor and base token deltas.
+                        // The shift the last pass gives the innermost statement around the
+                        // query, in a lambda body, after the anchors (`late_lambda_shift`).
+                        let stmt_late = || {
+                            let stmt = *path[..pos]
+                                .iter()
+                                .rev()
+                                .find(|&&id| cst.nodes[id].kind.is_statement())?;
+                            let stmt_line = first_token_line(cst, line_map, stmt);
+                            let suppressed = self.suppress_deltas.replace(false);
+                            let late = self.late_lambda_shift(stmt_line, path, computed, false);
+                            self.suppress_deltas.set(suppressed);
+                            Some((stmt_line, late?))
+                        };
                         let delta = if self.suppress_deltas.get() && !into {
+                            // (Where `from` itself is no moved line but its statement's line
+                            // is, at the column that line has before the last pass: no base
+                            // token delta reaches the clause then.)
+                            let late = (self.first_tok_on_line[from_line] != Some(from_tok))
+                                .then(stmt_late)
+                                .flatten()
+                                .filter(|&(stmt_line, _)| stmt_line == from_line)
+                                .map_or(0, |(_, late)| late);
                             self.line_target(from_line, computed) as isize
                                 - self.orig_cols[from_line] as isize
+                                - late
+                        } else if into
+                            && let Some(delta) = path[..pos]
+                                .iter()
+                                .rev()
+                                .find(|&&id| cst.nodes[id].kind == SyntaxKind::QueryClause)
+                                .and_then(|&clause| {
+                                    let first = cst.nodes[clause].first_tok;
+                                    let line = line_map.line_of(cst.tokens[first].token.range.start);
+                                    (self.first_tok_on_line[line] == Some(first)
+                                        && !self.suppress_deltas.get())
+                                        .then(|| self.line_first_pass_delta(line, 0))
+                                        .flatten()
+                                        .filter(|&delta| delta != 0)
+                                })
+                        {
+                            // (`into` in a query nested in an outer clause is anchored to
+                            // that clause: it moves by the clause's first-pass delta.)
+                            delta
                         } else if into
                             && let Some(anchor) = path[..pos].iter().rev().find_map(|&id| {
                                 let k = cst.nodes[id].kind;
@@ -3814,6 +3929,20 @@ impl<'a> IndentCtx<'a> {
                             // moved yet. The last pass takes the relative blocks in start
                             // order, so an outer lambda body or initializer whose base moved
                             // shifts the clause before the query's own alignment block can.)
+                            late
+                        } else if !into
+                            && let Some(first) = self.first_tok_on_line[from_line]
+                            && (first..from_tok)
+                                .all(|t| cst.tokens[t].token.kind == SyntaxKind::OpenParen)
+                            && !follows_nested_query_in(cst, first)
+                            && let Some((stmt_line, late)) = stmt_late()
+                            && stmt_line != from_line
+                        {
+                            // A `from` starting a continuation line of the statement (or
+                            // only after `(`s) has no line operation: the clause is placed
+                            // at its original column, and the last pass shifts the clause
+                            // with an outer lambda body before `from`'s own anchor delta can
+                            // reach it (the clause is then a moved line).
                             late
                         } else {
                             self.line_delta(from_line, computed)
@@ -3892,9 +4021,17 @@ impl<'a> IndentCtx<'a> {
                     .is_none_or(|&id| {
                         // The `{` of a lambda block in the clause shifts with it too (it is
                         // anchored; its `}` has a line operation, placed from the `{`).
-                        cst.nodes[id].kind == SyntaxKind::Block
+                        (cst.nodes[id].kind == SyntaxKind::Block
                             && cst.parent_kind(id) == Some(SyntaxKind::LambdaExpression)
-                            && cst.brace_pair(id).is_some_and(|(open, _)| tok_idx == open)
+                            && cst.brace_pair(id).is_some_and(|(open, _)| tok_idx == open))
+                            // So does the first `from` of a nested query (`join e in (\n
+                            // from e2 ...`): it has no line operation
+                            // (`IsFirstFromKeywordInExpression`), only the clause's anchor,
+                            // unless it follows a `from` clause's `in` directly
+                            // (`IsNestedQueryExpression`, handled with that clause).
+                            || (cst.nodes[id].kind == SyntaxKind::QueryExpression
+                                && tok_idx == cst.nodes[id].first_tok
+                                && !follows_nested_query_in(cst, tok_idx))
                     })
             {
                 let clause_first = cst.nodes[clause_id].first_tok;
@@ -3923,6 +4060,8 @@ impl<'a> IndentCtx<'a> {
                         && self.orig_cols[from_line] != self.orig_cols[clause_line]
                     {
                         self.orig_cols[from_line] as isize - self.orig_cols[clause_line] as isize
+                    } else if let Some(delta) = self.query_clause_first_pass_delta(clause_line) {
+                        delta
                     } else {
                         // (The clause's delta in the anchor phase: an outer lambda body may
                         // shift the clause's line after, but not this line, already moved.)
@@ -5025,6 +5164,57 @@ pub(crate) fn is_lambda_body_block(cst: &CstIndex<'_>, node_id: usize) -> bool {
                     .direct_child_tokens_iter(p)
                     .any(|t| cst.tokens[t].token.is_keyword("delegate"))
         })
+}
+
+/// Whether token `tok` is the first token of a statement or member (which gets a line
+/// operation when it starts a line).
+fn starts_statement_or_member(cst: &CstIndex<'_>, tok: usize) -> bool {
+    let mut node = Some(cst.tokens[tok].parent);
+    while let Some(id) = node {
+        let n = &cst.nodes[id];
+        if n.first_tok != tok {
+            return false;
+        }
+        if n.kind.is_statement() || is_continuation_anchor(n.kind) {
+            return true;
+        }
+        node = n.parent;
+    }
+    false
+}
+
+/// Whether token `tok` is the first `from` of a query expression.
+fn is_first_from_of_query(cst: &CstIndex<'_>, tok: usize) -> bool {
+    let clause = cst.tokens[tok].parent;
+    cst.nodes[clause].kind == SyntaxKind::QueryClause
+        && cst.nodes[clause].first_tok == tok
+        && cst.nodes[clause]
+            .parent
+            .is_some_and(|q| cst.nodes[q].kind == SyntaxKind::QueryExpression && cst.nodes[q].first_tok == tok)
+}
+
+/// Whether token `tok` starts a query clause that
+/// `QueryExpressionFormattingRule.GetAdjustNewLinesOperation` gives a line operation: every
+/// clause but the query's first `from` and a continuation's `into`.
+fn is_query_clause_line_op(cst: &CstIndex<'_>, tok: usize) -> bool {
+    let clause = cst.tokens[tok].parent;
+    cst.nodes[clause].kind == SyntaxKind::QueryClause
+        && cst.nodes[clause].first_tok == tok
+        && cst.tokens[tok].token.text != "into"
+        && cst.nodes[clause]
+            .parent
+            .is_some_and(|q| cst.nodes[q].first_tok != tok)
+}
+
+/// Whether token `tok`, the first `from` of a query, directly follows the `in` of an outer
+/// `from` clause (`IsNestedQueryExpression`): only then does the pair get a line operation
+/// (`QueryExpressionFormattingRule.GetAdjustNewLinesOperation`); any other query's first `from`
+/// has none (`IsFirstFromKeywordInExpression`).
+fn follows_nested_query_in(cst: &CstIndex<'_>, tok: usize) -> bool {
+    tok > 0
+        && cst.tokens[tok - 1].token.text == "in"
+        && cst.nodes[cst.tokens[tok - 1].parent].kind == SyntaxKind::QueryClause
+        && cst.tokens[cst.nodes[cst.tokens[tok - 1].parent].first_tok].token.text == "from"
 }
 
 /// Whether token `tok` (first on its line) follows the `}` of a lambda or anonymous method
