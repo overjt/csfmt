@@ -2428,14 +2428,15 @@ impl<'a> IndentCtx<'a> {
                 }
                 SyntaxKind::OpenParen => {
                     if depth == 0 {
+                        // (An arm holds its pattern from its first token; `is` and `case`
+                        // come before the pattern of the others.)
                         return cst.tokens[i].parent == holder
-                            && (start..i).any(|t| {
-                                let token = cst.tokens[t].token;
-                                cst.tokens[t].parent == holder
-                                    && (token.is_keyword("is") || token.is_keyword("case"))
-                            })
-                            || cst.nodes[holder].kind == SyntaxKind::SwitchExpressionArm
-                                && cst.tokens[i].parent == holder;
+                            && (cst.nodes[holder].kind == SyntaxKind::SwitchExpressionArm
+                                || (start..i).any(|t| {
+                                    let token = cst.tokens[t].token;
+                                    cst.tokens[t].parent == holder
+                                        && (token.is_keyword("is") || token.is_keyword("case"))
+                                }));
                     }
                     depth -= 1;
                 }
