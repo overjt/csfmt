@@ -459,11 +459,15 @@ pub(crate) fn format_indent_with_cst<'a>(
             // is still rewritten when Roslyn cannot use it as it is) and its comments their
             // text, unless the trivia is formatted anyway (always with tabs, or for a tab in
             // its indentation): then they go to the `else`'s column. (`indent_cols_of_token`
-            // places an `else` that moves.)
+            // places an `else` that moves; directives and disabled text are placed as usual.)
             LineAnchor::Token(owner)
             | LineAnchor::LeadingTrivia {
+                trivia:
+                    SyntaxTrivia {
+                        kind: SyntaxKind::SingleLineComment | SyntaxKind::MultiLineComment,
+                        ..
+                    },
                 owner_tok: Some(owner),
-                ..
             } if ctx
                 .unjoined_else_delta(*owner, &line_target_cols)
                 .is_some_and(|(_, delta)| delta == 0) =>

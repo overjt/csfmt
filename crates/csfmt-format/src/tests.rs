@@ -1211,6 +1211,20 @@ fn unjoined_else_moves_with_the_anchor_of_its_if() {
     assert_ws(input, expected, &opts);
 }
 
+/// An `else` after `#endif` whose anchor does not move keeps its column; the directives and
+/// the disabled text (indented with tabs) before it stay as written. Verified with
+/// `dotnet format whitespace`.
+#[test]
+fn unmoved_else_keeps_the_directives_before_it() {
+    let input = "class C\n{\n    int M()\n    {\n        if (a) {\n            return 1;\n        } else if (b) {\n            return 2;\n        }\n#if DEBUG\n\t\telse if (c)\n\t\t{\n\t\t\treturn 3;\n\t\t}\n#endif\n          else if (d) {\n            return 4;\n        }\n        return 0;\n    }\n}\n";
+    let expected = "class C {\n    int M() {\n        if (a) {\n            return 1;\n        } else if (b) {\n            return 2;\n        }\n#if DEBUG\n\t\telse if (c)\n\t\t{\n\t\t\treturn 3;\n\t\t}\n#endif\n          else if (d) {\n            return 4;\n        }\n        return 0;\n    }\n}\n";
+    let mut opts = test_options();
+    opts.preprocessor_symbols = Some(Vec::new());
+    opts.new_line_before_else = false;
+    opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
+    assert_ws(input, expected, &opts);
+}
+
 /// `csharp_space_around_declaration_statements = ignore`: Spacing is suppressed from the first to the last token of fields, events, local
 /// declarations (using declarations too) and enum members; properties, assignments and `for`
 /// headers are spaced as usual.
