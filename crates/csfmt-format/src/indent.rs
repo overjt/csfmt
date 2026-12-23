@@ -392,14 +392,14 @@ pub(crate) fn format_indent_with_cst<'a>(
                     .is_outer_delimiter(*tok_idx)
                     .then(|| {
                         cst.fill_path_from_root(cst.tokens[*tok_idx].parent, &mut path_buf);
-                        ctx.outer_lambda_shift(&path_buf, *tok_idx, &line_target_cols)
+                        ctx.outer_block_shift(&path_buf, *tok_idx, &line_target_cols)
                     })
                     .flatten()
                 {
                     // The braces of a frozen initializer that no anchor moved are not in
                     // `previousChangesMap`, and the pairs ending with them are not
                     // edge-exclusively inside the suppressed span: the last pass shifts them
-                    // with a lambda body whose base moved.
+                    // with a lambda body or an enclosing initializer whose base moved.
                     (orig_cols[line] as isize + shift).max(0) as usize
                 } else if *tok_idx > 0 && !cst.has_comment_or_directive_between(*tok_idx - 1, *tok_idx)
                 {
@@ -1347,6 +1347,52 @@ impl<'a> IndentCtx<'a> {
                 None
             })
             .find(|&d| d != 0)
+    }
+
+    /// Like `outer_lambda_shift`, for a token no line operation or anchor placed (the brace
+    /// of a frozen initializer): the initializers of object, anonymous object, array and
+    /// `with` creations are relative indent blocks too (`IndentBlockFormattingRule`'s
+    /// alignment blocks, relative to the first token on the line of `new`, from `{` to `}`),
+    /// so the outermost of these blocks or lambda bodies whose base line its anchor moved
+    /// shifts the token.
+    fn outer_block_shift(
+        &self,
+        outer: &[usize],
+        tok_idx: usize,
+        computed: &[Option<usize>],
+    ) -> Option<isize> {
+        let cst = self.cst;
+        for (pos, &id) in outer.iter().enumerate() {
+            let node = &cst.nodes[id];
+            let braces = match node.kind {
+                SyntaxKind::AnonymousObjectCreationExpression
+                | SyntaxKind::ObjectCreationExpression
+                | SyntaxKind::ArrayCreationExpression
+                | SyntaxKind::WithExpression => cst.brace_pair(id).or_else(|| {
+                    cst.direct_child_nodes_iter(id)
+                        .find(|&c| cst.nodes[c].kind == SyntaxKind::InitializerExpression)
+                        .and_then(|c| cst.brace_pair(c))
+                }),
+                _ => {
+                    if let Some(shift) = self.outer_lambda_shift(&outer[pos..=pos], tok_idx, computed) {
+                        return Some(shift);
+                    }
+                    continue;
+                }
+            };
+            let Some((open, close)) = braces else { continue };
+            if open > tok_idx || tok_idx > close {
+                continue;
+            }
+            let base_line = first_token_line(cst, self.line_map, id);
+            if self.anchored_line(base_line) {
+                let delta = self.line_delta(base_line, computed);
+                if delta != 0 {
+                    return Some(delta);
+                }
+            }
+        }
+        None
     }
 
     /// Where Roslyn puts the line of the `{` of a lambda body (`block`, at `path[pos]`) as a

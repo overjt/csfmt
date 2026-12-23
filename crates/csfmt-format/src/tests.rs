@@ -8740,3 +8740,132 @@ fn lambda_in_an_initializer_item_anchors_its_body() {
         assert_ws(input, input, &opts);
     }
 }
+
+#[test]
+fn frozen_initializer_close_brace_moves_with_an_enclosing_initializer() {
+    // Verified with dotnet format: initializers are relative indent blocks too: the `}` of a
+    // frozen initializer moves with the outermost enclosing initializer or lambda body whose
+    // base line its anchor moved (AutoMapper NonGenericQueryableTests.cs,
+    // PreserveReferencesSameDestination.cs).
+    let input = r#"class C
+{
+    void M()
+    {
+        var movies =
+            new List<Movie>() {
+            new Movie() { A = 1 },
+            new Movie() { A = 2 }
+            }.AsQueryable();
+        var source =
+                new EntityOne {
+                    Two = new EntityTwo {
+                        Ones = new List<EntityOne> {
+                            new EntityOne {
+                                Two = 1
+                            }
+                        }
+                    }
+                };
+        F(1,
+            new int[] {
+                1,
+                },
+            new[] {
+                1,
+                    });
+        var a =
+            new {
+                L = new List<int> {
+                    1,
+                    }
+            };
+    }
+}
+"#;
+    {
+        let mut opts = test_options();
+        opts.indent_size = 2;
+        let expected = r#"class C
+{
+  void M()
+  {
+    var movies =
+        new List<Movie>() {
+            new Movie() { A = 1 },
+            new Movie() { A = 2 }
+        }.AsQueryable();
+    var source =
+            new EntityOne
+            {
+              Two = new EntityTwo
+              {
+                Ones = new List<EntityOne> {
+                            new EntityOne {
+                                Two = 1
+                            }
+                    }
+              }
+            };
+    F(1,
+        new int[] {
+                1,
+            },
+        new[] {
+                1,
+                });
+    var a =
+        new
+        {
+          L = new List<int> {
+                    1,
+                }
+        };
+  }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 8;
+        let expected = r#"class C
+{
+        void M()
+        {
+                var movies =
+                    new List<Movie>() {
+            new Movie() { A = 1 },
+            new Movie() { A = 2 }
+                    }.AsQueryable();
+                var source =
+                        new EntityOne
+                        {
+                                Two = new EntityTwo
+                                {
+                                        Ones = new List<EntityOne> {
+                            new EntityOne {
+                                Two = 1
+                            }
+                                }
+                                }
+                        };
+                F(1,
+                    new int[] {
+                1,
+                        },
+                    new[] {
+                1,
+                            });
+                var a =
+                    new
+                    {
+                            L = new List<int> {
+                    1,
+                            }
+                    };
+        }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}
