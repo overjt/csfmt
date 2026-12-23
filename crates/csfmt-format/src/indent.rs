@@ -2358,6 +2358,10 @@ impl<'a> IndentCtx<'a> {
         cont_lines.clear();
         // Track the active statement/member anchor line for expression continuation checks.
         let mut active_stmt_anchor_line: Option<usize> = None;
+        // The line of the first token of the statement or member that set
+        // `active_stmt_anchor_line`, when it has attributes on earlier lines: Roslyn's
+        // anchor (`AnchorIndentationFormattingRule`) is that first token, the attribute's `[`.
+        let mut anchor_token_line: Option<usize> = None;
         // With an initializer item as `active_stmt_anchor_line`, the anchor Roslyn uses for
         // the item's continuation lines.
         let mut item_outer_anchor_line: Option<(usize, usize)> = None;
@@ -2797,6 +2801,7 @@ impl<'a> IndentCtx<'a> {
                 SyntaxKind::ElseClause | SyntaxKind::CatchClause | SyntaxKind::FinallyClause
             ) {
                 active_stmt_anchor_line = Some(declaration_header_line(cst, line_map, node_id));
+                anchor_token_line = None;
                 cont_lines.clear();
             }
 
@@ -3151,9 +3156,11 @@ impl<'a> IndentCtx<'a> {
             if active_stmt_anchor_line.is_none() {
                 if kind == SyntaxKind::AttributeList {
                     active_stmt_anchor_line = Some(first_token_line(cst, line_map, node_id));
+                    anchor_token_line = None;
                 } else if cst.parent_kind(node_id) == Some(SyntaxKind::InitializerExpression) {
                     let item_line = first_token_line(cst, line_map, node_id);
                     active_stmt_anchor_line = Some(item_line);
+                    anchor_token_line = None;
                     // An initializer item is no anchor for Roslyn
                     // (`AnchorIndentationFormattingRule`): its continuation lines keep their
                     // place relative to the innermost enclosing anchor, a lambda or the
@@ -3179,6 +3186,8 @@ impl<'a> IndentCtx<'a> {
                 {
                     let header_line = declaration_header_line(cst, line_map, node_id);
                     active_stmt_anchor_line = Some(header_line);
+                    anchor_token_line = Some(first_token_line(cst, line_map, node_id))
+                        .filter(|&line| line < header_line);
                 }
             }
         }
@@ -3190,7 +3199,8 @@ impl<'a> IndentCtx<'a> {
         if let Some(stmt_line) = active_stmt_anchor_line
             && tok_line > stmt_line
         {
-            let mut stmt_delta = self.anchor_line_delta(stmt_line, computed);
+            let mut stmt_delta =
+                self.anchor_line_delta(anchor_token_line.unwrap_or(stmt_line), computed);
             if let Some((item_line, outer)) = item_outer_anchor_line
                 && item_line == stmt_line
                 && !is_non_continuation_token(cst, tok_idx)

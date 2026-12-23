@@ -11505,3 +11505,73 @@ fn leading_comma_in_object_initializer_keeps_its_column_with_the_creation_line()
 "#;
     assert_ws(input, expected, &test_options());
 }
+
+#[test]
+fn member_continuation_lines_move_with_the_attribute_that_starts_the_member() {
+    // AnchorIndentationFormattingRule anchors a member on its first token, the `[` of its
+    // first attribute list: continuation lines (`=> 1`, wrapped parameters or arguments) move
+    // by that line's indentation change, not the declaration line's (checked with dotnet
+    // format).
+    let input = r#"class C
+{
+    [Foo]
+        public int M()
+            => 1;
+
+        [Foo]
+    public int N()
+        => 1;
+
+    [Foo]
+        public int P(int a,
+                int b)
+    {
+        return 1;
+    }
+
+        [Foo]
+    int Q { get; } = F(1,
+        2);
+
+    [Foo] public int R()
+            => 1;
+
+    [Foo]
+    [Bar]
+        public int S()
+            => 1;
+}
+"#;
+    let expected = r#"class C
+{
+    [Foo]
+    public int M()
+            => 1;
+
+    [Foo]
+    public int N()
+    => 1;
+
+    [Foo]
+    public int P(int a,
+                int b)
+    {
+        return 1;
+    }
+
+    [Foo]
+    int Q { get; } = F(1,
+    2);
+
+    [Foo]
+    public int R()
+            => 1;
+
+    [Foo]
+    [Bar]
+    public int S()
+            => 1;
+}
+"#;
+    assert_ws(input, expected, &test_options());
+}
