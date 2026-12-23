@@ -497,7 +497,19 @@ pub(crate) fn format_indent_with_cst<'a>(
                     .is_collection_expression_edge(cst, *owner)
                     .then(|| ctx.anchor_line(*owner))
                     .flatten()
-                    .map(|anchor| ctx.line_delta(anchor, &line_target_cols))
+                    .map(|anchor| {
+                        // (By its anchor's delta in the anchor phase, like the edge token:
+                        // without the shift an outer block gives the anchor in the last pass.)
+                        let delta = ctx.line_delta(anchor, &line_target_cols);
+                        cst.fill_path_from_root(cst.tokens[*owner].parent, &mut path_buf);
+                        match ctx
+                            .late_lambda_shift(anchor, &path_buf, &line_target_cols, false)
+                            .filter(|&late| late != delta)
+                        {
+                            Some(late) => delta - late,
+                            None => delta,
+                        }
+                    })
                     .filter(|&delta| delta != 0);
                 match delta {
                     // (A directive other than `#region` goes to column 0 then, as anywhere
@@ -2163,6 +2175,20 @@ impl<'a> IndentCtx<'a> {
                 // by the `{`'s anchor delta in the last pass.
                 SyntaxKind::SwitchExpression => {
                     let Some((open, close)) = cst.brace_pair(id) else { continue };
+                    // Its braces are an alignment block relative to the first token on the
+                    // line of its first token (`SetAlignmentBlockOperation`): when an anchor
+                    // moved that line (`: x switch` continuing a `return`), the last pass
+                    // shifts `{`, the arms and `}` (and the arms' continuation lines their
+                    // anchor left where they were) by that delta.
+                    if (open..=close).contains(&tok_idx) {
+                        let base_line = first_token_line(cst, self.line_map, id);
+                        if self.anchored_line(base_line) {
+                            let delta = self.line_delta(base_line, computed);
+                            if delta != 0 {
+                                return Some(delta);
+                            }
+                        }
+                    }
                     if tok_idx <= open
                         || tok_idx > close
                         || cst.parent_kind(id) != Some(SyntaxKind::LambdaExpression)
@@ -3368,6 +3394,7 @@ impl<'a> IndentCtx<'a> {
                                 kind,
                                 SyntaxKind::AnonymousObjectCreationExpression
                                     | SyntaxKind::InitializerExpression
+                                    | SyntaxKind::SwitchExpression
                             )
                         {
                             self.lambda_brace_line_cols(path, pos, base_line, tok_idx, computed)
@@ -3487,10 +3514,10 @@ impl<'a> IndentCtx<'a> {
                         // `FirstTokenOfBaseTokenLine` goes on past a multi-line string that
                         // ends on that line.)
                         let base_line = self.string_owner_line(open_line);
-                        cols = if lambda_body {
+                        // (Like a lambda body's, from the place of that line before the
+                        // anchors when an outer block shifts it after them.)
+                        cols = if lambda_body || kind == SyntaxKind::SwitchExpression {
                             self.lambda_brace_line_cols(path, pos, base_line, tok_idx, computed)
-                        } else if kind == SyntaxKind::SwitchExpression {
-                            self.line_target(base_line, computed)
                         } else {
                             self.line_target(open_line, computed)
                         };
