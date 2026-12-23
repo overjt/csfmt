@@ -12464,3 +12464,134 @@ fn property_pattern_after_a_typeless_positional_paren_gets_a_space_without_initi
     opts.new_line_before_open_brace = NewLineBeforeOpenBrace::none();
     assert_ws(input, expected, &opts);
 }
+
+#[test]
+fn anchored_lambda_brace_moves_by_its_anchor_before_the_late_shift() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): the `{` of a lambda body, and of
+    // a switch expression that is a lambda's body, gets `ForceLinesIfOnSingleLine`
+    // (`NewLineUserSettingFormattingRule`), so the first pass leaves it where it was and the
+    // anchor phase moves it by the delta its anchor's line has then: before the last pass
+    // (`ApplyBaseTokenIndentationChangesFromTo`) shifts that line with an outer lambda body or
+    // an initializer whose base line an anchor moved (`.AddRetry(new()`). The lines placed
+    // from the `{` in the first pass (arms, statements, `}`) move with that last shift only.
+    // dotnet is not idempotent there: the second pass is checked too.
+    let input = "class C\n{\n    void M()\n    {\n        F(b =>\n        {\n            b.Add(new O\n            {\n                S = args => args.Outcome switch\n                {\n                    A => 1,\n                    _ => 2,\n                },\n            });\n        });\n        var p = new B()\n            .AddRetry(new()\n            {\n                S = args => args.Outcome switch\n                {\n                    { E: X } => 1,\n                    _ => 2,\n                },\n            })\n            .AddChaos(new O\n            {\n                G = static async args =>\n                {\n                    await Task.Delay(1);\n                },\n            })\n            .Build();\n    }\n}\n";
+    let mut options = test_options();
+    assert_ws(input, input, &options);
+    options.indent_size = 2;
+    assert_ws_twice(input, "class C\n{\n  void M()\n  {\n    F(b =>\n    {\n      b.Add(new O\n      {\n        S = args => args.Outcome switch\n            {\n              A => 1,\n              _ => 2,\n            },\n      });\n    });\n    var p = new B()\n        .AddRetry(new()\n        {\n          S = args => args.Outcome switch\n              {\n              { E: X } => 1,\n              _ => 2,\n            },\n        })\n        .AddChaos(new O\n        {\n          G = static async args =>\n              {\n              await Task.Delay(1);\n            },\n        })\n        .Build();\n  }\n}\n", "class C\n{\n  void M()\n  {\n    F(b =>\n    {\n      b.Add(new O\n      {\n        S = args => args.Outcome switch\n            {\n              A => 1,\n              _ => 2,\n            },\n      });\n    });\n    var p = new B()\n        .AddRetry(new()\n        {\n          S = args => args.Outcome switch\n              {\n                { E: X } => 1,\n                _ => 2,\n              },\n        })\n        .AddChaos(new O\n        {\n          G = static async args =>\n              {\n                await Task.Delay(1);\n              },\n        })\n        .Build();\n  }\n}\n", &options);
+    options.indent_braces = true;
+    assert_ws_twice(input, "class C\n  {\n  void M()\n    {\n    F(b =>\n    {\n      b.Add(new O\n        {\n        S = args => args.Outcome switch\n            {\n              A => 1,\n              _ => 2,\n              },\n        });\n    });\n    var p = new B()\n        .AddRetry(new()\n          {\n          S = args => args.Outcome switch\n              {\n                { E: X } => 1,\n              _ => 2,\n              },\n          })\n        .AddChaos(new O\n          {\n          G = static async args =>\n              {\n              await Task.Delay(1);\n            },\n          })\n        .Build();\n    }\n  }\n", "class C\n  {\n  void M()\n    {\n    F(b =>\n    {\n      b.Add(new O\n        {\n        S = args => args.Outcome switch\n            {\n              A => 1,\n              _ => 2,\n              },\n        });\n    });\n    var p = new B()\n        .AddRetry(new()\n          {\n          S = args => args.Outcome switch\n              {\n                  { E: X } => 1,\n                _ => 2,\n                },\n          })\n        .AddChaos(new O\n          {\n          G = static async args =>\n              {\n                await Task.Delay(1);\n              },\n          })\n        .Build();\n    }\n  }\n", &options);
+}
+
+#[test]
+fn collection_expression_close_after_a_trailing_comma_shifts_with_its_alignment_block() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): the `]` of a multi-line
+    // collection expression after a trailing `,` has a line operation, suppressed (wrapping is
+    // looked up between the tokens), so neither the first pass nor the anchors move it. Its
+    // pair is not spacing-suppressed (edge-exclusive lookup up to `]`'s end), so the last pass
+    // shifts it with the collection's alignment block (`AddBracketIndentationOperation`,
+    // relative to the first token on the line of the token before `[`) when an anchor moved
+    // that line: an argument continuation line, not the line of `(` or `=`.
+    let options = test_options();
+    assert_ws("class C\n{\n    void M()\n    {\n            var instance = Activator.CreateInstance(\n                typeof(CachePolicy),\n                [\n                    syncCacheProvider,\n                    onCachePutError,\n                ],\n                null)!;\n            var i2 = Activator.CreateInstance(\n                [\n                    syncCacheProvider,\n                    onCachePutError,\n                ]);\n            var i3 = Activator.CreateInstance(\n                [\n                    syncCacheProvider,\n                    onCachePutError\n                ],\n                null);\n            var i4 = Activator.CreateInstance(\n                a, [\n                    syncCacheProvider,\n                    onCachePutError,\n                ],\n                null);\n            F(a,\n                [\n                    syncCacheProvider,\n                    onCachePutError,\n                ]);\n            int[] z = [\n                1,\n                2,\n            ];\n    }\n}\n", "class C\n{\n    void M()\n    {\n        var instance = Activator.CreateInstance(\n            typeof(CachePolicy),\n            [\n                syncCacheProvider,\n                    onCachePutError,\n            ],\n            null)!;\n        var i2 = Activator.CreateInstance(\n            [\n                syncCacheProvider,\n                    onCachePutError,\n                ]);\n        var i3 = Activator.CreateInstance(\n            [\n                syncCacheProvider,\n                    onCachePutError\n            ],\n            null);\n        var i4 = Activator.CreateInstance(\n            a, [\n                syncCacheProvider,\n                    onCachePutError,\n            ],\n            null);\n        F(a,\n            [\n                syncCacheProvider,\n                    onCachePutError,\n                ]);\n        int[] z = [\n            1,\n                2,\n            ];\n    }\n}\n", &options);
+}
+
+#[test]
+fn collection_expression_open_moves_by_its_anchors_delta_before_the_late_shift() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): the `[` of a multi-line
+    // collection expression on its own line is an argument continuation: it moves with its
+    // anchor, the statement (an initializer item is no anchor), by the delta the statement's
+    // line has when the anchors apply, before the last pass shifts that line with an outer
+    // lambda body.
+    let mut options = test_options();
+    options.indent_size = 2;
+    assert_ws("class C\n{\n    void M()\n    {\n            F(x =>\n            {\n                G(a,\n                    [\n                        1,\n                        2,\n                    ]);\n                G(a,\n                    [\n                        1,\n                        2,\n                    ],\n                    b);\n            });\n        var o = new O\n        {\n            A = F(a,\n                [\n                    1,\n                    2,\n                ],\n                b),\n        };\n        var q = x\n            .Where(a,\n                [\n                    1,\n                    2,\n                ],\n                b)\n            .ToList();\n        return (a,\n            [\n                1,\n            ],\n            b);\n    }\n}\n", "class C\n{\n  void M()\n  {\n    F(x =>\n    {\n      G(a,\n                  [\n                      1,\n                        2,\n            ]);\n      G(a,\n                  [\n                      1,\n                        2,\n            ],\n                  b);\n    });\n    var o = new O\n    {\n      A = F(a,\n            [\n                1,\n                    2,\n                ],\n            b),\n    };\n    var q = x\n        .Where(a,\n            [\n                1,\n                    2,\n            ],\n            b)\n        .ToList();\n    return (a,\n        [\n            1,\n            ],\n        b);\n  }\n}\n", &options);
+}
+
+#[test]
+fn condition_continuation_moves_with_its_statements_anchor() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): a line continuing the condition
+    // of an `if`, `while` or `do`-`while` has no line operation and moves with the
+    // statement's anchor (its first token), by the delta that line has when the anchors apply:
+    // not with the line of `(`, `} while (`, which `csharp_indent_braces` moves otherwise
+    // than `do`, nor with an outer lambda body's later shift.
+    let mut options = test_options();
+    options.indent_braces = true;
+    assert_ws("class C\n{\n    void M()\n    {\n            do\n            {\n                F();\n            } while (\n                // c\n                a\n                && b);\n            do\n            {\n                F();\n            } while (\n                a\n                && b);\n            do\n            {\n                F();\n            } while (a\n                && b);\n            do\n            {\n                F();\n            }\n            while (a\n                && b);\n    }\n}\n", "class C\n    {\n    void M()\n        {\n        do\n            {\n            F();\n            } while (\n            // c\n            a\n            && b);\n        do\n            {\n            F();\n            } while (\n            a\n            && b);\n        do\n            {\n            F();\n            } while (a\n            && b);\n        do\n            {\n            F();\n            }\n        while (a\n            && b);\n        }\n    }\n", &options);
+    options.indent_braces = false;
+    options.indent_size = 2;
+    assert_ws("class C\n{\n    void M()\n    {\n            F(x =>\n            {\n                if (a\n                    && b)\n                {\n                }\n                while (\n                    a\n                    && b)\n                {\n                }\n                do\n                {\n                    F();\n                } while (\n                    a\n                    && b);\n                do\n                {\n                    F();\n                }\n                while (\n                    a);\n            });\n        var o = new O\n        {\n            A = () =>\n            {\n                do\n                {\n                } while (\n                    a);\n            },\n        };\n    }\n}\n", "class C\n{\n  void M()\n  {\n    F(x =>\n    {\n      if (a\n                  && b)\n      {\n      }\n      while (\n                  a\n                  && b)\n      {\n      }\n      do\n      {\n        F();\n      } while (\n                  a\n                  && b);\n      do\n      {\n        F();\n      }\n      while (\n                  a);\n    });\n    var o = new O\n    {\n      A = () =>\n      {\n        do\n        {\n        } while (\n                  a);\n      },\n    };\n  }\n}\n", &options);
+}
+
+#[test]
+fn switch_expression_brace_moved_to_its_own_line_is_placed_by_the_first_pass() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): the `{` of a switch expression
+    // that is a lambda's body gets `ForceLinesIfOnSingleLine`; one on the line of `switch` is
+    // moved to its own line then, indented in the first pass from the first token of the line
+    // where the switch expression starts (its alignment block), with the
+    // `csharp_indent_braces` level. Only a `{` already on its own line is left to its anchor.
+    let mut options = test_options();
+    options.indent_size = 2;
+    options.indent_braces = true;
+    assert_ws("class C\n{\n    string M()\n    {\n        return Regex.Replace(template, @\"x\", match => match.Value switch {\n            \"a\" => 1,\n            // c\n            _ => match.Value\n        });\n    }\n    void N()\n    {\n            sw.Sections.ReplaceList(sw.Sections.OrderBy(s => s.Body switch {\n                Branch b => b.TargetILOffset,\n                _ => (int?)null\n            }).ThenBy(s => s.Labels.Values.FirstOrDefault()));\n            F(x =>\n            {\n                var q = s => s.Body switch {\n                    Branch b => 1,\n                    _ => 2\n                };\n            });\n    }\n}\n", "class C\n  {\n  string M()\n    {\n    return Regex.Replace(template, @\"x\", match => match.Value switch\n      {\n        \"a\" => 1,\n        // c\n        _ => match.Value\n        });\n    }\n  void N()\n    {\n    sw.Sections.ReplaceList(sw.Sections.OrderBy(s => s.Body switch\n      {\n        Branch b => b.TargetILOffset,\n        _ => (int?)null\n        }).ThenBy(s => s.Labels.Values.FirstOrDefault()));\n    F(x =>\n    {\n      var q = s => s.Body switch\n        {\n          Branch b => 1,\n          _ => 2\n          };\n    });\n    }\n  }\n", &options);
+}
+
+#[test]
+fn closing_paren_in_an_initializer_item_moves_with_the_enclosing_anchor() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): a `)` closing a multi-line
+    // argument list on its own line has no line operation, like the arguments, and an
+    // initializer item is no anchor (`AnchorIndentationFormattingRule`): it moves with the
+    // statement, not with the item's line.
+    let mut options = test_options();
+    options.indent_size = 2;
+    assert_ws("class C\n{\n    void M()\n    {\n            Expression expr = new BinaryOperatorExpression {\n                Left = new IdentifierExpression(\"p\"),\n                Right = new LambdaExpression {\n                    Body = new BinaryOperatorExpression(\n                        new IdentifierExpression(\"a\"),\n                        new IdentifierExpression(\"b\")\n                    )\n                }\n            };\n            Expression e2 = new CastExpression {\n                Type = new PrimitiveType(\"int\"),\n                Expression = new UnaryOperatorExpression(\n                    UnaryOperatorType.Minus, new IdentifierExpression(\"a\")\n                )\n            };\n            Expression e3 = new CastExpression\n            {\n                Expression = new UnaryOperatorExpression(\n                    UnaryOperatorType.Minus, new IdentifierExpression(\"a\")\n                )\n            };\n    }\n}\n", "class C\n{\n  void M()\n  {\n    Expression expr = new BinaryOperatorExpression\n    {\n      Left = new IdentifierExpression(\"p\"),\n      Right = new LambdaExpression\n      {\n        Body = new BinaryOperatorExpression(\n                new IdentifierExpression(\"a\"),\n                new IdentifierExpression(\"b\")\n            )\n      }\n    };\n    Expression e2 = new CastExpression\n    {\n      Type = new PrimitiveType(\"int\"),\n      Expression = new UnaryOperatorExpression(\n            UnaryOperatorType.Minus, new IdentifierExpression(\"a\")\n        )\n    };\n    Expression e3 = new CastExpression\n    {\n      Expression = new UnaryOperatorExpression(\n            UnaryOperatorType.Minus, new IdentifierExpression(\"a\")\n        )\n    };\n  }\n}\n", &options);
+}
+
+#[test]
+fn continuation_after_a_clause_keyword_moves_by_its_anchor_phase_delta() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): the condition of `else if (` or
+    // a `catch ... when (` filter continues on lines anchored to the first token of the
+    // clause's line (`else`, `catch`), which has a line operation: in a lambda body that
+    // moves after the anchors, the first pass places that line from the body's unmoved `{`,
+    // the anchor moves the continuation by that line's delta then, and the last pass shifts
+    // the clause's line but not the continuation, already moved.
+    let mut options = test_options();
+    options.indent_size = 2;
+    options.indent_braces = true;
+    assert_ws("class C\n{\n    async Task M()\n    {\n        return await console.RunExclusive(async () =>\n        {\n            while (true)\n            {\n                if (Choices.Count > 0)\n                {\n                    F();\n                }\n                else if (!TypeConverterHelper.TryConvert(input) ||\n                         result == null)\n                {\n                    continue;\n                }\n                try\n                {\n                    G();\n                }\n                catch (Exception ex) when (\n                    ex is InvalidOperationException\n                    || ex is InvalidDataException)\n                {\n                }\n            }\n        });\n    }\n}\n", "class C\n  {\n  async Task M()\n    {\n    return await console.RunExclusive(async () =>\n    {\n      while (true)\n        {\n        if (Choices.Count > 0)\n          {\n          F();\n          }\n        else if (!TypeConverterHelper.TryConvert(input) ||\n                     result == null)\n          {\n          continue;\n          }\n        try\n          {\n          G();\n          }\n        catch (Exception ex) when (\n                ex is InvalidOperationException\n                || ex is InvalidDataException)\n          {\n          }\n        }\n    });\n    }\n  }\n", &options);
+}
+
+#[test]
+fn directive_before_a_moved_collection_expression_edge_stays_at_column_zero() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): the trivia before the `]` of a
+    // frozen collection expression that its anchor moves is formatted (its pair is not
+    // suppressed): a comment there moves with `]`, a directive other than `#region` goes to
+    // column 0.
+    let options = test_options();
+    assert_ws("class C\n{\n    int[] M()\n    {\n            return [\n                1,\n#if !A\n                2\n#endif\n            ];\n    }\n    void N()\n    {\n            F(a,\n                b\n#if !A\n                , c\n#endif\n            );\n            return [\n                1,\n                2\n                // c\n            ];\n    }\n}\n", "class C\n{\n    int[] M()\n    {\n        return [\n            1,\n#if !A\n                2\n#endif\n        ];\n    }\n    void N()\n    {\n        F(a,\n            b\n#if !A\n            , c\n#endif\n        );\n        return [\n            1,\n                2\n        // c\n        ];\n    }\n}\n", &options);
+}
+
+#[test]
+fn initializer_brace_in_an_ignored_declaration_keeps_its_first_pass_column() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): with
+    // `csharp_space_around_declaration_statements = ignore`, the declaration is spacing-
+    // suppressed, so no anchor or base token delta reaches an object initializer's `{`
+    // there: it stays where the first pass put it, from the line of `new` before the last
+    // pass shifted that line with an outer lambda body (the statement itself, whose pair is
+    // not suppressed, gets the shift). dotnet is not idempotent there.
+    let mut options = test_options();
+    options.space_around_declaration_statements = DeclarationStatementSpacing::Ignore;
+    assert_ws_twice("class C\n{\n   void M()\n   {\n      X = type.GetProperties()\n         .SelectMany(p =>\n            {\n               return p.Select(mi =>\n                     {\n                        var mm = new MustashMethod\n                           {\n                              Name = 1,\n                              Method = mi,\n                           };\n                        var a = new[]\n                        {\n                           1,\n                        };\n                        return mm;\n                     });\n            });\n      F(x =>\n         {\n            var o = new O\n            {\n               A = 1,\n            };\n         });\n   }\n}\n", "class C\n{\n    void M()\n    {\n        X = type.GetProperties()\n           .SelectMany(p =>\n              {\n                  return p.Select(mi =>\n                      {\n                           var mm = new MustashMethod\n                         {\n                             Name = 1,\n                             Method = mi,\n                         };\n                           var a = new[]\n                        {\n                           1,\n                        };\n                           return mm;\n                       });\n              });\n        F(x =>\n           {\n               var o = new O\n             {\n                 A = 1,\n             };\n           });\n    }\n}\n", "class C\n{\n    void M()\n    {\n        X = type.GetProperties()\n           .SelectMany(p =>\n              {\n                  return p.Select(mi =>\n                      {\n                          var mm = new MustashMethod\n                          {\n                              Name = 1,\n                              Method = mi,\n                          };\n                          var a = new[]\n                        {\n                           1,\n                        };\n                          return mm;\n                      });\n              });\n        F(x =>\n           {\n               var o = new O\n               {\n                   A = 1,\n               };\n           });\n    }\n}\n", &options);
+}
+
+#[test]
+fn initializer_brace_inside_an_ignored_declaration_keeps_its_line_target() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): a nested initializer `{`
+    // whose line (`Inner = new`) is itself inside the suppressed declaration follows that
+    // line; only a line starting with the declaration's first token takes the late shift
+    // the brace does not get.
+    let mut options = test_options();
+    options.space_around_declaration_statements = DeclarationStatementSpacing::Ignore;
+    assert_ws("class C\n{\n\tvoid M()\n\t{\n\t\t{\n\t\t\tvar query = from e in db.GetTable<SomeEntity>()\n\t\t\t\tselect new\n\t\t\t\t{\n\t\t\t\t\tV1 = e.Other!.StrValue + \"_B\",\n\t\t\t\t\te.Other,\n\t\t\t\t\tInner = new\n\t\t\t\t\t{\n\t\t\t\t\t\te.Other.Id,\n\t\t\t\t\t\te.Other.StrValue\n\t\t\t\t\t}\n\t\t\t\t};\n\t\t}\n\t}\n}\n", "class C\n{\n    void M()\n    {\n        {\n            var query = from e in db.GetTable<SomeEntity>()\n                        select new\n                        {\n                            V1 = e.Other!.StrValue + \"_B\",\n                            e.Other,\n                            Inner = new\n                            {\n                                e.Other.Id,\n                                e.Other.StrValue\n                            }\n                        };\n        }\n    }\n}\n", &options);
+}

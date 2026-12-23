@@ -272,6 +272,7 @@ pub(crate) fn format_indent_with_cst<'a>(
     let missing = MissingTokens::build(cst, errors);
     let pattern_braces = PatternBraces::build(cst, &missing);
     let skipped = SkippedTokens::build(cst, errors);
+    let declaration_pairs = crate::spacing::suppressed_declaration_gaps(cst, options, true);
     let ctx = IndentCtx {
         cst,
         line_map: &line_map,
@@ -283,9 +284,9 @@ pub(crate) fn format_indent_with_cst<'a>(
         original,
         for_trivia: std::cell::Cell::new(false),
         suppress_deltas: std::cell::Cell::new(false),
+        declaration_pairs: &declaration_pairs,
     };
     let declarations = crate::spacing::suppressed_declaration_gaps(cst, options, false);
-    let declaration_pairs = crate::spacing::suppressed_declaration_gaps(cst, options, true);
     let parameters = SuppressedParameters::build(cst);
     let mut path_buf: Vec<usize> = Vec::with_capacity(32);
     let mut cont_lines_buf: Vec<usize> = Vec::with_capacity(16);
@@ -457,7 +458,7 @@ pub(crate) fn format_indent_with_cst<'a>(
             // (`ComplexTrivia.ShouldFormat`): its comment lines stay as written.
             LineAnchor::LeadingTrivia {
                 owner_tok: Some(owner),
-                ..
+                trivia,
             } if frozen.freezes_inside(*owner)
                 || (cst.tokens[*owner].token.kind == SyntaxKind::OpenBrace
                     && frozen.is_outer_delimiter(*owner)) =>
@@ -475,6 +476,15 @@ pub(crate) fn format_indent_with_cst<'a>(
                     .map(|anchor| ctx.line_delta(anchor, &line_target_cols))
                     .filter(|&delta| delta != 0);
                 match delta {
+                    // (A directive other than `#region` goes to column 0 then, as anywhere
+                    // Roslyn formats trivia.)
+                    Some(_)
+                        if trivia.kind == SyntaxKind::PreprocessorDirective
+                            && !directive_keyword(trivia)
+                                .is_some_and(|k| k == "region" || k == "endregion") =>
+                    {
+                        0
+                    }
                     Some(delta) => {
                         let owner_line = line_map.line_of(cst.tokens[*owner].token.range.start);
                         (orig_cols[owner_line] as isize + delta).max(0) as usize
@@ -1208,6 +1218,8 @@ struct IndentCtx<'a> {
     /// `ApplyIndentationDeltaFromTo` skip suppressed pairs), so lines move only by their own
     /// line operations.
     suppress_deltas: std::cell::Cell<bool>,
+    /// Per token, whether the pair before it is in such a suppressed declaration.
+    declaration_pairs: &'a [bool],
 }
 
 impl<'a> IndentCtx<'a> {
@@ -1609,7 +1621,7 @@ impl<'a> IndentCtx<'a> {
         if self.first_tok_on_line[stmt_line] == Some(stmt_first) {
             // A statement starting its line has a line operation: every lambda body around
             // it may shift it.
-            return self.outer_lambda_shift(&path[..stmt_pos], stmt_first, computed);
+            return self.outer_block_shift(&path[..stmt_pos], stmt_first, computed);
         }
         let block = cst.nodes[stmt].parent?;
         if cst.nodes[block].kind != SyntaxKind::Block {
@@ -1636,6 +1648,106 @@ impl<'a> IndentCtx<'a> {
         }
         let late = self.line_delta(lambda_line, computed);
         (late != 0).then_some(late)
+    }
+
+    /// How far Roslyn's last pass (`ApplyBaseTokenIndentationChangesFromTo` over the relative
+    /// indent blocks) moves `line` after the anchors: the shift of an outer lambda body or
+    /// initializer (`outer_block_shift`), unless the line was left to its anchor (moved lines
+    /// are not moved again).
+    fn late_line_shift(&self, line: usize, computed: &[Option<usize>]) -> isize {
+        let Some(first) = self.first_tok_on_line[line] else {
+            return 0;
+        };
+        // (`else`, `catch`, `finally` and the `while` of a `do` get line operations.)
+        let clause = is_non_continuation_token(self.cst, first)
+            && !matches!(
+                self.cst.tokens[first].token.kind,
+                SyntaxKind::CloseParen | SyntaxKind::CloseBracket
+            );
+        if self.anchored_line(line) && !clause {
+            return 0;
+        }
+        let mut path = Vec::new();
+        self.cst
+            .fill_path_from_root(self.cst.tokens[first].parent, &mut path);
+        self.outer_block_shift(&path, first, computed).unwrap_or(0)
+    }
+
+    /// The delta a continuation line with no line operation (`tok_idx` first on it) moves by
+    /// with its anchor, the statement or member starting on `stmt_line`: that line's delta
+    /// when the anchors apply. With `item_outer_anchor_line` (an initializer item starting on
+    /// `stmt_line`, and the line of the anchor around it), the item is no anchor, also for a
+    /// closing `)` or `]`.
+    fn anchored_stmt_delta(
+        &self,
+        stmt_line: usize,
+        delta_line: usize,
+        item_outer_anchor_line: Option<(usize, usize)>,
+        tok_idx: usize,
+        path: &[usize],
+        computed: &[Option<usize>],
+    ) -> isize {
+        let mut stmt_delta = self.anchor_line_delta(delta_line, computed);
+        if let Some((item_line, outer)) = item_outer_anchor_line
+            && item_line == stmt_line
+        {
+            // (A lambda inside the item is the innermost anchor of its body.)
+            let anchor = self.anchor_line(tok_idx).filter(|&l| l >= item_line).unwrap_or(outer);
+            // (By the delta its anchor's line has when the anchors apply: before an outer
+            // lambda body or initializer shifts that line in the last pass.)
+            stmt_delta = self.anchor_phase_delta(anchor, computed);
+        } else if let Some(late) = self.late_lambda_shift(stmt_line, path, computed, false) {
+            // (A line the anchor leaves where it is is not recorded as moved, so the
+            // later shift reaches it: it then moves like its statement.)
+            if stmt_delta != late {
+                stmt_delta -= late;
+            }
+        } else {
+            // (A statement that does not start its line, `else if (`: its anchor is the first
+            // token of that line, which the last pass may shift after the anchors too.)
+            let late = self.late_line_shift(stmt_line, computed);
+            if late != 0 && stmt_delta != late {
+                stmt_delta -= late;
+            }
+        }
+        stmt_delta
+    }
+
+    /// The delta `line` has when the anchors apply (Roslyn's anchor phase), from its final
+    /// delta: without the shift the last pass gives it (`late_line_shift`). A line anchored
+    /// to it moves by that delta; when it is zero, the anchor leaves the line where it is and
+    /// does not record it as moved, so the last pass shifts it like `line`: by `line`'s final
+    /// delta then.
+    fn anchor_phase_delta(&self, line: usize, computed: &[Option<usize>]) -> isize {
+        let delta = self.line_delta(line, computed);
+        match delta - self.late_line_shift(line, computed) {
+            0 => delta,
+            anchored => anchored,
+        }
+    }
+
+    /// For the `{` of a switch expression that is a lambda's body, left where it was by the
+    /// first pass (`ForceLinesIfOnSingleLine`) and moved by its anchor: the shift of an outer
+    /// lambda body or initializer that moves the lines placed from it (its arms, `}`) after
+    /// the anchors.
+    fn anchored_switch_brace_shift(
+        &self,
+        path: &[usize],
+        pos: usize,
+        open_idx: usize,
+        tok_idx: usize,
+        computed: &[Option<usize>],
+    ) -> Option<isize> {
+        let cst = self.cst;
+        let node_id = path[pos];
+        if cst.nodes[node_id].kind != SyntaxKind::SwitchExpression
+            || cst.parent_kind(node_id) != Some(SyntaxKind::LambdaExpression)
+            || self.original.starts_line(open_idx, cst.tokens.len()) != Some(true)
+            || self.for_trivia.get()
+        {
+            return None;
+        }
+        self.outer_block_shift(&path[..pos], tok_idx, computed)
     }
 
     /// Whether the first token of `line` is one Roslyn's first pass leaves where it was, for
@@ -1751,6 +1863,32 @@ impl<'a> IndentCtx<'a> {
         for (pos, &id) in outer.iter().enumerate() {
             let node = &cst.nodes[id];
             let braces = match node.kind {
+                // A collection expression is an alignment block from `[` to `]` relative to the
+                // first token on the line of the token before `[`
+                // (`AddBracketIndentationOperation`). Of a multi-line one, only its `]` can
+                // still move then: its pair is not spacing-suppressed (edge-exclusive lookup)
+                // and has a line operation that is (after a trailing `,`), so it was not
+                // anchored.
+                SyntaxKind::CollectionExpression => {
+                    if tok_idx + 1 != node.last_tok
+                        || node.first_tok == 0
+                        || cst.tokens[node.first_tok].token.kind != SyntaxKind::OpenBracket
+                        || cst.tokens[tok_idx].token.kind != SyntaxKind::CloseBracket
+                    {
+                        continue;
+                    }
+                    let base = node.first_tok - 1;
+                    let base_line = self.string_owner_line(
+                        self.line_map.line_of(cst.tokens[base].token.range.start),
+                    );
+                    if self.anchored_line(base_line) {
+                        let delta = self.line_delta(base_line, computed);
+                        if delta != 0 {
+                            return Some(delta);
+                        }
+                    }
+                    continue;
+                }
                 SyntaxKind::AnonymousObjectCreationExpression
                 | SyntaxKind::ObjectCreationExpression
                 | SyntaxKind::ArrayCreationExpression
@@ -1795,9 +1933,22 @@ impl<'a> IndentCtx<'a> {
     ) -> usize {
         if !self.for_trivia.get()
             && self.anchored_line(open_line)
-            && let Some(shift) = self.outer_lambda_shift(&path[..pos], tok_idx, computed)
+            && let Some(shift) = self.outer_block_shift(&path[..pos], tok_idx, computed)
         {
             return (self.orig_cols[open_line] as isize + shift).max(0) as usize;
+        }
+        // In a declaration whose spacing `ignore` suppresses, no base token delta reaches the
+        // brace: it stays where the first pass put it, from the line's place before the last
+        // pass shifted it, when that line starts with the declaration's first token (whose pair
+        // is not suppressed, so the line itself got the shift).
+        if !self.for_trivia.get()
+            && self.suppress_deltas.get()
+            && self.first_tok_on_line[open_line].is_some_and(|t| !self.declaration_pairs[t])
+        {
+            self.suppress_deltas.set(false);
+            let late = self.late_line_shift(open_line, computed);
+            self.suppress_deltas.set(true);
+            return (self.line_target(open_line, computed) as isize - late).max(0) as usize;
         }
         self.line_target(open_line, computed)
     }
@@ -2682,15 +2833,18 @@ impl<'a> IndentCtx<'a> {
                             start_line = owner;
                         }
                         // The body of a lambda is not an indentation block for Roslyn: a
-                        // switch expression there keeps its braces where they were. (A `{`
-                        // the newline pass moved to its own line got a line operation: it is
-                        // placed from its alignment block like any other.)
+                        // switch expression there keeps its braces where they were.
+                        // (Its `{` gets `ForceLinesIfOnSingleLine`, as the `{` of a lambda
+                        // body: it is anchored, by the delta of its anchor's line when the
+                        // anchors apply, before an outer lambda body shifts that line.)
+                        // (One the newline pass moved to its own line gets its line in the
+                        // first pass, like any brace.)
                         if kind == SyntaxKind::SwitchExpression
                             && start_line < open_line
                             && cst.parent_kind(node_id) == Some(SyntaxKind::LambdaExpression)
                             && self.original.starts_line(open_idx, cst.tokens.len()) != Some(false)
                         {
-                            let delta = self.line_delta(start_line, computed);
+                            let delta = self.anchor_phase_delta(start_line, computed);
                             return (orig_tok_cols as isize + delta).max(0) as usize;
                         }
                         if start_line < open_line {
@@ -2778,6 +2932,12 @@ impl<'a> IndentCtx<'a> {
                             return self
                                 .lambda_brace_line_cols(path, pos, open_line, tok_idx, computed)
                                 + if self.anonymous_method_braces_indented(node_id) { unit } else { 0 };
+                        }
+                        if let Some(shift) =
+                            self.anchored_switch_brace_shift(path, pos, open_idx, tok_idx, computed)
+                        {
+                            return (self.orig_cols[open_line] as isize + shift).max(0) as usize
+                                + switch_braces;
                         }
                         // (An anonymous method's `{` keeps its place: its `}` gets the
                         // `csharp_indent_braces` level relative to it.)
@@ -2945,6 +3105,10 @@ impl<'a> IndentCtx<'a> {
                     if open_line < tok_line && open_starts_line {
                         let brace_col = if lambda_body {
                             self.lambda_brace_line_cols(path, pos, open_line, tok_idx, computed)
+                        } else if let Some(shift) =
+                            self.anchored_switch_brace_shift(path, pos, open_idx, tok_idx, computed)
+                        {
+                            (self.orig_cols[open_line] as isize + shift).max(0) as usize
                         } else {
                             self.line_target(open_line, computed)
                         };
@@ -3119,8 +3283,14 @@ impl<'a> IndentCtx<'a> {
                     let child_start_line = first_token_line(cst, line_map, child_id);
                     if child_start_line > open_line {
                         if orig_tok_cols > self.orig_cols[open_line] {
-                            return (orig_tok_cols as isize + self.line_delta(open_line, computed))
-                                .max(0) as usize;
+                            // (No line operation: it moves with the statement's anchor, by the
+                            // delta of the statement's line then, not of the line of `(`:
+                            // `} while (` moves otherwise than `do` with
+                            // `csharp_indent_braces`.)
+                            let stmt_line = declaration_header_line(cst, line_map, node_id);
+                            let delta =
+                                self.anchored_stmt_delta(stmt_line, stmt_line, None, tok_idx, path, computed);
+                            return (orig_tok_cols as isize + delta).max(0) as usize;
                         }
                         if !cont_lines.contains(&open_line) {
                             cols += unit;
@@ -3159,7 +3329,18 @@ impl<'a> IndentCtx<'a> {
                     {
                         let orig_stmt = self.orig_cols[stmt_line];
                         let target_stmt = self.line_target(stmt_line, computed);
-                        let stmt_delta = self.line_delta(stmt_line, computed);
+                        let delta_line = match anchor_delta_line {
+                            Some((header, first)) if header == stmt_line => first,
+                            _ => stmt_line,
+                        };
+                        let stmt_delta = self.anchored_stmt_delta(
+                            stmt_line,
+                            delta_line,
+                            item_outer_anchor_line,
+                            tok_idx,
+                            path,
+                            computed,
+                        );
                         if orig_tok_cols > orig_stmt
                             || (orig_tok_cols >= orig_stmt && orig_stmt == target_stmt)
                         {
@@ -3480,25 +3661,20 @@ impl<'a> IndentCtx<'a> {
         if let Some(stmt_line) = active_stmt_anchor_line
             && tok_line > stmt_line
         {
+            // (Roslyn's anchor is the declaration's first token: its first attribute's `[`
+            // when that starts a line above the header.)
             let delta_line = match anchor_delta_line {
                 Some((header, first)) if header == stmt_line => first,
                 _ => stmt_line,
             };
-            let mut stmt_delta = self.anchor_line_delta(delta_line, computed);
-            if let Some((item_line, outer)) = item_outer_anchor_line
-                && item_line == stmt_line
-                && !is_non_continuation_token(cst, tok_idx)
-            {
-                // (A lambda inside the item is the innermost anchor of its body.)
-                let anchor = self.anchor_line(tok_idx).filter(|&l| l >= item_line).unwrap_or(outer);
-                stmt_delta = self.line_delta(anchor, computed);
-            } else if let Some(late) = self.late_lambda_shift(stmt_line, path, computed, false)
-                && stmt_delta != late
-            {
-                // (A line the anchor leaves where it is is not recorded as moved, so the
-                // later shift reaches it: it then moves like its statement.)
-                stmt_delta -= late;
-            }
+            let stmt_delta = self.anchored_stmt_delta(
+                stmt_line,
+                delta_line,
+                item_outer_anchor_line,
+                tok_idx,
+                path,
+                computed,
+            );
 
             if is_non_continuation_token(cst, tok_idx) {
                 // Closing `)` / `]` on its own line keeps its column relative to the anchor
