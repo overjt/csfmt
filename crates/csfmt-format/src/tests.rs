@@ -12741,3 +12741,18 @@ fn frozen_initializer_in_an_interpolation_hole_keeps_its_lines() {
     options.indent_size = 2;
     assert_ws("class C\n{\n        private static string E(int position) => position > O\n            ? $\"{position}|{I[position - O - 1]}\"\n            : $\"{position}|{new[] { \"\", \"open\",\n                \"before-completion\", \"before-close\" }[position]}\";\n        void M()\n        {\n                var s = $\"{position}|{new[] { \"\", \"open\",\n                    \"before-completion\", \"before-close\" }[position]}\";\n                var t = $\"{position}|{F(1,\n                    2)}\";\n                var u = $\"{new List<int> { 1,\n                    2 }.Count}\";\n                var v = $\"{new X { A = 1,\n                    B = 2 }.A}\";\n                var w = $\"{new int[2] { 1,\n                    2 }.Length}\";\n        }\n}\n", "class C\n{\n  private static string E(int position) => position > O\n      ? $\"{position}|{I[position - O - 1]}\"\n      : $\"{position}|{new[] { \"\", \"open\",\n                \"before-completion\", \"before-close\" }[position]}\";\n  void M()\n  {\n    var s = $\"{position}|{new[] { \"\", \"open\",\n                    \"before-completion\", \"before-close\" }[position]}\";\n    var t = $\"{position}|{F(1,\n        2)}\";\n    var u = $\"{new List<int> { 1,\n                    2 }.Count}\";\n    var v = $\"{new X\n    {\n      A = 1,\n      B = 2\n    }.A}\";\n    var w = $\"{new int[2] { 1,\n                    2 }.Length}\";\n  }\n}\n", &options);
 }
+
+#[test]
+fn trivia_before_a_moved_frozen_close_brace_is_reformatted() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): the pair before the `}` of a frozen
+    // array or collection initializer is not spacing-suppressed (it touches the edge of the
+    // suppressed span), so when the `}` moves Roslyn rewrites the trivia before it: comments and
+    // regions go to the base indentation of their position (the contents' level; an `#endregion`
+    // to its `#region`'s), other directives and a bad `#endregion` to column 0. When the `}`
+    // stays, the trivia stays too.
+    let mut options = test_options();
+    options.indent_size = 2;
+    options.indent_braces = true;
+    options.preprocessor_symbols = Some(Vec::new());
+    assert_ws("namespace N\n{\n    class C\n    {\n        private static readonly T[] s = new T[]\n        {\n            #region A\n            /* x */ T.K,\n            #endregion A\n\n            #region B\n            /* y */ T.K,\n\n            #endregion B\n        };\n        private static readonly T[] s2 = new T[]\n        {\n            T.K,\n            // c\n        };\n        void M()\n        {\n            var a = new int[]\n            {\n                1,\n                #endregion\n            };\n        }\n    }\n}\n", "namespace N\n  {\n  class C\n    {\n    private static readonly T[] s = new T[]\n    {\n            #region A\n            /* x */ T.K,\n            #endregion A\n\n            #region B\n            /* y */ T.K,\n\n      #endregion B\n    };\n    private static readonly T[] s2 = new T[]\n    {\n            T.K,\n      // c\n    };\n    void M()\n      {\n      var a = new int[]\n      {\n                1,\n#endregion\n      };\n      }\n    }\n  }\n", &options);
+}

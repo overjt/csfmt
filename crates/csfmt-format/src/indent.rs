@@ -920,6 +920,91 @@ pub(crate) fn format_indent_with_cst<'a>(
         }
     }
 
+    // The pair before the `}` of a frozen initializer touches the edge of its suppressed
+    // span, so it is not suppressed: when that `}` moves, Roslyn rewrites the trivia before
+    // it (`ComplexTrivia.WithIndentation`), putting its comments and regions at the base
+    // indentation of their position (the initializer's contents) and other directives at
+    // column 0.
+    let mut reformatted_closes: Vec<usize> = Vec::new();
+    for &(_, close) in frozen.outer_ranges() {
+        if cst.tokens[close].token.kind != SyntaxKind::CloseBrace || close == 0 {
+            continue;
+        }
+        let close_line = line_map.line_of(cst.tokens[close].token.range.start);
+        if first_tok_on_line[close_line] != Some(close)
+            || !line_target_cols[close_line].is_some_and(|target| {
+                target != leading_ws_cols(line_map.line_content(close_line), options.tab_width)
+            })
+        {
+            continue;
+        }
+        let first = line_map.line_of(cst.tokens[close - 1].token.range.end) + 1;
+        let trivia_lines: Vec<(usize, &SyntaxTrivia)> = (first..close_line)
+            .filter_map(|line| match anchors[line] {
+                LineAnchor::LeadingTrivia {
+                    trivia,
+                    owner_tok: Some(owner),
+                } if owner == close => Some((line, trivia)),
+                _ => None,
+            })
+            .collect();
+        // (Only plain comments and directives: a multi-line or documentation comment, or a
+        // disabled branch, is left as it is.)
+        if trivia_lines.is_empty()
+            || (first..close_line).any(|line| {
+                protected_lines[line]
+                    || matches!(anchors[line], LineAnchor::MultilineCommentContinuation { .. })
+            })
+            || trivia_lines.iter().any(|(_, t)| {
+                !matches!(
+                    t.kind,
+                    SyntaxKind::SingleLineComment
+                        | SyntaxKind::MultiLineComment
+                        | SyntaxKind::PreprocessorDirective
+                )
+            })
+        {
+            continue;
+        }
+        let columns = FormattedColumns {
+            cst,
+            line_map: &line_map,
+            line_target_cols: &line_target_cols,
+            first_tok_on_line: &first_tok_on_line,
+            tab_width: options.tab_width,
+        };
+        let base_before =
+            |tok: usize| original.base_indentation_before(tok, cst.tokens.len(), &columns);
+        let mut targets = Vec::with_capacity(trivia_lines.len());
+        for &(line, trivia) in &trivia_lines {
+            let cols = match directive_keyword(trivia) {
+                Some("region" | "endregion") => {
+                    match regions
+                        .get_or_insert_with(|| RegionRules::build(cst, source, options))
+                        .rule(trivia.range.start)
+                    {
+                        RegionRule::Preserve => None,
+                        RegionRule::NotRegion => Some(0),
+                        RegionRule::MatchRegion(owner) => base_before(owner.unwrap_or(close)),
+                        RegionRule::Default => base_before(close),
+                    }
+                }
+                Some(_) => Some(0),
+                None => base_before(close),
+            };
+            targets.push((line, cols));
+        }
+        if targets.iter().any(|(_, cols)| cols.is_none()) {
+            continue;
+        }
+        for (line, cols) in targets {
+            let cols = cols.unwrap_or(0);
+            line_target_cols[line] = Some(cols);
+            line_indents[line] = Some(render_indent(cols, options));
+        }
+        reformatted_closes.push(close);
+    }
+
     // A comment right below a `///` documentation comment shares its line with it for
     // `CodeShapeAnalyzer`: the documentation comment's last line break belongs to it, not to
     // an end-of-line trivia, so the comment is checked against the `///` line's indentation.
@@ -989,7 +1074,9 @@ pub(crate) fn format_indent_with_cst<'a>(
                         target == leading_ws_cols(line_map.line_content(owner_line), options.tab_width)
                     })
             };
-            if (has_comment && frozen.freezes_gap_before(idx)) || declaration_kept {
+            if (has_comment && frozen.freezes_gap_before(idx) && !reformatted_closes.contains(&idx))
+                || declaration_kept
+            {
                 let first = line_map.line_of(cst.tokens[idx - 1].token.range.end);
                 let last = line_map.line_of(token.range.start);
                 for slot in &mut lines[first..=last] {
