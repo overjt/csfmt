@@ -3428,7 +3428,10 @@ impl<'a> IndentCtx<'a> {
                     // A `,` that starts a line between the members of an object initializer or
                     // an anonymous type: no rule gives the pair before it a line operation, so
                     // Roslyn leaves it where it is, moved only with its alignment block's base
-                    // token (the creation expression's line).
+                    // token (the creation expression's line), as an anchor candidate: by the
+                    // delta that line has in the anchor phase, before the last pass shifts it.
+                    // (A query clause, `select new T`, has its first-pass delta then: its
+                    // `from`, in an outer clause, is only shifted in the last pass.)
                     if tok.kind == SyntaxKind::Comma
                         && cst.tokens[tok_idx].parent == node_id
                         && self.original.starts_line(tok_idx, cst.tokens.len()) == Some(true)
@@ -3439,8 +3442,10 @@ impl<'a> IndentCtx<'a> {
                         }
                     {
                         let base_line = line_map.line_of(cst.tokens[base].token.range.start);
-                        return (orig_tok_cols as isize + self.line_delta(base_line, computed))
-                            .max(0) as usize;
+                        let delta = self
+                            .query_clause_first_pass_delta(base_line)
+                            .unwrap_or_else(|| self.anchor_phase_delta(base_line, computed));
+                        return (orig_tok_cols as isize + delta).max(0) as usize;
                     }
                     // K&R lambda body (`}, y => {`, `.Then(() => {`) or braces on a line that
                     // starts by closing an earlier argument (`}, n => new {`): one level past

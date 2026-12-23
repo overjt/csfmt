@@ -13390,3 +13390,19 @@ fn collection_edges_in_a_multi_line_attributed_parameter_keep_their_column() {
     let expected = "class C\n{\n        [Test]\n        public void T([DataSources([\n            A.B,\n            A.C\n        ])] string context,\n            [Values] bool x)\n        {\n        }\n\n        [DataSources([\n                A.B,\n            A.C\n            ])]\n        public void U() { }\n}\n";
     assert_ws(input, expected, &options);
 }
+
+#[test]
+fn comma_after_a_comment_in_an_initializer_moves_with_its_anchor_phase_delta() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401; linq2db GroupByTests under
+    // `indent_size = 2`): a `,` starting a line in an object initializer has no line operation
+    // and is anchored to the line of the creation expression. It moves by the delta that line
+    // has in the anchor phase: a `select new T` clause of a nested query is then where its
+    // first-pass line operation put it (from the outer `from`'s original column), and a
+    // statement in a lambda body has not been shifted with the body yet. The last pass does
+    // not move the `,` again.
+    let mut options = test_options();
+    options.indent_size = 2;
+    let input = "class C\n{\n    void M()\n    {\n        var a =\n            from e in\n                from c in Child\n                select new\n                {\n                    RandValue = rand//.Next(5)\n                    , c.ParentID\n                }\n            select e;\n        Run(x =>\n            {\n                var q = new T\n                {\n                    A = 1 // c\n                    ,\n                    B = 2\n                };\n            });\n        Run(x => new T\n            {\n                A = 1 // c\n                ,\n                B = 2\n            });\n        var r = Items.Select(x =>\n                    new T\n                    {\n                        A = 1 // c\n                        ,\n                        B = 2\n                    });\n        var s = from e in\n                    from c in Child\n                    select new T { A = 1 // c\n                        , B = 2 }\n                select e;\n    }\n}\n";
+    let expected = "class C\n{\n  void M()\n  {\n    var a =\n        from e in\n          from c in Child\n          select new\n          {\n            RandValue = rand//.Next(5)\n                  ,\n            c.ParentID\n          }\n        select e;\n    Run(x =>\n        {\n          var q = new T\n          {\n            A = 1 // c\n                  ,\n            B = 2\n          };\n        });\n    Run(x => new T\n    {\n      A = 1 // c\n            ,\n      B = 2\n    });\n    var r = Items.Select(x =>\n                new T\n                {\n                  A = 1 // c\n                    ,\n                  B = 2\n                });\n    var s = from e in\n              from c in Child\n              select new T\n              {\n                A = 1 // c\n                  ,\n                B = 2\n              }\n            select e;\n  }\n}\n";
+    assert_ws(input, expected, &options);
+}
