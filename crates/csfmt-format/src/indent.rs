@@ -2072,7 +2072,13 @@ impl<'a> IndentCtx<'a> {
                             return (orig_tok_cols as isize + delta).max(0) as usize;
                         }
                         if start_line < open_line {
-                            let mut cols = self.line_target(start_line, computed);
+                            // (Placed in the first pass from that line's original place when
+                            // an outer lambda body shifts it later, like a lambda's brace.)
+                            let mut cols = if kind == SyntaxKind::InitializerExpression {
+                                self.lambda_brace_line_cols(path, pos, start_line, tok_idx, computed)
+                            } else {
+                                self.line_target(start_line, computed)
+                            };
                             if self.braces_indented(node_id) {
                                 cols += unit;
                             }
@@ -2189,7 +2195,13 @@ impl<'a> IndentCtx<'a> {
                     };
                     if let Some(base) = alignment_base {
                         let base_line = line_map.line_of(cst.tokens[base].token.range.start);
-                        let mut cols = if lambda_body {
+                        let mut cols = if lambda_body
+                            || matches!(
+                                kind,
+                                SyntaxKind::AnonymousObjectCreationExpression
+                                    | SyntaxKind::InitializerExpression
+                            )
+                        {
                             self.lambda_brace_line_cols(path, pos, base_line, tok_idx, computed)
                         } else {
                             self.line_target(base_line, computed)

@@ -8989,3 +8989,157 @@ fn empty_statement_after_a_block_moves_with_the_block_anchor() {
         assert_ws(input, expected, &opts);
     }
 }
+
+#[test]
+fn initializer_braces_in_a_moved_lambda_start_from_the_original_line() {
+    // Verified with dotnet format: the braces of an object initializer or anonymous object get
+    // line operations, placed in the first pass from the original column of the line of `new`,
+    // then shifted with the outer lambda body (Dapper MiscTests.cs). dotnet is not idempotent
+    // here: its second pass (checked too) moves them again.
+    let input = r#"class C
+{
+        void M()
+        {
+                var ex = Assert.Throws(() =>
+                {
+                        var parameters = command
+                            .MyModels
+                            .Select(model => new
+                            {
+                                XXXId = model.XXXId,
+                                AnotherId = model.AnotherId
+                            })
+                            .Select(model => new Foo
+                            {
+                                XXXId = model.XXXId,
+                            })
+                            .ToArray();
+                });
+        }
+}
+"#;
+    {
+        let opts = test_options();
+        let expected = r#"class C
+{
+    void M()
+    {
+        var ex = Assert.Throws(() =>
+        {
+            var parameters = command
+                        .MyModels
+                        .Select(model => new
+                    {
+                        XXXId = model.XXXId,
+                        AnotherId = model.AnotherId
+                    })
+                        .Select(model => new Foo
+                    {
+                        XXXId = model.XXXId,
+                    })
+                        .ToArray();
+        });
+    }
+}
+"#;
+        let expected_again = r#"class C
+{
+    void M()
+    {
+        var ex = Assert.Throws(() =>
+        {
+            var parameters = command
+                        .MyModels
+                        .Select(model => new
+                        {
+                            XXXId = model.XXXId,
+                            AnotherId = model.AnotherId
+                        })
+                        .Select(model => new Foo
+                        {
+                            XXXId = model.XXXId,
+                        })
+                        .ToArray();
+        });
+    }
+}
+"#;
+        assert_ws_twice(input, expected, expected_again, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 2;
+        let expected = r#"class C
+{
+  void M()
+  {
+    var ex = Assert.Throws(() =>
+    {
+      var parameters = command
+                      .MyModels
+                      .Select(model => new
+                {
+                  XXXId = model.XXXId,
+                  AnotherId = model.AnotherId
+                })
+                      .Select(model => new Foo
+                {
+                  XXXId = model.XXXId,
+                })
+                      .ToArray();
+    });
+  }
+}
+"#;
+        let expected_again = r#"class C
+{
+  void M()
+  {
+    var ex = Assert.Throws(() =>
+    {
+      var parameters = command
+                      .MyModels
+                      .Select(model => new
+                      {
+                        XXXId = model.XXXId,
+                        AnotherId = model.AnotherId
+                      })
+                      .Select(model => new Foo
+                      {
+                        XXXId = model.XXXId,
+                      })
+                      .ToArray();
+    });
+  }
+}
+"#;
+        assert_ws_twice(input, expected, expected_again, &opts);
+    }
+    {
+        let mut opts = test_options();
+        opts.indent_size = 8;
+        let expected = r#"class C
+{
+        void M()
+        {
+                var ex = Assert.Throws(() =>
+                {
+                        var parameters = command
+                            .MyModels
+                            .Select(model => new
+                            {
+                                    XXXId = model.XXXId,
+                                    AnotherId = model.AnotherId
+                            })
+                            .Select(model => new Foo
+                            {
+                                    XXXId = model.XXXId,
+                            })
+                            .ToArray();
+                });
+        }
+}
+"#;
+        assert_ws(input, expected, &opts);
+    }
+}
