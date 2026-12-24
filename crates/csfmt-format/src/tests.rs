@@ -14869,6 +14869,29 @@ fn code_style_modifier_order_of_ref_struct_members_and_accessors() {
 }
 
 #[test]
+fn code_style_block_body_fix_formats_the_header_of_the_rewritten_declaration() {
+    // dotnet format style output: `UseExpressionBodyCodeFixProvider` annotates the rewritten
+    // declaration with `Formatter.Annotation`, so the cleanup formats its header and the gap
+    // before it (the whitespace-only line, the attribute line, the double spaces).
+    assert_code_style(
+        "namespace R1;\n\nstatic class Constants {\n    public const string DefaultRestClient = \"DefaultRestClient\";\n    \n    public  static string  GetConfigName( string name ) => $\"{name}RestClient\";\n    \n    public static int X;\n    \n  public  int  P  =>  1;\n    \n    /// doc\n    public int Q => 1;\n    \n    [System.Obsolete]  public int R => 1;\n}\n",
+        "namespace R1;\n\nstatic class Constants {\n    public const string DefaultRestClient = \"DefaultRestClient\";\n\n    public static string GetConfigName(string name)\n    {\n        return $\"{name}RestClient\";\n    }\n\n    public static int X;\n\n    public int P\n    {\n        get\n        {\n            return 1;\n        }\n    }\n\n    /// doc\n    public int Q\n    {\n        get\n        {\n            return 1;\n        }\n    }\n\n    [System.Obsolete]\n    public int R\n    {\n        get\n        {\n            return 1;\n        }\n    }\n}\n",
+        "csharp_style_expression_bodied_methods = false:warning\ncsharp_style_expression_bodied_properties = false:warning\ncsharp_style_expression_bodied_accessors = false:warning",
+    );
+}
+
+#[test]
+fn code_style_block_body_fix_keeps_the_lines_of_a_multi_line_expression() {
+    // dotnet format style output: the lines of the moved expression keep their indentation
+    // (Respawn, Mapster).
+    assert_code_style(
+        "namespace R5\n{\n    public class Table\n    {\n        public string Name { get; }\n\n        public string GetFullName(char q) =>\n            Name == null\n                ? $\"{q}{Name}{q}\"\n                : $\"{q}{Name}{q}.{q}\";\n\n        public string Message => \n            \"Error while compiling\\n\" +\n            $\"source={Name}\\n\" +\n            $\"type={Name}\";\n    }\n}\n",
+        "namespace R5\n{\n    public class Table\n    {\n        public string Name { get; }\n\n        public string GetFullName(char q)\n        {\n            return Name == null\n                ? $\"{q}{Name}{q}\"\n                : $\"{q}{Name}{q}.{q}\";\n        }\n\n        public string Message\n        {\n            get\n            {\n                return \"Error while compiling\\n\" +\n            $\"source={Name}\\n\" +\n            $\"type={Name}\";\n            }\n        }\n    }\n}\n",
+        "csharp_style_expression_bodied_methods = false:warning\ncsharp_style_expression_bodied_properties = false:warning\ncsharp_style_expression_bodied_accessors = false:warning",
+    );
+}
+
+#[test]
 fn code_style_leaves_top_level_partial_types_another_file_may_declare() {
     // `partial class X` next to `public partial class X` in another file: dotnet format
     // style writes `public` (the merged symbol's accessibility), never `internal`, which

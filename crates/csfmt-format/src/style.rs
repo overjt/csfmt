@@ -190,7 +190,21 @@ pub(crate) fn apply_style_rules(
     step!(apply_prefer_switch_expression, "IDE0066", "Convert switch statement to expression.");
 
     // 20. Expression-bodied members (methods, ctors, operators, properties, indexers, accessors) (IDE0021..IDE0027)
-    step!(apply_expression_bodied_members, "IDE0022", "Use preferred member body style.");
+    if after_fix.is_some() {
+        // `UseExpressionBodyCodeFixProvider` annotates each rewritten declaration with
+        // `Formatter.Annotation`: the cleanup formats its header and the gap before it.
+        let next = apply_expression_bodied_members(&current, options);
+        if next != current {
+            let rewritten = rewritten_body_declarations(&current, &next, options);
+            let next = crate::code_style::format_around_edits_with(&current, &next, options, &rewritten);
+            if let Some(t) = tracker.as_deref_mut() {
+                t.record_rule(&current, &next, "IDE0022", "Use preferred member body style.");
+            }
+            current = next;
+        }
+    } else {
+        step!(apply_expression_bodied_members, "IDE0022", "Use preferred member body style.");
+    }
 
     // 21. Prefer braces on control-flow statements (`if`, `else`, `for`, `foreach`, `while`, `do`) (IDE0011)
     step!(apply_prefer_braces, "IDE0011", "Add braces.");
@@ -2899,6 +2913,53 @@ fn apply_expression_bodied_members(source: &str, options: &FormatOptions) -> Str
     }
 
     current
+}
+
+/// The byte ranges in `after` of the headers (up to the body) of the declarations whose
+/// body the expression-body fixes rewrote (block <-> `=>`). Declarations correspond in
+/// document order (the fixes neither add nor remove any); empty when they do not line up.
+///
+/// Roslyn formats the whole declaration, but the lines of a multi-line body expression keep
+/// their indentation (their anchor no longer starts a line), so the body is left to the
+/// token-level cleanup; so are rewritten accessors (their accessor list keeps its lines).
+fn rewritten_body_declarations(before: &str, after: &str, options: &FormatOptions) -> Vec<(usize, usize)> {
+    fn bodies(text: &str, options: &FormatOptions) -> Vec<(SyntaxKind, (bool, bool), (usize, usize))> {
+        let parsed = crate::parse_source(text, options);
+        let cst = CstIndex::build(parsed.syntax());
+        let mut out = Vec::new();
+        for id in 0..cst.nodes.len() {
+            let kind = cst.nodes[id].kind;
+            if !matches!(
+                kind,
+                SyntaxKind::MethodDeclaration
+                    | SyntaxKind::ConstructorDeclaration
+                    | SyntaxKind::OperatorDeclaration
+                    | SyntaxKind::PropertyDeclaration
+                    | SyntaxKind::IndexerDeclaration
+            ) {
+                continue;
+            }
+            let mut shape = (false, false);
+            let mut body_start = None;
+            for c in cst.direct_child_nodes_iter(id) {
+                match cst.nodes[c].kind {
+                    SyntaxKind::ArrowExpressionClause => shape.0 = true,
+                    SyntaxKind::Block | SyntaxKind::AccessorList => shape.1 = true,
+                    _ => continue,
+                }
+                body_start.get_or_insert(cst.nodes[c].node.trimmed_range().start);
+            }
+            let start = cst.nodes[id].node.trimmed_range().start;
+            out.push((kind, shape, (start, body_start.unwrap_or(start))));
+        }
+        out
+    }
+    let old = bodies(before, options);
+    let new = bodies(after, options);
+    if old.len() != new.len() || old.iter().zip(&new).any(|(o, n)| o.0 != n.0) {
+        return Vec::new();
+    }
+    old.iter().zip(&new).filter(|(o, n)| o.1 != n.1).map(|(_, n)| n.2).collect()
 }
 
 fn apply_expression_bodied_top_members(
