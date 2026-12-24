@@ -63,7 +63,9 @@ flowchart LR
      `Debug|AnyCPU`, `DefineConstants` with MSBuild conditions, and the SDK's implicit
      framework symbols.
    - Severity semantics (`dotnet_diagnostic.*.severity` over option suffixes over category
-     defaults) and the default severity of every supported rule.
+     defaults) and Roslyn's table of C# code-style rules (`roslyn_rules.rs`, generated from the
+     SDK by `scripts/roslyn-rules`): what tells which enabled diagnostics csfmt leaves to
+     `dotnet format`.
    - Zero-configuration reference discovery from `obj/project.assets.json` and SDK packs.
 3. **`csfmt-format`** — the formatter.
    - Whitespace passes (newlines, spacing, indentation, hygiene) over a linear-time index of
@@ -74,8 +76,10 @@ flowchart LR
    - Roslyn's side effects when it rewrites the trivia between two tokens
      (`rewritten_trivia.rs`: directive trailing whitespace, the platform newline without
      `end_of_line`) and `#pragma warning disable format` regions (`suppression.rs`).
-   - Style passes for 27 Roslyn IDE rules plus using ordering, each gated by its effective
-     severity and `--severity`.
+   - `dotnet format style`'s pipeline for the syntactic code-style rules
+     (`APPLIED_CODE_STYLE_RULES`) plus import ordering, each gated by its effective severity
+     and `--severity`. Each fix is followed by a cleanup that formats only the whitespace
+     around it, like Roslyn's code-action cleanup.
    - Every change is attributed to a `dotnet format` diagnostic id (`WHITESPACE`, `ENDOFLINE`,
      `FINALNEWLINE`, `CHARSET`, `IMPORTS`, `IDExxxx`) at its position in the original source,
      for `--report` and `--verify-no-changes`.
@@ -96,6 +100,8 @@ flowchart LR
      `--diagnostics`, `--exclude-diagnostics`, `--include`/`--exclude`, `--folder`,
      `--include-generated`, `--no-restore`, `--binarylog`) plus `--define`,
      `--skip-syntax-errors`, `--diff` and `--stdin`.
+   - `--dotnet-fallback` runs `dotnet format style` / `dotnet format analyzers` on the enabled
+     diagnostics csfmt does not fix (`dotnet_fallback.rs`); without it, csfmt names them.
    - Files are processed in parallel on 64 MiB stacks; a panic in one file is reported as an
      error for that file; writes are atomic (temporary file + rename).
    - Sources are decoded like Roslyn (UTF-8/UTF-16 byte order marks, UTF-8, then Windows-1252)

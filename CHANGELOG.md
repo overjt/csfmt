@@ -31,6 +31,15 @@ decisions about *what* to change, the same output, and CI-compatible reporting.
   MSBuild conditions, SDK implicit symbols). `--define` adds symbols.
 - **`end_of_line` normalizes every line break**, including inside verbatim/raw strings, comments
   and disabled text, like `dotnet format`'s text-level pass.
+- **`--style` is removed**, with csfmt's own style pipeline. Its heuristics for the rules that
+  need semantic analysis (`IDE0003`, `IDE0007`/`0008`, `IDE0016`–`0020`, `IDE0028`–`0031`,
+  `IDE0033`, `IDE0044`, `IDE0049`, `IDE0056`/`0057`, `IDE0066`, `IDE0083`, `IDE1005`) are gone:
+  they could change what the code means. `csfmt` and `csfmt style` apply the syntactic rules.
+- **Diagnostics csfmt does not fix are named.** When the configuration enables, at the
+  `--severity` level, a code-style rule csfmt does not apply or (without a subcommand) an
+  analyzer's diagnostic, csfmt prints a warning with the `dotnet format` command that fixes
+  them. `--dotnet-fallback` runs it after csfmt's pass, merging the exit code and `--report`;
+  `csfmt analyzers --dotnet-fallback` runs `dotnet format analyzers`.
 - `lint --fix` no longer applies `CSL006` (`DateTime.Now` → `UtcNow` changes behavior; it remains
   an editor code action) and never rewrites files with syntax errors.
 
