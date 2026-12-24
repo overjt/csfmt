@@ -127,7 +127,7 @@ pub(crate) fn format_around_edits_with(
     options: &FormatOptions,
     formatted_nodes: &[(usize, usize)],
 ) -> String {
-    format_around_edits_impl(before, after, options, formatted_nodes, &[])
+    format_around_edits_impl(before, after, options, formatted_nodes, &[], &[])
 }
 
 /// [`format_around_edits`], keeping the gaps of `after` that lie within the byte ranges
@@ -139,7 +139,20 @@ pub(crate) fn format_around_edits_keeping(
     options: &FormatOptions,
     kept: &[(usize, usize)],
 ) -> String {
-    format_around_edits_impl(before, after, options, &[], kept)
+    format_around_edits_impl(before, after, options, &[], kept, &[])
+}
+
+/// [`format_around_edits_with`], but the gaps before the tokens of `after` that start in
+/// one of the `pinned` byte ranges keep the line breaks and comments the fix wrote (it lays
+/// them out as the cleanup does), with the formatter's indentation.
+pub(crate) fn format_around_edits_pinned(
+    before: &str,
+    after: &str,
+    options: &FormatOptions,
+    formatted_nodes: &[(usize, usize)],
+    pinned: &[(usize, usize)],
+) -> String {
+    format_around_edits_impl(before, after, options, formatted_nodes, &[], pinned)
 }
 
 fn format_around_edits_impl(
@@ -148,6 +161,7 @@ fn format_around_edits_impl(
     options: &FormatOptions,
     formatted_nodes: &[(usize, usize)],
     kept: &[(usize, usize)],
+    pinned: &[(usize, usize)],
 ) -> String {
     if before == after {
         return after.to_string();
@@ -178,7 +192,14 @@ fn format_around_edits_impl(
     let gap_eq = |o: usize, a: usize| {
         u8::from(before_tokens.gap_text(before, o) == after_tokens.gap_text(after, a))
     };
-    let score = |a: usize, o: usize| gap_eq(o, a) + gap_eq(o + 1, a + 1);
+    // Ties go to the token whose line has the same indentation (a new `}` closing a body
+    // the fix added sits deeper than the kept `}` of its container).
+    let indent_eq = |o: usize, a: usize| {
+        let last_line = |gap: &str| gap.rsplit(['\n', '\r']).next().unwrap_or("").to_string();
+        let (b, f) = (before_tokens.gap_text(before, o), after_tokens.gap_text(after, a));
+        u8::from(b.contains('\n') == f.contains('\n') && last_line(b) == last_line(f))
+    };
+    let score = |a: usize, o: usize| 2 * (gap_eq(o, a) + gap_eq(o + 1, a + 1)) + indent_eq(o, a);
     let mut i = 0;
     while i < n {
         if matched[i].is_some() {
@@ -269,10 +290,14 @@ fn format_around_edits_impl(
     let mut out = String::with_capacity(after.len() + 64);
     for k in 0..=n {
         let a_text = after_tokens.gap_text(after, k);
+        let token_start = after_tokens.ranges.get(k).map_or(after.len(), |r| r.0);
         let gap_start = if k == 0 { 0 } else { after_tokens.ranges[k - 1].1 };
-        let gap_end = after_tokens.ranges.get(k).map_or(after.len(), |r| r.0);
-        let is_kept = kept.iter().any(|&(s, e)| s <= gap_start && gap_end <= e);
-        if touched[k] && !is_kept {
+        let is_kept = kept.iter().any(|&(s, e)| s <= gap_start && token_start <= e);
+        if pinned.iter().any(|&(s, e)| s <= token_start && token_start < e) {
+            // The fix's lines, with the indentation the formatter gives the token and the
+            // comments before it.
+            out.push_str(&with_formatted_indentation(a_text, formatted_tokens.gap_text(&formatted, k)));
+        } else if touched[k] && !is_kept {
             let f_text = formatted_tokens.gap_text(&formatted, k);
             // A modifier a fix inserts first (IDE0040, IDE0036) takes over the leading trivia
             // of the declaration's first token: that gap is original trivia, not elastic, and
@@ -366,6 +391,40 @@ pub(crate) fn format_spans(text: &str, options: &FormatOptions, ranges: &[(usize
         if k < n {
             let (s, e) = tokens.ranges[k];
             out.push_str(&text[s..e]);
+        }
+    }
+    out
+}
+
+/// `gap` with the indentation of its lines that hold a comment or end at the next token
+/// taken, in order, from the same lines of `formatted`, the formatter's text for the gap.
+fn with_formatted_indentation(gap: &str, formatted: &str) -> String {
+    let parts: Vec<&str> = gap.split('\n').collect();
+    let f_parts: Vec<&str> = formatted.split('\n').collect();
+    if parts.len() < 2 || f_parts.len() < 2 {
+        return gap.to_string();
+    }
+    let indentation = |line: &str| line.len() - line.trim_start_matches([' ', '\t']).len();
+    let has_text = |line: &str| !line.trim().is_empty();
+    let mut f_text_lines = f_parts[1..f_parts.len() - 1].iter().filter(|l| has_text(l));
+    let f_last = f_parts[f_parts.len() - 1];
+    let mut out = String::with_capacity(gap.len());
+    out.push_str(parts[0]);
+    for (i, part) in parts.iter().enumerate().skip(1) {
+        out.push('\n');
+        let source = if i == parts.len() - 1 {
+            Some(f_last)
+        } else if has_text(part) {
+            f_text_lines.next().copied()
+        } else {
+            None
+        };
+        match source {
+            Some(f) => {
+                out.push_str(&f[..indentation(f)]);
+                out.push_str(&part[indentation(part)..]);
+            }
+            None => out.push_str(part),
         }
     }
     out

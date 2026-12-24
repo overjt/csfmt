@@ -16,6 +16,7 @@ mod compound_coalesce;
 mod comment_tabs;
 mod cst;
 mod diff;
+mod expression_body;
 mod hygiene;
 mod indent;
 mod indentation_tree;

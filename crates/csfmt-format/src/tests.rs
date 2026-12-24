@@ -15334,6 +15334,1839 @@ fn code_style_leaves_usings_whose_names_it_cannot_resolve_outside() {
     );
 }
 
+// --- Expression-bodied members (IDE0021-IDE0027, IDE0061): each input is a probe file
+// and each expected output what `dotnet format style --severity warn` wrote for it.
+
+#[test]
+fn code_style_expression_bodies_when_on_single_line() {
+    assert_code_style(
+        r#"using System;
+class A
+{
+    int _x;
+    public int P1 { get { return 1; } }
+    public int P2
+    {
+        get { return 2; }
+    }
+    public int P3
+    {
+        get
+        {
+            return 3; // t
+        }
+    }
+    public int P4
+    {
+        get => _x;
+    }
+    public int P5 { get { return _x; } set { _x = value; } }
+    public int this[int i] { get { return i; } }
+    public A() { _x = 1; }
+    public int M1() { return 1; }
+    public void M2() { Console.WriteLine(); }
+    public int M3()
+    {
+        return 1 +
+            2;
+    }
+    public void M4()
+    {
+        throw new Exception();
+    }
+    public static A operator +(A a, A b) { return a; }
+    public static implicit operator int(A a) { return a._x; }
+    public void M5()
+    {
+        int Local() { return 1; }
+        void Local2()
+        {
+            Console.WriteLine();
+        }
+    }
+    public event EventHandler E { add { Console.WriteLine(); } remove { Console.WriteLine(); } }
+    // comment before
+    public int M6() /* after */ { return 1; }
+    public int M7()
+    {
+        // leading
+        return 1;
+    }
+    ~A() { Console.WriteLine(); }
+}
+"#,
+        r#"using System;
+class A
+{
+    int _x;
+    public int P1 => 1;
+    public int P2 => 2;
+    public int P3 => 3; // t
+    public int P4 => _x;
+    public int P5 { get => _x; set => _x = value; }
+    public int this[int i] => i;
+    public A() => _x = 1;
+    public int M1() => 1;
+    public void M2() => Console.WriteLine();
+    public int M3()
+    {
+        return 1 +
+            2;
+    }
+    public void M4() => throw new Exception();
+    public static A operator +(A a, A b) => a;
+    public static implicit operator int(A a) => a._x;
+    public void M5()
+    {
+        int Local() => 1;
+        void Local2() => Console.WriteLine();
+    }
+    public event EventHandler E { add => Console.WriteLine(); remove => Console.WriteLine(); }
+    // comment before
+    public int M6() => 1; /* after */
+    public int M7() =>
+        // leading
+        1;
+    ~A() { Console.WriteLine(); }
+}
+"#,
+        r#"csharp_style_expression_bodied_methods = when_on_single_line:warning
+csharp_style_expression_bodied_constructors = true:warning
+csharp_style_expression_bodied_operators = when_on_single_line:warning
+csharp_style_expression_bodied_properties = true:warning
+csharp_style_expression_bodied_indexers = true:warning
+csharp_style_expression_bodied_accessors = true:warning
+csharp_style_expression_bodied_local_functions = when_on_single_line:warning
+dotnet_diagnostic.IDE0021.severity = warning
+dotnet_diagnostic.IDE0022.severity = warning
+dotnet_diagnostic.IDE0023.severity = warning
+dotnet_diagnostic.IDE0024.severity = warning
+dotnet_diagnostic.IDE0025.severity = warning
+dotnet_diagnostic.IDE0026.severity = warning
+dotnet_diagnostic.IDE0027.severity = warning
+dotnet_diagnostic.IDE0061.severity = warning"#,
+    );
+}
+
+#[test]
+fn code_style_expression_bodies_for_properties_and_accessors() {
+    assert_code_style(
+        r#"class B
+{
+    int _x;
+    public int P1 { get { return 1; } } // trailing
+    public int P2
+    {
+        get
+        {
+            // c
+            return 2;
+        }
+    }
+    public int P3
+    {
+        get { return _x; }
+        set { _x = value; }
+    }
+    public int P4 { get { return _x; } private set { _x = value; } }
+    public int M1() { return 1; } public int M2() { return 2; }
+    public int M3() {
+        return 3;
+    }
+}
+"#,
+        r#"class B
+{
+    int _x;
+    public int P1 => 1;  // trailing
+    public int P2 =>
+        // c
+        2;
+    public int P3
+    { get => _x; set => _x = value;
+    }
+    public int P4 { get => _x; private set => _x = value; }
+    public int M1() => 1; public int M2() => 2;
+    public int M3() => 3;
+}
+"#,
+        r#"csharp_style_expression_bodied_methods = when_on_single_line:warning
+csharp_style_expression_bodied_constructors = true:warning
+csharp_style_expression_bodied_operators = when_on_single_line:warning
+csharp_style_expression_bodied_properties = true:warning
+csharp_style_expression_bodied_indexers = true:warning
+csharp_style_expression_bodied_accessors = true:warning
+csharp_style_expression_bodied_local_functions = when_on_single_line:warning
+dotnet_diagnostic.IDE0021.severity = warning
+dotnet_diagnostic.IDE0022.severity = warning
+dotnet_diagnostic.IDE0023.severity = warning
+dotnet_diagnostic.IDE0024.severity = warning
+dotnet_diagnostic.IDE0025.severity = warning
+dotnet_diagnostic.IDE0026.severity = warning
+dotnet_diagnostic.IDE0027.severity = warning
+dotnet_diagnostic.IDE0061.severity = warning"#,
+    );
+}
+
+#[test]
+fn code_style_expression_bodies_keep_comments_and_continuation_lines() {
+    assert_code_style(
+        r#"using System;
+class A
+{
+    int _x;
+    public int M1()
+    {
+      // odd indent
+        return 1;
+    }
+    public int M2()
+    {
+        return 1 +
+            2 +
+               3;
+    }
+    public int M3()
+    {
+        return Foo(1,
+                   2);
+    }
+    int Foo(int a, int b) { return a; }
+    public int P1
+    {
+        get { return _x; }
+        set
+        {
+            _x = value;
+            _x++;
+        }
+    }
+    public int P2
+    {
+        get
+        {
+            return _x;
+        }
+        set
+        {
+            _x = value;
+        }
+    }
+    public int P3 { get
+        {
+            return _x;
+        }
+    }
+    public int  M4( )  {  return  1 ;  }
+    public void M5()
+    {
+        Console.WriteLine(); // c1
+    }
+    public int M6()
+    {
+        return 1;
+        // after
+    }
+    public int M7()
+    {
+        return 1; /* a */ // b
+    }
+}
+"#,
+        r#"using System;
+class A
+{
+    int _x;
+    public int M1() =>
+        // odd indent
+        1;
+    public int M2() => 1 +
+            2 +
+               3;
+    public int M3() => Foo(1,
+                   2);
+    int Foo(int a, int b) => a;
+    public int P1
+    {
+        get => _x;
+        set
+        {
+            _x = value;
+            _x++;
+        }
+    }
+    public int P2
+    {
+        get => _x; set => _x = value;
+    }
+    public int P3 => _x;
+    public int M4() => 1;
+    public void M5() => Console.WriteLine(); // c1
+    public int M6() => 1;// after
+    public int M7() => 1; /* a */ // b
+}
+"#,
+        r#"csharp_style_expression_bodied_methods = true:warning
+csharp_style_expression_bodied_constructors = true:warning
+csharp_style_expression_bodied_operators = true:warning
+csharp_style_expression_bodied_properties = true:warning
+csharp_style_expression_bodied_indexers = true:warning
+csharp_style_expression_bodied_accessors = true:warning
+csharp_style_expression_bodied_local_functions = true:warning
+dotnet_diagnostic.IDE0021.severity = warning
+dotnet_diagnostic.IDE0022.severity = warning
+dotnet_diagnostic.IDE0023.severity = warning
+dotnet_diagnostic.IDE0024.severity = warning
+dotnet_diagnostic.IDE0025.severity = warning
+dotnet_diagnostic.IDE0026.severity = warning
+dotnet_diagnostic.IDE0027.severity = warning
+dotnet_diagnostic.IDE0061.severity = warning"#,
+    );
+}
+
+#[test]
+fn code_style_expression_bodied_accessors_collapse_when_no_body_remains() {
+    assert_code_style(
+        r#"using System;
+class C6
+{
+    int _x;
+    public int P
+    {
+        get
+        { return _x; }
+        set { _x = value; }
+    }
+}
+"#,
+        r#"using System;
+class C6
+{
+    int _x;
+    public int P
+    { get => _x; set => _x = value;
+    }
+}
+"#,
+        r#"csharp_style_expression_bodied_methods = true:warning
+csharp_style_expression_bodied_constructors = true:warning
+csharp_style_expression_bodied_operators = true:warning
+csharp_style_expression_bodied_properties = true:warning
+csharp_style_expression_bodied_indexers = true:warning
+csharp_style_expression_bodied_accessors = true:warning
+csharp_style_expression_bodied_local_functions = true:warning
+dotnet_diagnostic.IDE0021.severity = warning
+dotnet_diagnostic.IDE0022.severity = warning
+dotnet_diagnostic.IDE0023.severity = warning
+dotnet_diagnostic.IDE0024.severity = warning
+dotnet_diagnostic.IDE0025.severity = warning
+dotnet_diagnostic.IDE0026.severity = warning
+dotnet_diagnostic.IDE0027.severity = warning
+dotnet_diagnostic.IDE0061.severity = warning"#,
+    );
+}
+
+#[test]
+fn code_style_expression_bodied_accessors_keep_lines_after_their_keywords() {
+    assert_code_style(
+        r#"using System;
+class C4
+{
+    int _x;
+    public event EventHandler E
+    {
+        add
+        {
+            Console.WriteLine();
+        }
+        remove
+        {
+            Console.WriteLine();
+        }
+    }
+}
+"#,
+        r#"using System;
+class C4
+{
+    int _x;
+    public event EventHandler E
+    {
+        add => Console.WriteLine(); remove => Console.WriteLine();
+    }
+}
+"#,
+        r#"csharp_style_expression_bodied_methods = true:warning
+csharp_style_expression_bodied_constructors = true:warning
+csharp_style_expression_bodied_operators = true:warning
+csharp_style_expression_bodied_properties = true:warning
+csharp_style_expression_bodied_indexers = true:warning
+csharp_style_expression_bodied_accessors = true:warning
+csharp_style_expression_bodied_local_functions = true:warning
+dotnet_diagnostic.IDE0021.severity = warning
+dotnet_diagnostic.IDE0022.severity = warning
+dotnet_diagnostic.IDE0023.severity = warning
+dotnet_diagnostic.IDE0024.severity = warning
+dotnet_diagnostic.IDE0025.severity = warning
+dotnet_diagnostic.IDE0026.severity = warning
+dotnet_diagnostic.IDE0027.severity = warning
+dotnet_diagnostic.IDE0061.severity = warning"#,
+    );
+}
+
+#[test]
+fn code_style_expression_bodied_accessors_keep_a_remaining_block_body() {
+    assert_code_style(
+        r#"using System;
+class C1
+{
+    int _x;
+    public int P
+    {
+        get
+        {
+            return _x;
+        }
+        set
+        {
+            _x = value;
+            _x++;
+        }
+    }
+}
+"#,
+        r#"using System;
+class C1
+{
+    int _x;
+    public int P
+    {
+        get => _x;
+        set
+        {
+            _x = value;
+            _x++;
+        }
+    }
+}
+"#,
+        r#"csharp_style_expression_bodied_methods = true:warning
+csharp_style_expression_bodied_constructors = true:warning
+csharp_style_expression_bodied_operators = true:warning
+csharp_style_expression_bodied_properties = true:warning
+csharp_style_expression_bodied_indexers = true:warning
+csharp_style_expression_bodied_accessors = true:warning
+csharp_style_expression_bodied_local_functions = true:warning
+dotnet_diagnostic.IDE0021.severity = warning
+dotnet_diagnostic.IDE0022.severity = warning
+dotnet_diagnostic.IDE0023.severity = warning
+dotnet_diagnostic.IDE0024.severity = warning
+dotnet_diagnostic.IDE0025.severity = warning
+dotnet_diagnostic.IDE0026.severity = warning
+dotnet_diagnostic.IDE0027.severity = warning
+dotnet_diagnostic.IDE0061.severity = warning"#,
+    );
+}
+
+#[test]
+fn code_style_expression_bodied_accessors_keep_the_gap_before_the_list() {
+    assert_code_style(
+        r#"using System;
+class C8
+{
+    int _x;
+    public int P { get
+        { return _x; }
+        set { _x = value; }
+    }
+}
+"#,
+        r#"using System;
+class C8
+{
+    int _x;
+    public int P { get => _x; set => _x = value;
+    }
+}
+"#,
+        r#"csharp_style_expression_bodied_methods = true:warning
+csharp_style_expression_bodied_constructors = true:warning
+csharp_style_expression_bodied_operators = true:warning
+csharp_style_expression_bodied_properties = true:warning
+csharp_style_expression_bodied_indexers = true:warning
+csharp_style_expression_bodied_accessors = true:warning
+csharp_style_expression_bodied_local_functions = true:warning
+dotnet_diagnostic.IDE0021.severity = warning
+dotnet_diagnostic.IDE0022.severity = warning
+dotnet_diagnostic.IDE0023.severity = warning
+dotnet_diagnostic.IDE0024.severity = warning
+dotnet_diagnostic.IDE0025.severity = warning
+dotnet_diagnostic.IDE0026.severity = warning
+dotnet_diagnostic.IDE0027.severity = warning
+dotnet_diagnostic.IDE0061.severity = warning"#,
+    );
+}
+
+#[test]
+fn code_style_block_bodies_move_comments_and_space_members() {
+    assert_code_style(
+        r#"using System;
+class A
+{
+    int _x;
+    public string M1(int a, int b) => Foo(a,
+        b);
+    public string M2(int a, int b) =>
+        Foo(a,
+            b);
+    public string M3(int a, int b)
+        => Foo(a,
+               b);
+    string Foo(int a, int b) => "";
+    public int P1 =>
+        // c1
+        _x;
+    public int P2
+        // c2
+        => _x;
+    public void M4() => // c3
+        Console.WriteLine();
+    public void M5() =>
+        Console.WriteLine(
+            1);
+    public int M6() => _x; // t1
+    public int M7() => _x;
+
+    // between
+    public int M8() => _x;
+    /// <summary>doc</summary>
+    public int M9() => _x;
+    public int M10() => _x; public int M11() => _x;
+    public int M12() => _x;
+}
+"#,
+        r#"using System;
+class A
+{
+    int _x;
+    public string M1(int a, int b)
+    {
+        return Foo(a,
+        b);
+    }
+
+    public string M2(int a, int b)
+    {
+        return Foo(a,
+                b);
+    }
+
+    public string M3(int a, int b)
+    {
+        return Foo(a,
+                   b);
+    }
+
+    string Foo(int a, int b)
+    {
+        return "";
+    }
+
+    public int P1
+    {
+        get
+        {
+            // c1
+            return _x;
+        }
+    }
+
+    public int P2
+    {
+        get
+        {
+            // c2
+            return _x;
+        }
+    }
+
+    public void M4()
+    {
+        // c3
+        Console.WriteLine();
+    }
+
+    public void M5()
+    {
+        Console.WriteLine(
+                1);
+    }
+
+    public int M6()
+    {
+        return _x; // t1
+    }
+
+    public int M7()
+    {
+        return _x;
+    }
+
+    // between
+    public int M8()
+    {
+        return _x;
+    }
+
+    /// <summary>doc</summary>
+    public int M9()
+    {
+        return _x;
+    }
+
+    public int M10()
+    {
+        return _x;
+    }
+
+    public int M11()
+    {
+        return _x;
+    }
+
+    public int M12()
+    {
+        return _x;
+    }
+}
+"#,
+        r#"csharp_style_expression_bodied_methods = false:warning
+csharp_style_expression_bodied_constructors = false:warning
+csharp_style_expression_bodied_operators = false:warning
+csharp_style_expression_bodied_properties = false:warning
+csharp_style_expression_bodied_indexers = false:warning
+csharp_style_expression_bodied_accessors = false:warning
+csharp_style_expression_bodied_local_functions = false:warning
+csharp_style_expression_bodied_lambdas = false:warning
+dotnet_diagnostic.IDE0021.severity = warning
+dotnet_diagnostic.IDE0022.severity = warning
+dotnet_diagnostic.IDE0023.severity = warning
+dotnet_diagnostic.IDE0024.severity = warning
+dotnet_diagnostic.IDE0025.severity = warning
+dotnet_diagnostic.IDE0026.severity = warning
+dotnet_diagnostic.IDE0027.severity = warning
+dotnet_diagnostic.IDE0053.severity = warning
+dotnet_diagnostic.IDE0061.severity = warning"#,
+    );
+}
+
+#[test]
+fn code_style_block_bodies_shift_continuation_lines_of_each_id_pass() {
+    assert_code_style(
+        r#"class A
+{
+    public string V2(int a, int b) =>
+            Foo(a,
+                b);
+    public string V3(int a, int b)
+            => Foo(a,
+                   b);
+    public string V4 =>
+        Foo(1,
+            2);
+    public string V5 => Foo(1,
+        2);
+    public string V6(int a, int b) =>
+      Foo(a,
+          b);
+    string Foo(int a, int b) { return ""; }
+    void V7() { int L() =>
+            Foo(1,
+                2).Length; }
+}
+"#,
+        r#"class A
+{
+    public string V2(int a, int b)
+    {
+        return Foo(a,
+                b);
+    }
+
+    public string V3(int a, int b)
+    {
+        return Foo(a,
+                       b);
+    }
+
+    public string V4
+    {
+        get
+        {
+            return Foo(1,
+            2);
+        }
+    }
+
+    public string V5
+    {
+        get
+        {
+            return Foo(1,
+                2);
+        }
+    }
+
+    public string V6(int a, int b)
+    {
+        return Foo(a,
+          b);
+    }
+
+    string Foo(int a, int b) { return ""; }
+    void V7() {
+        int L()
+        {
+            return Foo(1,
+                2).Length;
+        }
+    }
+}
+"#,
+        r#"csharp_style_expression_bodied_methods = false:warning
+csharp_style_expression_bodied_constructors = false:warning
+csharp_style_expression_bodied_operators = false:warning
+csharp_style_expression_bodied_properties = false:warning
+csharp_style_expression_bodied_indexers = false:warning
+csharp_style_expression_bodied_accessors = false:warning
+csharp_style_expression_bodied_local_functions = false:warning
+csharp_style_expression_bodied_lambdas = false:warning
+dotnet_diagnostic.IDE0021.severity = warning
+dotnet_diagnostic.IDE0022.severity = warning
+dotnet_diagnostic.IDE0023.severity = warning
+dotnet_diagnostic.IDE0024.severity = warning
+dotnet_diagnostic.IDE0025.severity = warning
+dotnet_diagnostic.IDE0026.severity = warning
+dotnet_diagnostic.IDE0027.severity = warning
+dotnet_diagnostic.IDE0053.severity = warning
+dotnet_diagnostic.IDE0061.severity = warning"#,
+    );
+}
+
+#[test]
+fn code_style_block_bodies_shift_continuation_lines_after_a_new_brace() {
+    assert_code_style(
+        r#"class A
+{
+    string Foo(int a, int b) { return ""; }
+    public string E4(int a, int b) =>
+    Foo(a,
+        b);
+    public string E6(int a, int b) =>
+      Foo(a,
+          b);
+    public string E8(int a, int b) =>
+        Foo(a,
+            b);
+    public string E10(int a, int b) =>
+          Foo(a,
+              b);
+    public string E12(int a, int b) =>
+            Foo(a,
+                b);
+    public string E16(int a, int b) =>
+                Foo(a,
+                    b);
+    public string B4(int a, int b) => Foo(a,
+    b);
+    public string B8(int a, int b) => Foo(a,
+        b);
+    public string B12(int a, int b) => Foo(a,
+            b);
+    public string B20(int a, int b) => Foo(a,
+                    b);
+    public string B30(int a, int b) => Foo(a,
+                              b);
+    public string C4(int a, int b) =>
+        Foo(a,
+    b);
+    public string C8(int a, int b) =>
+        Foo(a,
+        b);
+    public string C12(int a, int b) =>
+        Foo(a,
+            b);
+    public string C20(int a, int b) =>
+        Foo(a,
+                    b);
+}
+"#,
+        r#"class A
+{
+    string Foo(int a, int b) { return ""; }
+    public string E4(int a, int b)
+    {
+        return Foo(a,
+        b);
+    }
+
+    public string E6(int a, int b)
+    {
+        return Foo(a,
+              b);
+    }
+
+    public string E8(int a, int b)
+    {
+        return Foo(a,
+                b);
+    }
+
+    public string E10(int a, int b)
+    {
+        return Foo(a,
+                  b);
+    }
+
+    public string E12(int a, int b)
+    {
+        return Foo(a,
+                    b);
+    }
+
+    public string E16(int a, int b)
+    {
+        return Foo(a,
+                        b);
+    }
+
+    public string B4(int a, int b)
+    {
+        return Foo(a,
+        b);
+    }
+
+    public string B8(int a, int b)
+    {
+        return Foo(a,
+            b);
+    }
+
+    public string B12(int a, int b)
+    {
+        return Foo(a,
+                b);
+    }
+
+    public string B20(int a, int b)
+    {
+        return Foo(a,
+                        b);
+    }
+
+    public string B30(int a, int b)
+    {
+        return Foo(a,
+                                  b);
+    }
+
+    public string C4(int a, int b)
+    {
+        return Foo(a,
+        b);
+    }
+
+    public string C8(int a, int b)
+    {
+        return Foo(a,
+            b);
+    }
+
+    public string C12(int a, int b)
+    {
+        return Foo(a,
+                b);
+    }
+
+    public string C20(int a, int b)
+    {
+        return Foo(a,
+                        b);
+    }
+}
+"#,
+        r#"csharp_style_expression_bodied_methods = false:warning
+csharp_style_expression_bodied_constructors = false:warning
+csharp_style_expression_bodied_operators = false:warning
+csharp_style_expression_bodied_properties = false:warning
+csharp_style_expression_bodied_indexers = false:warning
+csharp_style_expression_bodied_accessors = false:warning
+csharp_style_expression_bodied_local_functions = false:warning
+csharp_style_expression_bodied_lambdas = false:warning
+dotnet_diagnostic.IDE0021.severity = warning
+dotnet_diagnostic.IDE0022.severity = warning
+dotnet_diagnostic.IDE0023.severity = warning
+dotnet_diagnostic.IDE0024.severity = warning
+dotnet_diagnostic.IDE0025.severity = warning
+dotnet_diagnostic.IDE0026.severity = warning
+dotnet_diagnostic.IDE0027.severity = warning
+dotnet_diagnostic.IDE0053.severity = warning
+dotnet_diagnostic.IDE0061.severity = warning"#,
+    );
+}
+
+#[test]
+fn code_style_block_bodies_shift_signature_continuation_lines() {
+    assert_code_style(
+        r#"class A
+{
+    string Foo(int a, int b) { return ""; }
+    void X() => Foo(1, 2);
+    public string B(int a,
+        int b) => Foo(a,
+            b);
+    void Y() => Foo(1, 2);
+    public string C(int a,
+        int b) => Foo(a, b);
+    void Z() => Foo(1, 2);
+    public string D(int a, int b) => Foo(a, b) +
+        Foo(a,
+            b);
+    void W() => Foo(1, 2);
+    public string E(int a, int b)
+        where T : class => Foo(a,
+            b);
+}
+"#,
+        r#"class A
+{
+    string Foo(int a, int b) { return ""; }
+    void X()
+    {
+        Foo(1, 2);
+    }
+
+    public string B(int a,
+            int b)
+    {
+        return Foo(a,
+                b);
+    }
+
+    void Y()
+    {
+        Foo(1, 2);
+    }
+
+    public string C(int a,
+            int b)
+    {
+        return Foo(a, b);
+    }
+
+    void Z()
+    {
+        Foo(1, 2);
+    }
+
+    public string D(int a, int b)
+    {
+        return Foo(a, b) +
+            Foo(a,
+                b);
+    }
+
+    void W()
+    {
+        Foo(1, 2);
+    }
+
+    public string E(int a, int b)
+            where T : class
+    {
+        return Foo(a,
+                b);
+    }
+}
+"#,
+        r#"csharp_style_expression_bodied_methods = false:warning
+csharp_style_expression_bodied_constructors = false:warning
+csharp_style_expression_bodied_operators = false:warning
+csharp_style_expression_bodied_properties = false:warning
+csharp_style_expression_bodied_indexers = false:warning
+csharp_style_expression_bodied_accessors = false:warning
+csharp_style_expression_bodied_local_functions = false:warning
+csharp_style_expression_bodied_lambdas = false:warning
+dotnet_diagnostic.IDE0021.severity = warning
+dotnet_diagnostic.IDE0022.severity = warning
+dotnet_diagnostic.IDE0023.severity = warning
+dotnet_diagnostic.IDE0024.severity = warning
+dotnet_diagnostic.IDE0025.severity = warning
+dotnet_diagnostic.IDE0026.severity = warning
+dotnet_diagnostic.IDE0027.severity = warning
+dotnet_diagnostic.IDE0053.severity = warning
+dotnet_diagnostic.IDE0061.severity = warning"#,
+    );
+}
+
+#[test]
+fn code_style_expression_bodies_from_any_statement_and_member_kind() {
+    assert_code_style(
+        r#"using System;
+using System.Threading.Tasks;
+class A
+{
+    int _x;
+    event EventHandler _e;
+    public A(int x) : this()
+    {
+        _x = x;
+    }
+    public A() { }
+    public int M1()
+        // before brace
+    {
+        return 1;
+    }
+    public int M2()
+    { // after brace
+        return 2;
+    }
+    public async Task M3()
+    {
+        await Task.Delay(1);
+    }
+    public void M4() { throw new InvalidOperationException(); }
+    public static A operator +(A a, A b) { return a; }
+    public static implicit operator int(A a) { return a._x; }
+    public int this[int i] { get { return i; } }
+    public int P1
+    {
+        // get comment
+        get { return _x; }
+        set { _x = value; }
+    }
+    public int P2 { get { return _x; } init { _x = value; } }
+    public event EventHandler E { add { _e += value; } remove { _e -= value; } }
+    public string S1() { return @"a
+b"; }
+    public string S2() { return """
+        raw
+        """; }
+    public int M5()
+    {
+        return 1; // one
+    } // two
+    public int M6()
+    {
+        return 1;
+
+    }
+    public void M7()
+    {
+        int L() { return 1; }
+        L();
+    }
+    public int M8() { return _x +
+        1; }
+}
+"#,
+        r#"using System;
+using System.Threading.Tasks;
+class A
+{
+    int _x;
+    event EventHandler _e;
+    public A(int x) : this() => _x = x;
+    public A() { }
+    public int M1() => 1;
+    public int M2() => 2;
+    public async Task M3() => await Task.Delay(1);
+    public void M4() => throw new InvalidOperationException();
+    public static A operator +(A a, A b) => a;
+    public static implicit operator int(A a) => a._x;
+    public int this[int i] => i;
+    public int P1
+    {
+        // get comment
+        get         // get comment
+        => _x; set => _x = value;
+    }
+    public int P2 { get => _x; init => _x = value; }
+    public event EventHandler E { add => _e += value; remove => _e -= value; }
+    public string S1() => @"a
+b";
+    public string S2() => """
+        raw
+        """;
+    public int M5() => 1; // one // two
+    public int M6() => 1;
+    public void M7()
+    {
+        int L() => 1;
+        L();
+    }
+    public int M8() => _x +
+        1;
+}
+"#,
+        r#"csharp_style_expression_bodied_methods = true:warning
+csharp_style_expression_bodied_constructors = true:warning
+csharp_style_expression_bodied_operators = true:warning
+csharp_style_expression_bodied_properties = true:warning
+csharp_style_expression_bodied_indexers = true:warning
+csharp_style_expression_bodied_accessors = true:warning
+csharp_style_expression_bodied_local_functions = true:warning
+dotnet_diagnostic.IDE0021.severity = warning
+dotnet_diagnostic.IDE0022.severity = warning
+dotnet_diagnostic.IDE0023.severity = warning
+dotnet_diagnostic.IDE0024.severity = warning
+dotnet_diagnostic.IDE0025.severity = warning
+dotnet_diagnostic.IDE0026.severity = warning
+dotnet_diagnostic.IDE0027.severity = warning
+dotnet_diagnostic.IDE0061.severity = warning"#,
+    );
+}
+
+#[test]
+fn code_style_block_bodies_for_every_member_kind() {
+    assert_code_style(
+        r#"using System;
+using System.Threading.Tasks;
+using MyTask = System.Threading.Tasks.Task<int>;
+class A
+{
+    int _x;
+    event EventHandler _e;
+    public A(int x) => _x = x;
+    public async Task M1() => await Task.Delay(1);
+    public async Task<int> M2() => await Task.FromResult(1);
+    public async void M3() => await Task.Delay(1);
+    public async ValueTask M4() => await Task.Delay(1);
+    public async MyTask M5() => await Task.FromResult(1);
+    public static A operator +(A a, A b) => a;
+    public static implicit operator int(A a) => a._x;
+    public int this[int i] => i;
+    public int M6() => throw new InvalidOperationException();
+    public int P1 => throw new InvalidOperationException();
+    public void M7()
+    {
+        int L() => 1;
+        L();
+        void K() => L(); // after
+    }
+    public event EventHandler E { add => _e += value; remove => _e -= value; }
+    public int P2
+    {
+        // get
+        get => _x;
+
+        // set
+        set => _x = value;
+    }
+    public int P3
+        => _x +
+            1;
+    void IDisposable.Dispose() => _x = 0;
+    public int M8() => _x;
+
+
+    public int M9() => _x;
+    #region R
+    public int M10() => _x;
+    #endregion
+    public int M11() => _x;
+}
+"#,
+        r#"using System;
+using System.Threading.Tasks;
+using MyTask = System.Threading.Tasks.Task<int>;
+class A
+{
+    int _x;
+    event EventHandler _e;
+    public A(int x)
+    {
+        _x = x;
+    }
+
+    public async Task M1()
+    {
+        await Task.Delay(1);
+    }
+
+    public async Task<int> M2()
+    {
+        return await Task.FromResult(1);
+    }
+
+    public async void M3()
+    {
+        await Task.Delay(1);
+    }
+
+    public async ValueTask M4()
+    {
+        await Task.Delay(1);
+    }
+
+    public async MyTask M5()
+    {
+        return await Task.FromResult(1);
+    }
+
+    public static A operator +(A a, A b)
+    {
+        return a;
+    }
+
+    public static implicit operator int(A a)
+    {
+        return a._x;
+    }
+
+    public int this[int i]
+    {
+        get
+        {
+            return i;
+        }
+    }
+
+    public int M6()
+    {
+        throw new InvalidOperationException();
+    }
+
+    public int P1
+    {
+        get
+        {
+            throw new InvalidOperationException();
+        }
+    }
+
+    public void M7()
+    {
+        int L()
+        {
+            return 1;
+        }
+
+        L();
+        void K()
+        {
+            L(); // after
+        }
+    }
+    public event EventHandler E
+    {
+        add
+        {
+            _e += value;
+        }
+
+        remove
+        {
+            _e -= value;
+        }
+    }
+    public int P2
+    {
+        // get
+        get
+        {
+            return _x;
+        }
+
+        // set
+        set
+        {
+            _x = value;
+        }
+    }
+    public int P3
+    {
+        get
+        {
+            return _x +
+                1;
+        }
+    }
+
+    void IDisposable.Dispose()
+    {
+        _x = 0;
+    }
+
+    public int M8()
+    {
+        return _x;
+    }
+
+    public int M9()
+    {
+        return _x;
+    }
+    #region R
+    public int M10()
+    {
+        return _x;
+    }
+    #endregion
+    public int M11()
+    {
+        return _x;
+    }
+}
+"#,
+        r#"csharp_style_expression_bodied_methods = false:warning
+csharp_style_expression_bodied_constructors = false:warning
+csharp_style_expression_bodied_operators = false:warning
+csharp_style_expression_bodied_properties = false:warning
+csharp_style_expression_bodied_indexers = false:warning
+csharp_style_expression_bodied_accessors = false:warning
+csharp_style_expression_bodied_local_functions = false:warning
+csharp_style_expression_bodied_lambdas = false:warning
+dotnet_diagnostic.IDE0021.severity = warning
+dotnet_diagnostic.IDE0022.severity = warning
+dotnet_diagnostic.IDE0023.severity = warning
+dotnet_diagnostic.IDE0024.severity = warning
+dotnet_diagnostic.IDE0025.severity = warning
+dotnet_diagnostic.IDE0026.severity = warning
+dotnet_diagnostic.IDE0027.severity = warning
+dotnet_diagnostic.IDE0053.severity = warning
+dotnet_diagnostic.IDE0061.severity = warning"#,
+    );
+}
+
+/// The `#if`/`#else`/`#endif` around a `return` goes with the expression body
+/// (`HasAcceptableDirectiveShape`), in a project that defines `DEBUG`.
+#[test]
+fn code_style_expression_bodies_take_an_if_else_chain_around_the_statement() {
+    let mut options = code_style_options(r#"csharp_style_expression_bodied_methods = true:warning
+csharp_style_expression_bodied_constructors = true:warning
+csharp_style_expression_bodied_operators = true:warning
+csharp_style_expression_bodied_properties = true:warning
+csharp_style_expression_bodied_indexers = true:warning
+csharp_style_expression_bodied_accessors = true:warning
+csharp_style_expression_bodied_local_functions = true:warning
+dotnet_diagnostic.IDE0021.severity = warning
+dotnet_diagnostic.IDE0022.severity = warning
+dotnet_diagnostic.IDE0023.severity = warning
+dotnet_diagnostic.IDE0024.severity = warning
+dotnet_diagnostic.IDE0025.severity = warning
+dotnet_diagnostic.IDE0026.severity = warning
+dotnet_diagnostic.IDE0027.severity = warning
+dotnet_diagnostic.IDE0061.severity = warning"#);
+    options.preprocessor_symbols = Some(vec!["DEBUG".to_string(), "TRACE".to_string()]);
+    let input = r#"class B
+{
+    int _x;
+    public int P1
+    {
+        // get comment
+        get
+        {
+            return _x;
+        }
+    }
+    public int P2
+    {
+        get
+        {
+            // in block
+              // second
+            return _x;
+        }
+    }
+    public int P3 {
+        get {
+            return _x;
+        }
+    }
+    public void M1() {
+        _x = 1;
+    }
+    public int this[int i] { get { return i; } }
+
+    public int M2()
+    {
+#if DEBUG
+        return 1;
+#else
+        return 2;
+#endif
+    }
+}
+"#;
+    let first = format_str_with_mode(input, &options, FormatMode::CodeStyle);
+    assert_eq!(first.formatted, r#"class B
+{
+    int _x;
+    public int P1
+        // get comment
+        => _x;
+    public int P2 =>
+        // in block
+        // second
+        _x;
+    public int P3 => _x;
+    public void M1() => _x = 1;
+    public int this[int i] => i;
+
+    public int M2() =>
+#if DEBUG
+        1;
+#else
+        return 2;
+#endif
+
+}
+"#);
+    let second = format_str_with_mode(&first.formatted, &options, FormatMode::CodeStyle);
+    assert_eq!(second.formatted, first.formatted, "code style is not idempotent");
+}
+
+/// Other directives (`#pragma`, `#region`) around the statement go with the expression too;
+/// an `#if` without `#else` keeps the block.
+#[test]
+fn code_style_expression_bodies_take_pragmas_and_regions_around_the_statement() {
+    let mut options = code_style_options(r#"csharp_style_expression_bodied_methods = when_on_single_line:warning
+csharp_style_expression_bodied_constructors = true:warning
+csharp_style_expression_bodied_operators = when_on_single_line:warning
+csharp_style_expression_bodied_properties = true:warning
+csharp_style_expression_bodied_indexers = true:warning
+csharp_style_expression_bodied_accessors = true:warning
+csharp_style_expression_bodied_local_functions = when_on_single_line:warning
+dotnet_diagnostic.IDE0021.severity = warning
+dotnet_diagnostic.IDE0022.severity = warning
+dotnet_diagnostic.IDE0023.severity = warning
+dotnet_diagnostic.IDE0024.severity = warning
+dotnet_diagnostic.IDE0025.severity = warning
+dotnet_diagnostic.IDE0026.severity = warning
+dotnet_diagnostic.IDE0027.severity = warning
+dotnet_diagnostic.IDE0061.severity = warning
+csharp_style_expression_bodied_properties = true:warning
+csharp_style_expression_bodied_accessors = true:warning"#);
+    options.preprocessor_symbols = Some(vec!["NET".to_string()]);
+    let input = r#"using System;
+using System.Reflection;
+
+static class A
+{
+    public static MethodInfo M1(this Delegate d)
+    {
+#if NET
+        return d.Method;
+#else
+        return d.GetMethodInfo();
+#endif
+    }
+
+    public static MethodInfo M2(this Delegate d)
+    {
+#if NOTDEF
+        return d.Method;
+#else
+        return d.GetMethodInfo();
+#endif
+    }
+
+    public static void M3(Array array, int index)
+    {
+#pragma warning disable RCS1079 // Throwing.
+        throw new NotImplementedException();
+#pragma warning restore RCS1079 // Throwing.
+    }
+
+    public static void M4()
+    {
+#pragma warning disable 0618
+        Console.WriteLine();
+#pragma warning restore 0618
+    }
+
+    public static int M5()
+    {
+        #region r
+        return 1;
+        #endregion
+    }
+
+    public static int M6()
+    {
+#if NET
+        return 1;
+#endif
+    }
+
+    public static int M7()
+    {
+#if NOTDEF
+        return 2;
+#elif NET
+        return 1;
+#else
+        return 3;
+#endif
+    }
+
+    public static int M8() => 1;
+}
+"#;
+    let first = format_str_with_mode(input, &options, FormatMode::CodeStyle);
+    assert_eq!(first.formatted, r#"using System;
+using System.Reflection;
+
+static class A
+{
+    public static MethodInfo M1(this Delegate d) =>
+#if NET
+        d.Method;
+#else
+        return d.GetMethodInfo();
+#endif
+
+
+    public static MethodInfo M2(this Delegate d) =>
+#if NOTDEF
+        return d.Method;
+#else
+        d.GetMethodInfo();
+#endif
+
+
+    public static void M3(Array array, int index) =>
+#pragma warning disable RCS1079 // Throwing.
+        throw new NotImplementedException();
+#pragma warning restore RCS1079 // Throwing.
+
+
+    public static void M4() =>
+#pragma warning disable 0618
+        Console.WriteLine();
+#pragma warning restore 0618
+
+
+    public static int M5() =>
+    #region r
+        1;
+    #endregion
+
+
+    public static int M6()
+    {
+#if NET
+        return 1;
+#endif
+    }
+
+    public static int M7() =>
+#if NOTDEF
+        return 2;
+#elif NET
+        1;
+#else
+        return 3;
+#endif
+
+
+    public static int M8() => 1;
+}
+"#);
+    let second = format_str_with_mode(&first.formatted, &options, FormatMode::CodeStyle);
+    assert_eq!(second.formatted, first.formatted, "code style is not idempotent");
+}
+
+/// The line break after a doc comment that follows a new `}` keeps its text (LF in a CRLF file).
+#[test]
+fn code_style_block_bodies_keep_the_line_break_of_a_following_doc_comment() {
+    assert_code_style(
+        "class C\r\n{\r\n    public C(int x) => X = x;\r\n\r\n    /// <summary>X.</summary>\n    public int X { get; }\r\n}\r\n",
+        "class C\r\n{\r\n    public C(int x)\r\n    {\r\n        X = x;\r\n    }\r\n\r\n    /// <summary>X.</summary>\n    public int X { get; }\r\n}\r\n",
+        "end_of_line = crlf\ncsharp_style_expression_bodied_constructors = false:warning\ndotnet_diagnostic.IDE0021.severity = warning",
+    );
+}
+
+/// After a member's new `}`, the comments and directives before the container's `}` keep
+/// their lines; with only whitespace there, the `}` follows on the next line.
+#[test]
+fn code_style_block_bodies_keep_the_trivia_before_the_container_brace() {
+    assert_code_style(
+        r#"class A
+{
+    #region R1
+    public int M() => 1;
+
+    #endregion
+}
+class B
+{
+    public int M() => 1;
+
+}
+class C
+{
+    public int M() => 1;
+    // c
+}
+class D
+{
+    public int M() => 1;
+
+    // c
+
+}
+class E
+{
+    #region R
+    public int M() => 1;
+    #endregion
+}
+class F
+{
+    public int M() => 1;
+
+
+    #region R
+    #endregion
+}
+"#,
+        r#"class A
+{
+    #region R1
+    public int M()
+    {
+        return 1;
+    }
+
+    #endregion
+}
+class B
+{
+    public int M()
+    {
+        return 1;
+    }
+}
+class C
+{
+    public int M()
+    {
+        return 1;
+    }
+    // c
+}
+class D
+{
+    public int M()
+    {
+        return 1;
+    }
+
+    // c
+
+}
+class E
+{
+    #region R
+    public int M()
+    {
+        return 1;
+    }
+    #endregion
+}
+class F
+{
+    public int M()
+    {
+        return 1;
+    }
+
+
+    #region R
+    #endregion
+}
+"#,
+        r#"csharp_style_expression_bodied_methods = false:warning
+csharp_style_expression_bodied_properties = false:warning
+csharp_style_expression_bodied_accessors = false:warning
+dotnet_diagnostic.IDE0022.severity = warning
+dotnet_diagnostic.IDE0025.severity = warning
+dotnet_diagnostic.IDE0027.severity = warning"#,
+    );
+}
+
+/// Two fixes in a row: the kept `}` of the first type is not taken for a new one (no blank
+/// line after it).
+#[test]
+fn code_style_block_bodies_leave_the_container_brace_alone() {
+    assert_code_style(
+        r#"class B
+{
+    public int M() => 1;
+
+}
+class C
+{
+    public int M() => 1;
+}
+"#,
+        r#"class B
+{
+    public int M()
+    {
+        return 1;
+    }
+}
+class C
+{
+    public int M()
+    {
+        return 1;
+    }
+}
+"#,
+        r#"csharp_style_expression_bodied_methods = false:warning
+csharp_style_expression_bodied_properties = false:warning
+csharp_style_expression_bodied_accessors = false:warning
+dotnet_diagnostic.IDE0022.severity = warning
+dotnet_diagnostic.IDE0025.severity = warning
+dotnet_diagnostic.IDE0027.severity = warning"#,
+    );
+}
+
+/// Expanded accessor lists: a gap keeps its own line breaks (LF in a CRLF project) and blank
+/// lines; the line breaks the fix adds are CRLF, and after a new `}` they come from the next
+/// token's leading trivia only.
+#[test]
+fn code_style_accessor_block_bodies_keep_the_line_breaks_they_had() {
+    assert_code_style(
+        "class A\n{\n    int _x;\n    public int P\n    {\n        get => _x;\n        set\n        {\n            _x = value;\n        }\n    }\n\n    public int Q { get => _x; set => _x = value; }\n\n    public int R\n    {\n\n        get => _x;\n\n\n        set => _x = value;\n\n    }\n}\n",
+        "class A\n{\n    int _x;\n    public int P\n    {\n        get\r\n        {\r\n            return _x;\r\n        }\r\n\r\n        set\n        {\n            _x = value;\n        }\n    }\n\n    public int Q\r\n    {\r\n        get\r\n        {\r\n            return _x;\r\n        }\r\n\r\n        set\r\n        {\r\n            _x = value;\r\n        }\r\n    }\n\n    public int R\n    {\n\n        get\r\n        {\r\n            return _x;\r\n        }\n\n        set\r\n        {\r\n            _x = value;\r\n        }\n    }\n}\n",
+        "end_of_line = crlf\ncsharp_style_expression_bodied_properties = false:warning\ncsharp_style_expression_bodied_accessors = false:warning\ndotnet_diagnostic.IDE0025.severity = warning\ndotnet_diagnostic.IDE0027.severity = warning",
+    );
+    assert_code_style(
+        "class C\n{\n    int _x;\n    /// <summary>\n    /// P\n    /// </summary>\n    public int P\n    {\n        get => _x;\n        set => _x = value;\n    }\n\n    /// <summary>\n    /// Q\n    /// </summary>\n    public int Q\n    {\n        get => _x;\n        set => _x = value;\n    }\n}\n",
+        "class C\n{\n    int _x;\n    /// <summary>\n    /// P\n    /// </summary>\n    public int P\n    {\n        get\r\n        {\r\n            return _x;\r\n        }\r\n\r\n        set\r\n        {\r\n            _x = value;\r\n        }\r\n    }\n\n    /// <summary>\n    /// Q\n    /// </summary>\n    public int Q\n    {\n        get\r\n        {\r\n            return _x;\r\n        }\r\n\r\n        set\r\n        {\r\n            _x = value;\r\n        }\r\n    }\n}\n",
+        "end_of_line = crlf\ncsharp_style_expression_bodied_properties = false:warning\ncsharp_style_expression_bodied_accessors = false:warning\ndotnet_diagnostic.IDE0025.severity = warning\ndotnet_diagnostic.IDE0027.severity = warning",
+    );
+}
+
+/// After IDE0160 re-indents the file, the member after a new `}` and its doc comment get the
+/// indentation the cleanup computes, not the one they had.
+#[test]
+fn code_style_block_bodies_after_a_namespace_conversion_take_the_formatter_indentation() {
+    assert_code_style(
+        "namespace N;\n\npublic class V {\n\tconst string E = \"x\";\n\n\tpublic string Name => \"V\";\n\n\tpublic bool IsValid(string value) {\n\t\treturn true;\n\t}\n\n\t/// <summary>\n\t/// The expression.\n\t/// </summary>\n\tpublic string Expression => E;\n\n\tprotected string M(string c) {\n\t\treturn c;\n\t}\n}\n",
+        "namespace N\n{\n  public class V {\n  \tconst string E = \"x\";\n\n\tpublic string Name\n\t{\n\t  get\n\t  {\n\t\treturn \"V\";\n\t  }\n\t}\n\n\tpublic bool IsValid(string value) {\n  \t\treturn true;\n  \t}\n\n\t/// <summary>\n\t/// The expression.\n\t/// </summary>\n\tpublic string Expression\n\t{\n\t  get\n\t  {\n\t\treturn E;\n\t  }\n\t}\n\n\tprotected string M(string c) {\n  \t\treturn c;\n  \t}\n  }\n}\n",
+        "indent_style = tab\nindent_size = 2\ncsharp_style_namespace_declarations = block_scoped:warning\ndotnet_diagnostic.IDE0160.severity = warning\ncsharp_style_expression_bodied_methods = false:warning\ncsharp_style_expression_bodied_properties = false:warning\ncsharp_style_expression_bodied_accessors = false:warning\ndotnet_diagnostic.IDE0022.severity = warning\ndotnet_diagnostic.IDE0025.severity = warning\ndotnet_diagnostic.IDE0027.severity = warning",
+    );
+}
+
+/// Declarations (and accessors) marked `[GeneratedCode]`, or inside one, are not reported; a
+/// partial type with another part is not generated code.
+#[test]
+fn code_style_expression_bodies_skip_generated_code() {
+    assert_code_style(
+        r#"using System.CodeDom.Compiler;
+
+class A
+{
+    [GeneratedCode("x", "1")]
+    public int M() { return 1; }
+
+    public int N() { return 2; }
+
+    [System.CodeDom.Compiler.GeneratedCodeAttribute("x", "1")]
+    public int P { get { return 3; } }
+
+    public int Q { [GeneratedCode("x", "1")] get { return 4; } set { } }
+
+    public void L()
+    {
+        int F() { return 5; }
+    }
+
+    [GeneratedCode("x", "1")]
+    public void G()
+    {
+        int F() { return 5; }
+    }
+}
+
+[GeneratedCode("x", "1")]
+class B
+{
+    public int M() { return 1; }
+}
+
+[GeneratedCode("x", "1")]
+partial class C
+{
+    public int M() { return 1; }
+}
+
+partial class C
+{
+    public int N() { return 1; }
+}
+"#,
+        r#"using System.CodeDom.Compiler;
+
+class A
+{
+    [GeneratedCode("x", "1")]
+    public int M() { return 1; }
+
+    public int N() => 2;
+
+    [System.CodeDom.Compiler.GeneratedCodeAttribute("x", "1")]
+    public int P { get { return 3; } }
+
+    public int Q { [GeneratedCode("x", "1")] get { return 4; } set { } }
+
+    public void L()
+    {
+        int F() => 5;
+    }
+
+    [GeneratedCode("x", "1")]
+    public void G()
+    {
+        int F() { return 5; }
+    }
+}
+
+[GeneratedCode("x", "1")]
+class B
+{
+    public int M() { return 1; }
+}
+
+[GeneratedCode("x", "1")]
+partial class C
+{
+    public int M() => 1;
+}
+
+partial class C
+{
+    public int N() => 1;
+}
+"#,
+        r#"csharp_style_expression_bodied_methods = true:warning
+csharp_style_expression_bodied_properties = true:warning
+csharp_style_expression_bodied_accessors = true:warning
+csharp_style_expression_bodied_local_functions = true:warning
+dotnet_diagnostic.IDE0022.severity = warning
+dotnet_diagnostic.IDE0025.severity = warning
+dotnet_diagnostic.IDE0027.severity = warning
+dotnet_diagnostic.IDE0061.severity = warning"#,
+    );
+}
+
 // IDE0011 (`csharp_prefer_braces`, `crate::add_braces`): expectations are dotnet format style's
 // output for a `net10.0` project built in Debug (`DEBUG` and `TRACE` defined). One run only:
 // dotnet's IDE0011 is not idempotent either (`when_multiline` braces an `if` once its `else`
