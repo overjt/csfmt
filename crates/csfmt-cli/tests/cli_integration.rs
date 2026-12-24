@@ -83,7 +83,8 @@ fn help_and_version_flags_work() {
     let help = run_csfmt(&["--help"]);
     assert_eq!(help.status.code(), Some(0));
     let stdout = String::from_utf8_lossy(&help.stdout);
-    assert!(stdout.contains("whitespace, format"));
+    assert!(stdout.contains("whitespace"));
+    assert!(stdout.contains("analyzers"));
     assert!(stdout.contains("style"));
     assert!(stdout.contains("lint"));
     assert!(stdout.contains("parse-check"));
@@ -763,7 +764,7 @@ dotnet_naming_style.begins_with_i.capitalization = pascal_case
     ]);
     assert_eq!(style_warn.status.code(), Some(2));
     assert!(
-        String::from_utf8_lossy(&style_warn.stderr).contains("[IDE1006]"),
+        String::from_utf8_lossy(&style_warn.stderr).contains("warning IDE1006: "),
         "stderr: {}",
         String::from_utf8_lossy(&style_warn.stderr)
     );
@@ -784,13 +785,13 @@ fn verbosity_aliases_and_folder_flag_handle_ambiguous_workspaces() {
     dir.write("target/Ignored.cs", "class Ignored{int x=1;}\n");
     dir.write("node_modules/Ignored2.cs", "class Ignored2{int x=1;}\n");
 
-    // 1. Without `--folder`, multiple `.csproj` files in the directory trigger AmbiguousWorkspace.
+    // 1. Without `--folder`, multiple `.csproj` files in the directory are dotnet's error.
     let ambig = run_csfmt(&["whitespace", "--verify-no-changes", dir.path().to_str().unwrap()]);
     assert_eq!(ambig.status.code(), Some(1));
     let ambig_err = String::from_utf8_lossy(&ambig.stderr);
     assert!(
-        ambig_err.contains("multiple workspace files") && ambig_err.contains("--folder"),
-        "expected actionable ambiguous workspace error:\n{ambig_err}"
+        ambig_err.contains("Multiple MSBuild project files found in"),
+        "expected dotnet's ambiguous workspace error:\n{ambig_err}"
     );
 
     // 2. With `--folder`, every `dotnet format` verbosity alias works and skips target/ & node_modules/.
@@ -1364,7 +1365,8 @@ fn files_with_syntax_errors_are_formatted_around_them_unless_skipped() {
     assert!(stderr.contains("not formatted"), "stderr: {stderr}");
 
     // Like `dotnet format`, the default formats what it can (never changing a token).
-    let out = run_csfmt(&["whitespace", dir.path().to_str().unwrap(), "--folder"]);
+    // (dotnet says nothing about them; csfmt notes them at `-v detailed`.)
+    let out = run_csfmt(&["whitespace", dir.path().to_str().unwrap(), "--folder", "-v", "d"]);
     assert_eq!(out.status.code(), Some(0));
     let formatted = fs::read_to_string(&file).unwrap();
     assert_ne!(formatted, broken);
@@ -1433,7 +1435,9 @@ fn implicit_workspace_requires_solution_or_project_like_dotnet_format() {
         .output()
         .expect("run csfmt");
     assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("could not find a solution"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains(
+        "Unhandled exception: System.IO.FileNotFoundException: Could not find a MSBuild project file or solution file in"
+    ));
     assert_eq!(fs::read_to_string(&file).unwrap(), messy);
 
     // `--folder` opts into formatting the directory.
@@ -1450,7 +1454,7 @@ fn implicit_workspace_requires_solution_or_project_like_dotnet_format() {
 fn analyzers_subcommand_fails_with_explanation() {
     let out = run_csfmt(&["analyzers"]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("does not execute Roslyn analyzers"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("does not run third-party analyzers"));
 }
 
 #[test]
@@ -1689,7 +1693,7 @@ fn solution_documents_use_the_first_build_that_compiles_them() {
         assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
         let out = run_csfmt(&["whitespace", sln_arg, "-v", "diag"]);
         assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
-        assert!(String::from_utf8_lossy(&out.stderr).contains("warning: Project file not found:"));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("Project file not found:"));
         assert_eq!(fs::read_to_string(&plain).unwrap(), expected(&["IN_A", "NET8_0"]));
         assert_eq!(fs::read_to_string(&later).unwrap(), expected(&["IN_A", "NET10_0"]));
         assert_eq!(fs::read_to_string(&linked).unwrap(), expected(&linked_by));

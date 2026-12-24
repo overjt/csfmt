@@ -7,6 +7,7 @@ mod parallel;
 mod source_io;
 mod util;
 mod walker;
+mod workspace;
 
 use std::process::ExitCode;
 
@@ -41,8 +42,11 @@ fn run_cli() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(msg) => {
-            eprintln!("error: {msg}");
-            eprintln!("Run `csfmt --help` for usage.");
+            // Like dotnet format (System.CommandLine): the error and a blank line on stderr,
+            // the usage on stdout.
+            eprintln!("{msg}");
+            eprintln!();
+            println!("Run `csfmt --help` for usage.");
             ExitCode::from(1)
         }
     }
@@ -50,42 +54,66 @@ fn run_cli() -> ExitCode {
 
 fn print_help(topic: Option<&str>) {
     match topic {
-        Some("whitespace" | "format") => {
+        Some("whitespace") => {
             println!(
-                "csfmt [whitespace|format] [OPTIONS] [WORKSPACE_OR_PATH...]\n\
+                "csfmt whitespace [WORKSPACE] [OPTIONS]\n\
                  \n\
-                 Format C# workspaces (.sln/.slnx/.csproj) or files according to .editorconfig/.globalconfig.\n\
+                 Do what `dotnet format whitespace` does: whitespace, line endings, final newline and charset,\n\
+                 per .editorconfig/.globalconfig. WORKSPACE is a .sln/.slnx/.slnf/.csproj, or a directory holding\n\
+                 one (default: the current directory); csfmt also takes C# files and directories without a project.\n\
                  \n\
-                 OPTIONS:\n\
-                     --folder                        Treat target path(s) as folders instead of .sln/.csproj workspaces\n\
-                     --verify-no-changes, --check    Exit with code 2 if any file needs formatting\n\
-                     --diff                          Print unified diff without modifying files\n\
-                     --style                         Apply syntactic style passes in addition to whitespace\n\
-                     --fix-naming                    Safely rename eligible file-local IDE1006 violations (with --style)\n\
-                     --no-restore                    Accepted no-op for drop-in `dotnet format` CI compatibility\n\
+                 OPTIONS (dotnet format):\n\
+                     --folder                        Treat the workspace argument as a simple folder of files\n\
+                     --verify-no-changes             Exit with code 2 if any file would change (dotnet's messages on stderr)\n\
+                     --include <PATH|GLOB>...        Relative file or folder paths (or globs) to format; `-` reads them from stdin\n\
+                     --exclude <PATH|GLOB>...        Relative file or folder paths (or globs) not to format; `-` reads them from stdin\n\
                      --include-generated             Also format generated code (skipped by default, like dotnet format)\n\
+                     -v, --verbosity <LEVEL>         q[uiet] | m[inimal] | n[ormal] | d[etailed] | diag[nostic] (default: warnings only)\n\
+                     --report [PATH]                 Write dotnet format's JSON report (PATH.json, or PATH/format-report.json)\n\
+                     --no-restore                    Accepted (csfmt never restores)\n\
+                     --binarylog [PATH]              Accepted for dotnet format compatibility (no MSBuild log is written)\n\
+                 \n\
+                 OPTIONS (csfmt):\n\
+                     --diff                          Print a unified diff without modifying files\n\
+                     --style                         Also apply csfmt's syntactic style passes\n\
                      --include-razor                 Also format @code/@functions blocks in .razor and .cshtml files\n\
-                     --severity <info|warn|error>    Minimum severity of style/naming fixes (with --style; default warn)\n\
-                     --report <PATH>                 Write dotnet-format-compatible JSON report to PATH\n\
                      -d, --define <SYMBOLS>          Extra preprocessor symbols for #if (added to the project's)\n\
                      --skip-syntax-errors            Leave files with syntax errors untouched (default: format around them)\n\
-                     --binarylog <PATH>              Accepted for dotnet format compatibility (no MSBuild log)\n\
-                     --remove-unused-usings          Safely remove confident unused `using` directives before formatting\n\
-                     --ref <DLL_PATH>                Load referenced .NET assembly for --remove-unused-usings (repeatable)\n\
-                     --ref-dir <DIR>                 Load .NET assemblies from directory for --remove-unused-usings (repeatable)\n\
-                     --no-auto-refs                  Disable automatic .NET SDK and project.assets.json reference discovery\n\
-                     --stdin                         Read C# source from stdin\n\
+                     --stdin                         Read C# source from stdin, write the result to stdout\n\
                      --assume-filename <PATH>        Path used to resolve .editorconfig with --stdin\n\
                      -j, --jobs <N>                  Number of worker threads\n\
-                     --include <GLOB>                Only process files matching glob (repeatable)\n\
-                     --exclude <GLOB>                Skip files matching glob (repeatable)\n\
-                     -v, --verbosity <LEVEL>         q|quiet | m|minimal | n|normal | d|detailed | diag|diagnostic\n\
-                     -h, --help                      Print help"
+                     -h, -?, --help                  Print help"
+            );
+        }
+        Some("format") => {
+            println!(
+                "csfmt [format] [WORKSPACE] [OPTIONS]\n\
+                 \n\
+                 Do what `dotnet format` without a subcommand does: `whitespace`, then `style` (the code-style\n\
+                 fixes enabled at --severity and above). Third-party analyzers are not run.\n\
+                 \n\
+                 OPTIONS (dotnet format):\n\
+                     --severity <info|warn|error|hidden>  Minimum severity of the diagnostics to fix (default warn)\n\
+                     --diagnostics <IDS>...          Only fix these diagnostic IDs\n\
+                     --exclude-diagnostics <IDS>...  Never fix these diagnostic IDs\n\
+                     --verify-no-changes             Exit with code 2 if any file would change (dotnet's messages on stderr)\n\
+                     --include <PATH|GLOB>...        Relative file or folder paths (or globs) to format; `-` reads them from stdin\n\
+                     --exclude <PATH|GLOB>...        Relative file or folder paths (or globs) not to format; `-` reads them from stdin\n\
+                     --include-generated             Also format generated code (skipped by default, like dotnet format)\n\
+                     -v, --verbosity <LEVEL>         q[uiet] | m[inimal] | n[ormal] | d[etailed] | diag[nostic] (default: warnings only)\n\
+                     --report [PATH]                 Write dotnet format's JSON report (PATH.json, or PATH/format-report.json)\n\
+                     --no-restore                    Accepted (csfmt never restores)\n\
+                     --binarylog [PATH]              Accepted for dotnet format compatibility (no MSBuild log is written)\n\
+                 \n\
+                 OPTIONS (csfmt): those of `csfmt whitespace` and `csfmt style` (--diff, --include-razor,\n\
+                 --fix-naming, --define, --stdin, ...), and:\n\
+                     --style                         Run csfmt's own whitespace + syntactic style pass instead\n\
+                     -h, -?, --help                  Print help"
             );
         }
         Some("style") => {
             println!(
-                "csfmt style [OPTIONS] [WORKSPACE_OR_PATH...]\n\
+                "csfmt style [WORKSPACE] [OPTIONS]\n\
                  \n\
                  Do what `dotnet format style` does: sort usings (when configured), apply the\n\
                  syntactic code-style fixes enabled at --severity and above, remove unused usings\n\
@@ -95,7 +123,7 @@ fn print_help(topic: Option<&str>) {
                  \n\
                  OPTIONS:\n\
                      --folder                        Treat target path(s) as folders instead of .sln/.csproj workspaces\n\
-                     --verify-no-changes, --check    Exit with code 2 if any file needs changes or has naming violations\n\
+                     --verify-no-changes, --check    Exit with code 2 if any file would change or has a diagnostic at --severity\n\
                      --diff                          Print unified diff without modifying files\n\
                      --no-restore                    Accepted no-op for drop-in `dotnet format` CI compatibility\n\
                      --include-generated             Also format generated code (skipped by default, like dotnet format)\n\
@@ -104,7 +132,7 @@ fn print_help(topic: Option<&str>) {
                      --severity <hidden|info|warn|error>  Minimum severity of style/naming fixes (default warn, like dotnet format)\n\
                      --diagnostics <IDS>             Only fix these diagnostic IDs (space or comma separated)\n\
                      --exclude-diagnostics <IDS>     Never fix these diagnostic IDs\n\
-                     --report <PATH>                 Write dotnet-format-compatible JSON report to PATH\n\
+                     --report [PATH]                 Write dotnet format's JSON report (PATH.json, or PATH/format-report.json)\n\
                      -d, --define <SYMBOLS>          Extra preprocessor symbols for #if (added to the project's)\n\
                      --skip-syntax-errors            Leave files with syntax errors untouched\n\
                      --binarylog <PATH>              Accepted for dotnet format compatibility (no MSBuild log)\n\
@@ -115,10 +143,19 @@ fn print_help(topic: Option<&str>) {
                      --stdin                         Read C# source from stdin\n\
                      --assume-filename <PATH>        Path used to resolve .editorconfig with --stdin\n\
                      -j, --jobs <N>                  Number of worker threads\n\
-                     --include <GLOB>                Only process files matching glob (repeatable)\n\
-                     --exclude <GLOB>                Skip files matching glob (repeatable)\n\
-                     -v, --verbosity <LEVEL>         q|quiet | m|minimal | n|normal | d|detailed | diag|diagnostic\n\
-                     -h, --help                      Print help"
+                     --include <PATH|GLOB>...        Relative file or folder paths (or globs) to format; `-` reads them from stdin\n\
+                     --exclude <PATH|GLOB>...        Relative file or folder paths (or globs) not to format\n\
+                     -v, --verbosity <LEVEL>         q[uiet] | m[inimal] | n[ormal] | d[etailed] | diag[nostic] (default: warnings only)\n\
+                     -h, -?, --help                  Print help"
+            );
+        }
+        Some("analyzers") => {
+            println!(
+                "csfmt analyzers\n\
+                 \n\
+                 Not supported: `dotnet format analyzers` runs third-party (NuGet) analyzers and their code\n\
+                 fixes, which csfmt does not execute. It exits with code 1. The built-in IDE code-style\n\
+                 rules run with `csfmt style` and `csfmt` without a subcommand."
             );
         }
         Some("lint") => {
@@ -210,8 +247,10 @@ fn print_help(topic: Option<&str>) {
                      csfmt [SUBCOMMAND] [OPTIONS] [WORKSPACE_OR_PATH...]\n\
                  \n\
                  SUBCOMMANDS:\n\
-                     whitespace, format   Format C# workspaces/files per .editorconfig (default)\n\
+                     (none), format       Do what `dotnet format` does: whitespace, then style\n\
+                     whitespace           Do what `dotnet format whitespace` does\n\
                      style                Do what `dotnet format style` does (no whitespace formatting)\n\
+                     analyzers            Not supported: csfmt does not run third-party analyzers\n\
                      lint                 Run fast syntactic C# lint rules (CSL*) and naming rules (IDE1006)\n\
                      parse-check          Verify lossless C# parsing and measure throughput\n\
                      inspect-dll          Inspect ECMA-335 metadata of a .NET .dll assembly\n\

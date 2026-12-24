@@ -2,15 +2,20 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
 
-use csfmt_config::{AccessibilityModifierPreference, DiskConfigFs, EditorConfigCache, FormatOptions, Severity};
+use csfmt_config::{
+    AccessibilityModifierPreference, Charset, DiskConfigFs, EditorConfigCache, EndOfLine,
+    ExpressionBodyPreference, FormatOptions, NamespaceDeclarationPreference, Severity,
+    UsingDirectivePlacement,
+};
 use csfmt_format::{
     FormatMode, format_razor_str, format_str_with_mode, is_generated_file_name, unified_diff,
+    whitespace_text_changes,
 };
 use csfmt_lint::{
     LintConfig, LintDiagnostic, LintSeverity, lint_and_fix_with_options, lint_naming,
@@ -18,33 +23,81 @@ use csfmt_lint::{
 use csfmt_sema::{UnusedUsing, WorkspaceIndex};
 use csfmt_syntax::LineIndex;
 
-use crate::args::{FormatArgs, MinSeverity};
+use crate::args::{FormatArgs, FormatCommand, MinSeverity, Verbosity};
 /// `Environment.NewLine`: what Roslyn writes in rewritten whitespace when `end_of_line` is
 /// not configured.
 const PLATFORM_NEWLINE: &str = if cfg!(windows) { "\r\n" } else { "\n" };
 
 use crate::parallel::{catch_panic, effective_jobs, parallel_map};
 use crate::source_io::{SourceText, encode, read_source, target_encoding, write_atomic};
-use crate::util::{absolutize_for_config, discover_auto_refs, json_escape, load_assemblies};
+use crate::util::{absolutize_for_config, discover_auto_refs, load_assemblies};
 use crate::walker::{DiscoveredFile, ProjectBuildFiles, discover_format_files, is_razor_file};
+use crate::workspace;
 
-struct ReportChange {
-    line_number: usize,
-    char_number: usize,
-    diagnostic_id: String,
-    format_description: String,
+/// The `dotnet format` formatters, in the order they run: each one that changes a document
+/// adds an entry for it to the report, and every reported analyzer diagnostic adds its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Stage {
+    Whitespace,
+    FinalNewline,
+    EndOfLine,
+    Charset,
+    Imports,
+    Diagnostics,
+}
+
+/// One `FileChange` of the report, and the issue `dotnet format` logs for it.
+#[derive(Debug, Clone)]
+struct Issue {
+    line: usize,
+    column: usize,
+    id: String,
+    /// `error` for formatter changes, the diagnostic's severity for analyzer diagnostics.
+    severity: &'static str,
+    /// The logged message (`Fix whitespace formatting. Insert '\n'.`, or the diagnostic's).
+    message: String,
+    /// The report's `FormatDescription`.
+    description: String,
+}
+
+impl Issue {
+    fn formatter(line: usize, column: usize, id: &str, message: String) -> Self {
+        Self {
+            line,
+            column,
+            id: id.to_string(),
+            severity: "error",
+            description: message.clone(),
+            message,
+        }
+    }
+
+    fn diagnostic(line: usize, column: usize, id: &str, severity: &'static str, message: String) -> Self {
+        Self {
+            line,
+            column,
+            id: id.to_string(),
+            severity,
+            description: format!("{severity} {id}: {message}"),
+            message,
+        }
+    }
 }
 
 struct FileFormatOutcome {
     path: PathBuf,
-    abs_path: PathBuf,
+    /// The document's path as dotnet shows it (absolute, symbolic links kept).
+    display_path: String,
+    /// Its project's path (the workspace folder in folder mode).
+    project_display: String,
     changed: bool,
     removed_usings: usize,
     skipped_auto_generated: bool,
     diff: Option<String>,
     config_sources: Vec<PathBuf>,
     naming_diagnostics: Vec<LintDiagnostic>,
-    report_changes: Vec<ReportChange>,
+    /// The report entries of this document, by formatter.
+    entries: Vec<(Stage, Vec<Issue>)>,
     error: Option<String>,
     /// Set when the file was left untouched because it has syntax errors.
     syntax_error_skip: Option<String>,
@@ -53,17 +106,18 @@ struct FileFormatOutcome {
 }
 
 impl FileFormatOutcome {
-    fn unchanged(path: &Path, abs_path: &Path) -> Self {
+    fn unchanged(path: &Path, display_path: String, project_display: String) -> Self {
         Self {
             path: path.to_path_buf(),
-            abs_path: abs_path.to_path_buf(),
+            display_path,
+            project_display,
             changed: false,
             removed_usings: 0,
             skipped_auto_generated: false,
             diff: None,
             config_sources: Vec::new(),
             naming_diagnostics: Vec::new(),
-            report_changes: Vec::new(),
+            entries: Vec::new(),
             error: None,
             syntax_error_skip: None,
             syntax_error_note: None,
@@ -74,9 +128,15 @@ impl FileFormatOutcome {
 /// Per-run settings shared by every file worker.
 struct FileSettings {
     mode: FormatMode,
+    /// `dotnet format` without a subcommand: the whitespace formatters run first, then
+    /// `mode` (the code-style analyzers).
+    whitespace_first: bool,
     fix_naming: bool,
     severity_filter: Option<MinSeverity>,
     write_to_disk: bool,
+    /// `--verify-no-changes`: whitespace changes are reported one by one, as dotnet does
+    /// when it does not save.
+    verify: bool,
     capture_diff: bool,
     capture_sources: bool,
     capture_report: bool,
@@ -86,6 +146,8 @@ struct FileSettings {
     diagnostics: Vec<String>,
     exclude_diagnostics: Vec<String>,
     define: Vec<String>,
+    /// The project path shown for documents outside any project (folder mode).
+    workspace_display: String,
 }
 
 struct WorkItem {
@@ -147,14 +209,31 @@ fn partial_type_maps(
     maps
 }
 
-pub fn run(args: FormatArgs) -> ExitCode {
-    let mode = if args.code_style {
-        FormatMode::CodeStyle
-    } else if args.style {
-        FormatMode::Style
-    } else {
-        FormatMode::Whitespace
-    };
+/// The csfmt format mode of a command, and whether the whitespace formatters run first.
+fn pipeline(args: &FormatArgs) -> (FormatMode, bool) {
+    match args.command {
+        _ if args.style => (FormatMode::Style, false),
+        FormatCommand::Whitespace => (FormatMode::Whitespace, false),
+        FormatCommand::Style | FormatCommand::Analyzers => (FormatMode::CodeStyle, false),
+        FormatCommand::Root => (FormatMode::CodeStyle, true),
+    }
+}
+
+/// `dotnet format`'s log levels: without `-v`, only warnings and errors.
+fn shows_information(args: &FormatArgs) -> bool {
+    args.verbosity >= Verbosity::Normal
+}
+
+pub fn run(mut args: FormatArgs) -> ExitCode {
+    if args.command == FormatCommand::Analyzers {
+        eprintln!(
+            "csfmt does not run third-party analyzers: `dotnet format analyzers` has no csfmt equivalent. \
+             The built-in IDE code-style rules run with `csfmt style` (and `csfmt` without a subcommand)."
+        );
+        return ExitCode::from(1);
+    }
+    let (mode, whitespace_first) = pipeline(&args);
+    let started = Instant::now();
 
     if args.verbosity.is_diagnostic() {
         if args.no_restore {
@@ -166,29 +245,36 @@ pub fn run(args: FormatArgs) -> ExitCode {
     }
 
     if args.stdin {
-        return run_stdin(&args, mode);
+        return run_stdin(&args, mode, whitespace_first);
     }
 
-    if args.implicit_workspace
-        && !args.folder
-        && let Err(msg) = ensure_workspace_in_current_dir()
-    {
-        eprintln!("error: {msg}");
-        return ExitCode::from(1);
+    // `--include -` / `--exclude -`: the list is read from standard input, one per line.
+    if let Err(code) = read_filter_from_stdin(&mut args) {
+        return code;
     }
 
+    let workspace = match workspace::resolve(&args.paths, args.implicit_workspace, args.folder) {
+        Ok(w) => w,
+        Err(err) => {
+            eprintln!("{err}");
+            return ExitCode::from(1);
+        }
+    };
+
+    // dotnet writes the MSBuild log silently; csfmt has none to write and says so in detail.
     if let Some(log) = &args.binarylog
-        && !args.verbosity.is_quiet()
+        && args.verbosity.is_detailed()
     {
-        eprintln!(
-            "warning: --binarylog {} ignored: csfmt does not run MSBuild",
-            log.display()
-        );
+        println!("No binary log written to '{}': csfmt does not run MSBuild.", log.display());
     }
 
-    let started = Instant::now();
+    let mut stdout = io::stdout().lock();
+    if shows_information(&args) {
+        let _ = writeln!(stdout, "Formatting code files in workspace '{}'.", workspace.display);
+    }
+
     let scan = match discover_format_files(
-        &args.paths,
+        &workspace.paths,
         &args.filter,
         args.folder,
         args.include_razor,
@@ -204,11 +290,11 @@ pub fn run(args: FormatArgs) -> ExitCode {
     // exit code does not change.
     if args.verbosity.is_diagnostic() {
         for warning in &scan.warnings {
-            eprintln!("warning: {warning}");
+            eprintln!("{warning}");
         }
     } else if !scan.warnings.is_empty() && !args.verbosity.is_quiet() {
         eprintln!(
-            "warning: Warnings were encountered while loading the workspace. Set the verbosity option to the 'diagnostic' level to log warnings."
+            "Warnings were encountered while loading the workspace. Set the verbosity option to the 'diagnostic' level to log warnings."
         );
     }
 
@@ -228,8 +314,9 @@ pub fn run(args: FormatArgs) -> ExitCode {
     let write_to_disk = !args.verify_no_changes && !args.diff;
     let capture_diff = args.diff;
     let capture_sources = args.verbosity.is_detailed();
-    // Changes are collected for `--report` and to list them under `--verify-no-changes`.
-    let capture_report = args.report.is_some() || args.verify_no_changes;
+    // Changes are collected for `--report`, to list them under `--verify-no-changes`, and
+    // to count the formatted files.
+    let capture_report = true;
     let severity_filter = args.severity;
 
     // Thread-safe shared `.editorconfig` + `.globalconfig` cache across the worker pool.
@@ -252,9 +339,11 @@ pub fn run(args: FormatArgs) -> ExitCode {
 
     let settings = FileSettings {
         mode,
+        whitespace_first,
         fix_naming: args.fix_naming,
         severity_filter,
         write_to_disk,
+        verify: args.verify_no_changes,
         capture_diff,
         capture_sources,
         capture_report,
@@ -264,13 +353,14 @@ pub fn run(args: FormatArgs) -> ExitCode {
         diagnostics: args.diagnostics.clone(),
         exclude_diagnostics: args.exclude_diagnostics.clone(),
         define: args.define.clone(),
+        workspace_display: workspace.display.clone(),
     };
 
     // Optional semantic index for unused using removal.
     let (work_items, sema_index): (Vec<WorkItem>, Option<Arc<WorkspaceIndex>>) =
         if args.remove_unused_usings || ide0005_enabled {
             let auto_dlls = if args.auto_refs {
-                discover_auto_refs(&scan.discoveries, &args.paths, args.verbosity).dll_paths
+                discover_auto_refs(&scan.discoveries, &workspace.paths, args.verbosity).dll_paths
             } else {
                 Vec::new()
             };
@@ -353,8 +443,8 @@ pub fn run(args: FormatArgs) -> ExitCode {
         // A bug triggered by one file must not abort (or silently drop) the whole run.
         catch_panic(|| process_file(item, &settings, &config_cache, sema_index.as_deref()))
             .unwrap_or_else(|panic| {
-                let mut outcome =
-                    FileFormatOutcome::unchanged(&item.file.path, &absolutize_for_config(&item.file.path));
+                let (display, project) = display_paths(&item.file, &settings);
+                let mut outcome = FileFormatOutcome::unchanged(&item.file.path, display, project);
                 outcome.error = Some(format!(
                     "internal error while formatting (file left unchanged): {panic}"
                 ));
@@ -368,8 +458,6 @@ pub fn run(args: FormatArgs) -> ExitCode {
     let mut error_count = 0usize;
     let mut total_removed_usings = 0usize;
     let mut naming_violations = 0usize;
-    let mut blocking_naming_violations = 0usize;
-    let mut stdout = io::stdout().lock();
 
     for outcome in &outcomes {
         if let Some(err) = &outcome.error {
@@ -389,8 +477,9 @@ pub fn run(args: FormatArgs) -> ExitCode {
             continue;
         }
 
+        // dotnet formats around syntax errors silently.
         if let Some(summary) = &outcome.syntax_error_note
-            && !args.verbosity.is_quiet()
+            && args.verbosity.is_detailed()
         {
             eprintln!(
                 "warning: {}: {summary}; formatted around them (--skip-syntax-errors leaves such files untouched)",
@@ -407,6 +496,7 @@ pub fn run(args: FormatArgs) -> ExitCode {
         }
 
         total_removed_usings += outcome.removed_usings;
+        naming_violations += outcome.naming_diagnostics.len();
 
         if outcome.changed {
             changed_count += 1;
@@ -416,44 +506,15 @@ pub fn run(args: FormatArgs) -> ExitCode {
                 eprintln!("error writing stdout: {err}");
                 return ExitCode::from(1);
             }
-
-            if args.verify_no_changes && !args.verbosity.is_quiet() {
-                // Same shape as `dotnet format --verify-no-changes` (MSBuild diagnostics),
-                // so CI problem matchers keep working.
-                let shown = outcome.path.display();
-                for change in &outcome.report_changes {
-                    eprintln!(
-                        "{shown}({},{}): error {}: {}",
-                        change.line_number,
-                        change.char_number,
-                        change.diagnostic_id,
-                        change.format_description
-                    );
-                }
-                eprintln!("needs formatting: {shown}");
-            } else if args.verbosity.is_detailed() {
-                let verb = if write_to_disk {
-                    "formatted"
-                } else {
-                    "would format"
-                };
-                if outcome.removed_usings > 0 {
-                    eprintln!(
-                        "{verb}: {} ({} config file(s), {} unused using(s) removed)",
-                        outcome.path.display(),
-                        outcome.config_sources.len(),
-                        outcome.removed_usings
-                    );
-                } else {
-                    eprintln!(
-                        "{verb}: {} ({} config file(s))",
-                        outcome.path.display(),
-                        outcome.config_sources.len()
-                    );
-                }
+            if args.verbosity.is_diagnostic() {
+                let verb = if write_to_disk { "formatted" } else { "would format" };
+                eprintln!(
+                    "{verb}: {} ({} config file(s), {} unused using(s) removed)",
+                    outcome.path.display(),
+                    outcome.config_sources.len(),
+                    outcome.removed_usings
+                );
             }
-        } else if args.verbosity.is_detailed() {
-            eprintln!("unchanged: {}", outcome.path.display());
         }
 
         if args.verbosity.is_diagnostic() && !outcome.config_sources.is_empty() {
@@ -468,40 +529,103 @@ pub fn run(args: FormatArgs) -> ExitCode {
                 srcs.join(", ")
             );
         }
+    }
 
-        for diag in &outcome.naming_diagnostics {
-            naming_violations += 1;
-            if severity_filter.is_some()
-                || matches!(diag.severity, LintSeverity::Warning | LintSeverity::Error)
-            {
-                blocking_naming_violations += 1;
-            }
-            if !args.verbosity.is_quiet() {
-                eprintln!(
-                    "{}:{}:{}: {} [{}] {}",
-                    outcome.path.display(),
-                    diag.line,
-                    diag.column,
-                    diag.severity,
-                    diag.rule_id,
-                    diag.message
-                );
+    // The report's entries in dotnet's order: formatter by formatter, document by document;
+    // then the analyzer diagnostics, one entry each.
+    let mut entries: Vec<(&FileFormatOutcome, &[Issue])> = Vec::new();
+    for stage in [
+        Stage::Whitespace,
+        Stage::FinalNewline,
+        Stage::EndOfLine,
+        Stage::Charset,
+        Stage::Imports,
+        Stage::Diagnostics,
+    ] {
+        for outcome in outcomes.iter().filter(|o| o.error.is_none() && o.syntax_error_skip.is_none()) {
+            for (s, issues) in &outcome.entries {
+                if *s != stage {
+                    continue;
+                }
+                if stage == Stage::Diagnostics {
+                    entries.extend(issues.iter().map(|i| (outcome, std::slice::from_ref(i))));
+                } else {
+                    entries.push((outcome, issues.as_slice()));
+                }
             }
         }
     }
 
-    if let Some(report_arg) = &args.report {
+    // dotnet logs every change when it does not save (as errors), and at `-v detailed`
+    // (as warnings).
+    if args.verify_no_changes || args.verbosity == Verbosity::Detailed {
+        let shown = args.verify_no_changes || !args.verbosity.is_quiet();
+        for (outcome, issues) in &entries {
+            for issue in issues.iter() {
+                if shown {
+                    eprintln!(
+                        "{}({},{}): {} {}: {} [{}]",
+                        outcome.display_path,
+                        issue.line,
+                        issue.column,
+                        issue.severity,
+                        issue.id,
+                        issue.message,
+                        outcome.project_display
+                    );
+                }
+            }
+        }
+    }
+
+    // The naming code fix cannot fix a whole solution: dotnet says so when it saves.
+    if mode == FormatMode::CodeStyle
+        && !args.verify_no_changes
+        && !args.verbosity.is_quiet()
+        && outcomes.iter().any(|o| !o.naming_diagnostics.is_empty())
+    {
+        eprintln!("Unable to fix IDE1006. Code fix NamingStyleCodeFixProvider doesn't support Fix All in Solution.");
+    }
+
+    let mut formatted_files: Vec<&str> = Vec::new();
+    for (outcome, _) in &entries {
+        if !formatted_files.contains(&outcome.display_path.as_str()) {
+            formatted_files.push(&outcome.display_path);
+        }
+    }
+    if shows_information(&args) {
+        for path in &formatted_files {
+            let _ = writeln!(stdout, "Formatted code file '{path}'.");
+        }
+    }
+
+    if let Some(report_arg) = &args.report
+        && error_count == 0
+        && !report_arg.as_os_str().is_empty()
+    {
         let report_path = resolve_report_path(report_arg);
-        if let Err(err) = write_format_report(&report_path, &outcomes) {
+        if shows_information(&args) {
+            let _ = writeln!(stdout, "Writing formatting report to: '{}'.", report_path.display());
+        }
+        if let Err(err) = write_format_report(&report_path, &entries) {
             eprintln!("error: failed to write report {}: {err}", report_path.display());
             return ExitCode::from(1);
-        }
-        if args.verbosity.is_detailed() {
-            eprintln!("report written to: {}", report_path.display());
         }
     }
 
     if args.verbosity.is_detailed() {
+        let _ = writeln!(
+            stdout,
+            "Formatted {} of {} files.",
+            formatted_files.len(),
+            outcomes.len()
+        );
+    }
+    if shows_information(&args) {
+        let _ = writeln!(stdout, "Format complete in {}ms.", started.elapsed().as_millis());
+    }
+
+    if args.verbosity.is_diagnostic() {
         let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
         let total_files = outcomes.len();
         eprintln!(
@@ -522,22 +646,72 @@ pub fn run(args: FormatArgs) -> ExitCode {
         return ExitCode::from(1);
     }
 
-    if args.verify_no_changes && (changed_count > 0 || blocking_naming_violations > 0) {
-        if !args.verbosity.is_quiet() {
-            if changed_count > 0 {
-                eprintln!("{changed_count} file(s) need formatting.");
-            }
-            if blocking_naming_violations > 0 {
-                eprintln!("{blocking_naming_violations} naming diagnostic(s) found.");
-            }
-        }
+    // Like dotnet: under `--verify-no-changes`, exit 2 when any document was formatted or
+    // got a diagnostic at or above the severity (even one without a fix).
+    if args.verify_no_changes && !formatted_files.is_empty() {
         return ExitCode::from(2);
     }
 
     ExitCode::SUCCESS
 }
 
-fn run_stdin(args: &FormatArgs, mode: FormatMode) -> ExitCode {
+/// `--include -` / `--exclude -` (or `/dev/stdin`): like dotnet, the paths are read from
+/// standard input, one per line, when it is redirected.
+fn read_filter_from_stdin(args: &mut FormatArgs) -> Result<(), ExitCode> {
+    let is_marker = |list: &[String]| list.len() == 1 && matches!(list[0].as_str(), "-" | "/dev/stdin");
+    let include = is_marker(&args.filter.includes);
+    let exclude = is_marker(&args.filter.excludes);
+    if !include && !exclude || io::stdin().is_terminal() {
+        return Ok(());
+    }
+    if include && exclude {
+        eprintln!(
+            "Standard input markers ('/dev/stdin', '-') can only be used either with `--include` or `--exclude`, but not both."
+        );
+        return Err(ExitCode::from(2));
+    }
+    let mut text = String::new();
+    let _ = io::stdin().read_to_string(&mut text);
+    let lines: Vec<String> = text.lines().map(str::to_string).collect();
+    if include {
+        args.filter.includes = lines;
+    } else {
+        args.filter.excludes = lines;
+    }
+    Ok(())
+}
+
+/// A document's path and its project's path, as dotnet logs them.
+fn display_paths(file: &DiscoveredFile, settings: &FileSettings) -> (String, String) {
+    let display = lexical_absolute(&file.path);
+    let project = file
+        .project_path
+        .as_deref()
+        .map_or_else(|| settings.workspace_display.clone(), lexical_absolute);
+    (display, project)
+}
+
+/// `path` made absolute without resolving symbolic links (MSBuild's full paths).
+fn lexical_absolute(path: &Path) -> String {
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().map_or_else(|_| path.to_path_buf(), |cwd| cwd.join(path))
+    };
+    let mut out = PathBuf::new();
+    for comp in joined.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out.to_string_lossy().to_string()
+}
+
+fn run_stdin(args: &FormatArgs, mode: FormatMode, whitespace_first: bool) -> ExitCode {
     let mut input = String::new();
     if let Err(err) = io::stdin().read_to_string(&mut input) {
         eprintln!("error reading stdin: {err}");
@@ -611,8 +785,14 @@ fn run_stdin(args: &FormatArgs, mode: FormatMode) -> ExitCode {
         working
     };
 
+    let working = if whitespace_first && !is_razor {
+        let ws = format_str_with_mode(&working, &options, FormatMode::Whitespace);
+        if ws.skipped_auto_generated { working } else { ws.formatted }
+    } else {
+        working
+    };
     let result = if is_razor {
-        format_razor_str(&working, &options, mode)
+        format_razor_str(&working, &options, if whitespace_first { FormatMode::Style } else { mode })
     } else {
         format_str_with_mode(&working, &options, mode)
     };
@@ -673,7 +853,6 @@ fn run_stdin(args: &FormatArgs, mode: FormatMode) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-#[allow(clippy::too_many_arguments)]
 fn process_file(
     item: &WorkItem,
     settings: &FileSettings,
@@ -682,6 +861,7 @@ fn process_file(
 ) -> FileFormatOutcome {
     let FileSettings {
         mode,
+        whitespace_first,
         fix_naming,
         severity_filter,
         write_to_disk,
@@ -693,29 +873,20 @@ fn process_file(
     let file = &item.file.path;
     let is_razor = is_razor_file(file);
     let abs = absolutize_for_config(file);
+    let (display_path, project_display) = display_paths(&item.file, settings);
+    let unchanged = || FileFormatOutcome::unchanged(file, display_path.clone(), project_display.clone());
 
     let original = match &item.preloaded {
         Some(Ok(s)) => s.clone(),
         Some(Err(err)) => {
-            return FileFormatOutcome {
-                path: file.clone(),
-                abs_path: abs,
-                changed: false,
-                removed_usings: 0,
-                skipped_auto_generated: false,
-                diff: None,
-                config_sources: Vec::new(),
-                naming_diagnostics: Vec::new(),
-                report_changes: Vec::new(),
-                error: Some(err.clone()),
-                syntax_error_skip: None,
-                syntax_error_note: None,
-            };
+            let mut outcome = unchanged();
+            outcome.error = Some(err.clone());
+            return outcome;
         }
         None => match read_source(file) {
             Ok(s) => s,
             Err(err) => {
-                let mut outcome = FileFormatOutcome::unchanged(file, &abs);
+                let mut outcome = unchanged();
                 outcome.error = Some(err);
                 return outcome;
             }
@@ -767,12 +938,12 @@ fn process_file(
     // unless `--include-generated` is given, like `dotnet format`.
     let generated_by_config = options.generated_code == Some(true);
     if options.generated_code != Some(false) && (generated_by_config || is_generated_file_name(file)) {
-        let mut outcome = FileFormatOutcome::unchanged(file, &abs);
+        let mut outcome = unchanged();
         outcome.skipped_auto_generated = true;
         return outcome;
     }
-    let remove_unused = settings.remove_unused_usings
-        || (matches!(mode, FormatMode::Style | FormatMode::CodeStyle) && !options.is_rule_disabled("IDE0005", None));
+    let style_like = matches!(mode, FormatMode::Style | FormatMode::CodeStyle);
+    let remove_unused = settings.remove_unused_usings || (style_like && !options.is_rule_disabled("IDE0005", None));
 
     // Optional `--remove-unused-usings` pre-pass (only confident, non-auto-generated `.cs` files).
     let mut removed_usings = 0usize;
@@ -802,30 +973,27 @@ fn process_file(
 
     // Optional `--fix-naming` pre-pass in `style` mode: applies safe intra-file IDE1006 renames
     // while keeping all `CSL*` lint rules disabled.
-    let mut renamed_naming_changes: Vec<ReportChange> = Vec::new();
+    let mut renamed: Vec<Issue> = Vec::new();
     let working_source = if !is_razor
-        && matches!(mode, FormatMode::Style | FormatMode::CodeStyle)
+        && style_like
         && fix_naming
         && !has_auto_generated_header(&working_source)
     {
         let naming_cfg = naming_only_lint_config();
         let rename_res = lint_and_fix_with_options(&working_source, &naming_cfg, &options, true);
         if rename_res.applied_fixes > 0
-            && let Some(renamed) = rename_res.fixed_source
+            && let Some(fixed) = rename_res.fixed_source
         {
-            if capture_report {
-                for diag in &rename_res.diagnostics {
-                    if let Some(fix) = &diag.fix {
-                        renamed_naming_changes.push(ReportChange {
-                            line_number: diag.line,
-                            char_number: diag.column,
-                            diagnostic_id: diag.rule_id.to_string(),
-                            format_description: fix.description.clone(),
-                        });
-                    }
-                }
+            for diag in rename_res.diagnostics.iter().filter(|d| d.fix.is_some()) {
+                renamed.push(Issue::diagnostic(
+                    diag.line,
+                    diag.column,
+                    diag.rule_id,
+                    lint_severity_word(diag.severity),
+                    diag.message.clone(),
+                ));
             }
-            renamed
+            fixed
         } else {
             working_source
         }
@@ -833,14 +1001,22 @@ fn process_file(
         working_source
     };
 
+    // `dotnet format` without a subcommand: the whitespace formatters first, then the code
+    // style analyzers on their output.
+    let whitespace_result = (whitespace_first && !is_razor)
+        .then(|| format_str_with_mode(&working_source, &options, FormatMode::Whitespace));
+    let style_input = whitespace_result
+        .as_ref()
+        .filter(|r| !r.skipped_auto_generated)
+        .map_or(working_source.as_str(), |r| r.formatted.as_str());
     let result = if is_razor {
-        format_razor_str(&working_source, &options, mode)
+        format_razor_str(style_input, &options, if whitespace_first { FormatMode::Style } else { mode })
     } else {
-        format_str_with_mode(&working_source, &options, mode)
+        format_str_with_mode(style_input, &options, mode)
     };
 
     let syntax_error_summary = result.syntax_errors.first().map(|first| {
-        let (line, col) = LineIndex::new(&working_source).line_col_one_based(first.range.start);
+        let (line, col) = LineIndex::new(style_input).line_col_one_based(first.range.start);
         format!(
             "{} syntax error(s), first at {line}:{col}: {}",
             result.syntax_errors.len(),
@@ -850,26 +1026,16 @@ fn process_file(
     if settings.skip_syntax_errors
         && let Some(summary) = syntax_error_summary
     {
-        let mut outcome = FileFormatOutcome::unchanged(file, &abs);
+        let mut outcome = unchanged();
         outcome.syntax_error_skip = Some(summary);
         return outcome;
     }
 
     if result.skipped_auto_generated {
-        return FileFormatOutcome {
-            path: file.clone(),
-            abs_path: abs,
-            changed: false,
-            removed_usings: 0,
-            skipped_auto_generated: true,
-            diff: None,
-            config_sources,
-            naming_diagnostics: Vec::new(),
-            report_changes: Vec::new(),
-            error: None,
-            syntax_error_skip: None,
-            syntax_error_note: None,
-        };
+        let mut outcome = unchanged();
+        outcome.skipped_auto_generated = true;
+        outcome.config_sources = config_sources;
+        return outcome;
     }
 
     let mut final_text = result.formatted;
@@ -879,81 +1045,139 @@ fn process_file(
     if mode == FormatMode::CodeStyle && !is_razor {
         let mut fixed_target_symbols = vec![options.preprocessor_symbols.clone().unwrap_or_default()];
         for (symbols, version) in &item.file.other_targets {
-            let mut target_options = options.clone();
-            let mut symbols = symbols.clone();
-            for extra in &settings.define {
-                if !symbols.contains(extra) {
-                    symbols.push(extra.clone());
-                }
-            }
-            target_options.fixed_target_symbols = fixed_target_symbols.clone();
-            fixed_target_symbols.push(symbols.clone());
-            target_options.preprocessor_symbols = Some(symbols);
-            target_options.language_version = Some(*version);
-            final_text = csfmt_format::apply_code_style_fixes(&final_text, &target_options);
+            let mut target = target_options(&options, symbols, *version, &settings.define);
+            let symbols = target.preprocessor_symbols.clone().unwrap_or_default();
+            target.fixed_target_symbols = fixed_target_symbols.clone();
+            fixed_target_symbols.push(symbols);
+            final_text = csfmt_format::apply_code_style_fixes(&final_text, &target);
         }
     }
     // `charset` may also require re-encoding an otherwise unchanged file.
     // `dotnet format style` has no charset formatter: the file keeps its encoding.
-    let output_encoding = if mode == FormatMode::CodeStyle {
+    let output_encoding = if mode == FormatMode::CodeStyle && !whitespace_first {
         original_encoding
     } else {
         target_encoding(original_encoding, options.charset)
     };
     let changed = final_text != original_source || output_encoding != original_encoding;
 
-    let naming_diagnostics = if !is_razor && matches!(mode, FormatMode::Style | FormatMode::CodeStyle) {
+    let naming_diagnostics = if !is_razor && style_like {
         filter_naming_diags(lint_naming(&final_text, &options), severity_filter)
     } else {
         Vec::new()
     };
 
-    let mut report_changes = Vec::new();
+    let mut entries: Vec<(Stage, Vec<Issue>)> = Vec::new();
     if capture_report {
-        for unused in &removed_using_items {
-            report_changes.push(ReportChange {
-                line_number: unused.line,
-                char_number: unused.column,
-                diagnostic_id: "IDE0005".to_string(),
-                format_description: format!(
-                    "Remove unnecessary using directive '{}'.",
-                    unused.namespace
-                ),
-            });
+        // The whitespace formatters: what `dotnet format whitespace` changes.
+        let whitespace_out = match (&whitespace_result, mode) {
+            (Some(r), _) => Some(r.formatted.as_str()),
+            (None, FormatMode::Whitespace) => Some(final_text.as_str()),
+            _ => None,
+        };
+        if let Some(whitespace_out) = whitespace_out {
+            let encoding_changed = output_encoding != original_encoding
+                || working_source.starts_with('\u{feff}') != whitespace_out.starts_with('\u{feff}');
+            entries.extend(whitespace_entries(
+                &working_source,
+                whitespace_out,
+                &options,
+                settings.verify,
+                encoding_changed,
+            ));
+        } else if mode == FormatMode::Style {
+            // csfmt's `--style`: its own attribution of the changes.
+            entries.extend(legacy_entries(style_input, &result.changes, &options));
         }
 
-        report_changes.extend(renamed_naming_changes);
-
-        if output_encoding != original_encoding {
-            report_changes.push(ReportChange {
-                line_number: 1,
-                char_number: 1,
-                diagnostic_id: "CHARSET".to_string(),
-                format_description: "Fix file encoding.".to_string(),
-            });
-        }
-        if result.changed {
-            // Each change carries the `dotnet format` id (WHITESPACE, ENDOFLINE,
-            // FINALNEWLINE, CHARSET, IMPORTS or the IDE rule) at its original position.
-            let line_index = LineIndex::new(&working_source);
-            for change in &result.changes {
-                let (line_number, char_number) = line_index.line_col_one_based(change.offset);
-                report_changes.push(ReportChange {
-                    line_number,
-                    char_number,
-                    diagnostic_id: change.diagnostic_id.clone(),
-                    format_description: change.description.clone(),
-                });
+        if mode == FormatMode::CodeStyle {
+            let index = LineIndex::new(style_input);
+            if result.changes.iter().any(|c| c.diagnostic_id == "IMPORTS") {
+                entries.push((
+                    Stage::Imports,
+                    vec![Issue::formatter(1, 1, "IMPORTS", "Fix imports ordering.".to_string())],
+                ));
+            }
+            let mut diagnostics: Vec<Issue> = std::mem::take(&mut renamed);
+            for unused in &removed_using_items {
+                diagnostics.push(Issue::diagnostic(
+                    unused.line,
+                    unused.column,
+                    "IDE0005",
+                    severity_word(options.effective_rule_severity("IDE0005", None)),
+                    "Using directive is unnecessary.".to_string(),
+                ));
+            }
+            let rule_diagnostics = |changes: &[csfmt_format::FormatChange], options: &FormatOptions, out: &mut Vec<Issue>| {
+                let mut seen_namespace_fix = false;
+                for change in changes.iter().filter(|c| c.diagnostic_id.starts_with("IDE")) {
+                    let id = change.diagnostic_id.as_str();
+                    // One diagnostic per document: its namespace declaration.
+                    if matches!(id, "IDE0160" | "IDE0161") {
+                        if seen_namespace_fix {
+                            continue;
+                        }
+                        seen_namespace_fix = true;
+                    }
+                    let at = diagnostic_offset(id, style_input, change.offset);
+                    let (line, column) = utf16_line_col(style_input, &index, at);
+                    let (id, message) = diagnostic_message(id, &change.description, options, style_input, change.offset);
+                    out.push(Issue::diagnostic(
+                        line,
+                        column,
+                        id,
+                        severity_word(options.effective_rule_severity(id, rule_option(id))),
+                        message,
+                    ));
+                }
+            };
+            let naming_issues = |diags: &[LintDiagnostic], out: &mut Vec<Issue>| {
+                for diag in diags {
+                    out.push(Issue::diagnostic(
+                        diag.line,
+                        diag.column,
+                        diag.rule_id,
+                        lint_severity_word(diag.severity),
+                        diag.message.clone(),
+                    ));
+                }
+            };
+            rule_diagnostics(&result.changes, &options, &mut diagnostics);
+            naming_issues(&naming_diagnostics, &mut diagnostics);
+            // dotnet loads a project per target framework, and each one's analyzers report
+            // the diagnostics of the code it compiles.
+            if !is_razor {
+                for (symbols, version) in &item.file.other_targets {
+                    let target = target_options(&options, symbols, *version, &settings.define);
+                    // (No target fixed anything when the merged fixes changed nothing.)
+                    if final_text != style_input {
+                        let target_result = format_str_with_mode(style_input, &target, FormatMode::CodeStyle);
+                        rule_diagnostics(&target_result.changes, &target, &mut diagnostics);
+                    }
+                    let naming = filter_naming_diags(lint_naming(&final_text, &target), severity_filter);
+                    naming_issues(&naming, &mut diagnostics);
+                }
+            }
+            if !diagnostics.is_empty() {
+                entries.push((Stage::Diagnostics, diagnostics));
             }
         }
-
-        for diag in &naming_diagnostics {
-            report_changes.push(ReportChange {
-                line_number: diag.line,
-                char_number: diag.column,
-                diagnostic_id: diag.rule_id.to_string(),
-                format_description: diag.message.clone(),
-            });
+        // A change no formatter accounted for (another target framework's fixes, a
+        // `--remove-unused-usings` or `--fix-naming` pre-pass outside style) still makes the
+        // document formatted.
+        if changed && entries.is_empty() {
+            let offset = original_source
+                .bytes()
+                .zip(final_text.bytes())
+                .position(|(a, b)| a != b)
+                .unwrap_or(original_source.len().min(final_text.len()));
+            let (line, column) = utf16_line_col(&original_source, &LineIndex::new(&original_source), offset);
+            let (stage, id, message) = if style_like {
+                (Stage::Diagnostics, "STYLE", "Fix code style.")
+            } else {
+                (Stage::Whitespace, "WHITESPACE", "Fix whitespace formatting.")
+            };
+            entries.push((stage, vec![Issue::formatter(line, column, id, message.to_string())]));
         }
     }
 
@@ -964,39 +1188,426 @@ fn process_file(
         None
     };
 
-    if write_to_disk
-        && changed
-        && let Err(err) = write_atomic(file, &encode(&final_text, output_encoding))
-    {
-        return FileFormatOutcome {
-            path: file.clone(),
-            abs_path: abs,
-            changed: true,
-            removed_usings,
-            skipped_auto_generated: false,
-            diff,
-            config_sources,
-            naming_diagnostics,
-            report_changes,
-            error: Some(format!("failed to write: {err}")),
-            syntax_error_skip: None,
-            syntax_error_note: None,
-        };
-    }
-
-    FileFormatOutcome {
+    let mut outcome = FileFormatOutcome {
         path: file.clone(),
-        abs_path: abs,
+        display_path,
+        project_display,
         changed,
         removed_usings,
         skipped_auto_generated: false,
         diff,
         config_sources,
         naming_diagnostics,
-        report_changes,
+        entries,
         error: None,
         syntax_error_skip: None,
         syntax_error_note: syntax_error_summary,
+    };
+    if write_to_disk
+        && changed
+        && let Err(err) = write_atomic(file, &encode(&final_text, output_encoding))
+    {
+        outcome.error = Some(format!("failed to write: {err}"));
+    }
+    outcome
+}
+
+/// The options of another target framework of the file's project.
+fn target_options(
+    options: &FormatOptions,
+    symbols: &[String],
+    version: u16,
+    define: &[String],
+) -> FormatOptions {
+    let mut target = options.clone();
+    let mut symbols = symbols.to_vec();
+    for extra in define {
+        if !symbols.contains(extra) {
+            symbols.push(extra.clone());
+        }
+    }
+    target.preprocessor_symbols = Some(symbols);
+    target.language_version = Some(version);
+    target
+}
+
+/// The report entries of dotnet's whitespace formatters for a document: `WhitespaceFormatter`
+/// (Roslyn's formatter), then `FinalNewlineFormatter`, `EndOfLineFormatter` and
+/// `CharsetFormatter`, each on the previous one's output.
+///
+/// When saving, the whitespace formatter's document is a new text, so its one change spans
+/// the document (reported at 1,1 without details). Under `--verify-no-changes` it gives
+/// Roslyn's changes one by one. The others always give theirs.
+fn whitespace_entries(
+    original: &str,
+    formatted: &str,
+    options: &FormatOptions,
+    verify: bool,
+    encoding_changed: bool,
+) -> Vec<(Stage, Vec<Issue>)> {
+    let before = original.strip_prefix('\u{feff}').unwrap_or(original);
+    let after = formatted.strip_prefix('\u{feff}').unwrap_or(formatted);
+    let mut entries = Vec::new();
+    if before != after {
+        let eol = match options.end_of_line {
+            EndOfLine::Lf => Some("\n"),
+            EndOfLine::CrLf => Some("\r\n"),
+            EndOfLine::Cr => Some("\r"),
+            EndOfLine::Preserve => None,
+        };
+        // csfmt applies the line endings and the final newline with the whitespace; take
+        // Roslyn's formatter output alone, then replay dotnet's two formatters on it.
+        let mut stages = None;
+        if eol.is_some() || options.insert_final_newline.is_some() {
+            let mut roslyn_only = options.clone();
+            roslyn_only.end_of_line = EndOfLine::Preserve;
+            roslyn_only.insert_final_newline = None;
+            roslyn_only.charset = Charset::Preserve;
+            if let Some(eol) = eol {
+                roslyn_only.rewritten_whitespace_newline = Some(eol);
+            }
+            let t1 = format_str_with_mode(before, &roslyn_only, FormatMode::Whitespace).formatted;
+            let t1 = t1.strip_prefix('\u{feff}').unwrap_or(&t1).to_string();
+            let t2 = final_newline(&t1, options.insert_final_newline, eol.unwrap_or(PLATFORM_NEWLINE));
+            let t3 = eol.map_or_else(|| t2.clone(), |eol| end_of_lines(&t2, eol).0);
+            if t3 == after {
+                stages = Some((t1, t2));
+            }
+        }
+        let (t1, t2) = stages.unwrap_or_else(|| (after.to_string(), after.to_string()));
+
+        if t1 != before {
+            let issues = if verify {
+                let index = LineIndex::new(before);
+                let changes = whitespace_text_changes(before, &t1);
+                let single = changes.len() == 1;
+                changes
+                    .into_iter()
+                    .map(|(offset, old, new)| {
+                        let (line, column) = utf16_line_col(before, &index, offset);
+                        let detail = if single && new.encode_utf16().count() == t1.encode_utf16().count() {
+                            String::new()
+                        } else {
+                            format!(" {}", change_message(&old, &new))
+                        };
+                        Issue::formatter(line, column, "WHITESPACE", format!("Fix whitespace formatting.{detail}"))
+                    })
+                    .collect()
+            } else {
+                vec![Issue::formatter(1, 1, "WHITESPACE", "Fix whitespace formatting.".to_string())]
+            };
+            entries.push((Stage::Whitespace, issues));
+        }
+        if t2 != t1 {
+            let index = LineIndex::new(&t1);
+            let common = t1.len().min(t2.len());
+            let (line, column) = utf16_line_col(&t1, &index, common);
+            let message = change_message(&t1[common..], &t2[common..]);
+            entries.push((
+                Stage::FinalNewline,
+                vec![Issue::formatter(line, column, "FINALNEWLINE", format!("Fix final newline. {message}"))],
+            ));
+        }
+        if let Some(eol) = eol
+            && t2 != after
+        {
+            let index = LineIndex::new(&t2);
+            let issues = end_of_lines(&t2, eol)
+                .1
+                .into_iter()
+                .map(|(offset, old)| {
+                    let (line, column) = utf16_line_col(&t2, &index, offset);
+                    Issue::formatter(
+                        line,
+                        column,
+                        "ENDOFLINE",
+                        format!("Fix end of line marker. {}", change_message(old, eol)),
+                    )
+                })
+                .collect();
+            entries.push((Stage::EndOfLine, issues));
+        }
+    }
+    if encoding_changed {
+        entries.push((
+            Stage::Charset,
+            vec![Issue::formatter(1, 1, "CHARSET", "Fix file encoding.".to_string())],
+        ));
+    }
+    entries
+}
+
+/// `FinalNewlineFormatter`: adds `newline` after a last line that has text, or removes the
+/// line breaks that end the text.
+fn final_newline(text: &str, insert: Option<bool>, newline: &str) -> String {
+    let ends_with_break = text.ends_with(['\n', '\r']);
+    match insert {
+        Some(true) if !ends_with_break => format!("{text}{newline}"),
+        Some(false) => text.trim_end_matches(['\n', '\r']).to_string(),
+        _ => text.to_string(),
+    }
+}
+
+/// `EndOfLineFormatter`: every line break becomes `eol`. Returns the text and the line
+/// breaks it replaced (offset in `text`, old line break).
+fn end_of_lines<'a>(text: &'a str, eol: &str) -> (String, Vec<(usize, &'a str)>) {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut replaced = Vec::new();
+    let mut last = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let len = match bytes[i] {
+            b'\r' if bytes.get(i + 1) == Some(&b'\n') => 2,
+            b'\r' | b'\n' => 1,
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        let old = &text[i..i + len];
+        if old != eol {
+            out.push_str(&text[last..i]);
+            out.push_str(eol);
+            last = i + len;
+            replaced.push((i, old));
+        }
+        i += len;
+    }
+    out.push_str(&text[last..]);
+    (out, replaced)
+}
+
+/// `DocumentFormatter.BuildChangeMessage`.
+fn change_message(old: &str, new: &str) -> String {
+    let escaped = new
+        .replace(' ', "\\s")
+        .replace('\t', "\\t")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r");
+    if new.is_empty() {
+        format!("Delete {} characters.", old.encode_utf16().count())
+    } else if old.is_empty() {
+        format!("Insert '{escaped}'.")
+    } else {
+        format!("Replace {} characters with '{escaped}'.", old.encode_utf16().count())
+    }
+}
+
+/// 1-based line and UTF-16 column (Roslyn's `LinePosition`) of a byte offset.
+fn utf16_line_col(text: &str, index: &LineIndex, offset: usize) -> (usize, usize) {
+    let offset = offset.min(text.len());
+    let (line, col) = index.line_col_one_based(offset);
+    let line_start = offset - (col - 1);
+    let column = text
+        .get(line_start..offset)
+        .map_or(col, |s| s.encode_utf16().count() + 1);
+    (line, column)
+}
+
+/// csfmt's `--style` changes, grouped like dotnet's formatters.
+fn legacy_entries(source: &str, changes: &[csfmt_format::FormatChange], options: &FormatOptions) -> Vec<(Stage, Vec<Issue>)> {
+    let index = LineIndex::new(source);
+    let mut by_stage: BTreeMap<Stage, Vec<Issue>> = BTreeMap::new();
+    for change in changes {
+        let (line, column) = utf16_line_col(source, &index, change.offset);
+        let id = change.diagnostic_id.as_str();
+        let (stage, issue) = match id {
+            "WHITESPACE" => (Stage::Whitespace, Issue::formatter(line, column, id, change.description.clone())),
+            "FINALNEWLINE" => (Stage::FinalNewline, Issue::formatter(line, column, id, change.description.clone())),
+            "ENDOFLINE" => (Stage::EndOfLine, Issue::formatter(line, column, id, change.description.clone())),
+            "CHARSET" => (Stage::Charset, Issue::formatter(line, column, id, change.description.clone())),
+            "IMPORTS" => (Stage::Imports, Issue::formatter(line, column, id, change.description.clone())),
+            _ => {
+                let (id, message) = diagnostic_message(id, &change.description, options, source, change.offset);
+                let severity = severity_word(options.effective_rule_severity(id, rule_option(id)));
+                (Stage::Diagnostics, Issue::diagnostic(line, column, id, severity, message))
+            }
+        };
+        by_stage.entry(stage).or_default().push(issue);
+    }
+    by_stage.into_iter().collect()
+}
+
+/// The `.editorconfig` option of a code-style rule (for its severity).
+fn rule_option(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "IDE0011" => "csharp_prefer_braces",
+        "IDE0021" => "csharp_style_expression_bodied_constructors",
+        "IDE0022" => "csharp_style_expression_bodied_methods",
+        "IDE0023" | "IDE0024" => "csharp_style_expression_bodied_operators",
+        "IDE0025" => "csharp_style_expression_bodied_properties",
+        "IDE0026" => "csharp_style_expression_bodied_indexers",
+        "IDE0027" => "csharp_style_expression_bodied_accessors",
+        "IDE0053" => "csharp_style_expression_bodied_lambdas",
+        "IDE0061" => "csharp_style_expression_bodied_local_functions",
+        "IDE0036" => "csharp_preferred_modifier_order",
+        "IDE0040" => "dotnet_style_require_accessibility_modifiers",
+        "IDE0054" | "IDE0074" => "dotnet_style_prefer_compound_assignment",
+        "IDE0063" => "csharp_prefer_simple_using_statement",
+        "IDE0065" => "csharp_using_directive_placement",
+        "IDE0160" | "IDE0161" => "csharp_style_namespace_declarations",
+        "IDE0003" => "dotnet_style_qualification_for_field",
+        _ => return None,
+    })
+}
+
+/// The message of the diagnostic a code-style fix answers (Roslyn's resources), and its id.
+fn diagnostic_message<'a>(
+    id: &'a str,
+    fallback: &str,
+    options: &FormatOptions,
+    source: &str,
+    offset: usize,
+) -> (&'a str, String) {
+    let body = |kind: &str, pref: ExpressionBodyPreference| {
+        if pref == ExpressionBodyPreference::False {
+            format!("Use block body for {kind}")
+        } else {
+            format!("Use expression body for {kind}")
+        }
+    };
+    let message = match id {
+        "IDE0040" => {
+            if options.require_accessibility_modifiers == AccessibilityModifierPreference::OmitIfDefault {
+                "Accessibility modifiers unnecessary".to_string()
+            } else {
+                "Accessibility modifiers required".to_string()
+            }
+        }
+        "IDE0036" => "Modifiers are not ordered".to_string(),
+        "IDE0054" | "IDE0074" => "Use compound assignment".to_string(),
+        "IDE0063" => "'using' statement can be simplified".to_string(),
+        "IDE0005" => "Using directive is unnecessary.".to_string(),
+        "IDE0160" | "IDE0161" => {
+            return if options.namespace_declarations == NamespaceDeclarationPreference::BlockScoped {
+                ("IDE0160", "Convert to block scoped namespace".to_string())
+            } else {
+                ("IDE0161", "Convert to file-scoped namespace".to_string())
+            };
+        }
+        "IDE0065" => {
+            if options.using_directive_placement == UsingDirectivePlacement::InsideNamespace {
+                "Using directives must be placed inside of a namespace declaration".to_string()
+            } else {
+                "Using directives must be placed outside of a namespace declaration".to_string()
+            }
+        }
+        "IDE0011" => format!("Add braces to '{}' statement.", statement_keyword_before(source, offset)),
+        "IDE0021" => body("constructor", options.expression_bodied_constructors),
+        "IDE0022" => body("method", options.expression_bodied_methods),
+        "IDE0023" => body("conversion operator", options.expression_bodied_operators),
+        "IDE0024" => body("operator", options.expression_bodied_operators),
+        "IDE0025" => body("property", options.expression_bodied_properties),
+        "IDE0026" => body("indexer", options.expression_bodied_indexers),
+        "IDE0027" => body("accessor", options.expression_bodied_accessors),
+        "IDE0061" => body("local function", options.expression_bodied_local_functions),
+        _ => fallback.trim_end_matches('.').to_string(),
+    };
+    (id, message)
+}
+
+/// Where the analyzer reports the diagnostic a fix at `offset` answers: the declared name
+/// (IDE0040, IDE0036), the namespace name (IDE0160, IDE0161), the statement keyword
+/// (IDE0011); elsewhere the first token of the changed line.
+fn diagnostic_offset(id: &str, source: &str, offset: usize) -> usize {
+    let offset = offset.min(source.len());
+    let skip_ws = |from: usize| {
+        from + source[from..]
+            .find(|c: char| !c.is_whitespace())
+            .unwrap_or(source.len() - from)
+    };
+    match id {
+        "IDE0160" | "IDE0161" => {
+            let mut from = 0;
+            while let Some(at) = source[from..].find("namespace") {
+                let at = from + at;
+                let before_ok = at == 0 || source[..at].ends_with(['\n', '\r', ' ', '\t', '\u{feff}']);
+                let after = &source[at + "namespace".len()..];
+                if before_ok && after.starts_with(|c: char| c.is_whitespace()) {
+                    return skip_ws(at + "namespace".len());
+                }
+                from = at + 1;
+            }
+            offset
+        }
+        "IDE0040" | "IDE0036" => declared_name_offset(source, skip_ws(offset)).unwrap_or(offset),
+        "IDE0011" => statement_keyword_offset(source, offset).map_or(offset, |(at, _)| at),
+        _ => skip_ws(offset),
+    }
+}
+
+/// The name a member or type declaration starting at `start` declares: the last identifier
+/// before its parameter list, type parameters, body, initializer or base list.
+fn declared_name_offset(source: &str, start: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let mut i = start;
+    let mut last_identifier = None;
+    let mut bracket_depth = 0usize;
+    while i < bytes.len() {
+        let c = bytes[i];
+        match c {
+            b'[' if last_identifier.is_none() || bracket_depth > 0 => bracket_depth += 1,
+            b']' if bracket_depth > 0 => bracket_depth -= 1,
+            _ if bracket_depth > 0 => {}
+            b'(' | b'{' | b';' | b'=' | b'<' | b'[' | b':' | b',' => return last_identifier,
+            b'/' if bytes.get(i + 1).is_some_and(|n| *n == b'/' || *n == b'*') => return last_identifier,
+            c if c == b'_' || c == b'@' || c.is_ascii_alphabetic() || c >= 0x80 => {
+                let end = source[i..]
+                    .find(|ch: char| !(ch == '_' || ch == '@' || ch.is_alphanumeric()))
+                    .map_or(source.len(), |n| i + n);
+                last_identifier = Some(i);
+                i = end;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    last_identifier
+}
+
+/// The statement keyword nearest before `offset` (IDE0011's message names it).
+fn statement_keyword_before(source: &str, offset: usize) -> &'static str {
+    statement_keyword_offset(source, offset).map_or("if", |(_, k)| k)
+}
+
+fn statement_keyword_offset(source: &str, offset: usize) -> Option<(usize, &'static str)> {
+    const KEYWORDS: [&str; 9] = ["if", "else", "foreach", "for", "while", "do", "using", "lock", "fixed"];
+    let head = &source[..offset.min(source.len())];
+    let mut best: Option<(usize, &'static str)> = None;
+    for keyword in KEYWORDS {
+        let mut search = head;
+        while let Some(at) = search.rfind(keyword) {
+            let before_ok = at == 0 || !search[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_');
+            let after = &head[at + keyword.len()..];
+            let after_ok = !after.starts_with(|c: char| c.is_alphanumeric() || c == '_');
+            if before_ok && after_ok {
+                if best.is_none_or(|(b, _)| at > b) {
+                    best = Some((at, keyword));
+                }
+                break;
+            }
+            search = &search[..at];
+        }
+    }
+    best
+}
+
+fn severity_word(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Error => "error",
+        Severity::Warning => "warning",
+        Severity::Suggestion => "info",
+        Severity::Silent | Severity::None => "hidden",
+    }
+}
+
+fn lint_severity_word(severity: LintSeverity) -> &'static str {
+    match severity {
+        LintSeverity::Error => "error",
+        LintSeverity::Warning => "warning",
+        LintSeverity::Info => "info",
     }
 }
 
@@ -1013,29 +1624,31 @@ fn filter_naming_diags(
     diags: Vec<LintDiagnostic>,
     severity_filter: Option<MinSeverity>,
 ) -> Vec<LintDiagnostic> {
-    match severity_filter {
-        Some(min_sev) => diags
-            .into_iter()
-            .filter(|d| min_sev.matches_lint_severity(d.severity))
-            .collect(),
-        None => diags,
-    }
+    // Like dotnet, only diagnostics at or above `--severity` (default `warn`) are reported.
+    let min_sev = severity_filter.unwrap_or(MinSeverity::Warn);
+    diags
+        .into_iter()
+        .filter(|d| min_sev.matches_lint_severity(d.severity))
+        .collect()
 }
 
+/// `ReportWriter.GetReportFilePath`: a path ending in `.json` is the file, `.` is
+/// `format-report.json` in the current directory, anything else a directory to put it in.
 fn resolve_report_path(raw: &Path) -> PathBuf {
     let raw_str = raw.to_string_lossy();
-    let is_dir_hint = raw_str.ends_with('/')
-        || raw_str.ends_with('\\')
-        || raw.is_dir()
-        || raw.extension().is_none();
-    if is_dir_hint {
-        raw.join("format-report.json")
-    } else {
+    if raw_str.ends_with(".json") {
         raw.to_path_buf()
+    } else if raw_str == "." {
+        std::env::current_dir()
+            .map_or_else(|_| PathBuf::from("format-report.json"), |cwd| cwd.join("format-report.json"))
+    } else {
+        raw.join("format-report.json")
     }
 }
 
-fn write_format_report(report_path: &Path, outcomes: &[FileFormatOutcome]) -> io::Result<()> {
+/// Writes the report like dotnet's `ReportWriter`: `System.Text.Json` with indentation, one
+/// `FormattedFile` per entry (`DocumentId`, `FileName`, `FilePath`, `FileChanges`).
+fn write_format_report(report_path: &Path, entries: &[(&FileFormatOutcome, &[Issue])]) -> io::Result<()> {
     if let Some(parent) = report_path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -1043,62 +1656,87 @@ fn write_format_report(report_path: &Path, outcomes: &[FileFormatOutcome]) -> io
     }
 
     let mut out = String::from("[");
-    let mut first_file = true;
-
-    for outcome in outcomes {
-        if outcome.error.is_some() || outcome.report_changes.is_empty() {
-            continue;
-        }
-        if !first_file {
+    for (n, (outcome, issues)) in entries.iter().enumerate() {
+        if n > 0 {
             out.push(',');
         }
-        first_file = false;
-
         let file_name = outcome
             .path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("");
-        let file_path = outcome.abs_path.to_string_lossy();
-
-        out.push_str("\n  {\n");
-        out.push_str(&format!(
-            "    \"FileName\": \"{}\",\n",
-            json_escape(file_name)
-        ));
-        out.push_str(&format!(
-            "    \"FilePath\": \"{}\",\n",
-            json_escape(&file_path)
-        ));
+        out.push_str("\n  {\n    \"DocumentId\": {\n      \"ProjectId\": {\n");
+        out.push_str(&format!("        \"Id\": \"{}\"\n      }},\n", stable_guid(&outcome.project_display)));
+        out.push_str(&format!("      \"Id\": \"{}\"\n    }},\n", stable_guid(&outcome.display_path)));
+        out.push_str(&format!("    \"FileName\": \"{}\",\n", dotnet_json_escape(file_name)));
+        out.push_str(&format!("    \"FilePath\": \"{}\",\n", dotnet_json_escape(&outcome.display_path)));
         out.push_str("    \"FileChanges\": [");
-
-        for (idx, change) in outcome.report_changes.iter().enumerate() {
+        for (idx, issue) in issues.iter().enumerate() {
             if idx > 0 {
                 out.push(',');
             }
             out.push_str("\n      {\n");
-            out.push_str(&format!("        \"LineNumber\": {},\n", change.line_number));
-            out.push_str(&format!("        \"CharNumber\": {},\n", change.char_number));
-            out.push_str(&format!(
-                "        \"DiagnosticId\": \"{}\",\n",
-                json_escape(&change.diagnostic_id)
-            ));
+            out.push_str(&format!("        \"LineNumber\": {},\n", issue.line));
+            out.push_str(&format!("        \"CharNumber\": {},\n", issue.column));
+            out.push_str(&format!("        \"DiagnosticId\": \"{}\",\n", dotnet_json_escape(&issue.id)));
             out.push_str(&format!(
                 "        \"FormatDescription\": \"{}\"\n",
-                json_escape(&change.format_description)
+                dotnet_json_escape(&issue.description)
             ));
             out.push_str("      }");
         }
-
         out.push_str("\n    ]\n  }");
     }
-
-    if !first_file {
+    if !entries.is_empty() {
         out.push('\n');
     }
-    out.push_str("]\n");
+    out.push(']');
 
     fs::write(report_path, out)
+}
+
+/// A GUID derived from `key` (dotnet's `DocumentId`s are random per run; csfmt's are stable).
+fn stable_guid(key: &str) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let half = |seed: u64| {
+        let mut h = DefaultHasher::new();
+        seed.hash(&mut h);
+        key.hash(&mut h);
+        h.finish()
+    };
+    let (a, b) = (half(0x6373_666d_7401), half(0x6373_666d_7402));
+    format!(
+        "{:08x}-{:04x}-4{:03x}-{:04x}-{:012x}",
+        a >> 32,
+        (a >> 16) & 0xffff,
+        a & 0xfff,
+        0x8000 | ((b >> 48) & 0x3fff),
+        b & 0xffff_ffff_ffff
+    )
+}
+
+/// `System.Text.Json`'s default escaping (`JavaScriptEncoder.Default`): HTML-sensitive
+/// characters and everything outside printable ASCII become `\uXXXX`.
+fn dotnet_json_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            ' '..='~' if !matches!(ch, '"' | '&' | '\'' | '+' | '<' | '>' | '`') => out.push(ch),
+            _ => {
+                let mut units = [0u16; 2];
+                for unit in ch.encode_utf16(&mut units) {
+                    out.push_str(&format!("\\u{unit:04X}"));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Fast leading-header check matching Roslyn's `<auto-generated>` / `<autogenerated>`
@@ -1150,26 +1788,84 @@ fn configure_fix_options(
     options.fix_excluded_diagnostics = exclude_diagnostics.to_vec();
 }
 
-/// Mirrors `dotnet format` when no workspace argument is given: the current directory
-/// must contain exactly one solution or project file (use `--folder` otherwise).
-fn ensure_workspace_in_current_dir() -> Result<(), String> {
-    let cwd = std::env::current_dir().map_err(|e| format!("cannot read current directory: {e}"))?;
-    let entries = fs::read_dir(&cwd).map_err(|e| format!("cannot read {}: {e}", cwd.display()))?;
-    let found = entries.flatten().any(|entry| {
-        entry.path().is_file()
-            && entry
-                .path()
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "sln" | "slnx" | "csproj"))
-    });
-    if found {
-        Ok(())
-    } else {
-        Err(format!(
-            "could not find a solution (.sln/.slnx) or project (.csproj) file in '{}'. \
-             Pass a workspace path, a file, or use --folder to format a directory.",
-            cwd.display()
-        ))
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn change_messages_are_dotnet_formats() {
+        // `DocumentFormatter.BuildChangeMessage`, as dotnet format (SDK 10.0.401) prints it.
+        assert_eq!(change_message("   ", "\n    "), "Replace 3 characters with '\\n\\s\\s\\s\\s'.");
+        assert_eq!(change_message("", "\t\r\n"), "Insert '\\t\\r\\n'.");
+        assert_eq!(change_message("  ", ""), "Delete 2 characters.");
+    }
+
+    #[test]
+    fn final_newline_and_end_of_line_replay_dotnet_formatters() {
+        assert_eq!(final_newline("a\nb", Some(true), "\r\n"), "a\nb\r\n");
+        assert_eq!(final_newline("a\n\n", Some(false), "\n"), "a");
+        assert_eq!(final_newline("a", None, "\n"), "a");
+        let (text, replaced) = end_of_lines("a\nb\r\nc\rd", "\r\n");
+        assert_eq!(text, "a\r\nb\r\nc\r\nd");
+        assert_eq!(replaced, vec![(1, "\n"), (6, "\r")]);
+    }
+
+    #[test]
+    fn utf16_columns_like_roslyn() {
+        let text = "// é😀x\nab";
+        let index = LineIndex::new(text);
+        // `x` is after 3 + 1 + 2 UTF-16 units.
+        assert_eq!(utf16_line_col(text, &index, text.find('x').unwrap()), (1, 7));
+        assert_eq!(utf16_line_col(text, &index, text.find('b').unwrap()), (2, 2));
+    }
+
+    #[test]
+    fn report_json_escapes_like_system_text_json() {
+        assert_eq!(
+            dotnet_json_escape("Insert '\\s'. <a & \"b\"> +`é😀\n"),
+            "Insert \\u0027\\\\s\\u0027. \\u003Ca \\u0026 \\u0022b\\u0022\\u003E \\u002B\\u0060\\u00E9\\uD83D\\uDE00\\n"
+        );
+    }
+
+    #[test]
+    fn report_paths_follow_report_writer() {
+        assert_eq!(resolve_report_path(Path::new("out/r.json")), PathBuf::from("out/r.json"));
+        assert_eq!(resolve_report_path(Path::new("out")), PathBuf::from("out/format-report.json"));
+        assert!(resolve_report_path(Path::new(".")).ends_with("format-report.json"));
+    }
+
+    #[test]
+    fn report_has_dotnet_layout() {
+        let dir = std::env::temp_dir().join(format!("csfmt-report-{}", std::process::id()));
+        let path = dir.join("r.json");
+        let mut outcome = FileFormatOutcome::unchanged(Path::new("A.cs"), "/w/A.cs".to_string(), "/w/P.csproj".to_string());
+        outcome.changed = true;
+        let issues = vec![Issue::formatter(1, 1, "WHITESPACE", "Fix whitespace formatting.".to_string())];
+        write_format_report(&path, &[(&outcome, &issues)]).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        let guid = |key: &str| stable_guid(key);
+        assert_eq!(
+            text,
+            format!(
+                "[\n  {{\n    \"DocumentId\": {{\n      \"ProjectId\": {{\n        \"Id\": \"{}\"\n      }},\n      \"Id\": \"{}\"\n    }},\n    \"FileName\": \"A.cs\",\n    \"FilePath\": \"/w/A.cs\",\n    \"FileChanges\": [\n      {{\n        \"LineNumber\": 1,\n        \"CharNumber\": 1,\n        \"DiagnosticId\": \"WHITESPACE\",\n        \"FormatDescription\": \"Fix whitespace formatting.\"\n      }}\n    ]\n  }}\n]",
+                guid("/w/P.csproj"),
+                guid("/w/A.cs")
+            )
+        );
+        assert_eq!(guid("x").len(), 36);
+        assert_eq!(&guid("x")[14..15], "4");
+    }
+
+    #[test]
+    fn diagnostics_are_located_like_the_analyzers() {
+        let source = "namespace N\n{\n    class C   {\n  int M()   { return 1; }\n    }\n}\n";
+        // dotnet format style: IDE0161 at (1,11), IDE0040 at (3,11) and (4,7).
+        assert_eq!(diagnostic_offset("IDE0161", source, 0), 10);
+        let line3 = source.find("class").unwrap();
+        assert_eq!(diagnostic_offset("IDE0040", source, line3), source.find("C   {").unwrap());
+        let line4 = source.find("int").unwrap();
+        assert_eq!(diagnostic_offset("IDE0040", source, line4), source.find("M()").unwrap());
+        assert_eq!(statement_keyword_before("if (a) b(); else c();", 17), "else");
     }
 }

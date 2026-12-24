@@ -114,6 +114,9 @@ pub struct DiscoveredFile {
     /// `dotnet format style` sees of the rest of the compilation (IDE0040 takes a partial
     /// type's accessibility from all its parts). `None` for folders and loose files.
     pub project_build: Option<Arc<ProjectBuildFiles>>,
+    /// The project of that first build (`None` for folders and loose files): `dotnet
+    /// format` names it after each issue it logs.
+    pub project_path: Option<PathBuf>,
 }
 
 /// The `.cs` files of one project build and its preprocessor symbols.
@@ -209,6 +212,7 @@ fn discover_workspace_files_inner(
         mut lang_map,
         mut targets_map,
         mut build_map,
+        mut project_map,
         all_globals,
         projects_count,
         workspaces,
@@ -228,6 +232,7 @@ fn discover_workspace_files_inner(
             }
             DiscoveredFile {
                 project_build: build_map.remove(&path),
+                project_path: project_map.remove(&path),
                 preprocessor_symbols,
                 language_version,
                 other_targets,
@@ -260,6 +265,8 @@ struct ScanAccumulator {
     targets_map: BTreeMap<PathBuf, Vec<(Vec<String>, u16)>>,
     /// File -> the first project build that compiles it.
     build_map: BTreeMap<PathBuf, Arc<ProjectBuildFiles>>,
+    /// File -> the project of that build.
+    project_map: BTreeMap<PathBuf, PathBuf>,
     all_globals: BTreeSet<PathBuf>,
     projects_count: usize,
     workspaces: Vec<(WorkspaceKind, PathBuf)>,
@@ -277,6 +284,7 @@ fn absorb_discovery(
         lang_map,
         targets_map,
         build_map,
+        project_map,
         all_globals,
         projects_count,
         workspaces,
@@ -310,6 +318,7 @@ fn absorb_discovery(
                         symbol_map.insert(file.clone(), build.preprocessor_symbols.clone());
                         lang_map.insert(file.clone(), build.language_version);
                         build_map.insert(file.clone(), Arc::clone(&build_files));
+                        project_map.insert(file.clone(), proj.path.clone());
                     }
                     // `dotnet format style` runs the analyzers of every build that compiles
                     // the file and merges their fixes.
@@ -393,6 +402,7 @@ fn is_workspace_file(path: &Path) -> bool {
         .is_some_and(|ext| {
             ext.eq_ignore_ascii_case("sln")
                 || ext.eq_ignore_ascii_case("slnx")
+                || ext.eq_ignore_ascii_case("slnf")
                 || ext.eq_ignore_ascii_case("csproj")
         })
 }
