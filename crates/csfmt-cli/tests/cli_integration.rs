@@ -1597,6 +1597,33 @@ fn only_active_preprocessor_branches_are_formatted_like_dotnet_format() {
 }
 
 #[test]
+fn style_gives_partial_types_the_accessibility_of_their_other_parts() {
+    // `dotnet format style P.csproj` (SDK 10.0.401) output: IDE0040's fix gives a part
+    // without accessibility the merged symbol's, which another file of the project states
+    // (`X`, `S`, `Z<T>.N2`), else the default (`Y`, `W`, `Z`, `Z<T>.N3`).
+    let cases = [
+        ("A.cs", "namespace P.Q\n{\n    public partial class X { }\n    partial class Y { }\n    public partial class Z<T>\n    {\n        protected internal partial class N2 { }\n        partial class N3 { }\n    }\n    partial struct S { }\n    sealed partial class W { }\n}\n", "namespace P.Q\n{\n    public partial class X { }\n    internal partial class Y { }\n    public partial class Z<T>\n    {\n        protected internal partial class N2 { }\n        private partial class N3 { }\n    }\n    public partial struct S { }\n    internal sealed partial class W { }\n}\n"),
+        ("B.cs", "namespace P.Q;\n\npartial class X { }\npartial class Z<T>\n{\n    partial class N2 { }\n    partial class N3 { }\n}\npublic partial struct S { }\npartial class Z { }\n", "namespace P.Q;\n\npublic partial class X { }\npublic partial class Z<T>\n{\n    protected internal partial class N2 { }\n    private partial class N3 { }\n}\npublic partial struct S { }\ninternal partial class Z { }\n"),
+        ("C.cs", "namespace P\n{\n    namespace Q\n    {\n        static partial class W { }\n    }\n}\n", "namespace P\n{\n    namespace Q\n    {\n        internal static partial class W { }\n    }\n}\n"),
+    ];
+    let project = TempDir::new("partial_accessibility");
+    project.write(
+        ".editorconfig",
+        "root = true\n[*.cs]\ndotnet_style_require_accessibility_modifiers = always:warning\ndotnet_diagnostic.IDE0040.severity = warning\n",
+    );
+    project.write(
+        "P.csproj",
+        "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>\n</Project>\n",
+    );
+    let paths: Vec<_> = cases.iter().map(|(name, input, _)| project.write(name, input)).collect();
+    let out = run_csfmt(&["style", project.path().join("P.csproj").to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    for (path, (_, _, expected)) in paths.iter().zip(&cases) {
+        assert_eq!(&fs::read_to_string(path).unwrap(), expected, "{}", path.display());
+    }
+}
+
+#[test]
 fn solution_documents_use_the_first_build_that_compiles_them() {
     // Checked with `dotnet format whitespace` (SDK 10.0.401): a document is formatted once,
     // with the symbols of the first build that compiles it, in solution order then target

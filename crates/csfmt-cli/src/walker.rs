@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use csfmt_config::{
     ProjectError, WorkspaceDiscovery, WorkspaceKind, WorkspaceTarget, glob_match,
@@ -112,6 +113,17 @@ pub struct DiscoveredFile {
     /// The `<NoWarn>` ids of the same project build: diagnostics `dotnet format` does not
     /// report, so it does not fix them.
     pub suppressed_diagnostics: Vec<String>,
+    /// The files and symbols of that first project build, shared by its files: what
+    /// `dotnet format style` sees of the rest of the compilation (IDE0040 takes a partial
+    /// type's accessibility from all its parts). `None` for folders and loose files.
+    pub project_build: Option<Arc<ProjectBuildFiles>>,
+}
+
+/// The `.cs` files of one project build and its preprocessor symbols.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectBuildFiles {
+    pub files: Vec<PathBuf>,
+    pub preprocessor_symbols: Vec<String>,
 }
 
 /// Summary of a workspace discovery pass across one or more CLI targets.
@@ -200,6 +212,7 @@ fn discover_workspace_files_inner(
         mut lang_map,
         mut targets_map,
         mut no_warn_map,
+        mut build_map,
         all_globals,
         projects_count,
         workspaces,
@@ -219,6 +232,7 @@ fn discover_workspace_files_inner(
             }
             DiscoveredFile {
                 suppressed_diagnostics: no_warn_map.remove(&path).unwrap_or_default(),
+                project_build: build_map.remove(&path),
                 preprocessor_symbols,
                 language_version,
                 other_targets,
@@ -251,6 +265,8 @@ struct ScanAccumulator {
     targets_map: BTreeMap<PathBuf, Vec<(Vec<String>, u16)>>,
     /// File -> `<NoWarn>` ids of the first project build that compiles it.
     no_warn_map: BTreeMap<PathBuf, Vec<String>>,
+    /// File -> the first project build that compiles it.
+    build_map: BTreeMap<PathBuf, Arc<ProjectBuildFiles>>,
     all_globals: BTreeSet<PathBuf>,
     projects_count: usize,
     workspaces: Vec<(WorkspaceKind, PathBuf)>,
@@ -268,6 +284,7 @@ fn absorb_discovery(
         lang_map,
         targets_map,
         no_warn_map,
+        build_map,
         all_globals,
         projects_count,
         workspaces,
@@ -292,11 +309,16 @@ fn absorb_discovery(
             // frameworks) is formatted once, with the parse options of the first build
             // that compiles it, in solution then target framework order.
             for build in &proj.builds {
+                let build_files = Arc::new(ProjectBuildFiles {
+                    files: build.files.clone(),
+                    preprocessor_symbols: build.preprocessor_symbols.clone(),
+                });
                 for file in build.files.iter().filter(|f| matched.contains(f)) {
                     if !symbol_map.contains_key(file) {
                         symbol_map.insert(file.clone(), build.preprocessor_symbols.clone());
                         lang_map.insert(file.clone(), build.language_version);
                         no_warn_map.insert(file.clone(), build.no_warn.clone());
+                        build_map.insert(file.clone(), Arc::clone(&build_files));
                     }
                     // `dotnet format style` runs the analyzers of every build that compiles
                     // the file and merges their fixes.

@@ -482,6 +482,11 @@ pub struct FormatOptions {
     /// Diagnostic ids the owning project suppresses (`<NoWarn>`): `dotnet format style`
     /// does not fix them, whatever their configured severity.
     pub suppressed_diagnostics: Vec<String>,
+    /// The accessibility the parts of each partial type of the owning project declare
+    /// (qualified name with arities, as `csfmt_format::declared_partial_type_accessibilities`
+    /// writes it, to its keywords). IDE0040's fix gives a partial type part without one the
+    /// accessibility of the merged symbol. `None` when the project's files are not known.
+    pub partial_type_accessibility: Option<std::sync::Arc<BTreeMap<String, String>>>,
 }
 
 impl Default for FormatOptions {
@@ -590,6 +595,7 @@ impl Default for FormatOptions {
             rewritten_whitespace_newline: None,
             language_version: None,
             suppressed_diagnostics: Vec::new(),
+            partial_type_accessibility: None,
         }
     }
 }
