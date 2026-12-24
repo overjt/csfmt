@@ -720,7 +720,7 @@ dotnet_naming_style.begins_with_i.capitalization = pascal_case
     assert_eq!(out.status.code(), Some(2));
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("[IDE1006]") && stdout.contains("BadService"),
+        stdout.contains("[IDE1006]") && stdout.contains("Naming rule violation: Missing prefix: 'I'"),
         "expected IDE1006 diagnostic for BadService:\n{stdout}"
     );
 

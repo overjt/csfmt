@@ -249,6 +249,78 @@ impl NamingStyle {
         }
     }
 
+    /// Why `ident` breaks this style, in Roslyn's words (`NamingStyle.IsNameCompliant`, the
+    /// text of IDE1006's "Naming rule violation: {0}"). `None` when Roslyn finds no fault.
+    pub fn failure_reason(&self, ident: &str) -> Option<String> {
+        let name = strip_verbatim_at(ident, &self.required_prefix);
+        let (prefix, suffix) = (self.required_prefix.as_str(), self.required_suffix.as_str());
+        if !name.starts_with(prefix) {
+            return Some(format!("Missing prefix: '{prefix}'"));
+        }
+        if !name.ends_with(suffix) {
+            return Some(format!("Missing suffix: '{suffix}'"));
+        }
+        let utf16_len = |s: &str| s.encode_utf16().count();
+        if utf16_len(name) <= utf16_len(prefix) + utf16_len(suffix) {
+            return None;
+        }
+        let (common, rest) = strip_common_prefixes(&name[prefix.len()..]);
+        if !common.is_empty() {
+            return Some(if prefix.is_empty() {
+                format!("Prefix '{common}' is not expected")
+            } else {
+                format!("Prefix '{common}' does not match expected prefix '{prefix}'")
+            });
+        }
+        let base = rest.strip_suffix(suffix).unwrap_or(rest);
+        let words: Vec<&str> = if self.word_separator.is_empty() {
+            vec![base]
+        } else {
+            base.split(self.word_separator.as_str()).filter(|w| !w.is_empty()).collect()
+        };
+        let has_casing = |c: char| c.to_lowercase().ne(c.to_uppercase());
+        let first_lower = |w: &str| w.chars().next().is_none_or(|c| !has_casing(c) || c.is_lowercase());
+        let first_upper = |w: &str| w.chars().next().is_none_or(|c| !has_casing(c) || c.is_uppercase());
+        let all_upper = |w: &str| w.chars().all(|c| !has_casing(c) || c.is_uppercase());
+        let all_lower = |w: &str| w.chars().all(|c| !has_casing(c) || c.is_lowercase());
+        let all_words = |check: &dyn Fn(&str) -> bool, message: &str| {
+            let bad: Vec<&str> = words.iter().copied().filter(|w| !check(w)).collect();
+            (!bad.is_empty()).then(|| format!("{message}: {}", bad.join(", ")))
+        };
+        let first_and_rest = |first: &dyn Fn(&str) -> bool, rest: &dyn Fn(&str) -> bool, first_message: &str, rest_message: &str| {
+            let mut reason = words
+                .first()
+                .filter(|w| !first(w))
+                .map(|w| format!("The first word, '{w}', must begin with {first_message}"));
+            let bad: Vec<&str> = words.iter().skip(1).copied().filter(|w| !rest(w)).collect();
+            if !bad.is_empty() {
+                let rest_reason = format!("These non-leading words must begin with {rest_message}: {}", bad.join(", "));
+                reason = Some(match reason {
+                    Some(first) => format!("{first}\n{rest_reason}"),
+                    None => rest_reason,
+                });
+            }
+            reason
+        };
+        match self.capitalization {
+            Capitalization::PascalCase => all_words(&first_upper, "These words must begin with upper case characters"),
+            Capitalization::AllUpper => all_words(&all_upper, "These words cannot contain lower case characters"),
+            Capitalization::AllLower => all_words(&all_lower, "These words cannot contain upper case characters"),
+            Capitalization::CamelCase => first_and_rest(
+                &first_lower,
+                &first_upper,
+                "a lower case character",
+                "an upper case letter",
+            ),
+            Capitalization::FirstWordUpper => first_and_rest(
+                &first_upper,
+                &first_lower,
+                "an upper case character",
+                "a lowercase letter",
+            ),
+        }
+    }
+
     /// Produces a compliant identifier suggestion for `ident` according to this
     /// naming style. Returns `ident` unchanged if it already matches.
     pub fn suggest(&self, ident: &str) -> String {
@@ -579,6 +651,21 @@ fn parse_list<T>(val: &str, parser: fn(&str) -> Option<T>) -> Vec<T> {
         .collect()
 }
 
+/// Roslyn's `NamingStyle.StripCommonPrefixes`: leading `m_`, `s_`, `t_` and `_` (not before
+/// a digit). Returns the prefix and the rest.
+fn strip_common_prefixes(name: &str) -> (&str, &str) {
+    let bytes = name.as_bytes();
+    let mut index = 0;
+    while index + 1 < bytes.len() {
+        match bytes[index].to_ascii_lowercase() {
+            b'm' | b's' | b't' if index + 2 < bytes.len() && bytes[index + 1] == b'_' => index += 1,
+            b'_' if !bytes[index + 1].is_ascii_digit() => index += 1,
+            _ => break,
+        }
+    }
+    name.split_at(index)
+}
+
 fn strip_verbatim_at<'a>(ident: &'a str, required_prefix: &str) -> &'a str {
     if !required_prefix.starts_with('@') {
         ident.strip_prefix('@').unwrap_or(ident)
@@ -667,4 +754,61 @@ fn to_pascal_word(word: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn style(capitalization: Capitalization, prefix: &str, suffix: &str, separator: &str) -> NamingStyle {
+        NamingStyle {
+            name: "s".to_string(),
+            capitalization,
+            required_prefix: prefix.to_string(),
+            required_suffix: suffix.to_string(),
+            word_separator: separator.to_string(),
+        }
+    }
+
+    #[test]
+    fn failure_reasons_are_roslyns() {
+        // `dotnet format style --verify-no-changes` (SDK 10.0.401) on `public int m()` with a
+        // pascal_case method rule: "Naming rule violation: These words must begin with upper
+        // case characters: m".
+        let pascal = style(Capitalization::PascalCase, "", "", "");
+        assert_eq!(
+            pascal.failure_reason("m").as_deref(),
+            Some("These words must begin with upper case characters: m")
+        );
+        assert_eq!(pascal.failure_reason("M"), None);
+        assert_eq!(pascal.failure_reason("_badStatic").as_deref(), Some("Prefix '_' is not expected"));
+        assert_eq!(pascal.failure_reason("m_value").as_deref(), Some("Prefix 'm_' is not expected"));
+
+        let interface = style(Capitalization::PascalCase, "I", "", "");
+        assert_eq!(interface.failure_reason("Policy").as_deref(), Some("Missing prefix: 'I'"));
+        let field = style(Capitalization::CamelCase, "_", "", "");
+        assert_eq!(field.failure_reason("BadArray").as_deref(), Some("Missing prefix: '_'"));
+        assert_eq!(
+            field.failure_reason("_BadArray").as_deref(),
+            Some("The first word, 'BadArray', must begin with a lower case character")
+        );
+        let asynchronous = style(Capitalization::PascalCase, "", "Async", "");
+        assert_eq!(asynchronous.failure_reason("Fetch").as_deref(), Some("Missing suffix: 'Async'"));
+
+        let constants = style(Capitalization::AllUpper, "", "", "_");
+        assert_eq!(
+            constants.failure_reason("max_Retries").as_deref(),
+            Some("These words cannot contain lower case characters: max, Retries")
+        );
+        let camel = style(Capitalization::CamelCase, "", "", "_");
+        assert_eq!(
+            camel.failure_reason("Big_small").as_deref(),
+            Some("The first word, 'Big', must begin with a lower case character\nThese non-leading words must begin with an upper case letter: small")
+        );
+        let first_upper = style(Capitalization::FirstWordUpper, "", "", "_");
+        assert_eq!(
+            first_upper.failure_reason("big_Small").as_deref(),
+            Some("The first word, 'big', must begin with an upper case character\nThese non-leading words must begin with a lowercase letter: Small")
+        );
+    }
 }

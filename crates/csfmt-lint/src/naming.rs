@@ -1036,8 +1036,12 @@ impl<'a> NamingChecker<'a> {
             return;
         }
 
+        // Roslyn's message ("Naming rule violation: {reason}"); csfmt's own where Roslyn's
+        // check would pass but csfmt's stricter one does not.
         let suggestion = rule.style.suggest(ident);
-        let message = if suggestion != ident {
+        let message = if let Some(reason) = rule.style.failure_reason(ident) {
+            format!("Naming rule violation: {reason}")
+        } else if suggestion != ident {
             format!(
                 "Naming rule violation ({}): '{}' should be '{}'",
                 rule.name, ident, suggestion
@@ -4241,20 +4245,20 @@ class Outer {
         assert_eq!(&src[diags[0].range.start..diags[0].range.end], "Policy");
         assert_eq!(
             diags[0].message,
-            "Naming rule violation (interface_should_be_begins_with_i): 'Policy' should be 'IPolicy'"
+            "Naming rule violation: Missing prefix: 'I'"
         );
         assert!(diags[0].fix.is_none());
 
         assert_eq!((diags[1].line, diags[1].column), (3, 11));
         assert_eq!(
             diags[1].message,
-            "Naming rule violation (interface_should_be_begins_with_i): 'InternalService' should be 'IInternalService'"
+            "Naming rule violation: These words must begin with upper case characters: nternalService"
         );
 
         assert_eq!((diags[2].line, diags[2].column), (5, 15));
         assert_eq!(
             diags[2].message,
-            "Naming rule violation (interface_should_be_begins_with_i): 'badNested' should be 'IBadNested'"
+            "Naming rule violation: Missing prefix: 'I'"
         );
     }
 
@@ -4296,7 +4300,7 @@ dotnet_naming_style.underscore_camel.capitalization = camel_case
         assert_eq!((diags[0].line, diags[0].column), (4, 19));
         assert_eq!(
             diags[0].message,
-            "Naming rule violation (private_fields_underscore): 'BadArray' should be '_badArray'"
+            "Naming rule violation: Missing prefix: '_'"
         );
 
         assert_eq!(&src[diags[1].range.start..diags[1].range.end], "BadTuple");
@@ -4309,14 +4313,14 @@ dotnet_naming_style.underscore_camel.capitalization = camel_case
         assert_eq!((diags[2].line, diags[2].column), (6, 9));
         assert_eq!(
             diags[2].message,
-            "Naming rule violation (private_fields_underscore): 'implicitPrivate' should be '_implicitPrivate'"
+            "Naming rule violation: Missing prefix: '_'"
         );
 
         assert_eq!(&src[diags[3].range.start..diags[3].range.end], "BadThird");
         assert_eq!((diags[3].line, diags[3].column), (6, 45));
         assert_eq!(
             diags[3].message,
-            "Naming rule violation (private_fields_underscore): 'BadThird' should be '_badThird'"
+            "Naming rule violation: Missing prefix: '_'"
         );
     }
 
@@ -4369,31 +4373,31 @@ dotnet_naming_style.static_prefix_style.capitalization = pascal_case
 
         assert_eq!(
             diags[0].message,
-            "Naming rule violation (static_fields_should_have_prefix): '_badStatic' should be 'BadStatic'"
+            "Naming rule violation: Prefix '_' is not expected"
         );
         assert_eq!((diags[0].line, diags[0].column), (3, 24));
 
         assert_eq!(
             diags[1].message,
-            "Naming rule violation (static_fields_should_have_prefix): 'badInternalStatic' should be 'BadInternalStatic'"
+            "Naming rule violation: These words must begin with upper case characters: badInternalStatic"
         );
         assert_eq!((diags[1].line, diags[1].column), (4, 28));
 
         assert_eq!(
             diags[2].message,
-            "Naming rule violation (static_fields_should_have_prefix): 'badPrivateProtected' should be 'BadPrivateProtected'"
+            "Naming rule violation: These words must begin with upper case characters: badPrivateProtected"
         );
         assert_eq!((diags[2].line, diags[2].column), (5, 34));
 
         assert_eq!(
             diags[3].message,
-            "Naming rule violation (static_fields_should_have_prefix): 'badReversedMods' should be 'BadReversedMods'"
+            "Naming rule violation: These words must begin with upper case characters: badReversedMods"
         );
         assert_eq!((diags[3].line, diags[3].column), (6, 34));
 
         assert_eq!(
             diags[4].message,
-            "Naming rule violation (private_fields_should_have_underscore): 'BadInstance' should be '_badInstance'"
+            "Naming rule violation: Missing prefix: '_'"
         );
         assert_eq!((diags[4].line, diags[4].column), (10, 17));
     }
@@ -4438,14 +4442,14 @@ dotnet_naming_style.end_in_async.capitalization = pascal_case
         assert_eq!((diags[0].line, diags[0].column), (3, 28));
         assert_eq!(
             diags[0].message,
-            "Naming rule violation (async_methods_end_in_async): 'FetchData' should be 'FetchDataAsync'"
+            "Naming rule violation: Missing suffix: 'Async'"
         );
 
         assert_eq!(diags[1].severity, LintSeverity::Info);
         assert_eq!((diags[1].line, diags[1].column), (7, 20));
         assert_eq!(
             diags[1].message,
-            "Naming rule violation (async_methods_end_in_async): 'helper' should be 'HelperAsync'"
+            "Naming rule violation: Missing suffix: 'Async'"
         );
     }
 
@@ -4492,13 +4496,13 @@ dotnet_naming_style.all_upper_snake.word_separator = _
         assert_eq!(diags[0].severity, LintSeverity::Error);
         assert_eq!(
             diags[0].message,
-            "Naming rule violation (constants_all_upper): 'maxRetries' should be 'MAX_RETRIES'"
+            "Naming rule violation: These words cannot contain lower case characters: maxRetries"
         );
 
         assert_eq!(diags[1].severity, LintSeverity::Warning);
         assert_eq!(
             diags[1].message,
-            "Naming rule violation (static_fields): 'BadStatic' should be 's_badStatic'"
+            "Naming rule violation: Missing prefix: 's_'"
         );
 
         // Also test PascalCase constants
@@ -4520,7 +4524,7 @@ dotnet_naming_style.pascal.capitalization = pascal_case
         assert_eq!(diags2.len(), 1);
         assert_eq!(
             diags2[0].message,
-            "Naming rule violation (constants_pascal): 'bad_const' should be 'BadConst'"
+            "Naming rule violation: These words must begin with upper case characters: bad_const"
         );
     }
 
@@ -4583,8 +4587,10 @@ public class Service(int BadPrimaryParam) {
             "diagnostics: {diags:?}"
         );
         // Verify record positional parameter `badProp` was checked against property rule, not parameter rule!
-        assert!(diags[1].message.contains("public_properties_pascal"));
-        assert!(diags[1].message.contains("'BadProp'"));
+        assert_eq!(
+            diags[1].message,
+            "Naming rule violation: These words must begin with upper case characters: badProp"
+        );
     }
 
     // =========================================================================
