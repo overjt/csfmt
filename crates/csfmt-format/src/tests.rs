@@ -3904,8 +3904,8 @@ fn razor_style_mode_and_crlf_and_empty_blocks() {
 #[test]
 fn style_ide0054_ide0074_prefer_compound_assignment_and_guards() {
     // Checked with dotnet format style: `x = x + 1` / `obj.Value = obj.Value + 1` become
-    // `x++` / `obj.Value++`; the guards stay (dotnet also writes `x++` for
-    // `x = /* keep */ x + 1`, dropping the comment: csfmt keeps that statement).
+    // `x++` / `obj.Value++`; the guards stay; `x = /* keep */ x + 1` is `x++` (the fix drops
+    // the trivia of the tokens it removes).
     let input = r#"class C
 {
     private int _field;
@@ -3972,7 +3972,7 @@ fn style_ide0054_ide0074_prefer_compound_assignment_and_guards() {
         arr[i++] = arr[i++] + 1;
         GetObj().Value = GetObj().Value + 1;
         var f = new Foo { Value = Value + 1 };
-        x = /* keep */ x + 1;
+        x++;
     }
 }
 "#;
@@ -14791,11 +14791,10 @@ fn code_style_leaves_top_level_partial_types_another_file_may_declare() {
 
 #[test]
 fn code_style_compound_assignment_of_one_is_increment_or_decrement() {
-    // dotnet format style output, except `f = f + One`: dotnet writes `f++` (the constant's
-    // value is 1), which needs binding; csfmt writes `f += One`.
+    // dotnet format style output (`f = f + One`: the constant's value is 1, `f++`).
     let options = code_style_options("dotnet_style_prefer_compound_assignment = true:warning");
     let input = "enum E { A, B }\nclass C\n{\n    const int One = 1;\n    int f; long l; double d; decimal m; string s = \"\"; E e; char c; float g;\n    int P { get; set; }\n    void M(int p, uint u)\n    {\n        var v = 0;\n        f = f + 1;\n        f = f - 1;\n        l = l + 1L;\n        l = l + 1;\n        d = d + 1.0;\n        d = d + 1;\n        m = m + 1m;\n        s = s + 1;\n        e = e + 1;\n        g = g + 1f;\n        p = p + 1;\n        u = u + 1u;\n        v = v + 1;\n        P = P + 1;\n        f = f + One;\n        f = f + 0x1;\n        f = f + -1;\n        f = f - -1;\n        f = f + 2;\n        f = f + (1);\n    }\n}\n";
-    assert_eq!(format_str_with_mode(input, &options, FormatMode::CodeStyle).formatted, "enum E { A, B }\nclass C\n{\n    const int One = 1;\n    int f; long l; double d; decimal m; string s = \"\"; E e; char c; float g;\n    int P { get; set; }\n    void M(int p, uint u)\n    {\n        var v = 0;\n        f++;\n        f--;\n        l++;\n        l++;\n        d++;\n        d++;\n        m++;\n        s++;\n        e++;\n        g++;\n        p++;\n        u++;\n        v++;\n        P++;\n        f += One;\n        f++;\n        f--;\n        f++;\n        f += 2;\n        f++;\n    }\n}\n");
+    assert_eq!(format_str_with_mode(input, &options, FormatMode::CodeStyle).formatted, "enum E { A, B }\nclass C\n{\n    const int One = 1;\n    int f; long l; double d; decimal m; string s = \"\"; E e; char c; float g;\n    int P { get; set; }\n    void M(int p, uint u)\n    {\n        var v = 0;\n        f++;\n        f--;\n        l++;\n        l++;\n        d++;\n        d++;\n        m++;\n        s++;\n        e++;\n        g++;\n        p++;\n        u++;\n        v++;\n        P++;\n        f++;\n        f++;\n        f--;\n        f++;\n        f += 2;\n        f++;\n    }\n}\n");
 }
 
 #[test]
@@ -14881,5 +14880,29 @@ fn code_style_moved_usings_end_with_roslyn_separator_line() {
         "using System;\nnamespace N\n{\n\n    class C {}\n}\n",
         "namespace N\n{\n    using System;\n\n    class C {}\n}\n",
         "end_of_line = lf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+}
+
+/// IDE0054: `x = (x + 1)` is `x++` (`WalkDownParentheses`), the comments of the removed
+/// tokens go, `>>>` is not converted, a unit `const` of the file is `++`, and the value of
+/// an assignment that is read becomes `++x`.
+#[test]
+fn code_style_ide0054_unparenthesizes_and_drops_the_trivia_of_the_removed_tokens() {
+    assert_code_style(
+        "class C1\n{\n    const int One = 1;\n    const int MinusOne = -1;\n    const int Two = 2;\n    int f;\n    int P { get; set; }\n    void M(int x, int[] a, C1 o)\n    {\n        x = x + One;\n        x = x - One;\n        x = x + MinusOne;\n        x = x + Two;\n        x = (x + 1);\n        x = ((x * 2));\n        x = /* c */ x + 1;\n        x = x /* d */ + 1;\n        x = x + /* e */ 1;\n        x = x + 1 /* g */;\n        x = /* c */ x + 3;\n        x = x /* d */ + 3;\n        x = x + /* e */ 3;\n        x = x +\n            3;\n        x = x\n            + 3;\n        a[0] = a[0] + 2;\n        o.f = o.f + 2;\n        o.P = o.P + 2;\n        this.f = this.f + 2;\n        f = f + 2;\n        P = P + 2;\n        x = x >>> 2;\n        x = x >> 2;\n        int y = x = x + 2;\n        M(x = x + 1, a, o);\n        for (int i = 0; i < 3; i = i + 1) { }\n        var z = (x = x + 1);\n    }\n}\n",
+        "class C1\n{\n    const int One = 1;\n    const int MinusOne = -1;\n    const int Two = 2;\n    int f;\n    int P { get; set; }\n    void M(int x, int[] a, C1 o)\n    {\n        x++;\n        x--;\n        x--;\n        x += Two;\n        x++;\n        x *= 2;\n        x++;\n        x++;\n        x++;\n        x++ /* g */;\n        x += /* c */ 3;\n        x += 3;\n        x += 3;\n        x += 3;\n        x += 3;\n        a[0] = a[0] + 2;\n        o.f += 2;\n        o.P += 2;\n        this.f += 2;\n        f += 2;\n        P += 2;\n        x = x >>> 2;\n        x >>= 2;\n        int y = x += 2;\n        M(++x, a, o);\n        for (int i = 0; i < 3; i++) { }\n        var z = (++x);\n    }\n}\n",
+        "dotnet_style_prefer_compound_assignment = true:warning\ndotnet_diagnostic.IDE0054.severity = warning\ndotnet_diagnostic.IDE0074.severity = warning",
+    );
+}
+
+/// IDE0054: `+=` takes the trivia of `=`; the right operand loses its leading whitespace
+/// and line breaks only; `++` keeps a comment after the left side; postfix in statements and
+/// `for` incrementors, prefix elsewhere.
+#[test]
+fn code_style_ide0054_keeps_the_trivia_of_the_equals_and_the_right_operand() {
+    assert_code_style(
+        "class C3\n{\n    int f;\n    C3 o;\n    int P { get; set; }\n    C3 Q { get; set; }\n    void M(int x, string s)\n    {\n        x /* k */ = x + 1;\n        x = x + 1; // t\n        x =\n            x + 3;\n        x = x + \n            // c\n            3;\n        x = x +\n            /* c */ 3;\n        x = (x) + 3;\n        x = x + (3);\n        x = (/* p */ x + 3);\n        s = s + 1;\n        s = s + \"a\";\n        o.o.f = o.o.f + 2;\n        o?.o.f.ToString();\n        x = x + +1;\n        x = x - -1;\n        x = x + 1u;\n        x = x * 1;\n        x = x+1;\n        x =x - 1;\n        x = x + 1 + 2;\n        x = x - (1 + 2);\n        x = (int)(x + 1);\n        while ((x = x - 1) > 0) { }\n        for (x = x + 1; x < 3; x = x + 1, x = x - 1) { }\n        System.Action a = () => x = x + 1;\n        System.Func<int> g = () => x = x + 1;\n        unchecked { x = x + 1; }\n    }\n    C3(int y) => f = f + 1;\n    int R => f = f + 1;\n}\n",
+        "class C3\n{\n    int f;\n    C3 o;\n    int P { get; set; }\n    C3 Q { get; set; }\n    void M(int x, string s)\n    {\n        x /* k */ ++;\n        x++; // t\n        x +=\n3;\n        x += // c\n            3;\n        x += /* c */ 3;\n        x = (x) + 3;\n        x += (3);\n        x += 3;\n        s++;\n        s += \"a\";\n        o.o.f += 2;\n        o?.o.f.ToString();\n        x++;\n        x++;\n        x++;\n        x *= 1;\n        x++;\n        x--;\n        x = x + 1 + 2;\n        x -= (1 + 2);\n        x = (int)(x + 1);\n        while ((--x) > 0) { }\n        for (++x; x < 3; x++, x--) { }\n        System.Action a = () => ++x;\n        System.Func<int> g = () => ++x;\n        unchecked { x++; }\n    }\n    C3(int y) => ++f;\n    int R => ++f;\n}\n",
+        "dotnet_style_prefer_compound_assignment = true:warning\ndotnet_diagnostic.IDE0054.severity = warning\ndotnet_diagnostic.IDE0074.severity = warning",
     );
 }
