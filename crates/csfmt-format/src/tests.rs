@@ -3905,8 +3905,8 @@ fn razor_style_mode_and_crlf_and_empty_blocks() {
 #[test]
 fn style_ide0054_ide0074_prefer_compound_assignment_and_guards() {
     // Checked with dotnet format style: `x = x + 1` / `obj.Value = obj.Value + 1` become
-    // `x++` / `obj.Value++`; the guards stay (dotnet also writes `x++` for
-    // `x = /* keep */ x + 1`, dropping the comment: csfmt keeps that statement).
+    // `x++` / `obj.Value++`; the guards stay; `x = /* keep */ x + 1` is `x++` (the fix drops
+    // the trivia of the tokens it removes).
     let input = r#"class C
 {
     private int _field;
@@ -3973,7 +3973,7 @@ fn style_ide0054_ide0074_prefer_compound_assignment_and_guards() {
         arr[i++] = arr[i++] + 1;
         GetObj().Value = GetObj().Value + 1;
         var f = new Foo { Value = Value + 1 };
-        x = /* keep */ x + 1;
+        x++;
     }
 }
 "#;
@@ -14916,11 +14916,10 @@ fn code_style_leaves_top_level_partial_types_another_file_may_declare() {
 
 #[test]
 fn code_style_compound_assignment_of_one_is_increment_or_decrement() {
-    // dotnet format style output, except `f = f + One`: dotnet writes `f++` (the constant's
-    // value is 1), which needs binding; csfmt writes `f += One`.
+    // dotnet format style output (`f = f + One`: the constant's value is 1, `f++`).
     let options = code_style_options("dotnet_style_prefer_compound_assignment = true:warning");
     let input = "enum E { A, B }\nclass C\n{\n    const int One = 1;\n    int f; long l; double d; decimal m; string s = \"\"; E e; char c; float g;\n    int P { get; set; }\n    void M(int p, uint u)\n    {\n        var v = 0;\n        f = f + 1;\n        f = f - 1;\n        l = l + 1L;\n        l = l + 1;\n        d = d + 1.0;\n        d = d + 1;\n        m = m + 1m;\n        s = s + 1;\n        e = e + 1;\n        g = g + 1f;\n        p = p + 1;\n        u = u + 1u;\n        v = v + 1;\n        P = P + 1;\n        f = f + One;\n        f = f + 0x1;\n        f = f + -1;\n        f = f - -1;\n        f = f + 2;\n        f = f + (1);\n    }\n}\n";
-    assert_eq!(format_str_with_mode(input, &options, FormatMode::CodeStyle).formatted, "enum E { A, B }\nclass C\n{\n    const int One = 1;\n    int f; long l; double d; decimal m; string s = \"\"; E e; char c; float g;\n    int P { get; set; }\n    void M(int p, uint u)\n    {\n        var v = 0;\n        f++;\n        f--;\n        l++;\n        l++;\n        d++;\n        d++;\n        m++;\n        s++;\n        e++;\n        g++;\n        p++;\n        u++;\n        v++;\n        P++;\n        f += One;\n        f++;\n        f--;\n        f++;\n        f += 2;\n        f++;\n    }\n}\n");
+    assert_eq!(format_str_with_mode(input, &options, FormatMode::CodeStyle).formatted, "enum E { A, B }\nclass C\n{\n    const int One = 1;\n    int f; long l; double d; decimal m; string s = \"\"; E e; char c; float g;\n    int P { get; set; }\n    void M(int p, uint u)\n    {\n        var v = 0;\n        f++;\n        f--;\n        l++;\n        l++;\n        d++;\n        d++;\n        m++;\n        s++;\n        e++;\n        g++;\n        p++;\n        u++;\n        v++;\n        P++;\n        f++;\n        f++;\n        f--;\n        f++;\n        f += 2;\n        f++;\n    }\n}\n");
 }
 
 #[test]
@@ -15167,4 +15166,109 @@ fn code_style_braces_analyze_every_target_framework_on_the_same_text() {
     options.fixed_target_symbols = vec![vec!["NET".to_string()]];
     let second = crate::apply_code_style_fixes(&first.formatted, &options);
     assert_eq!(second, expected);
+}
+
+/// IDE0054: `x = (x + 1)` is `x++` (`WalkDownParentheses`), the comments of the removed
+/// tokens go, `>>>` is not converted, a unit `const` of the file is `++`, and the value of
+/// an assignment that is read becomes `++x`.
+#[test]
+fn code_style_ide0054_unparenthesizes_and_drops_the_trivia_of_the_removed_tokens() {
+    assert_code_style(
+        "class C1\n{\n    const int One = 1;\n    const int MinusOne = -1;\n    const int Two = 2;\n    int f;\n    int P { get; set; }\n    void M(int x, int[] a, C1 o)\n    {\n        x = x + One;\n        x = x - One;\n        x = x + MinusOne;\n        x = x + Two;\n        x = (x + 1);\n        x = ((x * 2));\n        x = /* c */ x + 1;\n        x = x /* d */ + 1;\n        x = x + /* e */ 1;\n        x = x + 1 /* g */;\n        x = /* c */ x + 3;\n        x = x /* d */ + 3;\n        x = x + /* e */ 3;\n        x = x +\n            3;\n        x = x\n            + 3;\n        a[0] = a[0] + 2;\n        o.f = o.f + 2;\n        o.P = o.P + 2;\n        this.f = this.f + 2;\n        f = f + 2;\n        P = P + 2;\n        x = x >>> 2;\n        x = x >> 2;\n        int y = x = x + 2;\n        M(x = x + 1, a, o);\n        for (int i = 0; i < 3; i = i + 1) { }\n        var z = (x = x + 1);\n    }\n}\n",
+        "class C1\n{\n    const int One = 1;\n    const int MinusOne = -1;\n    const int Two = 2;\n    int f;\n    int P { get; set; }\n    void M(int x, int[] a, C1 o)\n    {\n        x++;\n        x--;\n        x--;\n        x += Two;\n        x++;\n        x *= 2;\n        x++;\n        x++;\n        x++;\n        x++ /* g */;\n        x += /* c */ 3;\n        x += 3;\n        x += 3;\n        x += 3;\n        x += 3;\n        a[0] = a[0] + 2;\n        o.f += 2;\n        o.P += 2;\n        this.f += 2;\n        f += 2;\n        P += 2;\n        x = x >>> 2;\n        x >>= 2;\n        int y = x += 2;\n        M(++x, a, o);\n        for (int i = 0; i < 3; i++) { }\n        var z = (++x);\n    }\n}\n",
+        "dotnet_style_prefer_compound_assignment = true:warning\ndotnet_diagnostic.IDE0054.severity = warning\ndotnet_diagnostic.IDE0074.severity = warning",
+    );
+}
+
+/// IDE0054: `+=` takes the trivia of `=`; the right operand loses its leading whitespace
+/// and line breaks only; `++` keeps a comment after the left side; postfix in statements and
+/// `for` incrementors, prefix elsewhere.
+#[test]
+fn code_style_ide0054_keeps_the_trivia_of_the_equals_and_the_right_operand() {
+    assert_code_style(
+        "class C3\n{\n    int f;\n    C3 o;\n    int P { get; set; }\n    C3 Q { get; set; }\n    void M(int x, string s)\n    {\n        x /* k */ = x + 1;\n        x = x + 1; // t\n        x =\n            x + 3;\n        x = x + \n            // c\n            3;\n        x = x +\n            /* c */ 3;\n        x = (x) + 3;\n        x = x + (3);\n        x = (/* p */ x + 3);\n        s = s + 1;\n        s = s + \"a\";\n        o.o.f = o.o.f + 2;\n        o?.o.f.ToString();\n        x = x + +1;\n        x = x - -1;\n        x = x + 1u;\n        x = x * 1;\n        x = x+1;\n        x =x - 1;\n        x = x + 1 + 2;\n        x = x - (1 + 2);\n        x = (int)(x + 1);\n        while ((x = x - 1) > 0) { }\n        for (x = x + 1; x < 3; x = x + 1, x = x - 1) { }\n        System.Action a = () => x = x + 1;\n        System.Func<int> g = () => x = x + 1;\n        unchecked { x = x + 1; }\n    }\n    C3(int y) => f = f + 1;\n    int R => f = f + 1;\n}\n",
+        "class C3\n{\n    int f;\n    C3 o;\n    int P { get; set; }\n    C3 Q { get; set; }\n    void M(int x, string s)\n    {\n        x /* k */ ++;\n        x++; // t\n        x +=\n3;\n        x += // c\n            3;\n        x += /* c */ 3;\n        x = (x) + 3;\n        x += (3);\n        x += 3;\n        s++;\n        s += \"a\";\n        o.o.f += 2;\n        o?.o.f.ToString();\n        x++;\n        x++;\n        x++;\n        x *= 1;\n        x++;\n        x--;\n        x = x + 1 + 2;\n        x -= (1 + 2);\n        x = (int)(x + 1);\n        while ((--x) > 0) { }\n        for (++x; x < 3; x++, x--) { }\n        System.Action a = () => ++x;\n        System.Func<int> g = () => ++x;\n        unchecked { x++; }\n    }\n    C3(int y) => ++f;\n    int R => ++f;\n}\n",
+        "dotnet_style_prefer_compound_assignment = true:warning\ndotnet_diagnostic.IDE0054.severity = warning\ndotnet_diagnostic.IDE0074.severity = warning",
+    );
+}
+
+/// IDE0074: `x ?? (x = y)` and `if (x == null) x = y;` (also `is null`, `ReferenceEquals`)
+/// become `x ??= y`; `x = x ?? throw ...` is left; comments of the body move with it.
+#[test]
+fn code_style_ide0074_converts_null_checked_assignments() {
+    assert_code_style(
+        "class C2\n{\n    string s;\n    C2 c;\n    int? n;\n    void M(string t, object o)\n    {\n        s = s ?? t;\n        s = s ?? throw new System.Exception();\n        var r = s ?? (s = t);\n        if (s == null) s = t;\n        if (s == null)\n            s = t;\n        if (s == null)\n        {\n            s = t;\n        }\n        if (s is null) s = \"a\";\n        if (ReferenceEquals(s, null)) s = \"b\";\n        if (null == s) s = t;\n        if (s == null) { s = t; } else { }\n        // lead\n        if (s == null)\n        {\n            // inner\n            s = t; // trail\n        }\n    }\n}\n",
+        "class C2\n{\n    string s;\n    C2 c;\n    int? n;\n    void M(string t, object o)\n    {\n        s ??= t;\n        s = s ?? throw new System.Exception();\n        var r = s ??= t;\n        s ??= t;\n        s ??= t;\n        s ??= t;\n        s ??= \"a\";\n        s ??= \"b\";\n        if (null == s) s = t;\n        if (s == null) { s = t; } else { }\n        // lead\n        // inner\n        s ??= t; // trail\n    }\n}\n",
+        "dotnet_style_prefer_compound_assignment = true:warning\ndotnet_diagnostic.IDE0054.severity = warning\ndotnet_diagnostic.IDE0074.severity = warning",
+    );
+}
+
+/// IDE0074 `if` form: not for types with a user-defined `==` (`Type`, `Version`, `Uri`,
+/// records, `DateTime?`, types of the file), events, a property under the top level,
+/// pointers, unresolved names, an `else`, or a directive.
+#[test]
+fn code_style_ide0074_needs_a_built_in_equality_and_a_side_effect_free_target() {
+    assert_code_style(
+        "using System;\nusing System.Collections.Generic;\nrecord R(int A);\nstruct S { public static bool operator ==(S a, S b) => true; public static bool operator !=(S a, S b) => false; }\nclass K { public static bool operator ==(K a, K b) => true; public static bool operator !=(K a, K b) => false; }\ninterface I { }\nunsafe class D1<T> where T : class\n{\n    Type type; Version ver; R rec; S? s; K k; I i; T t; int? n; DateTime? dt; object o; List<int> list; string str;\n    Action act; int* p; D1<T> other;\n    event Action Ev;\n    D1<T> Prop { get; set; }\n    int[] arr;\n    void M(Type t2, Uri u)\n    {\n        if (type == null) type = typeof(int);\n        if (t2 == null) t2 = typeof(int);\n        if (ver == null) ver = new Version();\n        if (rec == null) rec = new R(1);\n        if (s == null) s = new S();\n        if (k == null) k = new K();\n        if (i == null) i = null;\n        if (t == null) t = default;\n        if (n == null) n = 1;\n        if (dt == null) dt = DateTime.Now;\n        if (o == null) o = 1;\n        if (list == null) list = new List<int>();\n        if (str == null) str = \"\";\n        if (act == null) act = () => { };\n        if (p == null) p = (int*)0;\n        if (Ev == null) Ev = () => { };\n        if (Prop == null) Prop = this;\n        if (Prop.other == null) Prop.other = this;\n        if (other.Prop == null) other.Prop = this;\n        if (this.other == null) this.other = this;\n        if (u == null) u = new Uri(\"a:b\");\n        if (arr == null) arr = new int[0];\n        if (type is null) type = typeof(int);\n        if (ver is null) ver = new Version();\n        if (object.ReferenceEquals(ver, null)) ver = new Version();\n        if (ReferenceEquals(null, ver)) ver = new Version();\n        if ((o) == null) o = 1;\n        if (o == null) (o) = 1;\n        if (o == null) o = 1; else if (str == null) str = \"\";\n        if (o == null)\n#if DEBUG\n            o = 1;\n#endif\n        if (o == null) { o = 1; o = 2; }\n        if (o == null) { }\n        if (o == null) o ??= 2;\n        if (o == null) o += \"\";\n        var loc = new object();\n        if (loc == null) loc = 2;\n        if (zz == null) zz = 2;\n    }\n}\n",
+        "using System;\nusing System.Collections.Generic;\nrecord R(int A);\nstruct S { public static bool operator ==(S a, S b) => true; public static bool operator !=(S a, S b) => false; }\nclass K { public static bool operator ==(K a, K b) => true; public static bool operator !=(K a, K b) => false; }\ninterface I { }\nunsafe class D1<T> where T : class\n{\n    Type type; Version ver; R rec; S? s; K k; I i; T t; int? n; DateTime? dt; object o; List<int> list; string str;\n    Action act; int* p; D1<T> other;\n    event Action Ev;\n    D1<T> Prop { get; set; }\n    int[] arr;\n    void M(Type t2, Uri u)\n    {\n        if (type == null) type = typeof(int);\n        if (t2 == null) t2 = typeof(int);\n        if (ver == null) ver = new Version();\n        if (rec == null) rec = new R(1);\n        if (s == null) s = new S();\n        if (k == null) k = new K();\n        i ??= null;\n        t ??= default;\n        n ??= 1;\n        if (dt == null) dt = DateTime.Now;\n        o ??= 1;\n        list ??= new List<int>();\n        str ??= \"\";\n        act ??= () => { };\n        if (p == null) p = (int*)0;\n        if (Ev == null) Ev = () => { };\n        Prop ??= this;\n        if (Prop.other == null) Prop.other = this;\n        other.Prop ??= this;\n        this.other ??= this;\n        if (u == null) u = new Uri(\"a:b\");\n        arr ??= new int[0];\n        type ??= typeof(int);\n        ver ??= new Version();\n        ver ??= new Version();\n        ver ??= new Version();\n        if ((o) == null) o = 1;\n        if (o == null) (o) = 1;\n        if (o == null) o = 1; else str ??= \"\";\n        if (o == null)\n#if DEBUG\n            o = 1;\n#endif\n        if (o == null) { o = 1; o = 2; }\n        if (o == null) { }\n        if (o == null) o ??= 2;\n        if (o == null) o += \"\";\n        var loc = new object();\n        loc ??= 2;\n        if (zz == null) zz = 2;\n    }\n}\n",
+        "dotnet_style_prefer_compound_assignment = true:warning\ndotnet_diagnostic.IDE0054.severity = warning\ndotnet_diagnostic.IDE0074.severity = warning",
+    );
+}
+
+/// IDE0074 `if` form: the statement takes the `if`'s leading and trailing trivia, keeps its
+/// own trailing comment, and is formatted when its leading trivia has a comment.
+#[test]
+fn code_style_ide0074_statement_takes_the_trivia_of_the_if() {
+    assert_code_style(
+        "using System.Collections.Generic;\nclass E1\n{\n    List<int> a, b;\n    string s;\n    void M(string t)\n    {\n        if (a == null) // why\n            a = new List<int>();\n        if (a == null)\n            a = new List<int>(); // trail\n        if (a == null) { a = new List<int>(); } // t2\n        if (a == null)\n        {\n            a = new List<int>();\n        } // t3\n\n        if (a == null)\n            /* c */ a = new List<int>();\n        if (a == null)\n        {\n            /* d */\n            a = new List<int>();\n        }\n        if (a == null)\n        {\n                // e (deep)\n                a = new List<int>();\n        }\n        if (a == null)\n            a =\n                new List<int>();\n        if (a == null) a=new List<int>();\n        if (a == null)\n        {\n            a = new List<int>(); /* x */ // y\n        }\n        System.Action f = () =>\n        {\n            if (s == null) s = t;\n        };\n        if (b == null)\n            b = new List<int>();\n        else if (s == null)\n            s = t;\n        while (s == null) if (s == null) s = t;\n        if (t == null) t = \"\";\n        if (this.s == null)\n        {\n            // only\n            this.s = t;\n        }\n    }\n}\n",
+        "using System.Collections.Generic;\nclass E1\n{\n    List<int> a, b;\n    string s;\n    void M(string t)\n    {\n        a ??= new List<int>();\n        a ??= new List<int>(); // trail\n        a ??= new List<int>(); // t2\n        a ??= new List<int>(); // t3\n\n        /* c */\n        a ??= new List<int>();\n        /* d */\n        a ??= new List<int>();\n        // e (deep)\n        a ??= new List<int>();\n        a ??=\n                new List<int>();\n        a??=new List<int>();\n        a ??= new List<int>(); /* x */ // y\n        System.Action f = () =>\n        {\n            s ??= t;\n        };\n        if (b == null)\n            b = new List<int>();\n        else s ??= t;\n        while (s == null) s ??= t;\n        t ??= \"\";\n        // only\n        this.s ??= t;\n    }\n}\n",
+        "dotnet_style_prefer_compound_assignment = true:warning\ndotnet_diagnostic.IDE0054.severity = warning\ndotnet_diagnostic.IDE0074.severity = warning",
+    );
+}
+
+/// IDE0074 `if` form with CRLF and tabs: the body with a comment is formatted (platform
+/// newline), the rest keeps its bytes.
+#[test]
+fn code_style_ide0074_formats_a_body_with_a_comment_using_the_platform_newline() {
+    assert_code_style(
+        "class E2\r\n{\r\n    string s;\r\n    void M()\r\n    {\r\n        if (s == null)\r\n        {\r\n            // c\r\n            s = \"\";\r\n        }\r\n\tif (s == null)\r\n\t{\r\n\t\t// tab\r\n\t\ts = \"\";\r\n\t}\r\n    }\r\n}\r\n",
+        "class E2\r\n{\r\n    string s;\r\n    void M()\r\n    {\n        // c\n        s ??= \"\";\n        // tab\n        s ??= \"\";\r\n    }\r\n}\r\n",
+        "dotnet_style_prefer_compound_assignment = true:warning\ndotnet_diagnostic.IDE0054.severity = warning\ndotnet_diagnostic.IDE0074.severity = warning",
+    );
+}
+
+/// IDE0074 coalesce form: the cast Roslyn adds goes for reference types, then the parentheses
+/// go only where `CanRemoveParentheses` needs no precedence (`??=` has none).
+#[test]
+fn code_style_ide0074_coalesce_form_removes_parentheses_where_no_precedence_is_needed() {
+    assert_code_style(
+        "using System;\nusing System.Collections.Generic;\nclass F1<T> where T : struct\n{\n    string s; int? n; DateTime? dt; Nullable<long> nl; T? tv; List<int> l; object o;\n    string P => s ?? (s = \"\");\n    string Q { get { return s ?? (s = \"\"); } }\n    void M(string t, Func<string> g)\n    {\n        var a = s ?? (s = t);\n        Use(s ?? (s = t));\n        if ((s ?? (s = t)) != null) { }\n        var len = (s ?? (s = t)).Length;\n        g = () => s ?? (s = t);\n        g = () => { return s ?? (s = t); };\n        var c = t != null ? s ?? (s = t) : \"\";\n        var d = s ?? (s = t) ?? \"x\";\n        var e = (s ?? (s = t));\n        var k = l ?? (l = new List<int>());\n        object m = o ?? (o = 1);\n        var p = (object)(s ?? (s = t));\n        var q = s ?? (s = /* c */ t);\n        var r = s /* a */ ?? /* b */ (s = t);\n        var u = s ?? (s =\n            t);\n        Use(s ?? (s = t), 1);\n        foreach (var x in l ?? (l = new List<int>())) { }\n        var w = new[] { s ?? (s = t) };\n        lock (s ?? (s = t)) { }\n        var y = n ?? (n = 1) + 1;\n        var z = s ?? (s = null);\n    }\n    void Use(string x, int y = 0) { }\n    string R() => s ?? (s = \"\");\n    IEnumerable<string> It() { yield return s ?? (s = \"\"); }\n}\n",
+        "using System;\nusing System.Collections.Generic;\nclass F1<T> where T : struct\n{\n    string s; int? n; DateTime? dt; Nullable<long> nl; T? tv; List<int> l; object o;\n    string P => s ??= \"\";\n    string Q { get { return s ??= \"\"; } }\n    void M(string t, Func<string> g)\n    {\n        var a = s ??= t;\n        Use(s ??= t);\n        if ((s ??= t) != null) { }\n        var len = (s ??= t).Length;\n        g = () => (s ??= t);\n        g = () => { return s ??= t; };\n        var c = t != null ? (s ??= t) : \"\";\n        var d = s ?? (s = t) ?? \"x\";\n        var e = (s ??= t);\n        var k = l ??= new List<int>();\n        object m = o ??= 1;\n        var p = (object)(s ??= t);\n        var q = s ??= /* c */ t;\n        var r = s ??= t;\n        var u = s ??=\n            t;\n        Use(s ??= t, 1);\n        foreach (var x in l ??= new List<int>()) { }\n        var w = new[] { (s ??= t) };\n        lock (s ??= t) { }\n        var y = n ?? (n = 1) + 1;\n        var z = s ??= null;\n    }\n    void Use(string x, int y = 0) { }\n    string R() => s ??= \"\";\n    IEnumerable<string> It() { yield return s ??= \"\"; }\n}\n",
+        "dotnet_style_prefer_compound_assignment = true:warning\ndotnet_diagnostic.IDE0054.severity = warning\ndotnet_diagnostic.IDE0074.severity = warning",
+    );
+}
+
+/// IDE0054 / IDE0074 and what the file declares: a property under the top level, an event,
+/// a member of a `dynamic` value are not side effect free (dotnet leaves them; `d = d + 1`
+/// on a `dynamic` local is `d++`); a directive before the statement stays and does not block
+/// the fix, one inside the `if` does.
+#[test]
+fn code_style_compound_assignment_targets_must_be_side_effect_free_as_declared() {
+    assert_code_style(
+        "using System;\nclass G1\n{\n    int f;\n    G1 o;\n    G1 Q { get; set; }\n    G1 M2() => this;\n    event Action E;\n    Action A;\n    void M(int x, string s, Func<Uri, bool> ex, G1 p)\n    {\n        dynamic d = new object();\n        d.Price = d.Price / 2;\n        d = d + 1;\n        Q.f = Q.f + 2;\n        this.Q.f = this.Q.f + 2;\n        Q.o.f = Q.o.f + 2;\n        p.Q.f = p.Q.f + 2;\n        p.o.f = p.o.f + 2;\n        E = E + (() => { });\n        this.E = this.E + (() => { });\n        A = A + (() => { });\n        #region R\n        ex = ex ?? (uri => false);\n        #endregion\n        if (s == null)\n#if DEBUG\n            s = \"\";\n#endif\n        #region S\n        if (s == null) s = \"\";\n        #endregion\n    }\n}\n",
+        "using System;\nclass G1\n{\n    int f;\n    G1 o;\n    G1 Q { get; set; }\n    G1 M2() => this;\n    event Action E;\n    Action A;\n    void M(int x, string s, Func<Uri, bool> ex, G1 p)\n    {\n        dynamic d = new object();\n        d.Price = d.Price / 2;\n        d++;\n        Q.f = Q.f + 2;\n        this.Q.f = this.Q.f + 2;\n        Q.o.f = Q.o.f + 2;\n        p.Q.f = p.Q.f + 2;\n        p.o.f += 2;\n        E = E + (() => { });\n        this.E = this.E + (() => { });\n        A += (() => { });\n        #region R\n        ex ??= (uri => false);\n        #endregion\n        if (s == null)\n#if DEBUG\n            s = \"\";\n#endif\n        #region S\n        s ??= \"\";\n        #endregion\n    }\n}\n",
+        "dotnet_style_prefer_compound_assignment = true:warning\ndotnet_diagnostic.IDE0054.severity = warning\ndotnet_diagnostic.IDE0074.severity = warning",
+    );
+}
+
+
+/// IDE0161: a verbatim string that starts with an escaped quote (`@"""x"" "`) is not a raw
+/// string: its lines keep their indentation (dnlib `DotNetAssemblyResolverTests`).
+#[test]
+fn code_style_file_scoped_namespace_keeps_verbatim_strings_starting_with_an_escaped_quote() {
+    assert_code_style(
+        "namespace N\n{\n    class H1\n    {\n        string a = @\"\"\"Ports\"\": {\n            x\"\" }\";\n        string b = @\"\"\"\"\"\n            y\";\n        string d = $@\"\"\"{1}\"\" {{\n            w\";\n        string r = \"\"\"\n            raw\n            \"\"\";\n    }\n}\n",
+        "namespace N;\n\nclass H1\n{\n    string a = @\"\"\"Ports\"\": {\n            x\"\" }\";\n    string b = @\"\"\"\"\"\n            y\";\n    string d = $@\"\"\"{1}\"\" {{\n            w\";\n    string r = \"\"\"\n        raw\n        \"\"\";\n}\n",
+        "csharp_style_namespace_declarations = file_scoped:warning\ndotnet_diagnostic.IDE0161.severity = warning",
+    );
 }

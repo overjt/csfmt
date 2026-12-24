@@ -13,7 +13,7 @@
 //! - `csharp_style_conditional_delegate_call` (`IDE1005`)
 //! - `csharp_style_prefer_not_pattern` (`IDE0083`)
 //! - `dotnet_style_coalesce_expression` (`IDE0029` / `IDE0030`)
-//! - `dotnet_style_prefer_compound_assignment` (`IDE0054` / `IDE0074`)
+//! - `dotnet_style_prefer_compound_assignment` (`IDE0054`; `IDE0074`'s `if` form in `compound_coalesce.rs`)
 //! - `dotnet_style_null_propagation` (`IDE0031`)
 //! - `dotnet_style_object_initializer` (`IDE0017`)
 //! - `dotnet_style_collection_initializer` (`IDE0028`)
@@ -153,8 +153,31 @@ pub(crate) fn apply_style_rules(
     // 10. Coalesce expression (`x != null ? x : y` -> `x ?? y`) (IDE0029 / IDE0030)
     step!(apply_coalesce_expression, "IDE0029", "Use coalesce expression.");
 
-    // 10b. Prefer compound assignment (`x = x + y` -> `x += y`, `x = x ?? y` -> `x ??= y`) (IDE0054 / IDE0074)
-    step!(apply_prefer_compound_assignment, "IDE0054", "Use compound assignment.");
+    // 10b. Prefer compound assignment (`x = x + y` -> `x += y`, `x = x ?? y` -> `x ??= y`) (IDE0054)
+    if after_fix.is_some() {
+        // The fix reuses the old tokens' trivia: its output is final (no cleanup pass).
+        let next = apply_prefer_compound_assignment(&current, options);
+        if next != current {
+            if let Some(t) = tracker.as_deref_mut() {
+                t.record_rule(&current, &next, "IDE0054", "Use compound assignment.");
+            }
+            current = next;
+        }
+    } else {
+        step!(apply_prefer_compound_assignment, "IDE0054", "Use compound assignment.");
+    }
+
+    // 10c. `x ?? (x = y)` -> `x ??= y`, `if (x == null) x = y;` -> `x ??= y;` (IDE0074)
+    {
+        let next = crate::compound_coalesce::apply_compound_coalesce_expression(&current, options);
+        let next = crate::compound_coalesce::apply_compound_coalesce_if(&next, options, after_fix.is_some());
+        if next != current {
+            if let Some(t) = tracker.as_deref_mut() {
+                t.record_rule(&current, &next, "IDE0074", "Use compound assignment.");
+            }
+            current = next;
+        }
+    }
 
     // 11. Null propagation (`x != null ? x.Prop : null` -> `x?.Prop`) (IDE0031)
     step!(apply_null_propagation, "IDE0031", "Use null propagation.");
@@ -562,7 +585,9 @@ impl StringLiterals {
             .filter(|t| t.kind == SyntaxKind::StringLiteral)
             .map(|t| {
                 let after_prefix = t.text.trim_start_matches(['$', '@']);
-                let raw = after_prefix.starts_with("\"\"\"");
+                // `@"""x"" "` is a verbatim string starting with an escaped quote: a raw
+                // string has no `@`.
+                let raw = !t.text[..t.text.len() - after_prefix.len()].contains('@') && after_prefix.starts_with("\"\"\"");
                 let holes = if !raw && t.text.starts_with(['$', '@']) && t.text.contains('$') {
                     interpolation_holes(&t.text, t.range.start)
                 } else {
@@ -6242,6 +6267,14 @@ fn tokens_reference_ident(
 // 22. `dotnet_style_prefer_compound_assignment` (IDE0054 / IDE0074)
 // =============================================================================
 
+/// `x = x op y` -> `x op= y` and `x = x ± 1` -> `x++` / `x--` / `++x` / `--x`, as
+/// Roslyn's `AbstractUseCompoundAssignmentDiagnosticAnalyzer` reports them and
+/// `AbstractUseCompoundAssignmentCodeFixProvider` rewrites them.
+///
+/// The result is final text: the fix builds the new assignment from the old tokens
+/// (`compoundOperator.WithTriviaFrom(equalsToken)`, the right operand with its leading
+/// whitespace and line breaks skipped), so the code-fix cleanup has nothing to format but
+/// the gap next to a new `++` / `--`, which is written here.
 fn apply_prefer_compound_assignment(source: &str, options: &FormatOptions) -> String {
     if options.prefer_compound_assignment != Some(true) {
         return source.to_string();
@@ -6254,7 +6287,7 @@ fn apply_prefer_compound_assignment(source: &str, options: &FormatOptions) -> St
     // `x ?? (x = y)`), and only from C# 8 (`AbstractUseCompoundAssignmentDiagnosticAnalyzer`
     // `IsSupported`).
     let allow_coalesce = allow_binary && options.language_at_least(80);
-    if !allow_binary && !allow_coalesce {
+    if !allow_binary {
         return source.to_string();
     }
 
@@ -6262,6 +6295,8 @@ fn apply_prefer_compound_assignment(source: &str, options: &FormatOptions) -> St
     let root = parsed.syntax();
     let errors = parsed.errors();
     let cst = CstIndex::build(root);
+    let events = file_event_names(&cst);
+    let unit_constants = file_unit_constants(&cst);
 
     let mut edits = Vec::new();
 
@@ -6276,7 +6311,8 @@ fn apply_prefer_compound_assignment(source: &str, options: &FormatOptions) -> St
         if overlaps_any_error(node_info.node.trimmed_range(), errors) {
             continue;
         }
-        // Never rewrite object/record/anonymous initializers (`new Foo { X = X + 1 }`).
+        // `new Point { X = X + 1 }`, `p with { X = X + 1 }`: the left side names a member of
+        // the created object (`IsMemberInitializerNamedAssignmentIdentifier`).
         if matches!(
             cst.parent_kind(node_id),
             Some(SyntaxKind::InitializerExpression | SyntaxKind::AnonymousObjectCreationExpression)
@@ -6295,12 +6331,19 @@ fn apply_prefer_compound_assignment(source: &str, options: &FormatOptions) -> St
             continue;
         }
 
+        // `IsSideEffectFree`: `a.b.c` of locals, parameters, fields, `this` / `base`. A
+        // field-like event binds to the event, which is not side-effect free.
         let lhs = &ch[0];
-        if !is_simple_target_expr(lhs) || lhs.as_token().is_some_and(|t| t.is_keyword("this")) {
+        if !is_side_effect_free_target(lhs) {
+            continue;
+        }
+        if lhs_names_event(lhs, &events) {
             continue;
         }
 
-        let Some(rhs_node) = ch[2].as_node() else {
+        // The right side, inside any parentheses (`WalkDownParentheses`).
+        let rhs = unwrap_parens_elem(&ch[2]);
+        let Some(rhs_node) = rhs.as_node() else {
             continue;
         };
         if rhs_node.kind() != SyntaxKind::BinaryExpression {
@@ -6313,94 +6356,312 @@ fn apply_prefer_compound_assignment(source: &str, options: &FormatOptions) -> St
         let Some(bin_op) = bin_ch[1].as_token() else {
             continue;
         };
-
-        let is_supported = if bin_op.text == "??" {
-            allow_coalesce
-        } else if matches!(
-            bin_op.text.as_str(),
-            "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | "<<" | ">>" | ">>>"
-        ) {
-            allow_binary
-        } else {
-            false
+        // `Utilities.Kinds`: no `>>>`.
+        let is_supported = match bin_op.text.as_str() {
+            "??" => allow_coalesce && bin_ch[2].as_node().is_none_or(|n| n.kind() != SyntaxKind::ThrowExpression),
+            "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | "<<" | ">>" => true,
+            _ => false,
         };
         if !is_supported {
             continue;
         }
 
-        let bin_lhs = &bin_ch[0];
-        if !is_simple_target_expr(bin_lhs) {
+        // `AreEquivalent(assignmentLeft, binaryLeft)`: the same tokens, trivia aside.
+        if !same_tokens(lhs, &bin_ch[0]) {
             continue;
         }
 
-        let (Some(lhs_range), Some(bin_lhs_range)) =
-            (element_trimmed_range(lhs), element_trimmed_range(bin_lhs))
+        // The fix drops the trivia of the tokens it removes; never drop a directive.
+        if crate::compound_coalesce::has_directive_inside(&cst, node_info.first_tok, node_info.last_tok) {
+            continue;
+        }
+        // What the file declares: an event, a method, a property under the top level, or a
+        // `dynamic` qualifier (whose members do not bind) is not side effect free.
+        if crate::compound_coalesce::is_known_side_effecting_target(&cst, lhs, node_id) {
+            continue;
+        }
+
+        let (Some(lhs_range), Some(rhs_outer_range)) = (element_trimmed_range(lhs), element_trimmed_range(&ch[2]))
         else {
             continue;
         };
-        let (Some(lhs_text), Some(bin_lhs_text)) = (
-            source.get(lhs_range.start..lhs_range.end),
-            source.get(bin_lhs_range.start..bin_lhs_range.end),
-        ) else {
+        let Some(lhs_text) = source.get(lhs_range.start..lhs_range.end) else {
             continue;
         };
-        if normalize_ws(lhs_text) != normalize_ws(bin_lhs_text) {
-            continue;
-        }
-
-        // Preserve any comments or preprocessor directives between `=` and the binary operator.
-        let tok_slice = &cst.tokens[node_info.first_tok..node_info.last_tok];
-        let assign_idx = tok_slice
-            .iter()
-            .position(|t| t.token.range == assign_op.range)
-            .map(|rel| node_info.first_tok + rel);
-        let bin_op_idx = tok_slice
-            .iter()
-            .position(|t| t.token.range == bin_op.range)
-            .map(|rel| node_info.first_tok + rel);
-        let (Some(assign_idx), Some(bin_op_idx)) = (assign_idx, bin_op_idx) else {
-            continue;
-        };
-        if assign_idx >= bin_op_idx
-            || has_comments_or_directives_inside_tokens(&cst, assign_idx, bin_op_idx + 1)
-        {
-            continue;
-        }
 
         // `x = x + 1` is `x++` (`x = x - 1`, `x = x + -1`: `x--`) when the right operand's
-        // constant value is 1 or -1 and the operator is built-in
-        // (`AbstractUseCompoundAssignmentDiagnosticAnalyzer`; checked for int, long,
-        // double, decimal, string, enums, `(1)`, `0x1`, `1.0`). Constants other than
-        // literals and user-defined operators need binding: those stay `+=` / `-=`.
+        // constant value is 1 or -1 (`TryGetIncrementOrDecrement`) and the operator is
+        // built-in. Constants: literals (int, long, double, decimal, `(1)`, `0x1`, `1.0`;
+        // checked for strings and enums too) and the numeric `const`s of the file in scope.
+        // User-defined operators need binding: those stay `+=` / `-=`.
         if matches!(bin_op.text.as_str(), "+" | "-")
-            && let Some(sign) = unit_literal_sign(&bin_ch[2])
-            && let Some(rhs_range) = element_trimmed_range(&bin_ch[2])
+            && let Some(sign) = unit_literal_sign(&bin_ch[2]).or_else(|| unit_constants.sign_of(&cst, node_id, &bin_ch[2]))
         {
-            let increment = (sign > 0) == (bin_op.text == "+");
-            let last_idx = tok_slice
-                .iter()
-                .rposition(|t| t.token.range.end <= rhs_range.end)
-                .map(|rel| node_info.first_tok + rel);
-            let Some(last_idx) = last_idx else {
-                continue;
+            let op = if (sign > 0) == (bin_op.text == "+") { "++" } else { "--" };
+            // `PreferPostfix`: `x++` as a statement or a `for` incrementor, else `++x` (the
+            // value may be read).
+            let postfix = match cst.parent_kind(node_id) {
+                Some(SyntaxKind::ExpressionStatement) => true,
+                Some(SyntaxKind::ForStatement) => is_for_incrementor(&cst, node_id),
+                _ => false,
             };
-            if has_comments_or_directives_inside_tokens(&cst, node_info.first_tok, last_idx + 1) {
-                continue;
-            }
+            let replacement = if postfix {
+                // `Postfix(left)`: the left side keeps its trailing trivia; the cleanup
+                // formats the gap before the new `++`, which keeps comments.
+                let trailing = last_token_of(lhs).map(|t| &t.trailing_trivia[..]).unwrap_or(&[]);
+                let keep = trailing
+                    .iter()
+                    .any(|t| matches!(t.kind, SyntaxKind::SingleLineComment | SyntaxKind::MultiLineComment));
+                let trailing_text: String =
+                    if keep { trailing.iter().map(|t| t.text.as_str()).collect() } else { String::new() };
+                format!("{lhs_text}{trailing_text}{op}")
+            } else {
+                format!("{op}{lhs_text}")
+            };
             edits.push(TextEdit {
-                range: TextRange::new(lhs_range.end, rhs_range.end),
-                replacement: if increment { "++" } else { "--" }.to_string(),
+                range: TextRange::new(lhs_range.start, rhs_outer_range.end),
+                replacement,
             });
             continue;
         }
 
+        // `Assignment(kind, left, compoundOperator.WithTriviaFrom(equalsToken), rightExpr)`,
+        // where `rightExpr` loses the whitespace and line breaks that start its leading
+        // trivia (`PrepareRightExpressionLeadingTrivia`). The binary's left operand, its
+        // operator and the parentheses around it go, with their trivia.
+        let right = &bin_ch[2];
+        let (Some(right_first), Some(right_last)) = (first_token_of(right), last_token_of(right)) else {
+            continue;
+        };
+        let eq_trailing: String = assign_op.trailing_trivia.iter().map(|t| t.text.as_str()).collect();
+        let right_leading: String = right_first
+            .leading_trivia
+            .iter()
+            .skip_while(|t| matches!(t.kind, SyntaxKind::Whitespace | SyntaxKind::EndOfLine))
+            .map(|t| t.text.as_str())
+            .collect();
         edits.push(TextEdit {
-            range: TextRange::new(assign_op.range.start, bin_op.range.end),
-            replacement: format!("{}=", bin_op.text),
+            range: TextRange::new(assign_op.range.start, right_first.range.start),
+            replacement: format!("{}={eq_trailing}{right_leading}", bin_op.text),
         });
+        let right_full_end = right_last.full_range().end;
+        let outer_full_end = last_token_of(&ch[2]).map_or(right_full_end, |t| t.full_range().end);
+        if outer_full_end > right_full_end {
+            edits.push(TextEdit {
+                range: TextRange::new(right_full_end, outer_full_end),
+                replacement: String::new(),
+            });
+        }
     }
 
     apply_edits(source, edits)
+}
+
+/// The first token of `element`.
+fn first_token_of(element: &SyntaxElement) -> Option<&SyntaxToken> {
+    match element {
+        SyntaxElement::Token(t) => Some(t),
+        SyntaxElement::Node(n) => n.first_token(),
+    }
+}
+
+/// The last token of `element`.
+fn last_token_of(element: &SyntaxElement) -> Option<&SyntaxToken> {
+    match element {
+        SyntaxElement::Token(t) => Some(t),
+        SyntaxElement::Node(n) => n.last_token(),
+    }
+}
+
+/// The token texts of `element`, without trivia.
+fn token_texts(element: &SyntaxElement) -> Vec<&str> {
+    match element {
+        SyntaxElement::Token(t) => vec![t.text.as_str()],
+        SyntaxElement::Node(n) => n.tokens().map(|t| t.text.as_str()).collect(),
+    }
+}
+
+/// `SyntaxFacts.AreEquivalent`: the same tokens, whatever their trivia.
+fn same_tokens(a: &SyntaxElement, b: &SyntaxElement) -> bool {
+    token_texts(a) == token_texts(b)
+}
+
+/// `UseCompoundAssignmentUtilities.IsSideEffectFree` without binding: `x`, `this.x`,
+/// `base.x`, `field`, `a.b.c` (dotted names of identifiers), maybe parenthesized.
+fn is_side_effect_free_target(elem: &SyntaxElement) -> bool {
+    match elem {
+        SyntaxElement::Token(t) => is_ident_like(t),
+        SyntaxElement::Node(n) => match n.kind() {
+            SyntaxKind::ParenthesizedExpression => {
+                let c = n.children();
+                c.len() == 3 && is_side_effect_free_target(&c[1])
+            }
+            SyntaxKind::MemberAccessExpression => {
+                let c = n.children();
+                c.len() == 3
+                    && c[1].as_token().is_some_and(|t| t.kind == SyntaxKind::Dot)
+                    && c[2].as_token().is_some_and(is_ident_like)
+                    && match &c[0] {
+                        SyntaxElement::Token(t) => is_ident_like(t) || t.is_keyword("this") || t.is_keyword("base"),
+                        inner @ SyntaxElement::Node(_) => is_side_effect_free_target(inner),
+                    }
+            }
+            _ => false,
+        },
+    }
+}
+
+/// `x` or `this.x` naming a field-like or custom event of the file: Roslyn binds it to the
+/// event, which `IsSideEffectFreeSymbol` rejects.
+fn lhs_names_event(lhs: &SyntaxElement, events: &HashSet<String>) -> bool {
+    let name = match lhs {
+        SyntaxElement::Token(t) => Some(t.text.as_str()),
+        SyntaxElement::Node(n) if n.kind() == SyntaxKind::MemberAccessExpression => {
+            let c = n.children();
+            match (c.first().and_then(SyntaxElement::as_token), c.get(2).and_then(SyntaxElement::as_token)) {
+                (Some(q), Some(name)) if q.is_keyword("this") => Some(name.text.as_str()),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    name.is_some_and(|n| events.contains(n))
+}
+
+/// The names the event declarations of the file declare.
+fn file_event_names(cst: &CstIndex<'_>) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for info in &cst.nodes {
+        if info.kind != SyntaxKind::EventDeclaration {
+            continue;
+        }
+        // `event T a, b;` / `event T E { add; remove; }`: the identifiers after the type,
+        // before `=`, `{` or `;`, each followed by `,`, `;`, `=` or `{`.
+        let ch = info.node.children();
+        for (i, c) in ch.iter().enumerate() {
+            let Some(t) = c.as_token() else { continue };
+            if t.kind != SyntaxKind::Identifier {
+                continue;
+            }
+            let next = ch.get(i + 1);
+            let ends = match next {
+                Some(SyntaxElement::Token(n)) => matches!(n.text.as_str(), "," | ";" | "=" | "{"),
+                Some(SyntaxElement::Node(n)) => n.kind() == SyntaxKind::AccessorList,
+                None => false,
+            };
+            if ends {
+                names.insert(t.text.clone());
+            }
+        }
+    }
+    names
+}
+
+/// The assignment `node_id` is one of the incrementors of its `for` statement (after the
+/// second `;`).
+fn is_for_incrementor(cst: &CstIndex<'_>, node_id: usize) -> bool {
+    let Some(parent) = cst.nodes[node_id].parent else {
+        return false;
+    };
+    let start = cst.nodes[node_id].node.trimmed_range().start;
+    let semicolons: Vec<usize> = cst
+        .direct_child_tokens_of_kind(parent, SyntaxKind::Semicolon)
+        .into_iter()
+        .map(|i| cst.tokens[i].token.range.start)
+        .collect();
+    semicolons.len() >= 2 && start > semicolons[1]
+}
+
+/// The numeric `const` fields and locals of a file whose value is the literal 1 or -1.
+struct UnitConstants {
+    /// (declaring node: a type declaration or a block, name, sign).
+    decls: Vec<(usize, String, i8)>,
+}
+
+/// `TryGetIncrementOrDecrement`'s constant types.
+fn is_unit_constant_type(text: &str) -> bool {
+    matches!(
+        text,
+        "sbyte" | "short" | "int" | "long" | "byte" | "ushort" | "uint" | "ulong" | "float" | "double" | "decimal"
+    )
+}
+
+fn file_unit_constants(cst: &CstIndex<'_>) -> UnitConstants {
+    let mut decls = Vec::new();
+    for info in &cst.nodes {
+        if !matches!(info.kind, SyntaxKind::FieldDeclaration | SyntaxKind::LocalDeclarationStatement) {
+            continue;
+        }
+        let ch = info.node.children();
+        let Some(const_pos) = ch.iter().position(|c| c.as_token().is_some_and(|t| t.is_keyword("const"))) else {
+            continue;
+        };
+        let Some(ty) = ch.get(const_pos + 1).and_then(SyntaxElement::as_token) else {
+            continue;
+        };
+        if !is_unit_constant_type(&ty.text) {
+            continue;
+        }
+        let Some(owner) = info.parent else { continue };
+        // `name = value` pairs separated by `,`.
+        let mut i = const_pos + 2;
+        while i + 2 < ch.len() {
+            let (Some(name), Some(eq)) = (ch[i].as_token(), ch[i + 1].as_token()) else {
+                break;
+            };
+            if name.kind != SyntaxKind::Identifier || eq.text != "=" {
+                break;
+            }
+            if let Some(sign) = unit_literal_sign(&ch[i + 2]) {
+                decls.push((owner, name.text.clone(), sign));
+            }
+            i += 4;
+        }
+    }
+    UnitConstants { decls }
+}
+
+impl UnitConstants {
+    /// The sign of `element`, a name of a unit constant declared in a type or block that
+    /// contains the assignment `node_id`, or `Type.Name` for a type of the file.
+    fn sign_of(&self, cst: &CstIndex<'_>, node_id: usize, element: &SyntaxElement) -> Option<i8> {
+        if self.decls.is_empty() {
+            return None;
+        }
+        match element {
+            SyntaxElement::Token(t) if t.kind == SyntaxKind::Identifier => {
+                let mut ancestor = cst.nodes[node_id].parent;
+                while let Some(a) = ancestor {
+                    let mut found = self.decls.iter().filter(|(owner, name, _)| *owner == a && *name == t.text);
+                    if let Some((_, _, sign)) = found.next() {
+                        return Some(*sign);
+                    }
+                    ancestor = cst.nodes[a].parent;
+                }
+                None
+            }
+            SyntaxElement::Node(n) if n.kind() == SyntaxKind::MemberAccessExpression => {
+                let c = n.children();
+                let (Some(ty), Some(name)) = (c.first()?.as_token(), c.get(2)?.as_token()) else {
+                    return None;
+                };
+                if c.len() != 3 || ty.kind != SyntaxKind::Identifier {
+                    return None;
+                }
+                let signs: Vec<i8> = self
+                    .decls
+                    .iter()
+                    .filter(|(owner, n, _)| *n == name.text && type_declaration_name(cst.nodes[*owner].node) == Some(ty.text.as_str()))
+                    .map(|d| d.2)
+                    .collect();
+                (signs.len() == 1).then(|| signs[0])
+            }
+            SyntaxElement::Node(n) if n.kind() == SyntaxKind::ParenthesizedExpression && n.children().len() == 3 => {
+                self.sign_of(cst, node_id, &n.children()[1])
+            }
+            _ => None,
+        }
+    }
 }
 
 /// `Some(1)` / `Some(-1)` when `element` is a numeric literal of value 1, maybe in
