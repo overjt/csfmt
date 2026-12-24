@@ -5,6 +5,13 @@
 This release focuses on making `csfmt` a safe drop-in replacement for `dotnet format`: the same
 decisions about *what* to change, the same output, and CI-compatible reporting.
 
+### C# 15
+
+- The parser reads C# 15 (SDK 11): `union` declarations, `closed` types, collection expression
+  `with(...)` arguments, extension indexers, labeled `break`/`continue`, and the preview
+  `unsafe(expr)`. Output verified with SDK 11.0.101's `dotnet format`, which formats pre-C# 15
+  code like SDK 10.0.401 (identical on the 12,335-file corpus).
+
 ### Behavior changes
 
 - **Severity semantics match `dotnet format`.** Each rule's effective severity is resolved like

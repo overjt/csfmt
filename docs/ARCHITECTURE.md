@@ -1,6 +1,6 @@
 # Architecture — `csfmt`
 
-`csfmt` is a native replacement for `dotnet format` written in Rust: a lossless C# 1–14
+`csfmt` is a native replacement for `dotnet format` written in Rust: a lossless C# 1–15
 parser, `.editorconfig`/`.globalconfig`/MSBuild project evaluation, the whitespace formatter
 (`IDE0055` and friends), Razor `@code` formatting, Roslyn style rules, a syntactic linter with
 `IDE1006` naming rules, an ECMA-335 `.dll` metadata reader, a small semantic layer and an
@@ -47,8 +47,9 @@ flowchart LR
 
 1. **`csfmt-syntax`** — lexer and recursive-descent/Pratt parser producing a lossless concrete
    syntax tree (every byte of the source is a token or trivia).
-   - C# 1–14, including `extension(...)` blocks, list/property/relational patterns, raw,
-     interpolated and verbatim strings, function pointers and collection expressions.
+   - C# 1–15, including `extension(...)` blocks, unions, labeled `break`/`continue`,
+     list/property/relational patterns, raw, interpolated and verbatim strings, function
+     pointers and collection expressions.
    - `#if`/`#elif`/`#else` are evaluated when preprocessor symbols are given
      (`parse_with_symbols`); inactive branches become `DisabledText` trivia and are never
      formatted, like Roslyn.
