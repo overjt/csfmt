@@ -108,8 +108,17 @@ pub(crate) fn apply_style_rules(
         step!(apply_using_directive_placement, "IDE0065", "Fix using directive placement.");
     }
 
-    // 3. Require explicit accessibility modifiers (`private` / `internal` / `public`)
-    step!(apply_require_accessibility_modifiers, "IDE0040", "Add accessibility modifiers.");
+    // 3. Require explicit accessibility modifiers (`private` / `internal` / `public`), or
+    //    omit the default ones. The fix formats only around the keywords it adds.
+    {
+        let next = apply_require_accessibility_modifiers(&current, options, after_fix);
+        if next != current {
+            if let Some(t) = tracker.as_deref_mut() {
+                t.record_rule(&current, &next, "IDE0040", "Add accessibility modifiers.");
+            }
+            current = next;
+        }
+    }
 
     // 3b. Make private fields `readonly` when never reassigned outside constructors (IDE0044)
     step!(apply_readonly_field, "IDE0044", "Make field readonly.");
@@ -1334,136 +1343,346 @@ fn has_preprocessor_in_nodes(nodes: &[&SyntaxNode]) -> bool {
 // 3. `dotnet_style_require_accessibility_modifiers`
 // =============================================================================
 
-fn apply_require_accessibility_modifiers(source: &str, options: &FormatOptions) -> String {
+/// What IDE0040 does to one declaration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AccessibilityFix {
+    /// Remove its accessibility modifiers (`omit_if_default`, or `public` on an interface
+    /// member under `for_non_interface_members`).
+    Remove,
+    /// Add these accessibility keywords.
+    Add(String),
+}
+
+/// IDE0040 (`AddOrRemoveAccessibilityModifiers`), with Roslyn's fix
+/// (`AddOrRemoveAccessibilityModifiersHelpers.UpdateDeclaration`).
+///
+/// The fix calls `SyntaxGenerator.WithAccessibility`, which rebuilds the modifier list in
+/// the generator's order (`AsModifierList`: accessibility, `file`, `abstract`, `new`,
+/// `sealed`, `override`, `virtual`, `static`, `async`, `const`, `readonly`, `unsafe`,
+/// `volatile`, `extern`, `required`, `fixed`, `ref`, `partial`) and reuses the original
+/// tokens with their own trivia (`Merge`): adding or removing an accessibility also
+/// reorders the other modifiers. `PreserveTrivia` moves the declaration's leading trivia to
+/// its new first token. A removed modifier takes its trivia with it (a comment after
+/// `private` too) and nothing is formatted; only an added keyword carries elastic trivia,
+/// so `after_fix` (the fix cleanup) formats only around it.
+fn apply_require_accessibility_modifiers(
+    source: &str,
+    options: &FormatOptions,
+    after_fix: Option<&AfterFix<'_>>,
+) -> String {
     if options.is_rule_disabled(
         "IDE0040",
         Some("dotnet_style_require_accessibility_modifiers"),
+    ) || matches!(
+        options.require_accessibility_modifiers,
+        AccessibilityModifierPreference::Never | AccessibilityModifierPreference::Preserve
     ) {
         return source.to_string();
     }
-    let include_interface_members = match options.require_accessibility_modifiers {
-        AccessibilityModifierPreference::Always => true,
-        AccessibilityModifierPreference::ForNonInterfaceMembers => false,
-        AccessibilityModifierPreference::Never
-        | AccessibilityModifierPreference::OmitIfDefault
-        | AccessibilityModifierPreference::Preserve => return source.to_string(),
-    };
+    // 1. The modifier lists of the fixed declarations, in the generator's order, without
+    //    the accessibility the fix removes (original tokens: no formatting).
+    let rewritten = rewrite_accessibility_modifier_lists(source, options);
+    // 2. The accessibility the fix adds, first in the list (new tokens: formatted).
+    let added = insert_accessibility_modifiers(&rewritten, options);
+    match after_fix {
+        Some(f) if added != rewritten => f(&rewritten, &added),
+        _ => added,
+    }
+}
 
-    let parsed = crate::parse_source(source, options);
-    let root = parsed.syntax();
-    let errors = parsed.errors();
-    let cst = CstIndex::build(root);
-
-    let mut edits = Vec::new();
-
+/// The declarations IDE0040 reports and what its fix does to each
+/// (`CSharpAddOrRemoveAccessibilityModifiersDiagnosticAnalyzer` and
+/// `CSharpAddOrRemoveAccessibilityModifiers.ShouldUpdateAccessibilityModifier`).
+fn accessibility_fixes(
+    cst: &CstIndex<'_>,
+    errors: &[SyntaxError],
+    preference: AccessibilityModifierPreference,
+) -> Vec<(usize, AccessibilityFix)> {
+    let mut fixes = Vec::new();
     for node_id in 0..cst.nodes.len() {
         let kind = cst.nodes[node_id].kind;
-        if !kind.is_member_declaration()
-            || matches!(
-                kind,
-                SyntaxKind::DestructorDeclaration
-                    | SyntaxKind::EnumMemberDeclaration
-                    | SyntaxKind::OperatorDeclaration
-                    | SyntaxKind::ExtensionDeclaration
-            )
-        {
+        if !kind.is_member_declaration() || !visited_by_accessibility_analyzer(cst, node_id) {
             continue;
         }
         if overlaps_any_error(cst.nodes[node_id].node.trimmed_range(), errors) {
             continue;
         }
-
-        let parent_kind = cst.parent_kind(node_id);
-        let default_access = match parent_kind {
-            Some(
-                SyntaxKind::CompilationUnit
-                | SyntaxKind::NamespaceDeclaration
-                | SyntaxKind::FileScopedNamespaceDeclaration,
-            ) => {
-                if kind.is_type_declaration() {
-                    "internal"
-                } else {
-                    continue;
-                }
-            }
-            Some(
-                SyntaxKind::ClassDeclaration
-                | SyntaxKind::StructDeclaration
-                | SyntaxKind::RecordDeclaration,
-            ) => "private",
-            Some(SyntaxKind::InterfaceDeclaration) => {
-                if include_interface_members {
-                    "public"
-                } else {
-                    continue;
-                }
-            }
-            _ => continue,
+        let modifiers = declaration_modifiers(cst, node_id);
+        let has = |text: &str| modifiers.iter().any(|&t| cst.tokens[t].token.text == text);
+        // `GetNameToken`: conversion operators have no name and are never reported.
+        if kind == SyntaxKind::OperatorDeclaration
+            && cst.direct_child_tokens_iter(node_id).any(|t| {
+                let tok = cst.tokens[t].token;
+                tok.kind.is_keyword() && matches!(tok.text.as_str(), "implicit" | "explicit")
+            })
+        {
+            continue;
+        }
+        // `CanHaveAccessibility`.
+        let can_have = match kind {
+            k if k.is_type_declaration() => !has("file"),
+            SyntaxKind::FieldDeclaration => true,
+            SyntaxKind::ConstructorDeclaration => !has("static"),
+            SyntaxKind::MethodDeclaration => !has("partial") && !is_explicit_interface_member(cst, node_id),
+            SyntaxKind::PropertyDeclaration
+            | SyntaxKind::IndexerDeclaration
+            | SyntaxKind::EventDeclaration
+            | SyntaxKind::OperatorDeclaration => !is_explicit_interface_member(cst, node_id),
+            _ => false,
         };
-
-        // Check direct child tokens for existing accessibility modifiers, `static` ctor, or `partial` method without body.
-        let mut has_access = false;
-        let mut has_static = false;
-        let mut has_partial = false;
-        for tok_info in &cst.tokens[cst.nodes[node_id].first_tok..cst.nodes[node_id].last_tok] {
-            if tok_info.parent == node_id {
-                let tok = tok_info.token;
-                if tok.kind.is_keyword() {
-                    match tok.text.as_str() {
-                        "public" | "private" | "protected" | "internal" | "file" => {
-                            has_access = true;
-                        }
-                        "static" => has_static = true,
-                        "partial" => has_partial = true,
-                        _ => {}
+        if !can_have {
+            continue;
+        }
+        let accessibility: Vec<&str> = modifiers
+            .iter()
+            .map(|&t| cst.tokens[t].token.text.as_str())
+            .filter(|t| is_accessibility_keyword(t))
+            .collect();
+        let parent_kind = cst.parent_kind(node_id);
+        let in_interface = parent_kind == Some(SyntaxKind::InterfaceDeclaration);
+        let fix = match preference {
+            AccessibilityModifierPreference::Always => {
+                if !accessibility.is_empty() {
+                    continue;
+                }
+                match preferred_accessibility(cst, node_id, &modifiers) {
+                    Some(access) => AccessibilityFix::Add(access),
+                    None => continue,
+                }
+            }
+            AccessibilityModifierPreference::ForNonInterfaceMembers => {
+                if in_interface {
+                    if accessibility != ["public"] {
+                        continue;
+                    }
+                    AccessibilityFix::Remove
+                } else {
+                    if !accessibility.is_empty() {
+                        continue;
+                    }
+                    match preferred_accessibility(cst, node_id, &modifiers) {
+                        Some(access) => AccessibilityFix::Add(access),
+                        None => continue,
                     }
                 }
             }
-        }
-        if has_access {
-            continue;
-        }
-
-        // Static constructors cannot have accessibility modifiers.
-        if kind == SyntaxKind::ConstructorDeclaration && has_static {
-            continue;
-        }
-
-        // Partial members without accessibility are implicitly private, and every part
-        // must agree: Roslyn never adds one (checked: `partial void M() { }` stays).
-        if has_partial && !kind.is_type_declaration() {
-            continue;
-        }
-
-        // A partial type takes the accessibility of the type symbol, which another part may
-        // declare (checked: `partial class X` next to `public partial class X` in another
-        // file becomes `public partial class X`).
-        let mut access = default_access.to_string();
-        if has_partial {
-            match partial_type_accessibility(&cst, node_id) {
-                Some(Some(declared)) => access = declared,
-                Some(None) => {}
-                None => continue,
+            AccessibilityModifierPreference::OmitIfDefault => {
+                let default = match parent_kind {
+                    Some(
+                        SyntaxKind::CompilationUnit
+                        | SyntaxKind::NamespaceDeclaration
+                        | SyntaxKind::FileScopedNamespaceDeclaration,
+                    ) => "internal",
+                    Some(SyntaxKind::ClassDeclaration | SyntaxKind::StructDeclaration | SyntaxKind::RecordDeclaration) => {
+                        "private"
+                    }
+                    Some(SyntaxKind::InterfaceDeclaration) => "public",
+                    _ => continue,
+                };
+                // `GetAccessibilityAndModifiers`: the last keyword wins, but `private
+                // protected` and `protected internal` (either order) are their own.
+                if accessibility != [default] {
+                    continue;
+                }
+                AccessibilityFix::Remove
             }
-        }
+            AccessibilityModifierPreference::Never | AccessibilityModifierPreference::Preserve => continue,
+        };
+        fixes.push((node_id, fix));
+    }
+    fixes
+}
 
-        // Explicit interface implementations (`void IFoo.Bar()`, `int IFoo.Prop`, etc.) cannot have accessibility modifiers.
-        if is_explicit_interface_member(&cst, node_id) {
-            continue;
+/// The analyzer visits the members of the compilation unit, of namespaces and of type
+/// declarations (`TypeDeclarationSyntax`: not enums), recursively.
+fn visited_by_accessibility_analyzer(cst: &CstIndex<'_>, node_id: usize) -> bool {
+    let mut current = cst.nodes[node_id].parent;
+    while let Some(id) = current {
+        match cst.nodes[id].kind {
+            SyntaxKind::CompilationUnit => return true,
+            SyntaxKind::NamespaceDeclaration
+            | SyntaxKind::FileScopedNamespaceDeclaration
+            | SyntaxKind::ClassDeclaration
+            | SyntaxKind::StructDeclaration
+            | SyntaxKind::RecordDeclaration
+            | SyntaxKind::InterfaceDeclaration
+            | SyntaxKind::ExtensionDeclaration => current = cst.nodes[id].parent,
+            _ => return false,
         }
+    }
+    false
+}
 
-        // Find insertion point: start of first token after leading `AttributeList` children.
-        let Some(insert_pos) = first_non_attribute_token_start(&cst, node_id) else {
+/// The accessibility the fix adds (`GetPreferredAccessibility`): `public` in an interface,
+/// `protected` for an abstract and `public` for a virtual method, property or event, else
+/// the symbol's declared accessibility (`private` for a member, `internal` for a top-level
+/// type, the merged accessibility of a partial type). `None` when that is not known from
+/// this file: an override (the overridden member's accessibility) or a partial type whose
+/// other parts may be in another file.
+fn preferred_accessibility(cst: &CstIndex<'_>, node_id: usize, modifiers: &[usize]) -> Option<String> {
+    let kind = cst.nodes[node_id].kind;
+    let has = |text: &str| modifiers.iter().any(|&t| cst.tokens[t].token.text == text);
+    let parent_kind = cst.parent_kind(node_id);
+    let member_kind = matches!(
+        kind,
+        SyntaxKind::MethodDeclaration
+            | SyntaxKind::PropertyDeclaration
+            | SyntaxKind::IndexerDeclaration
+            | SyntaxKind::EventDeclaration
+            | SyntaxKind::OperatorDeclaration
+    );
+    if member_kind && has("override") {
+        return None;
+    }
+    if parent_kind == Some(SyntaxKind::InterfaceDeclaration) {
+        return Some("public".to_string());
+    }
+    if member_kind && has("abstract") {
+        return Some("protected".to_string());
+    }
+    if member_kind && has("virtual") {
+        return Some("public".to_string());
+    }
+    let default = match parent_kind {
+        Some(
+            SyntaxKind::CompilationUnit
+            | SyntaxKind::NamespaceDeclaration
+            | SyntaxKind::FileScopedNamespaceDeclaration,
+        ) => "internal",
+        _ => "private",
+    };
+    if kind.is_type_declaration() && has("partial") {
+        return match partial_type_accessibility(cst, node_id) {
+            Some(Some(declared)) => Some(declared),
+            Some(None) => Some(default.to_string()),
+            None => None,
+        };
+    }
+    Some(default.to_string())
+}
+
+fn is_accessibility_keyword(text: &str) -> bool {
+    matches!(text, "public" | "private" | "protected" | "internal")
+}
+
+/// The generator's modifier order (`CSharpSyntaxGenerator.AsModifierList`), after the
+/// accessibility keywords.
+const GENERATOR_MODIFIER_ORDER: &[&str] = &[
+    "file", "abstract", "new", "sealed", "override", "virtual", "static", "async", "const", "readonly", "unsafe",
+    "volatile", "extern", "required", "fixed", "ref", "partial",
+];
+
+/// Step 1 of IDE0040's fix: every fixed declaration's modifiers in the generator's order,
+/// without the accessibility keywords the fix removes.
+fn rewrite_accessibility_modifier_lists(source: &str, options: &FormatOptions) -> String {
+    let parsed = crate::parse_source(source, options);
+    let cst = CstIndex::build(parsed.syntax());
+    let mut edits = Vec::new();
+    for (node_id, fix) in accessibility_fixes(&cst, parsed.errors(), options.require_accessibility_modifiers) {
+        let modifiers = declaration_modifiers(&cst, node_id);
+        let Some(&first) = modifiers.first() else {
             continue;
         };
+        let text_of = |t: usize| cst.tokens[t].token.text.as_str();
+        let mut kept: Vec<usize> = Vec::new();
+        for name in GENERATOR_MODIFIER_ORDER {
+            if let Some(&t) = modifiers.iter().find(|&&t| text_of(t) == *name) {
+                kept.push(t);
+            }
+        }
+        let removed: Vec<usize> = modifiers.iter().copied().filter(|t| !kept.contains(t)).collect();
+        if removed.iter().any(|&t| !is_accessibility_keyword(text_of(t)))
+            || (fix != AccessibilityFix::Remove && !removed.is_empty())
+        {
+            // A duplicate or unknown modifier: the code does not compile.
+            continue;
+        }
+        if kept == modifiers {
+            continue;
+        }
+        let token = |t: usize| cst.tokens[t].token;
+        // Trivia a removed modifier takes away: leave a directive alone.
+        let carries_directive = |t: usize| {
+            let tok = token(t);
+            tok.leading_trivia.iter().chain(&tok.trailing_trivia).any(|tr| matches!(tr.kind, SyntaxKind::PreprocessorDirective | SyntaxKind::DisabledText))
+        };
+        let attributes = first_non_attribute_tok_idx(&cst, node_id) != Some(cst.nodes[node_id].first_tok);
+        if removed.iter().any(|&t| (attributes || t != first) && carries_directive(t)) {
+            continue;
+        }
+        let trivia_text = |trivia: &[csfmt_syntax::SyntaxTrivia]| trivia.iter().map(|t| t.text.as_str()).collect::<String>();
+        let full_start = token(first).full_range().start;
+        let full_end = token(*modifiers.last().unwrap()).full_range().end;
+        let mut replacement = String::new();
+        if !attributes {
+            replacement.push_str(&trivia_text(&token(first).leading_trivia));
+        }
+        for &t in &kept {
+            if attributes || t != first {
+                replacement.push_str(&trivia_text(&token(t).leading_trivia));
+            }
+            replacement.push_str(text_of(t));
+            replacement.push_str(&trivia_text(&token(t).trailing_trivia));
+        }
+        edits.push(TextEdit {
+            range: TextRange::new(full_start, full_end),
+            replacement,
+        });
+    }
+    apply_edits(source, edits)
+}
 
+/// Step 2 of IDE0040's fix: the added accessibility keywords, before the other modifiers.
+fn insert_accessibility_modifiers(source: &str, options: &FormatOptions) -> String {
+    let parsed = crate::parse_source(source, options);
+    let cst = CstIndex::build(parsed.syntax());
+    let mut edits = Vec::new();
+    for (node_id, fix) in accessibility_fixes(&cst, parsed.errors(), options.require_accessibility_modifiers) {
+        let AccessibilityFix::Add(access) = fix else {
+            continue;
+        };
+        let Some(tok_idx) = first_non_attribute_tok_idx(&cst, node_id) else {
+            continue;
+        };
+        let insert_pos = cst.tokens[tok_idx].token.range.start;
         edits.push(TextEdit {
             range: TextRange::new(insert_pos, insert_pos),
             replacement: format!("{access} "),
         });
     }
-
     apply_edits(source, edits)
+}
+
+/// A declaration's modifier tokens as Roslyn's parser reads them (`Modifiers`): the
+/// modifier keywords after its attribute lists. `ref` is a modifier only on a struct
+/// (elsewhere it starts the type), and nothing after `fixed` is (the fixed-size buffer's
+/// element type follows).
+fn declaration_modifiers(cst: &CstIndex<'_>, node_id: usize) -> Vec<usize> {
+    let mut modifiers = Vec::new();
+    let Some(start) = first_non_attribute_tok_idx(cst, node_id) else {
+        return modifiers;
+    };
+    let kind = cst.nodes[node_id].kind;
+    let mut idx = start;
+    while idx < cst.nodes[node_id].last_tok && cst.tokens[idx].parent == node_id {
+        let tok = cst.tokens[idx].token;
+        if !tok.kind.is_keyword() || !is_member_modifier(&tok.text) {
+            break;
+        }
+        if tok.text == "ref" && kind != SyntaxKind::StructDeclaration {
+            break;
+        }
+        modifiers.push(idx);
+        if tok.text == "fixed" {
+            break;
+        }
+        idx += 1;
+    }
+    modifiers
+}
+
+fn is_member_modifier(text: &str) -> bool {
+    is_accessibility_keyword(text) || GENERATOR_MODIFIER_ORDER.contains(&text)
 }
 
 /// The accessibility a partial type declaration without one gets: `Some(Some(keywords))`
@@ -1619,22 +1838,6 @@ fn is_any_modifier_or_event(text: &str) -> bool {
     )
 }
 
-fn first_non_attribute_token_start(cst: &CstIndex<'_>, node_id: usize) -> Option<usize> {
-    let info = &cst.nodes[node_id];
-    let mut tok_idx = info.first_tok;
-    for child_id in cst.direct_child_nodes(node_id) {
-        if cst.nodes[child_id].kind == SyntaxKind::AttributeList {
-            tok_idx = cst.nodes[child_id].last_tok;
-        } else {
-            break;
-        }
-    }
-    if tok_idx < info.last_tok && tok_idx < cst.tokens.len() {
-        Some(cst.tokens[tok_idx].token.range.start)
-    } else {
-        None
-    }
-}
 
 // =============================================================================
 // 4. `csharp_preferred_modifier_order`
@@ -1780,6 +1983,7 @@ fn is_reorderable_modifier(text: &str) -> bool {
             | "fixed"
     )
 }
+
 
 // =============================================================================
 // 5. `csharp_style_inlined_variable_declaration`
