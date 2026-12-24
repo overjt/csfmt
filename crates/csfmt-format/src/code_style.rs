@@ -269,7 +269,9 @@ pub(crate) fn format_around_edits_pinned(
         let a_text = after_tokens.gap_text(after, k);
         let token_start = after_tokens.ranges.get(k).map_or(after.len(), |r| r.0);
         if pinned.iter().any(|&(s, e)| s <= token_start && token_start < e) {
-            out.push_str(a_text);
+            // The fix's lines, with the indentation the formatter gives the token and the
+            // comments before it.
+            out.push_str(&with_formatted_indentation(a_text, formatted_tokens.gap_text(&formatted, k)));
         } else if touched[k] {
             let f_text = formatted_tokens.gap_text(&formatted, k);
             // A modifier a fix inserts first (IDE0040, IDE0036) takes over the leading trivia
@@ -308,6 +310,40 @@ pub(crate) fn format_around_edits_pinned(
         if k < n {
             let (s, e) = after_tokens.ranges[k];
             out.push_str(&after[s..e]);
+        }
+    }
+    out
+}
+
+/// `gap` with the indentation of its lines that hold a comment or end at the next token
+/// taken, in order, from the same lines of `formatted`, the formatter's text for the gap.
+fn with_formatted_indentation(gap: &str, formatted: &str) -> String {
+    let parts: Vec<&str> = gap.split('\n').collect();
+    let f_parts: Vec<&str> = formatted.split('\n').collect();
+    if parts.len() < 2 || f_parts.len() < 2 {
+        return gap.to_string();
+    }
+    let indentation = |line: &str| line.len() - line.trim_start_matches([' ', '\t']).len();
+    let has_text = |line: &str| !line.trim().is_empty();
+    let mut f_text_lines = f_parts[1..f_parts.len() - 1].iter().filter(|l| has_text(l));
+    let f_last = f_parts[f_parts.len() - 1];
+    let mut out = String::with_capacity(gap.len());
+    out.push_str(parts[0]);
+    for (i, part) in parts.iter().enumerate().skip(1) {
+        out.push('\n');
+        let source = if i == parts.len() - 1 {
+            Some(f_last)
+        } else if has_text(part) {
+            f_text_lines.next().copied()
+        } else {
+            None
+        };
+        match source {
+            Some(f) => {
+                out.push_str(&f[..indentation(f)]);
+                out.push_str(&part[indentation(part)..]);
+            }
+            None => out.push_str(part),
         }
     }
     out

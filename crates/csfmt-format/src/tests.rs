@@ -16710,3 +16710,14 @@ dotnet_diagnostic.IDE0025.severity = warning
 dotnet_diagnostic.IDE0027.severity = warning"#,
     );
 }
+
+/// After IDE0160 re-indents the file, the member after a new `}` and its doc comment get the
+/// indentation the cleanup computes, not the one they had.
+#[test]
+fn code_style_block_bodies_after_a_namespace_conversion_take_the_formatter_indentation() {
+    assert_code_style(
+        "namespace N;\n\npublic class V {\n\tconst string E = \"x\";\n\n\tpublic string Name => \"V\";\n\n\tpublic bool IsValid(string value) {\n\t\treturn true;\n\t}\n\n\t/// <summary>\n\t/// The expression.\n\t/// </summary>\n\tpublic string Expression => E;\n\n\tprotected string M(string c) {\n\t\treturn c;\n\t}\n}\n",
+        "namespace N\n{\n  public class V {\n  \tconst string E = \"x\";\n\n\tpublic string Name\n\t{\n\t  get\n\t  {\n\t\treturn \"V\";\n\t  }\n\t}\n\n\tpublic bool IsValid(string value) {\n  \t\treturn true;\n  \t}\n\n\t/// <summary>\n\t/// The expression.\n\t/// </summary>\n\tpublic string Expression\n\t{\n\t  get\n\t  {\n\t\treturn E;\n\t  }\n\t}\n\n\tprotected string M(string c) {\n  \t\treturn c;\n  \t}\n  }\n}\n",
+        "indent_style = tab\nindent_size = 2\ncsharp_style_namespace_declarations = block_scoped:warning\ndotnet_diagnostic.IDE0160.severity = warning\ncsharp_style_expression_bodied_methods = false:warning\ncsharp_style_expression_bodied_properties = false:warning\ncsharp_style_expression_bodied_accessors = false:warning\ndotnet_diagnostic.IDE0022.severity = warning\ndotnet_diagnostic.IDE0025.severity = warning\ndotnet_diagnostic.IDE0027.severity = warning",
+    );
+}
