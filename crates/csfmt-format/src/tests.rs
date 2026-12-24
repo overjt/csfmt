@@ -14962,3 +14962,16 @@ fn code_style_ide0074_coalesce_form_removes_parentheses_where_no_precedence_is_n
         "dotnet_style_prefer_compound_assignment = true:warning\ndotnet_diagnostic.IDE0054.severity = warning\ndotnet_diagnostic.IDE0074.severity = warning",
     );
 }
+
+/// IDE0054 / IDE0074 and what the file declares: a property under the top level, an event,
+/// a member of a `dynamic` value are not side effect free (dotnet leaves them; `d = d + 1`
+/// on a `dynamic` local is `d++`); a directive before the statement stays and does not block
+/// the fix, one inside the `if` does.
+#[test]
+fn code_style_compound_assignment_targets_must_be_side_effect_free_as_declared() {
+    assert_code_style(
+        "using System;\nclass G1\n{\n    int f;\n    G1 o;\n    G1 Q { get; set; }\n    G1 M2() => this;\n    event Action E;\n    Action A;\n    void M(int x, string s, Func<Uri, bool> ex, G1 p)\n    {\n        dynamic d = new object();\n        d.Price = d.Price / 2;\n        d = d + 1;\n        Q.f = Q.f + 2;\n        this.Q.f = this.Q.f + 2;\n        Q.o.f = Q.o.f + 2;\n        p.Q.f = p.Q.f + 2;\n        p.o.f = p.o.f + 2;\n        E = E + (() => { });\n        this.E = this.E + (() => { });\n        A = A + (() => { });\n        #region R\n        ex = ex ?? (uri => false);\n        #endregion\n        if (s == null)\n#if DEBUG\n            s = \"\";\n#endif\n        #region S\n        if (s == null) s = \"\";\n        #endregion\n    }\n}\n",
+        "using System;\nclass G1\n{\n    int f;\n    G1 o;\n    G1 Q { get; set; }\n    G1 M2() => this;\n    event Action E;\n    Action A;\n    void M(int x, string s, Func<Uri, bool> ex, G1 p)\n    {\n        dynamic d = new object();\n        d.Price = d.Price / 2;\n        d++;\n        Q.f = Q.f + 2;\n        this.Q.f = this.Q.f + 2;\n        Q.o.f = Q.o.f + 2;\n        p.Q.f = p.Q.f + 2;\n        p.o.f += 2;\n        E = E + (() => { });\n        this.E = this.E + (() => { });\n        A += (() => { });\n        #region R\n        ex ??= (uri => false);\n        #endregion\n        if (s == null)\n#if DEBUG\n            s = \"\";\n#endif\n        #region S\n        s ??= \"\";\n        #endregion\n    }\n}\n",
+        "dotnet_style_prefer_compound_assignment = true:warning\ndotnet_diagnostic.IDE0054.severity = warning\ndotnet_diagnostic.IDE0074.severity = warning",
+    );
+}

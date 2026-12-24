@@ -100,13 +100,7 @@ pub(crate) fn apply_compound_coalesce_expression(source: &str, options: &FormatO
         if ach.len() != 3 || token_texts(&ch[0]) != token_texts(&ach[0]) {
             continue;
         }
-        if cst.tokens[info.first_tok..info.last_tok].iter().any(|t| {
-            t.token
-                .leading_trivia
-                .iter()
-                .chain(&t.token.trailing_trivia)
-                .any(|tr| matches!(tr.kind, SyntaxKind::PreprocessorDirective | SyntaxKind::DisabledText))
-        }) {
+        if has_directive_inside(&cst, info.first_tok, info.last_tok) {
             continue;
         }
         let Some(target) = binder.resolve_target(&ch[0], node_id) else { continue };
@@ -193,13 +187,7 @@ fn rewrite(source: &str, options: &FormatOptions, with_comments: bool) -> (Strin
             continue;
         }
         // Never drop a directive (Roslyn also refuses a conditional directive before the body).
-        if cst.tokens[info.first_tok..info.last_tok].iter().any(|t| {
-            t.token
-                .leading_trivia
-                .iter()
-                .chain(&t.token.trailing_trivia)
-                .any(|tr| matches!(tr.kind, SyntaxKind::PreprocessorDirective | SyntaxKind::DisabledText))
-        }) {
+        if has_directive_inside(&cst, info.first_tok, info.last_tok) {
             continue;
         }
         let (Some(first), Some(last)) = (when_true.first_token(), when_true.last_token()) else {
@@ -251,6 +239,27 @@ fn rewrite(source: &str, options: &FormatOptions, with_comments: bool) -> (Strin
         }
     }
     (apply_edits(source, edits), ranges)
+}
+
+/// A directive (or disabled text) in the trivia between the tokens `first..last` (the
+/// leading trivia of the first token and the trailing trivia of the last one stay).
+pub(crate) fn has_directive_inside(cst: &CstIndex<'_>, first: usize, last: usize) -> bool {
+    (first..last).any(|i| {
+        let t = cst.tokens[i].token;
+        let leading = if i > first { &t.leading_trivia[..] } else { &[] };
+        let trailing = if i + 1 < last { &t.trailing_trivia[..] } else { &[] };
+        leading
+            .iter()
+            .chain(trailing)
+            .any(|tr| matches!(tr.kind, SyntaxKind::PreprocessorDirective | SyntaxKind::DisabledText))
+    })
+}
+
+/// IDE0054's target `element` at node `use_id` is known not to be side effect free
+/// (`IsSideEffectFree`): the file declares it, or a qualifier under the top level, as an
+/// event, a method or (under the top level) a property, or a qualifier is `dynamic`.
+pub(crate) fn is_known_side_effecting_target(cst: &CstIndex<'_>, element: &SyntaxElement, use_id: usize) -> bool {
+    Binder { cst }.rejects_side_effect_free(element, use_id, true)
 }
 
 fn is_comment(t: &csfmt_syntax::SyntaxTrivia) -> bool {
@@ -920,6 +929,34 @@ impl<'c, 'a> Binder<'c, 'a> {
         self.cst
             .direct_child_nodes_iter(parent_id)
             .find(|&id| std::ptr::eq(self.cst.nodes[id].node, target))
+    }
+
+    /// See [`is_known_side_effecting_target`].
+    fn rejects_side_effect_free(&self, element: &'a SyntaxElement, use_id: usize, top_level: bool) -> bool {
+        let bad = |r: &Resolved<'a>| match r.kind {
+            SymbolKind::Event | SymbolKind::Method => true,
+            SymbolKind::Property => !top_level,
+            // A member of a `dynamic` value does not bind.
+            _ => !top_level && matches!(r.ty, Some(TypeRef::Syntax(e, _)) if token_texts(e) == ["dynamic"]),
+        };
+        match element {
+            SyntaxElement::Token(t) if t.kind == SyntaxKind::Identifier => {
+                self.resolve_name(&t.text, t.range.start, use_id).is_some_and(|r| bad(&r))
+            }
+            SyntaxElement::Node(n) if n.kind() == SyntaxKind::MemberAccessExpression => {
+                let c = n.children();
+                if c.len() != 3 {
+                    return false;
+                }
+                if !matches!(&c[0], SyntaxElement::Token(q) if q.is_keyword("this") || q.is_keyword("base"))
+                    && self.rejects_side_effect_free(&c[0], use_id, false)
+                {
+                    return true;
+                }
+                self.resolve_expression(element, use_id).is_some_and(|r| bad(&r))
+            }
+            _ => false,
+        }
     }
 
     /// The target's declared type is a reference type (or a type parameter not known to be

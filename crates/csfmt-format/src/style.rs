@@ -6193,12 +6193,12 @@ fn apply_prefer_compound_assignment(source: &str, options: &FormatOptions) -> St
         }
 
         // The fix drops the trivia of the tokens it removes; never drop a directive.
-        if cst.tokens[node_info.first_tok..node_info.last_tok]
-            .iter()
-            .any(|t| t.token.leading_trivia.iter().chain(&t.token.trailing_trivia).any(|tr| {
-                matches!(tr.kind, SyntaxKind::PreprocessorDirective | SyntaxKind::DisabledText)
-            }))
-        {
+        if crate::compound_coalesce::has_directive_inside(&cst, node_info.first_tok, node_info.last_tok) {
+            continue;
+        }
+        // What the file declares: an event, a method, a property under the top level, or a
+        // `dynamic` qualifier (whose members do not bind) is not side effect free.
+        if crate::compound_coalesce::is_known_side_effecting_target(&cst, lhs, node_id) {
             continue;
         }
 
