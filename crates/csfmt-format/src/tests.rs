@@ -14820,3 +14820,13 @@ fn code_style_reindented_gaps_keep_the_line_breaks_of_documentation_comments() {
     );
 }
 
+#[test]
+fn code_style_blank_line_after_a_new_close_brace_goes_before_a_documentation_comment() {
+    // `LineBreaksAfterCloseBrace` reaches past a documentation comment, not past `//`,
+    // `/* */` or a directive.
+    assert_code_style(
+        "class C\n{\n    void M(bool b)\n    {\n        if (b)\n            M(b);\n        /// d\n        M(b);\n        if (b)\n            M(b);\n        /// d\n        /// e\n        M(b);\n        if (b)\n            M(b);\n        /** f */\n        M(b);\n        if (b)\n            M(b);\n        // c\n        M(b);\n    }\n}\n",
+        "class C\n{\n    void M(bool b)\n    {\n        if (b)\n        {\n            M(b);\n        }\n\n        /// d\n        M(b);\n        if (b)\n        {\n            M(b);\n        }\n\n        /// d\n        /// e\n        M(b);\n        if (b)\n        {\n            M(b);\n        }\n\n        /** f */\n        M(b);\n        if (b)\n        {\n            M(b);\n        }\n        // c\n        M(b);\n    }\n}\n",
+        "csharp_prefer_braces = true:warning\ndotnet_diagnostic.IDE0011.severity = warning",
+    );
+}

@@ -418,13 +418,20 @@ fn line_indentation(text: &str) -> &str {
 /// A gap that breaks the line once gets a second line break (a blank line) before its
 /// trailing indentation.
 fn ensure_blank_line(gap: &str, newline: &str) -> String {
-    let breaks = gap.matches('\n').count() + gap.matches('\r').count() - gap.matches("\r\n").count();
-    if breaks != 1 || gap.contains("//") || gap.contains("/*") || gap.contains('#') {
+    // The line breaks before the first trivia that is not whitespace.
+    let content = gap.find(|c: char| !c.is_whitespace()).unwrap_or(gap.len());
+    let lead = &gap[..content];
+    let rest = &gap[content..];
+    let breaks = lead.matches('\n').count() + lead.matches('\r').count() - lead.matches("\r\n").count();
+    // A comment or directive keeps its lines, but a documentation comment (structured
+    // trivia) gets the blank line before it.
+    let doc = is_doc_comment_line(rest) || rest.starts_with("/**") && !rest.starts_with("/**/");
+    if breaks != 1 || !rest.is_empty() && !doc {
         return gap.to_string();
     }
-    let indent_start = gap.rfind(['\n', '\r']).map_or(0, |p| p + 1);
-    let (head, indent) = gap.split_at(indent_start);
-    format!("{head}{newline}{indent}")
+    let indent_start = lead.rfind(['\n', '\r']).map_or(0, |p| p + 1);
+    let (head, tail) = gap.split_at(indent_start);
+    format!("{head}{newline}{tail}")
 }
 
 /// `///` starts a single-line documentation comment (`////` is a regular comment).
