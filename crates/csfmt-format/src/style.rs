@@ -3013,7 +3013,9 @@ fn apply_expression_bodied_members(source: &str, options: &FormatOptions) -> Str
 /// their indentation (their anchor no longer starts a line), so the body is left to the
 /// token-level cleanup; so are rewritten accessors (their accessor list keeps its lines).
 fn rewritten_body_declarations(before: &str, after: &str, options: &FormatOptions) -> Vec<(usize, usize)> {
-    fn bodies(text: &str, options: &FormatOptions) -> Vec<(SyntaxKind, (bool, bool), (usize, usize))> {
+    /// Kind, (has `=>`, has a block or accessor list), header range.
+    type Body = (SyntaxKind, (bool, bool), (usize, usize));
+    fn bodies(text: &str, options: &FormatOptions) -> Vec<Body> {
         let parsed = crate::parse_source(text, options);
         let cst = CstIndex::build(parsed.syntax());
         let mut out = Vec::new();
