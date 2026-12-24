@@ -119,6 +119,8 @@ pub struct WorkspaceScan {
     pub projects_count: usize,
     pub workspaces: Vec<(WorkspaceKind, PathBuf)>,
     pub discoveries: Vec<WorkspaceDiscovery>,
+    /// Workspace load warnings (projects that could not be loaded and were skipped).
+    pub warnings: Vec<String>,
 }
 
 /// Discovers C# source files and `.globalconfig` paths from CLI target paths.
@@ -198,6 +200,10 @@ fn discover_workspace_files_inner(
         projects_count,
         workspaces,
     } = acc;
+    let warnings = discoveries
+        .iter()
+        .flat_map(|d| d.warnings.iter().cloned())
+        .collect();
     let files = file_map
         .into_iter()
         .map(|(path, globals)| {
@@ -223,6 +229,7 @@ fn discover_workspace_files_inner(
         projects_count,
         workspaces,
         discoveries,
+        warnings,
     })
 }
 
@@ -231,7 +238,7 @@ fn discover_workspace_files_inner(
 struct ScanAccumulator {
     /// File -> `.globalconfig` files of its owning projects.
     file_map: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
-    /// File -> preprocessor symbols of its first owning project.
+    /// File -> preprocessor symbols of the first project build that compiles it.
     symbol_map: BTreeMap<PathBuf, Vec<String>>,
     /// File -> C# language version of its first owning project.
     lang_map: BTreeMap<PathBuf, u16>,
@@ -271,23 +278,30 @@ fn absorb_discovery(
             for g in &proj.global_analyzer_config_files {
                 all_globals.insert(g.clone());
             }
-            for file in &proj.files {
-                if filter.matches(file) {
-                    symbol_map
-                        .entry(file.clone())
-                        .or_insert_with(|| proj.preprocessor_symbols.clone());
-                    lang_map.entry(file.clone()).or_insert(proj.language_version);
-                    let first = (proj.preprocessor_symbols.clone(), proj.language_version);
+            let matched: BTreeSet<&PathBuf> =
+                proj.files.iter().filter(|f| filter.matches(f)).collect();
+            // Like `dotnet format`, a document compiled by several projects (or target
+            // frameworks) is formatted once, with the parse options of the first build
+            // that compiles it, in solution then target framework order.
+            for build in &proj.builds {
+                for file in build.files.iter().filter(|f| matched.contains(f)) {
+                    if !symbol_map.contains_key(file) {
+                        symbol_map.insert(file.clone(), build.preprocessor_symbols.clone());
+                        lang_map.insert(file.clone(), build.language_version);
+                    }
+                    // `dotnet format style` runs the analyzers of every build that compiles
+                    // the file and merges their fixes.
+                    let target = (build.preprocessor_symbols.clone(), build.language_version);
                     let targets = targets_map.entry(file.clone()).or_default();
-                    for target in std::iter::once(&first).chain(&proj.other_targets) {
-                        if !targets.contains(target) {
-                            targets.push(target.clone());
-                        }
+                    if !targets.contains(&target) {
+                        targets.push(target);
                     }
-                    let entry = file_map.entry(file.clone()).or_default();
-                    for g in &proj.global_analyzer_config_files {
-                        entry.insert(g.clone());
-                    }
+                }
+            }
+            for file in matched {
+                let entry = file_map.entry(file.clone()).or_default();
+                for g in &proj.global_analyzer_config_files {
+                    entry.insert(g.clone());
                 }
             }
             if include_razor {

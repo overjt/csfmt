@@ -1976,6 +1976,162 @@ EndProject
         );
     }
 
+    /// File names (relative to `root`) of a build's files.
+    fn build_files(root: &Path, files: &[PathBuf]) -> Vec<String> {
+        files
+            .iter()
+            .map(|f| f.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"))
+            .collect()
+    }
+
+    #[test]
+    fn compile_items_apply_in_order_per_target_framework() {
+        // Checked with dotnet format: items are evaluated in document order with each
+        // build's properties; an `Include` after a `Remove` brings the file back; a `Remove`
+        // in Directory.Build.props precedes the SDK's default glob and has no effect.
+        let tmp = TempDirGuard::new("ordered_items");
+        tmp.write("Directory.Build.props", r#"<Project>
+  <ItemGroup><Compile Remove="DbpRemoved.cs" /></ItemGroup>
+</Project>"#);
+        for f in ["Later", "RemovedFirst", "ReAdded", "ReRemoved", "DbpRemoved", "Plain"] {
+            tmp.write(&format!("A/{f}.cs"), "class C {}");
+        }
+        tmp.write("Shared/Linked.cs", "class L {}");
+        let csproj = tmp.write(
+            "A/A.csproj",
+            r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFrameworks>net8.0;net10.0</TargetFrameworks></PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="Later.cs" />
+    <Compile Include="Later.cs" Condition="$(TargetFramework.StartsWith('net10'))" />
+    <Compile Remove="RemovedFirst.cs" Condition="'$(TargetFramework)' == 'net8.0'" />
+    <Compile Remove="ReAdded.cs" />
+    <Compile Include="ReAdded.cs" />
+    <Compile Include="ReRemoved.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net8.0'">
+    <Compile Remove="ReRemoved.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../Shared/Linked.cs" />
+  </ItemGroup>
+</Project>"#,
+        );
+        let discovery = WorkspaceTarget::discover(&csproj).expect("discover");
+        let proj = &discovery.projects[0];
+        assert_eq!(proj.builds.len(), 2);
+        assert_eq!(proj.builds[0].target_framework.as_deref(), Some("net8.0"));
+        assert_eq!(
+            build_files(&tmp.0, &proj.builds[0].files),
+            ["A/DbpRemoved.cs", "A/Plain.cs", "A/ReAdded.cs", "Shared/Linked.cs"]
+        );
+        assert_eq!(
+            build_files(&tmp.0, &proj.builds[1].files),
+            [
+                "A/DbpRemoved.cs",
+                "A/Later.cs",
+                "A/Plain.cs",
+                "A/ReAdded.cs",
+                "A/ReRemoved.cs",
+                "A/RemovedFirst.cs",
+                "Shared/Linked.cs"
+            ]
+        );
+        assert!(proj.builds[0].preprocessor_symbols.iter().any(|s| s == "NET8_0"));
+        assert!(proj.builds[1].preprocessor_symbols.iter().any(|s| s == "NET10_0"));
+        assert_eq!(
+            build_files(&tmp.0, &discovery.files),
+            build_files(&tmp.0, &proj.builds[1].files)
+        );
+    }
+
+    #[test]
+    fn choose_otherwise_and_conditional_target_frameworks() {
+        // AutoFixture's Directory.Build.props: `<Choose>` on
+        // `$(TargetFramework.StartsWith('net4'))`; serilog's `<TargetFrameworks
+        // Condition="'$(OS)' == 'Windows_NT'">`.
+        let tmp = TempDirGuard::new("choose_otherwise");
+        tmp.write("Directory.Build.props", r#"<Project>
+  <Choose>
+    <When Condition="$(TargetFramework.StartsWith('net4')) == 'false'">
+      <PropertyGroup><DefineConstants>$(DefineConstants);MODERN</DefineConstants></PropertyGroup>
+    </When>
+    <Otherwise>
+      <PropertyGroup><DefineConstants>$(DefineConstants);SERIALIZABLE_MEMBERINFO</DefineConstants></PropertyGroup>
+    </Otherwise>
+  </Choose>
+</Project>"#);
+        tmp.write("A/A.cs", "class A {}");
+        let csproj = tmp.write(
+            "A/A.csproj",
+            r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks Condition=" '$(OS)' == 'NoSuchOS'">net48</TargetFrameworks>
+    <TargetFrameworks>$(TargetFrameworks);net462;net8.0</TargetFrameworks>
+  </PropertyGroup>
+</Project>"#,
+        );
+        let discovery = WorkspaceTarget::discover(&csproj).expect("discover");
+        let proj = &discovery.projects[0];
+        assert_eq!(proj.target_frameworks, ["net462", "net8.0"]);
+        let has = |i: usize, sym: &str| {
+            proj.builds[i].preprocessor_symbols.iter().any(|s| s == sym)
+        };
+        assert!(has(0, "SERIALIZABLE_MEMBERINFO") && !has(0, "MODERN") && has(0, "NET462"));
+        assert!(has(1, "MODERN") && !has(1, "SERIALIZABLE_MEMBERINFO") && has(1, "NET8_0"));
+        assert_eq!(proj.preprocessor_symbols, proj.builds[0].preprocessor_symbols);
+    }
+
+    #[test]
+    fn solution_skips_missing_and_malformed_projects_with_warnings() {
+        // dotnet format logs a warning for a solution project it cannot load and formats
+        // the others (MailKit's missing git submodule project); exit code unchanged.
+        let tmp = TempDirGuard::new("missing_projects");
+        tmp.write(
+            "A/A.csproj",
+            r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>
+</Project>"#,
+        );
+        tmp.write("A/A.cs", "class A {}");
+        // `<PropertyGroup>` not closed.
+        tmp.write(
+            "B/B.csproj",
+            r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net8.0</TargetFramework>
+</Project>"#,
+        );
+        tmp.write("B/B.cs", "class B {}");
+        tmp.write("C/C.csproj", "");
+        tmp.write("C/C.cs", "class C {}");
+        tmp.write("D/D.csproj", r#"<Project Sdk="Microsoft.NET.Sdk"><propertygroup /></Project>"#);
+        tmp.write("D/D.cs", "class D {}");
+        let mut sln = String::from("Microsoft Visual Studio Solution File, Format Version 12.00\n");
+        for (i, p) in ["M\\M", "A\\A", "B\\B", "C\\C", "D\\D"].iter().enumerate() {
+            sln.push_str(&format!(
+                "Project(\"{{9A19103F-16F7-4668-BE54-9A1E7A4F7556}}\") = \"P{i}\", \"{p}.csproj\", \
+                 \"{{00000000-0000-0000-0000-00000000000{i}}}\"\nEndProject\n"
+            ));
+        }
+        let sln_path = tmp.write("s.sln", &sln);
+        let discovery =
+            WorkspaceTarget::discover(&sln_path).expect("a missing project is not an error");
+        assert_eq!(build_files(&tmp.0, &discovery.files), ["A/A.cs"]);
+        assert_eq!(discovery.warnings.len(), 4, "{:?}", discovery.warnings);
+        assert!(discovery.warnings[0].starts_with("Project file not found: '"));
+        assert!(discovery.warnings[0].ends_with("M.csproj'"));
+        for w in &discovery.warnings[1..] {
+            assert!(w.starts_with("Msbuild failed when processing the file '"), "{w}");
+        }
+        assert!(discovery.warnings[2].contains("Root element is missing"));
+        assert!(discovery.warnings[3].contains("<propertygroup>"));
+
+        // The malformed project as the workspace itself: a warning, nothing to format.
+        let only_b = WorkspaceTarget::discover(&tmp.0.join("B/B.csproj")).expect("not an error");
+        assert!(only_b.files.is_empty() && only_b.projects.is_empty());
+        assert_eq!(only_b.warnings.len(), 1);
+    }
+
     #[test]
     fn discovers_legacy_csproj_without_sdk_uses_only_explicit_compile_includes() {
         let tmp = TempDirGuard::new("legacy_csproj");

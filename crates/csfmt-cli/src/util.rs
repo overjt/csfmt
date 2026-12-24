@@ -128,6 +128,7 @@ pub fn discover_auto_refs(
                 projects: Vec::new(),
                 files: Vec::new(),
                 global_configs: Vec::new(),
+                warnings: Vec::new(),
             };
             absorb(discover_workspace_references(&empty_folder));
         }

@@ -1597,6 +1597,79 @@ fn only_active_preprocessor_branches_are_formatted_like_dotnet_format() {
 }
 
 #[test]
+fn solution_documents_use_the_first_build_that_compiles_them() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): a document is formatted once,
+    // with the symbols of the first build that compiles it, in solution order then target
+    // framework order. A missing project is skipped with a warning (exit code unchanged).
+    const SYMS: [&str; 4] = ["IN_A", "IN_B", "NET8_0", "NET10_0"];
+    let source: String = SYMS
+        .iter()
+        .map(|s| format!("#if {s}\nclass  {s} {{ }}\n#endif\n"))
+        .chain(["class  Always { }\n".to_string()])
+        .collect();
+    let expected = |active: &[&str]| -> String {
+        SYMS.iter()
+            .map(|s| {
+                let space = if active.contains(s) { " " } else { "  " };
+                format!("#if {s}\nclass{space}{s} {{ }}\n#endif\n")
+            })
+            .chain(["class Always { }\n".to_string()])
+            .collect()
+    };
+    let a_csproj = r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+    <DefineConstants>$(DefineConstants);IN_A</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="Later.cs" />
+    <Compile Include="Later.cs" Condition="$(TargetFramework.StartsWith('net10'))" />
+    <Compile Include="../Shared/Linked.cs" />
+  </ItemGroup>
+</Project>
+"#;
+    let b_csproj = r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <DefineConstants>$(DefineConstants);IN_B</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup><Compile Include="../Shared/Linked.cs" /></ItemGroup>
+</Project>
+"#;
+    let entry = |name: &str, path: &str, n: u32| {
+        format!(
+            "Project(\"{{9A19103F-16F7-4668-BE54-9A1E7A4F7556}}\") = \"{name}\", \"{path}\", \
+             \"{{00000000-0000-0000-0000-00000000000{n}}}\"\nEndProject\n"
+        )
+    };
+    for (order, linked_by) in [(["A", "B"], ["IN_A", "NET8_0"]), (["B", "A"], ["IN_B", "NET8_0"])] {
+        let dir = TempDir::new("first_build");
+        dir.write(".editorconfig", "root = true\n[*.cs]\nend_of_line = lf\n");
+        dir.write("A/A.csproj", a_csproj);
+        dir.write("B/B.csproj", b_csproj);
+        let plain = dir.write("A/Plain.cs", &source);
+        let later = dir.write("A/Later.cs", &source);
+        let linked = dir.write("Shared/Linked.cs", &source);
+        let mut sln = String::from("Microsoft Visual Studio Solution File, Format Version 12.00\n");
+        sln.push_str(&entry("Missing", "Missing\\Missing.csproj", 0));
+        for (i, p) in order.iter().enumerate() {
+            sln.push_str(&entry(p, &format!("{p}\\{p}.csproj"), i as u32 + 1));
+        }
+        let sln_path = dir.write("s.sln", &sln);
+        let sln_arg = sln_path.to_str().unwrap();
+
+        let out = run_csfmt(&["whitespace", sln_arg, "--verify-no-changes"]);
+        assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
+        let out = run_csfmt(&["whitespace", sln_arg, "-v", "diag"]);
+        assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("warning: Project file not found:"));
+        assert_eq!(fs::read_to_string(&plain).unwrap(), expected(&["IN_A", "NET8_0"]));
+        assert_eq!(fs::read_to_string(&later).unwrap(), expected(&["IN_A", "NET10_0"]));
+        assert_eq!(fs::read_to_string(&linked).unwrap(), expected(&linked_by));
+    }
+}
+
+#[test]
 fn utf16_and_legacy_encoded_files_are_formatted_and_keep_their_encoding() {
     let dir = TempDir::new("encodings");
     // `end_of_line` pins the line breaks of rewritten whitespace (the platform newline
