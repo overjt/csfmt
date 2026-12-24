@@ -32,7 +32,7 @@ use std::collections::{HashMap, HashSet};
 
 use csfmt_config::{
     AccessibilityModifierPreference, ExpressionBodyPreference, FormatOptions,
-    NamespaceDeclarationPreference, PreferBraces, UsingDirectivePlacement,
+    NamespaceDeclarationPreference, UsingDirectivePlacement,
 };
 use csfmt_syntax::{SyntaxElement, SyntaxError, SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
 
@@ -175,7 +175,18 @@ pub(crate) fn apply_style_rules(
     step!(apply_expression_bodied_members, "IDE0022", "Use preferred member body style.");
 
     // 21. Prefer braces on control-flow statements (`if`, `else`, `for`, `foreach`, `while`, `do`) (IDE0011)
-    step!(apply_prefer_braces, "IDE0011", "Add braces.");
+    if after_fix.is_some() {
+        let (next, kept) = crate::add_braces::add_braces(&current, options, true);
+        if next != current {
+            let next = crate::code_style::format_around_edits_keeping(&current, &next, options, &kept);
+            if let Some(t) = tracker.as_deref_mut() {
+                t.record_rule(&current, &next, "IDE0011", "Add braces.");
+            }
+            current = next;
+        }
+    } else {
+        step!(apply_prefer_braces_plain, "IDE0011", "Add braces.");
+    }
 
     current
 }
@@ -3267,178 +3278,9 @@ fn is_null_literal_element(elem: &SyntaxElement) -> bool {
 // 10. `csharp_prefer_braces`
 // =============================================================================
 
-fn apply_prefer_braces(source: &str, options: &FormatOptions) -> String {
-    if options.prefer_braces == PreferBraces::False
-        || options.is_rule_disabled("IDE0011", Some("csharp_prefer_braces"))
-    {
-        return source.to_string();
-    }
-
-    let eol = target_eol(source, options);
-    let mut current = source.to_string();
-
-    // Iteratively wrap innermost braceless control-flow bodies first so nested statements
-    // like `if (a) if (b) Foo();` wrap cleanly without overlapping edits.
-    for _ in 0..16 {
-        let parsed = crate::parse_source(&current, options);
-        let root = parsed.syntax();
-        let errors = parsed.errors();
-        let cst = CstIndex::build(root);
-
-        let edits = collect_innermost_brace_edits(&current, &cst, errors, options, eol);
-        if edits.is_empty() {
-            break;
-        }
-        let next = apply_edits(&current, edits);
-        if next == current {
-            break;
-        }
-        current = next;
-    }
-
-    current
-}
-
-fn collect_innermost_brace_edits(
-    source: &str,
-    cst: &CstIndex<'_>,
-    errors: &[SyntaxError],
-    options: &FormatOptions,
-    eol: &str,
-) -> Vec<TextEdit> {
-    let mut edits = Vec::new();
-
-    for node_id in 0..cst.nodes.len() {
-        let Some(body_id) = braceless_control_body(cst, node_id) else {
-            continue;
-        };
-
-        let node = cst.nodes[node_id].node;
-        let body = cst.nodes[body_id].node;
-
-        if overlaps_any_error(node.trimmed_range(), errors)
-            || body.descendants().any(|d| d.kind() == SyntaxKind::Error)
-        {
-            continue;
-        }
-
-        // Defer outer statement if its body contains an inner unwrapped target statement.
-        if contains_unwrapped_control_body(cst, body_id, options) {
-            continue;
-        }
-
-        if !should_wrap_body(cst, node_id, body_id, options) {
-            continue;
-        }
-
-        let body_first_tok = cst.nodes[body_id].first_tok;
-        let body_last_tok = cst.nodes[body_id].last_tok;
-        if body_first_tok >= body_last_tok || body_last_tok > cst.tokens.len() {
-            continue;
-        }
-
-        let first_tok = cst.tokens[body_first_tok].token;
-        let last_tok = cst.tokens[body_last_tok - 1].token;
-
-        let open_pos = first_tok.range.start;
-        let close_pos = trailing_inline_end(last_tok);
-        if open_pos >= close_pos || close_pos > source.len() {
-            continue;
-        }
-
-        let (open_replace_start, open_insert) = if body_first_tok > 0
-            && cst.tokens_on_same_line(body_first_tok - 1, body_first_tok)
-        {
-            let prev_tok = cst.tokens[body_first_tok - 1].token;
-            if !cst.has_comment_or_directive_between(body_first_tok - 1, body_first_tok) {
-                (prev_tok.range.end, format!("{eol}{{{eol}"))
-            } else {
-                (open_pos, format!("{eol}{{{eol}"))
-            }
-        } else {
-            (open_pos, format!("{{{eol}"))
-        };
-        let close_insert = format!("{eol}}}");
-
-        edits.push(TextEdit {
-            range: TextRange::new(open_replace_start, open_pos),
-            replacement: open_insert,
-        });
-        edits.push(TextEdit {
-            range: TextRange::new(close_pos, close_pos),
-            replacement: close_insert,
-        });
-    }
-
-    edits
-}
-
-/// If `node_id` is a target control-flow statement (`if`, `else`, `for`, `foreach`, `while`, `do`)
-/// whose embedded body is NOT a `Block` (and for `else`, NOT `else if`), returns the body node ID.
-fn braceless_control_body(cst: &CstIndex<'_>, node_id: usize) -> Option<usize> {
-    let kind = cst.nodes[node_id].kind;
-    if !matches!(
-        kind,
-        SyntaxKind::IfStatement
-            | SyntaxKind::ElseClause
-            | SyntaxKind::ForStatement
-            | SyntaxKind::ForEachStatement
-            | SyntaxKind::WhileStatement
-            | SyntaxKind::DoStatement
-    ) {
-        return None;
-    }
-
-    let body_id = cst
-        .direct_child_nodes(node_id)
-        .into_iter()
-        .find(|&cid| cst.nodes[cid].kind.is_statement())?;
-
-    let body_kind = cst.nodes[body_id].kind;
-    if body_kind == SyntaxKind::Block {
-        return None;
-    }
-    if kind == SyntaxKind::ElseClause && body_kind == SyntaxKind::IfStatement {
-        return None;
-    }
-
-    Some(body_id)
-}
-
-fn should_wrap_body(
-    cst: &CstIndex<'_>,
-    node_id: usize,
-    body_id: usize,
-    options: &FormatOptions,
-) -> bool {
-    match options.prefer_braces {
-        PreferBraces::True => true,
-        PreferBraces::False => false,
-        PreferBraces::WhenMultiline => {
-            let start = cst.nodes[node_id].first_tok;
-            let end = cst.nodes[body_id].last_tok.saturating_sub(1);
-            cst.has_newline_within(start, end)
-        }
-    }
-}
-
-fn contains_unwrapped_control_body(
-    cst: &CstIndex<'_>,
-    subtree_root: usize,
-    options: &FormatOptions,
-) -> bool {
-    let end_tok = cst.nodes[subtree_root].last_tok;
-    for id in subtree_root..cst.nodes.len() {
-        if cst.nodes[id].first_tok >= end_tok {
-            break;
-        }
-        if let Some(body_id) = braceless_control_body(cst, id)
-            && should_wrap_body(cst, id, body_id, options)
-        {
-            return true;
-        }
-    }
-    false
+// `dotnet format style`: Roslyn's fix-all and cleanup (`crate::add_braces`).
+fn apply_prefer_braces_plain(source: &str, options: &FormatOptions) -> String {
+    crate::add_braces::add_braces(source, options, false).0
 }
 
 // =============================================================================

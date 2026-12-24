@@ -1823,12 +1823,13 @@ fn style_prefer_braces_true_and_when_multiline() {
 "#;
     assert_style(input, expected_true, &opts_true);
 
-    // PreferBraces::WhenMultiline keeps single-line `if (n > 0) return;` unwrapped!
+    // PreferBraces::WhenMultiline (Roslyn's `IsConsideredMultiLine`): a header and an
+    // embedded statement that each fit on one line are not multi-line, even on two lines,
+    // and no part of the `if` chain has braces: nothing changes.
     let mut opts_multi = test_options();
     opts_multi.prefer_braces = PreferBraces::WhenMultiline;
     let res_multi = format_str_with_mode(input, &opts_multi, FormatMode::Style);
-    assert!(res_multi.formatted.contains("if (n > 0) return;"));
-    assert!(res_multi.formatted.contains("else if (n < 0)\n        {\n            Throw();\n        }"));
+    assert_eq!(res_multi.formatted, input);
     let res_multi_2 = format_str_with_mode(&res_multi.formatted, &opts_multi, FormatMode::Style);
     assert!(!res_multi_2.changed);
 }
@@ -14883,3 +14884,147 @@ fn code_style_moved_usings_end_with_roslyn_separator_line() {
         "end_of_line = lf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
     );
 }
+
+// IDE0011 (`csharp_prefer_braces`, `crate::add_braces`): expectations are dotnet format style's
+// output for a `net10.0` project built in Debug (`DEBUG` and `TRACE` defined). One run only:
+// dotnet's IDE0011 is not idempotent either (`when_multiline` braces an `if` once its `else`
+// has a block).
+
+fn assert_code_style_braces(input: &str, expected: &str, lines: &str) {
+    let mut options = code_style_options(lines);
+    options.preprocessor_symbols = Some(vec!["DEBUG".to_string(), "TRACE".to_string()]);
+    let first = format_str_with_mode(input, &options, FormatMode::CodeStyle);
+    assert_eq!(first.formatted, expected, "code style output mismatch");
+    assert_eq!(apply_edits(input, first.edits.clone()), first.formatted);
+}
+
+#[test]
+fn code_style_braces_for_using_lock_fixed_but_not_their_stacks() {
+    assert_code_style_braces(
+        "using System;\nunsafe class C\n{\n    object o;\n    void M(IDisposable d, int[] a)\n    {\n        using (d)\n            Console.WriteLine();\n        lock (o)\n            Console.WriteLine();\n        fixed (int* p = a)\n            Console.WriteLine();\n        using (d)\n        using (d)\n            Console.WriteLine();\n        lock (o)\n        lock (o)\n            Console.WriteLine();\n        using (d)\n        lock (o)\n            Console.WriteLine();\n    }\n}\n",
+        "using System;\nunsafe class C\n{\n    object o;\n    void M(IDisposable d, int[] a)\n    {\n        using (d)\n        {\n            Console.WriteLine();\n        }\n\n        lock (o)\n        {\n            Console.WriteLine();\n        }\n\n        fixed (int* p = a)\n        {\n            Console.WriteLine();\n        }\n\n        using (d)\n        using (d)\n        {\n            Console.WriteLine();\n        }\n\n        lock (o)\n        lock (o)\n            {\n                Console.WriteLine();\n            }\n\n        using (d)\n        {\n            lock (o)\n            {\n                Console.WriteLine();\n            }\n        }\n    }\n}\n",
+        "csharp_prefer_braces = true:warning",
+    );
+}
+
+#[test]
+fn code_style_braces_go_before_comment_lines_of_the_statement() {
+    assert_code_style_braces(
+        "class C\n{\n    void M(bool b)\n    {\n        if (b)\n            // comment\n            M(b);\n        if (b) // trailing\n            M(b);\n        if (b)\n            M(b); // after\n        if (b)\n            /* c */ M(b);\n        while (b)\n\n            M(b);\n    }\n}\n",
+        "class C\n{\n    void M(bool b)\n    {\n        if (b)\n        {\n            // comment\n            M(b);\n        }\n\n        if (b) // trailing\n        {\n            M(b);\n        }\n\n        if (b)\n        {\n            M(b); // after\n        }\n\n        if (b)\n        {\n            /* c */\n            M(b);\n        }\n\n        while (b)\n        {\n            M(b);\n        }\n    }\n}\n",
+        "csharp_prefer_braces = true:warning",
+    );
+    assert_code_style_braces(
+        "class C\n{\n\tvoid M(bool b)\n\t{\n\t\tif (b)\n\t\t\tM(b);\n\t\tfor (;;)\n\t\t\t// c\n\t\t\tM(b);\n\t}\n}\n",
+        "class C\n{\n\tvoid M(bool b)\n\t{\n\t\tif (b)\n        {\n            M(b);\n        }\n\n        for (;;)\n        {\n            // c\n            M(b);\n        }\n    }\n}\n",
+        "csharp_prefer_braces = true:warning",
+    );
+}
+
+#[test]
+fn code_style_braces_for_every_embedded_statement_owner() {
+    assert_code_style_braces(
+        "class C\n{\n    void M(bool b)\n    {\n        if (b) return;\n        if (b) M(b); else M(!b);\n        if (b) M(b);\n        else if (!b) M(b);\n        else M(b);\n        do M(b); while (b);\n        for (;;) M(b);\n        foreach (var x in new int[0]) M(b);\n        foreach (var (x, y) in new (int, int)[0]) M(b);\n        while (b) ;\n        { if (b) return; }\n    }\n}\n",
+        "class C\n{\n    void M(bool b)\n    {\n        if (b)\n        {\n            return;\n        }\n\n        if (b)\n        {\n            M(b);\n        }\n        else\n        {\n            M(!b);\n        }\n\n        if (b)\n        {\n            M(b);\n        }\n        else if (!b)\n        {\n            M(b);\n        }\n        else\n        {\n            M(b);\n        }\n\n        do\n        {\n            M(b);\n        }\n        while (b);\n        for (;;)\n        {\n            M(b);\n        }\n\n        foreach (var x in new int[0])\n        {\n            M(b);\n        }\n\n        foreach (var (x, y) in new (int, int)[0])\n        {\n            M(b);\n        }\n\n        while (b)\n        {\n            ;\n        }\n\n        { if (b)\n            {\n                return;\n            }\n        }\n    }\n}\n",
+        "csharp_prefer_braces = true:warning",
+    );
+    assert_code_style_braces(
+        "class C\n{\n    void M(bool b)\n    {\n        if (b)\n            if (!b)\n                return;\n            else\n                M(b);\n        do\n            M(b);\n        while (b);\n        if (b)\n            M(b);\n        else\n            if (!b)\n                M(b);\n    }\n}\n",
+        "class C\n{\n    void M(bool b)\n    {\n        if (b)\n        {\n            if (!b)\n            {\n                return;\n            }\n            else\n            {\n                M(b);\n            }\n        }\n\n        do\n        {\n            M(b);\n        }\n        while (b);\n        if (b)\n        {\n            M(b);\n        }\n        else\n            if (!b)\n            {\n                M(b);\n            }\n    }\n}\n",
+        "csharp_prefer_braces = true:warning",
+    );
+    assert_code_style_braces(
+        "class C\n{\n    void M(bool b)\n    {\n        if (b)\n            M(b);\n        M(b);\n        if (b)\n            M(b);\n\n        M(b);\n        if (b)\n            M(b);\n        // next\n        M(b);\n        if (b)\n            M(b);\n    }\n\n    void N(bool b) { if (b) M(b); }\n}\n",
+        "class C\n{\n    void M(bool b)\n    {\n        if (b)\n        {\n            M(b);\n        }\n\n        M(b);\n        if (b)\n        {\n            M(b);\n        }\n\n        M(b);\n        if (b)\n        {\n            M(b);\n        }\n        // next\n        M(b);\n        if (b)\n        {\n            M(b);\n        }\n    }\n\n    void N(bool b) { if (b)\n        {\n            M(b);\n        }\n    }\n}\n",
+        "csharp_prefer_braces = true:warning",
+    );
+}
+
+#[test]
+fn code_style_braces_skip_statements_with_interleaved_directives() {
+    assert_code_style_braces(
+        "class C\n{\n    int M(bool b)\n    {\n#if DEBUG\n        if (b)\n            return 1;\n#endif\n        if (b)\n#if DEBUG\n            return 1;\n#else\n            return 2;\n#endif\n        if (b)\n            return 3;\n#if X\n        else\n            return 4;\n#endif\n        return 0;\n    }\n}\n",
+        "class C\n{\n    int M(bool b)\n    {\n#if DEBUG\n        if (b)\n        {\n            return 1;\n        }\n#endif\n        if (b)\n#if DEBUG\n            return 1;\n#else\n            return 2;\n#endif\n        if (b)\n        {\n            return 3;\n        }\n#if X\n        else\n            return 4;\n#endif\n        return 0;\n    }\n}\n",
+        "csharp_prefer_braces = true:warning",
+    );
+}
+
+#[test]
+fn code_style_braces_when_multiline_follows_is_considered_multiline() {
+    assert_code_style_braces(
+        "class C\n{\n    int M(bool b, int x)\n    {\n        if (b)\n            return 1;\n        if (b) return 2;\n        if (b &&\n            x > 0)\n            return 3;\n        if (b)\n            M(b,\n              x);\n        if (b)\n            return 4;\n        else\n            return 5;\n        if (b)\n        {\n            M(b, x);\n        }\n        else\n            return 6;\n        if (b)\n            M(b, x);\n        else if (x > 1)\n            M(b, x);\n        else\n        {\n            M(b, x);\n        }\n        do\n            M(b, x);\n        while (b);\n        do M(b, x); while (b);\n        do M(b, x);\n        while (b &&\n               x > 0);\n        for (int i = 0;\n             i < 10;\n             i++)\n            M(b, x);\n        while (b)\n            M(b, x);\n        return 0;\n    }\n}\n",
+        "class C\n{\n    int M(bool b, int x)\n    {\n        if (b)\n            return 1;\n        if (b) return 2;\n        if (b &&\n            x > 0)\n        {\n            return 3;\n        }\n\n        if (b)\n        {\n            M(b,\n              x);\n        }\n\n        if (b)\n            return 4;\n        else\n            return 5;\n        if (b)\n        {\n            M(b, x);\n        }\n        else\n        {\n            return 6;\n        }\n\n        if (b)\n        {\n            M(b, x);\n        }\n        else if (x > 1)\n        {\n            M(b, x);\n        }\n        else\n        {\n            M(b, x);\n        }\n        do\n            M(b, x);\n        while (b);\n        do M(b, x); while (b);\n        do\n        {\n            M(b, x);\n        }\n        while (b &&\n               x > 0);\n        for (int i = 0;\n             i < 10;\n             i++)\n        {\n            M(b, x);\n        }\n\n        while (b)\n            M(b, x);\n        return 0;\n    }\n}\n",
+        "csharp_prefer_braces = when_multiline:warning",
+    );
+    assert_code_style_braces(
+        "using System;\nclass C\n{\n    object o;\n    void M(bool b, IDisposable d)\n    {\n        using (d)\n            M(b, d);\n        lock (o)\n            M(\n                b, d);\n        foreach (var x in new int[0])\n            if (b)\n                M(b, d);\n        if (b)\n            // c\n            M(b, d);\n        if (b) // c\n            M(b, d);\n        if (b)\n            M(b, d); // c\n        if (b)\n            M(b, d);\n        else\n            M(b,\n              d);\n        if (b) M(b, d);\n        else M(b, d);\n        if (b)\n            if (!b)\n                M(b, d);\n            else\n            {\n                M(b, d);\n            }\n        Action a = () => { if (b) M(b, d); };\n        if (b) M(b, () =>\n        {\n        });\n    }\n}\n",
+        "using System;\nclass C\n{\n    object o;\n    void M(bool b, IDisposable d)\n    {\n        using (d)\n            M(b, d);\n        lock (o)\n        {\n            M(\n                b, d);\n        }\n\n        foreach (var x in new int[0])\n        {\n            if (b)\n                M(b, d);\n        }\n\n        if (b)\n            // c\n            M(b, d);\n        if (b) // c\n            M(b, d);\n        if (b)\n            M(b, d); // c\n        if (b)\n            M(b, d);\n        else\n        {\n            M(b,\n              d);\n        }\n\n        if (b) M(b, d);\n        else M(b, d);\n        if (b)\n        {\n            if (!b)\n            {\n                M(b, d);\n            }\n            else\n            {\n                M(b, d);\n            }\n        }\n\n        Action a = () => { if (b) M(b, d); };\n        if (b)\n        {\n            M(b, () =>\n        {\n        });\n        }\n    }\n}\n",
+        "csharp_prefer_braces = when_multiline:warning",
+    );
+    assert_code_style_braces(
+        "class C\n{\n    void M(bool b)\n    {\n        if (b) M(@\"a\nb\");\n        if (b)\n            M(@\"x\ny\");\n        if (b) /* x\n        */ M(b);\n        if (b)\n            M(b) /* x\n              */ ;\n    }\n    void M(string s) { }\n}\n",
+        "class C\n{\n    void M(bool b)\n    {\n        if (b)\n        {\n            M(@\"a\nb\");\n        }\n\n        if (b)\n        {\n            M(@\"x\ny\");\n        }\n\n        if (b) /* x\n        */ M(b);\n        if (b)\n        {\n            M(b) /* x\n              */ ;\n        }\n    }\n    void M(string s) { }\n}\n",
+        "csharp_prefer_braces = when_multiline:warning",
+    );
+}
+
+#[test]
+fn code_style_braces_stay_on_one_line_where_wrapping_is_suppressed() {
+    assert_code_style_braces(
+        "using System;\nusing System.Collections.Generic;\nclass C\n{\n    int P { get { if (b) return 1; return 2; } }\n    bool b;\n    void N(bool b) { if (b) M(b); return; }\n    void O(bool b) { if (b) M(b); }\n    void M(bool b)\n    {\n        Action a = () => { if (b) M(b); };\n        Action a2 = () => { if (b) M(b); M(b); };\n        new List<int>().ForEach(x => { if (b) M(b); });\n        if (b) M(b); else { M(b); }\n        if (b) { M(b); } else M(b);\n        if (b) M(b); else if (!b) M(b); else { M(b); }\n        while (b) if (b) M(b);\n        do M(b); while (b);\n        foreach (var x in new int[0]) M(b); M(b);\n        Func<int> f = () => { while (b) M(b); return 1; };\n        switch (1) { case 1: if (b) M(b); break; }\n        try { if (b) M(b); } finally { }\n    }\n}\n",
+        "using System;\nusing System.Collections.Generic;\nclass C\n{\n    int P { get { if (b) { return 1; } return 2; } }\n    bool b;\n    void N(bool b) { if (b) { M(b); } return; }\n    void O(bool b) { if (b)\n        {\n            M(b);\n        }\n    }\n    void M(bool b)\n    {\n        Action a = () => { if (b) { M(b); } };\n        Action a2 = () => { if (b) { M(b); } M(b); };\n        new List<int>().ForEach(x => { if (b) { M(b); } });\n        if (b) { M(b); } else { M(b); }\n        if (b) { M(b); } else\n        {\n            M(b);\n        }\n\n        if (b) { M(b); } else if (!b) { M(b); } else { M(b); }\n        while (b)\n        {\n            if (b)\n            {\n                M(b);\n            }\n        }\n\n        do\n        {\n            M(b);\n        }\n        while (b);\n        foreach (var x in new int[0])\n        {\n            M(b);\n        }\n\n        M(b);\n        Func<int> f = () => { while (b) { M(b); } return 1; };\n        switch (1) { case 1: if (b) { M(b); } break; }\n        try { if (b) { M(b); } } finally { }\n    }\n}\n",
+        "csharp_prefer_braces = true:warning",
+    );
+    assert_code_style_braces(
+        "using System;\nclass C\n{\n    bool b;\n    void M(bool c)\n    {\n        Action a = () => { if (b) M(b); }; M(b);\n        Action a3 = () =>\n        { if (b) M(b); };\n        Action a4 = delegate { if (b) M(b); };\n        M(() => { if (b) M(b); });\n        var q = new { X = (Action)(() => { if (b) M(b); }) };\n    }\n    void M(Action a) { }\n}\n",
+        "using System;\nclass C\n{\n    bool b;\n    void M(bool c)\n    {\n        Action a = () => { if (b) { M(b); } }; M(b);\n        Action a3 = () =>\n        { if (b)\n            {\n                M(b);\n            }\n        };\n        Action a4 = delegate { if (b) { M(b); } };\n        M(() => { if (b) { M(b); } });\n        var q = new { X = (Action)(() => { if (b) { M(b); } }) };\n    }\n    void M(Action a) { }\n}\n",
+        "csharp_prefer_braces = true:warning",
+    );
+}
+
+#[test]
+fn code_style_braces_in_collection_initializers_and_local_functions() {
+    assert_code_style_braces(
+        "using System;\nusing System.Collections.Generic;\nclass C\n{\n    bool b;\n    void M()\n    {\n        var arr = new Action[]\n        {\n            () =>\n            {\n                if (b)\n                    M();\n            },\n        };\n        List<Action> l = [\n            () =>\n            {\n                if (b)\n                    M();\n            }\n        ];\n        var o = new { A = 1, B = (Action)(() =>\n        {\n            if (b)\n                M();\n        }) };\n        void L() { if (b) M(); }\n        void L2() { if (b) M(); M(); }\n    }\n}\n",
+        "using System;\nusing System.Collections.Generic;\nclass C\n{\n    bool b;\n    void M()\n    {\n        var arr = new Action[]\n        {\n            () =>\n            {\n                if (b) { M(); } },\n        };\n        List<Action> l = [\n            () =>\n            {\n                if (b) { M(); } }\n        ];\n        var o = new { A = 1, B = (Action)(() =>\n        {\n            if (b)\n            {\n                M();\n            }\n        }) };\n        void L() { if (b) { M(); } }\n        void L2() { if (b) { M(); } M(); }\n    }\n}\n",
+        "csharp_prefer_braces = true:warning",
+    );
+}
+
+#[test]
+fn code_style_braces_for_await_statements_pragmas_and_comments() {
+    assert_code_style_braces(
+        "using System;\nusing System.Collections.Generic;\nusing System.Threading.Tasks;\nclass C\n{\n    bool b;\n    int[] a;\n    async Task M(IAsyncEnumerable<int> e, IAsyncDisposable d)\n    {\n        await foreach (var x in e)\n            M2();\n        await using (d)\n            M2();\n        if (b)\n#pragma warning disable CS0168\n            M2();\n#pragma warning restore CS0168\n        if (b)\n#region r\n            M2();\n#endregion\n        if (b)\n            M2();\n        else // c\n            M2();\n        if (b)\n            M2();\n        // between\n        else\n            M2();\n        if (b) M2(); // trailing\n        else M2(); /* t */\n        int[] q = { 1 };\n        var l = new List<Action> { () => { if (b) M2(); }, () =>\n        {\n            if (b)\n                M2();\n        } };\n        if (b)\n            if (b)\n                M2();\n            else if (!b)\n                M2();\n            else\n                M2();\n        else\n            M2();\n        while (b)\n            // a\n\n            // b\n            M2();\n    }\n    void M2() { }\n}\n",
+        "using System;\nusing System.Collections.Generic;\nusing System.Threading.Tasks;\nclass C\n{\n    bool b;\n    int[] a;\n    async Task M(IAsyncEnumerable<int> e, IAsyncDisposable d)\n    {\n        await foreach (var x in e)\n        {\n            M2();\n        }\n\n        await using (d)\n        {\n            M2();\n        }\n\n        if (b)\n        {\n#pragma warning disable CS0168\n            M2();\n        }\n#pragma warning restore CS0168\n        if (b)\n#region r\n            M2();\n#endregion\n        if (b)\n        {\n            M2();\n        }\n        else // c\n        {\n            M2();\n        }\n\n        if (b)\n        {\n            M2();\n        }\n        // between\n        else\n        {\n            M2();\n        }\n\n        if (b)\n        {\n            M2(); // trailing\n        }\n        else\n        {\n            M2(); /* t */\n        }\n\n        int[] q = { 1 };\n        var l = new List<Action> { () => { if (b) { M2(); } }, () =>\n        {\n            if (b) { M2(); } } };\n        if (b)\n        {\n            if (b)\n            {\n                M2();\n            }\n            else if (!b)\n            {\n                M2();\n            }\n            else\n            {\n                M2();\n            }\n        }\n        else\n        {\n            M2();\n        }\n\n        while (b)\n        {\n            // a\n\n            // b\n            M2();\n        }\n    }\n    void M2() { }\n}\n",
+        "csharp_prefer_braces = true:warning",
+    );
+    assert_code_style_braces(
+        "class C\n{\n    bool b;\n    void M()\n    {\n        if (b)\n            M();\n#if DEBUG\n        else\n            M();\n#endif\n        for (int i = 0; i < 1; i++)\n#if DEBUG\n            M();\n#else\n            M();\n#endif\n        if (b)\n            M();\n        else\n#if X\n            M();\n#else\n            M();\n#endif\n    }\n}\n",
+        "class C\n{\n    bool b;\n    void M()\n    {\n        if (b)\n        {\n            M();\n        }\n#if DEBUG\n        else\n        {\n            M();\n        }\n#endif\n        for (int i = 0; i < 1; i++)\n#if DEBUG\n            M();\n#else\n            M();\n#endif\n        if (b)\n        {\n            M();\n        }\n        else\n#if X\n            M();\n#else\n            M();\n#endif\n    }\n}\n",
+        "csharp_prefer_braces = true:warning",
+    );
+}
+
+#[test]
+fn code_style_braces_skip_generated_code() {
+    assert_code_style_braces(
+        "using System.CodeDom.Compiler;\n[GeneratedCode(\"x\", \"1\")]\nclass C\n{\n    bool b;\n    void M()\n    {\n        if (b)\n            M();\n    }\n    class Nested\n    {\n        bool b;\n        void M()\n        {\n            if (b)\n                M();\n        }\n    }\n}\nclass D\n{\n    bool b;\n    [GeneratedCode(\"x\", \"1\")]\n    void M()\n    {\n        if (b)\n            M();\n    }\n    [System.CodeDom.Compiler.GeneratedCodeAttribute(\"x\", \"1\")]\n    int P\n    {\n        get\n        {\n            if (b)\n                return 1;\n            return 0;\n        }\n    }\n    void N()\n    {\n        if (b)\n            N();\n    }\n}\n",
+        "using System.CodeDom.Compiler;\n[GeneratedCode(\"x\", \"1\")]\nclass C\n{\n    bool b;\n    void M()\n    {\n        if (b)\n            M();\n    }\n    class Nested\n    {\n        bool b;\n        void M()\n        {\n            if (b)\n                M();\n        }\n    }\n}\nclass D\n{\n    bool b;\n    [GeneratedCode(\"x\", \"1\")]\n    void M()\n    {\n        if (b)\n            M();\n    }\n    [System.CodeDom.Compiler.GeneratedCodeAttribute(\"x\", \"1\")]\n    int P\n    {\n        get\n        {\n            if (b)\n                return 1;\n            return 0;\n        }\n    }\n    void N()\n    {\n        if (b)\n        {\n            N();\n        }\n    }\n}\n",
+        "csharp_prefer_braces = true:warning",
+    );
+}
+
+#[test]
+fn code_style_braces_without_new_line_before_control_block_braces() {
+    assert_code_style_braces(
+        "class C\n{\n    void M(bool b)\n    {\n        if (b) return;\n        if (b) M(b); else M(!b);\n        if (b) M(b);\n        else if (!b) M(b);\n        else M(b);\n        do M(b); while (b);\n        for (;;) M(b);\n        foreach (var x in new int[0]) M(b);\n        foreach (var (x, y) in new (int, int)[0]) M(b);\n        while (b) ;\n        { if (b) return; }\n    }\n}\n",
+        "class C\n{\n    void M(bool b)\n    {\n        if (b) {\n            return;\n        }\n\n        if (b) {\n            M(b);\n        }\n        else {\n            M(!b);\n        }\n\n        if (b) {\n            M(b);\n        }\n        else if (!b) {\n            M(b);\n        }\n        else {\n            M(b);\n        }\n\n        do {\n            M(b);\n        }\n        while (b);\n        for (;;) {\n            M(b);\n        }\n\n        foreach (var x in new int[0]) {\n            M(b);\n        }\n\n        foreach (var (x, y) in new (int, int)[0]) {\n            M(b);\n        }\n\n        while (b) {\n            ;\n        }\n\n        { if (b) {\n                return;\n            }\n        }\n    }\n}\n",
+        "csharp_prefer_braces = true:warning\ncsharp_new_line_before_open_brace = none",
+    );
+    assert_code_style_braces(
+        "class C\n{\n\tvoid M(bool b)\n\t{\n\t\tif (b)\n\t\t\tM(b);\n\t\tfor (;;)\n\t\t\t// c\n\t\t\tM(b);\n\t}\n}\n",
+        "class C\n{\n\tvoid M(bool b)\n\t{\n\t\tif (b) {\n            M(b);\n        }\n\n        for (;;)\n{\n            // c\n            M(b);\n        }\n    }\n}\n",
+        "csharp_prefer_braces = true:warning\ncsharp_new_line_before_open_brace = none",
+    );
+}
+
