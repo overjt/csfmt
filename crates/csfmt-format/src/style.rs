@@ -1419,8 +1419,9 @@ fn apply_require_accessibility_modifiers(
 fn accessibility_fixes(
     cst: &CstIndex<'_>,
     errors: &[SyntaxError],
-    preference: AccessibilityModifierPreference,
+    options: &FormatOptions,
 ) -> Vec<(usize, AccessibilityFix)> {
+    let preference = options.require_accessibility_modifiers;
     let mut fixes = Vec::new();
     for node_id in 0..cst.nodes.len() {
         let kind = cst.nodes[node_id].kind;
@@ -1468,7 +1469,7 @@ fn accessibility_fixes(
                 if !accessibility.is_empty() {
                     continue;
                 }
-                match preferred_accessibility(cst, node_id, &modifiers) {
+                match preferred_accessibility(cst, node_id, &modifiers, options) {
                     Some(access) => AccessibilityFix::Add(access),
                     None => continue,
                 }
@@ -1483,7 +1484,7 @@ fn accessibility_fixes(
                     if !accessibility.is_empty() {
                         continue;
                     }
-                    match preferred_accessibility(cst, node_id, &modifiers) {
+                    match preferred_accessibility(cst, node_id, &modifiers, options) {
                         Some(access) => AccessibilityFix::Add(access),
                         None => continue,
                     }
@@ -1542,7 +1543,12 @@ fn visited_by_accessibility_analyzer(cst: &CstIndex<'_>, node_id: usize) -> bool
 /// type, the merged accessibility of a partial type). `None` when that is not known from
 /// this file: an override (the overridden member's accessibility) or a partial type whose
 /// other parts may be in another file.
-fn preferred_accessibility(cst: &CstIndex<'_>, node_id: usize, modifiers: &[usize]) -> Option<String> {
+fn preferred_accessibility(
+    cst: &CstIndex<'_>,
+    node_id: usize,
+    modifiers: &[usize],
+    options: &FormatOptions,
+) -> Option<String> {
     let kind = cst.nodes[node_id].kind;
     let has = |text: &str| modifiers.iter().any(|&t| cst.tokens[t].token.text == text);
     let parent_kind = cst.parent_kind(node_id);
@@ -1575,7 +1581,7 @@ fn preferred_accessibility(cst: &CstIndex<'_>, node_id: usize, modifiers: &[usiz
         _ => "private",
     };
     if kind.is_type_declaration() && has("partial") {
-        return match partial_type_accessibility(cst, node_id) {
+        return match partial_type_accessibility(cst, node_id, options) {
             Some(Some(declared)) => Some(declared),
             Some(None) => Some(default.to_string()),
             None => None,
@@ -1601,7 +1607,7 @@ fn rewrite_accessibility_modifier_lists(source: &str, options: &FormatOptions) -
     let parsed = crate::parse_source(source, options);
     let cst = CstIndex::build(parsed.syntax());
     let mut edits = Vec::new();
-    for (node_id, fix) in accessibility_fixes(&cst, parsed.errors(), options.require_accessibility_modifiers) {
+    for (node_id, fix) in accessibility_fixes(&cst, parsed.errors(), options) {
         let modifiers = declaration_modifiers(&cst, node_id);
         let Some(&first) = modifiers.first() else {
             continue;
@@ -1660,7 +1666,7 @@ fn insert_accessibility_modifiers(source: &str, options: &FormatOptions) -> Stri
     let parsed = crate::parse_source(source, options);
     let cst = CstIndex::build(parsed.syntax());
     let mut edits = Vec::new();
-    for (node_id, fix) in accessibility_fixes(&cst, parsed.errors(), options.require_accessibility_modifiers) {
+    for (node_id, fix) in accessibility_fixes(&cst, parsed.errors(), options) {
         let AccessibilityFix::Add(access) = fix else {
             continue;
         };
@@ -1709,10 +1715,10 @@ fn is_member_modifier(text: &str) -> bool {
 }
 
 /// The accessibility a partial type declaration without one gets: `Some(Some(keywords))`
-/// when another part in the file declares it, `Some(None)` (the default) when every part
-/// must be in this file (the type is nested in types that are not partial), and `None`
-/// when a part in another file could declare it (not known from this file).
-fn partial_type_accessibility(cst: &CstIndex<'_>, node_id: usize) -> Option<Option<String>> {
+/// when another part declares it, `Some(None)` (the default) when every part is known (the
+/// type is nested in types that are not partial, or the project's other files were read),
+/// and `None` when a part in another file could declare it.
+fn partial_type_accessibility(cst: &CstIndex<'_>, node_id: usize, options: &FormatOptions) -> Option<Option<String>> {
     let identity = type_identity(cst, node_id);
     for other in 0..cst.nodes.len() {
         if other != node_id
@@ -1724,6 +1730,9 @@ fn partial_type_accessibility(cst: &CstIndex<'_>, node_id: usize) -> Option<Opti
                 return Some(Some(keywords.join(" ")));
             }
         }
+    }
+    if let Some(project) = &options.partial_type_accessibility {
+        return Some(project.get(&identity).cloned());
     }
     let mut nested = false;
     let mut parent = cst.nodes[node_id].parent;
@@ -1740,6 +1749,28 @@ fn partial_type_accessibility(cst: &CstIndex<'_>, node_id: usize) -> Option<Opti
         parent = cst.nodes[id].parent;
     }
     nested.then_some(None)
+}
+
+/// The accessibility keywords of every partial type declaration of `source` that states
+/// one, keyed by [`type_identity`].
+pub(crate) fn declared_partial_type_accessibilities(source: &str, options: &FormatOptions) -> Vec<(String, String)> {
+    let parsed = crate::parse_source(source, options);
+    let cst = CstIndex::build(parsed.syntax());
+    let mut out = Vec::new();
+    for id in 0..cst.nodes.len() {
+        if !cst.nodes[id].kind.is_type_declaration() {
+            continue;
+        }
+        let modifiers = declaration_modifiers(&cst, id);
+        if !modifiers.iter().any(|&t| cst.tokens[t].token.text == "partial") {
+            continue;
+        }
+        let keywords = accessibility_keywords(&cst, id);
+        if !keywords.is_empty() {
+            out.push((type_identity(&cst, id), keywords.join(" ")));
+        }
+    }
+    out
 }
 
 fn accessibility_keywords<'a>(cst: &CstIndex<'a>, node_id: usize) -> Vec<&'a str> {
