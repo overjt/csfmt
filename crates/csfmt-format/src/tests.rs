@@ -15299,6 +15299,41 @@ fn code_style_moved_usings_keep_the_meaning_of_their_names() {
     );
 }
 
+// IDE0065 moving out a name csfmt cannot resolve: dotnet expands it with what other files
+// and assemblies declare (`using FluentValidation.Internal;`, `using System.Diagnostics;`,
+// `List<int>` -> `System.Collections.Generic.List<int>` and `Z` -> `Bar.Baz.Z`, which bound
+// through the compilation unit's usings). csfmt sees only the file: it would write a using
+// that no longer resolves, so it leaves the file's usings where they are.
+#[test]
+fn code_style_leaves_usings_whose_names_it_cannot_resolve_outside() {
+    let lines = "end_of_line = lf\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning";
+    for input in [
+        "namespace FluentValidation\n{\n    using Internal;\n\n    public class C\n    {\n        X x;\n    }\n}\n",
+        "using System.Collections.Generic;\n\nnamespace N\n{\n    using L = List<int>;\n\n    public class D\n    {\n        L l;\n    }\n}\n",
+        "using Bar.Baz;\n\nnamespace Q\n{\n    using Bar;\n    using L = System.Collections.Generic.List<Z>;\n\n    public class F\n    {\n        L l;\n    }\n}\n",
+        "namespace System.Runtime.CompilerServices\n{\n    using Diagnostics;\n\n    public class G\n    {\n        Debug d;\n    }\n}\n",
+    ] {
+        assert_code_style(input, input, lines);
+    }
+    // Global names still move: the BCL's `System`, the root of a namespace the file
+    // declares, the first name of a compilation-unit using, qualified generic arguments.
+    assert_code_style(
+        "namespace Foo.Tests\n{\n    using Foo.Core;\n    using System.Linq;\n\n    public class E\n    {\n        K k;\n    }\n}\n",
+        "using Foo.Core;\nusing System.Linq;\n\r\nnamespace Foo.Tests\n{\n    public class E\n    {\n        K k;\n    }\n}\n",
+        lines,
+    );
+    assert_code_style(
+        "using Bar.Baz;\n\nnamespace Q2\n{\n    using Bar;\n\n    public class H\n    {\n        Z z;\n    }\n}\n",
+        "using Bar.Baz;\nusing Bar;\n\nnamespace Q2\n{\n    public class H\n    {\n        Z z;\n    }\n}\n",
+        lines,
+    );
+    assert_code_style(
+        "// banner\n\nnamespace Q3\n{\n    using L = System.Collections.Generic.Dictionary<string, System.Collections.Generic.List<int>>;\n    using T = (int, string);\n\n    public class I\n    {\n        L l;\n    }\n}\n",
+        "// banner\n\nusing L = System.Collections.Generic.Dictionary<string, System.Collections.Generic.List<int>>;\nusing T = (int, string);\n\r\nnamespace Q3\n{\n    public class I\n    {\n        L l;\n    }\n}\n",
+        lines,
+    );
+}
+
 // IDE0011 (`csharp_prefer_braces`, `crate::add_braces`): expectations are dotnet format style's
 // output for a `net10.0` project built in Debug (`DEBUG` and `TRACE` defined). One run only:
 // dotnet's IDE0011 is not idempotent either (`when_multiline` braces an `if` once its `else`

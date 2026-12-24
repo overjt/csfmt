@@ -23,7 +23,9 @@
 //! names): a name a using binds inside `namespace A.B` (`A.B.X`, then `A.X`, then `X`)
 //! is qualified when moved out, and a name that would bind to something else inside the
 //! namespace gets `global::` when moved in. csfmt knows the namespaces and types the file
-//! itself declares (other files and referenced assemblies are not seen).
+//! itself declares (other files and referenced assemblies are not seen). Moving out, a name
+//! csfmt can neither find in the file nor tell is global (`using Internal;` for
+//! `N.Internal` declared in another file) may stop resolving: the file's usings stay.
 //!
 //! The moved directives carry `Formatter.Annotation`: the cleanup formats them, from the
 //! token before the first one to the token after each one. Nothing else is formatted, and no
@@ -123,6 +125,10 @@ struct Doc<'a> {
     /// The namespaces (with every prefix) and the namespace-level types the file declares,
     /// by full name.
     declared: HashSet<String>,
+    /// Names that are global namespaces: the first identifier of each compilation-unit
+    /// using (bound at the top level), the root of each top-level namespace declaration,
+    /// and `System` and `Microsoft`, which the BCL declares in every compilation.
+    global_roots: HashSet<String>,
 }
 
 impl<'a> Doc<'a> {
@@ -133,7 +139,45 @@ impl<'a> Doc<'a> {
         let banner_end = if count == 0 { 0 } else { first.leading_trivia[count - 1].range.end };
         let mut declared = HashSet::new();
         collect_declared(root, "", &mut declared);
-        Some(Doc { src, root, banner_end, edits: Vec::new(), declared })
+        let mut global_roots: HashSet<String> = ["System", "Microsoft"].map(str::to_string).into();
+        for u in usings(root) {
+            let tokens: Vec<&SyntaxToken> = u.tokens().collect();
+            if let Some(i) = name_head(&tokens) {
+                global_roots.insert(tokens[i].text.clone());
+            }
+        }
+        for ns in root.child_nodes().filter(|n| is_namespace(n)) {
+            let name = namespace_name(ns);
+            global_roots.insert(name.split('.').next().unwrap_or_default().to_string());
+        }
+        Some(Doc { src, root, banner_end, edits: Vec::new(), declared, global_roots })
+    }
+
+    /// Whether csfmt can tell what each name of `using` binds to once it is moved out of
+    /// namespace `from`: the first identifier is declared under a prefix of `from` in this
+    /// file (and gets qualified) or is a global name; every other name that starts in the
+    /// target (generic arguments, tuple elements) is a global name not declared under a
+    /// prefix. Anything else may be declared in another file or assembly under the
+    /// namespace (`using Internal;` inside `namespace FluentValidation`), or bind through
+    /// the compilation unit's usings (an alias' `List<int>`), and Roslyn would write it
+    /// another way, which csfmt cannot know.
+    fn resolves_outside(&self, using: &SyntaxNode, from: &str) -> bool {
+        let tokens: Vec<&SyntaxToken> = using.tokens().collect();
+        let Some(start) = name_start(&tokens) else { return true };
+        let head = name_head(&tokens);
+        let under_prefix = |name: &str| prefixes(from).any(|p| self.declared.contains(&format!("{p}.{name}")));
+        tokens.iter().enumerate().skip(start).all(|(i, t)| {
+            let starts_name = t.kind == SyntaxKind::Identifier
+                && !matches!(tokens[i - 1].text.as_str(), "." | "::")
+                && tokens.get(i + 1).is_none_or(|n| n.text != "::");
+            if !starts_name {
+                return true;
+            }
+            if under_prefix(&t.text) {
+                return head == Some(i);
+            }
+            self.global_roots.contains(&t.text)
+        })
     }
 
     /// The using's text from `start`, with its name expanded for its new place, and the
@@ -223,6 +267,9 @@ impl<'a> Doc<'a> {
             return None;
         }
         if collected.iter().any(|(u, _)| has_directive(u)) {
+            return None;
+        }
+        if collected.iter().any(|(u, from)| !self.resolves_outside(u, from)) {
             return None;
         }
         // `RemoveDuplicateUsings`, on the expanded names.
@@ -485,14 +532,20 @@ fn declared_type_name(node: &SyntaxNode) -> Option<&str> {
     }
 }
 
-/// The index of the first identifier of the directive's name (after `using`, `static` or
-/// the alias' `=`); `None` when the name starts with `global::`.
-fn name_head(tokens: &[&SyntaxToken]) -> Option<usize> {
+/// The index of the directive's first name token (after `using`, `static` or the alias'
+/// `=`).
+fn name_start(tokens: &[&SyntaxToken]) -> Option<usize> {
     let start = tokens.iter().position(|t| t.text == "=").map_or_else(
         || tokens.iter().position(|t| t.is_keyword("using")).map(|i| i + 1),
         |i| Some(i + 1),
     )?;
-    let start = if tokens.get(start).is_some_and(|t| t.is_keyword("static")) { start + 1 } else { start };
+    Some(if tokens.get(start).is_some_and(|t| t.is_keyword("static")) { start + 1 } else { start })
+}
+
+/// The index of the first identifier of the directive's name (after `using`, `static` or
+/// the alias' `=`); `None` when the name starts with `global::`.
+fn name_head(tokens: &[&SyntaxToken]) -> Option<usize> {
+    let start = name_start(tokens)?;
     let head = tokens.get(start)?;
     if head.kind != SyntaxKind::Identifier || tokens.get(start + 1).is_some_and(|t| t.text == "::") {
         return None;
