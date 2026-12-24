@@ -13,7 +13,7 @@
 //! - `csharp_style_conditional_delegate_call` (`IDE1005`)
 //! - `csharp_style_prefer_not_pattern` (`IDE0083`)
 //! - `dotnet_style_coalesce_expression` (`IDE0029` / `IDE0030`)
-//! - `dotnet_style_prefer_compound_assignment` (`IDE0054` / `IDE0074`)
+//! - `dotnet_style_prefer_compound_assignment` (`IDE0054`; `IDE0074`'s `if` form in `compound_coalesce.rs`)
 //! - `dotnet_style_null_propagation` (`IDE0031`)
 //! - `dotnet_style_object_initializer` (`IDE0017`)
 //! - `dotnet_style_collection_initializer` (`IDE0028`)
@@ -147,6 +147,18 @@ pub(crate) fn apply_style_rules(
         }
     } else {
         step!(apply_prefer_compound_assignment, "IDE0054", "Use compound assignment.");
+    }
+
+    // 10c. `x ?? (x = y)` -> `x ??= y`, `if (x == null) x = y;` -> `x ??= y;` (IDE0074)
+    {
+        let next = crate::compound_coalesce::apply_compound_coalesce_expression(&current, options);
+        let next = crate::compound_coalesce::apply_compound_coalesce_if(&next, options, after_fix.is_some());
+        if next != current {
+            if let Some(t) = tracker.as_deref_mut() {
+                t.record_rule(&current, &next, "IDE0074", "Use compound assignment.");
+            }
+            current = next;
+        }
     }
 
     // 11. Null propagation (`x != null ? x.Prop : null` -> `x?.Prop`) (IDE0031)
