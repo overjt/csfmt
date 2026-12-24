@@ -35,7 +35,7 @@ mod usings;
 use csfmt_config::{BinaryOperatorSpacing, EndOfLine, FormatOptions};
 use csfmt_syntax::{SyntaxError, SyntaxKind, SyntaxNode, TextRange};
 
-pub use changes::FormatChange;
+pub use changes::{FormatChange, whitespace_text_changes};
 use changes::ChangeTracker;
 pub use diff::unified_diff;
 #[doc(hidden)]

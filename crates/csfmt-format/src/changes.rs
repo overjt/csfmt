@@ -1,10 +1,10 @@
 //! Attribution of formatting changes to `dotnet format` diagnostic IDs, with positions in
 //! the original source (used by `--report` and `--verify-no-changes` output).
 
-use csfmt_syntax::TextRange;
+use csfmt_syntax::{SyntaxKind, TextRange};
 
 use crate::TextEdit;
-use crate::diff::compute_edits;
+use crate::diff::{DiffOp, compute_edits, diff_lines, split_lines_with_offsets, trim_common_edges};
 
 /// One change made by the formatter, located in the original source.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,7 +31,7 @@ impl ChangeTracker {
         if before == after {
             return;
         }
-        let edits = compute_edits(before, after);
+        let edits = rule_edits(before, after);
         for edit in &edits {
             let offset = self.map_back(edit.range.start);
             self.changes.push(FormatChange {
@@ -109,6 +109,79 @@ impl ChangeTracker {
     }
 }
 
+/// The edits of a rule's rewrite, one per changed line where lines keep their content
+/// (a rule that re-indents a block, like the file-scoped namespace fix, changes every line
+/// of it): lines are aligned on their content without surrounding whitespace, so each fix
+/// keeps its own position and the later rules map back through the rewrite line by line.
+fn rule_edits(before: &str, after: &str) -> Vec<TextEdit> {
+    let old_lines = split_lines_with_offsets(before);
+    let new_lines = split_lines_with_offsets(after);
+    let old_keys: Vec<&str> = old_lines.iter().map(|(_, l)| l.trim()).collect();
+    let new_keys: Vec<&str> = new_lines.iter().map(|(_, l)| l.trim()).collect();
+    let line_start = |lines: &[(usize, &str)], i: usize, len: usize| lines.get(i).map_or(len, |(o, _)| *o);
+    let mut edits = Vec::new();
+    let mut push = |old_range: (usize, usize), new_range: (usize, usize)| {
+        let old = &before[old_range.0..old_range.1];
+        let new = &after[new_range.0..new_range.1];
+        if old == new {
+            return;
+        }
+        let (start, old_end, new_end) = trim_common_edges(old, new);
+        edits.push(TextEdit {
+            range: TextRange::new(old_range.0 + start, old_range.0 + old_end),
+            replacement: new[start..new_end].to_string(),
+        });
+    };
+    let ops = diff_lines(&old_keys, &new_keys);
+    let mut i = 0;
+    while i < ops.len() {
+        match ops[i] {
+            DiffOp::Equal(oi, ni) => {
+                let (o, ol) = old_lines[oi];
+                let (n, nl) = new_lines[ni];
+                push((o, o + ol.len()), (n, n + nl.len()));
+                i += 1;
+            }
+            _ => {
+                // A run of deleted and inserted lines: one edit per line when as many lines
+                // are inserted as deleted (each line rewritten in place), else one edit.
+                let mut deleted = Vec::new();
+                let mut inserted = Vec::new();
+                while i < ops.len() && !matches!(ops[i], DiffOp::Equal(..)) {
+                    match ops[i] {
+                        DiffOp::Delete(oi) => deleted.push(old_lines[oi]),
+                        DiffOp::Insert(ni) => inserted.push(new_lines[ni]),
+                        DiffOp::Equal(..) => {}
+                    }
+                    i += 1;
+                }
+                if deleted.len() == inserted.len() {
+                    for (&(o, ol), &(n, nl)) in deleted.iter().zip(&inserted) {
+                        push((o, o + ol.len()), (n, n + nl.len()));
+                    }
+                    continue;
+                }
+                let span = |lines: &[(usize, &str)]| {
+                    lines.first().map(|(start, _)| {
+                        let (last, text) = lines[lines.len() - 1];
+                        (*start, last + text.len())
+                    })
+                };
+                let (old_span, new_span) = (span(&deleted), span(&inserted));
+                // Where the run sits in the other text: before the next equal line.
+                let next = ops.get(i).and_then(|op| match op {
+                    DiffOp::Equal(oi, ni) => Some((*oi, *ni)),
+                    _ => None,
+                });
+                let old_at = next.map_or(before.len(), |(oi, _)| line_start(&old_lines, oi, before.len()));
+                let new_at = next.map_or(after.len(), |(_, ni)| line_start(&new_lines, ni, after.len()));
+                push(old_span.unwrap_or((old_at, old_at)), new_span.unwrap_or((new_at, new_at)));
+            }
+        }
+    }
+    edits
+}
+
 /// Maps `offset` in the output of `edits` back to their input.
 fn map_through(offset: usize, edits: &[TextEdit]) -> usize {
     let mut delta: isize = 0;
@@ -135,6 +208,156 @@ pub(crate) fn fine_grained_edits(original: &str, formatted: &str) -> Vec<TextEdi
         split_whitespace_edit(original, &edit, &mut out);
     }
     out
+}
+
+/// The text changes `dotnet format whitespace --verify-no-changes` reports for a rewrite
+/// that only changes whitespace. Roslyn's formatter rewrites the trivia between two tokens
+/// as a whole: when any of it changes, it gives one change per whitespace piece of it
+/// (between the tokens, comments and directives), unchanged pieces included. Each change
+/// keeps only what follows the prefix it shares with the old text (`TextChange.SimpleDiff`),
+/// and a piece left as it was is reported whole. Each change is `(offset in before, old
+/// text, new text)`.
+pub fn whitespace_text_changes(before: &str, after: &str) -> Vec<(usize, String, String)> {
+    let old_tokens = csfmt_syntax::tokenize(before);
+    let new_tokens = csfmt_syntax::tokenize(after);
+    let same_tokens = old_tokens.len() == new_tokens.len()
+        && old_tokens.iter().zip(&new_tokens).all(|(a, b)| a.kind == b.kind && a.text == b.text);
+    if !same_tokens {
+        return simple_diffs(whitespace_pieces(before, (0, before.len()), after, (0, after.len()))
+            .unwrap_or_else(|| {
+                fine_grained_edits(before, after)
+                    .into_iter()
+                    .map(|edit| (edit.range.start, before[edit.range.start..edit.range.end].to_string(), edit.replacement))
+                    .collect()
+            }));
+    }
+    // The comments, directives and other non-whitespace trivia of a region.
+    let delimiters = |text: &str, previous: Option<&csfmt_syntax::SyntaxToken>, token: &csfmt_syntax::SyntaxToken| {
+        previous
+            .into_iter()
+            .flat_map(|p| p.trailing_trivia.iter())
+            .chain(&token.leading_trivia)
+            .filter(|t| !matches!(t.kind, SyntaxKind::Whitespace | SyntaxKind::EndOfLine))
+            .map(|t| (t.range.start, t.range.end))
+            .filter(|(start, end)| text[*start..*end].chars().any(|c| !is_ws(c)))
+            .collect::<Vec<_>>()
+    };
+    let mut changes = Vec::new();
+    let (mut old_end, mut new_end) = (0, 0);
+    for (i, (old, new)) in old_tokens.iter().zip(&new_tokens).enumerate() {
+        let old_region = (old_end, old.range.start.max(old_end));
+        let new_region = (new_end, new.range.start.max(new_end));
+        (old_end, new_end) = (old.range.end, new.range.end);
+        if before[old_region.0..old_region.1] == after[new_region.0..new_region.1] {
+            continue;
+        }
+        let old_delimiters = delimiters(before, i.checked_sub(1).map(|p| &old_tokens[p]), old);
+        let new_delimiters = delimiters(after, i.checked_sub(1).map(|p| &new_tokens[p]), new);
+        match trivia_pieces(before, old_region, &old_delimiters, after, new_region, &new_delimiters) {
+            Some(pieces) => changes.extend(pieces),
+            None => changes.push((
+                old_region.0,
+                before[old_region.0..old_region.1].to_string(),
+                after[new_region.0..new_region.1].to_string(),
+            )),
+        }
+    }
+    simple_diffs(changes)
+}
+
+/// The whitespace pieces of the trivia between two tokens in `before` and in `after` (the
+/// gaps around its comments and directives), paired, all of them. `None` when the trivia
+/// differ in more than whitespace.
+fn trivia_pieces(
+    before: &str,
+    old_region: (usize, usize),
+    old_delimiters: &[(usize, usize)],
+    after: &str,
+    new_region: (usize, usize),
+    new_delimiters: &[(usize, usize)],
+) -> Option<Vec<(usize, String, String)>> {
+    let same = old_delimiters.len() == new_delimiters.len()
+        && old_delimiters
+            .iter()
+            .zip(new_delimiters)
+            .all(|(a, b)| before[a.0..a.1] == after[b.0..b.1]);
+    if !same {
+        return None;
+    }
+    let gaps = |(start, end): (usize, usize), delimiters: &[(usize, usize)]| {
+        let mut out = Vec::new();
+        let mut at = start;
+        for &(s, e) in delimiters {
+            out.push((at, s.max(at)));
+            at = e;
+        }
+        out.push((at, end.max(at)));
+        out
+    };
+    Some(
+        gaps(old_region, old_delimiters)
+            .into_iter()
+            .zip(gaps(new_region, new_delimiters))
+            .filter(|(o, n)| o.0 < o.1 || n.0 < n.1)
+            .map(|(o, n)| (o.0, before[o.0..o.1].to_string(), after[n.0..n.1].to_string()))
+            .collect(),
+    )
+}
+
+/// The changed whitespace pieces of a region of `before` and of `after` (between the same
+/// non-whitespace characters), paired. `None` when the regions differ in more than
+/// whitespace.
+fn whitespace_pieces(
+    before: &str,
+    old_region: (usize, usize),
+    after: &str,
+    new_region: (usize, usize),
+) -> Option<Vec<(usize, String, String)>> {
+    let pieces = |text: &str, (start, end): (usize, usize)| {
+        let mut out = Vec::new();
+        let mut piece_start = start;
+        for (i, c) in text[start..end].char_indices() {
+            if !is_ws(c) {
+                out.push((piece_start, start + i, c));
+                piece_start = start + i + c.len_utf8();
+            }
+        }
+        out.push((piece_start, end, '\0'));
+        out
+    };
+    let (old_pieces, new_pieces) = (pieces(before, old_region), pieces(after, new_region));
+    if old_pieces.len() != new_pieces.len() || old_pieces.iter().zip(&new_pieces).any(|(a, b)| a.2 != b.2) {
+        return None;
+    }
+    Some(
+        old_pieces
+            .iter()
+            .zip(&new_pieces)
+            .filter_map(|(&(os, oe, _), &(ns, ne, _))| {
+                let (old, new) = (&before[os..oe], &after[ns..ne]);
+                (old != new).then(|| (os, old.to_string(), new.to_string()))
+            })
+            .collect(),
+    )
+}
+
+/// `TextChange.SimpleDiff`: drops the prefix a change's new text shares with the old one,
+/// unless the texts are the same.
+fn simple_diffs(changes: Vec<(usize, String, String)>) -> Vec<(usize, String, String)> {
+    changes
+        .into_iter()
+        .map(|(start, old, new)| {
+            if old == new {
+                return (start, old, new);
+            }
+            let common = old
+                .char_indices()
+                .zip(new.chars())
+                .find(|((_, a), b)| a != b)
+                .map_or_else(|| old.len().min(new.len()), |((i, _), _)| i);
+            (start + common, old[common..].to_string(), new[common..].to_string())
+        })
+        .collect()
 }
 
 /// Splits a hunk that only changes whitespace into one edit per changed whitespace run
@@ -220,6 +443,69 @@ fn escape_whitespace(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whitespace_text_changes_span_token_gaps_like_roslyn_simple_diff() {
+        // `dotnet format whitespace --verify-no-changes` (SDK 10.0.401) reports for this file:
+        // (3,12) Replace 3 characters with '\n\s\s\s\s'; (4,3) Insert '\s\s\s\s\s\s';
+        // (4,11) Delete 2 characters.
+        let before = "namespace N\n{\n    class C   {\n  int M()   { return 1; }\n    }\n}\n";
+        let after = "namespace N\n{\n    class C\n    {\n        int M() { return 1; }\n    }\n}\n";
+        let changes = whitespace_text_changes(before, after);
+        let at = |offset: usize| {
+            let line = before[..offset].matches('\n').count() + 1;
+            let col = offset - before[..offset].rfind('\n').map_or(0, |n| n + 1) + 1;
+            (line, col)
+        };
+        let got: Vec<_> = changes
+            .iter()
+            .map(|(offset, old, new)| (at(*offset), old.as_str(), new.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ((3, 12), "   ", "\n    "),
+                ((4, 3), "", "      "),
+                ((4, 11), "  ", ""),
+            ]
+        );
+    }
+
+    #[test]
+    fn whitespace_text_changes_report_every_piece_of_changed_trivia() {
+        // Respawn's MySqlTests.cs (lines 46-56): only the blank line 49 has trailing
+        // whitespace, yet dotnet format whitespace --verify-no-changes (SDK 10.0.401)
+        // reports every whitespace piece between `;` and `db`: (46,64) Replace 14 characters
+        // with '\n\n\s*12'; (49,1) Replace 25 characters with '\n\s*12'; (50,58),
+        // (51,50) Replace 13 characters; (52,50), (54,70) Replace 14 characters.
+        let pad = " ".repeat(12);
+        let body = |blank: &str| {
+            format!(
+                "class C\n{{\n    void M()\n    {{\n{pad}using var db = await fixture.CreateDatabaseAsync();\n\n{pad}// Tests a more complex scenario with 2 FK relationships\n{blank}\n{pad}// - Foo has both a PK and an FK relationship\n{pad}// - Bob.BobValue PK --> Foo.BobValue\n{pad}// - Foo.FooValue PK --> Bar.BarValue\n\n{pad}// It should delete the tables in the order Bar, Foo, Bob\n\n{pad}db.Execute(\"x\");\n    }}\n}}\n"
+            )
+        };
+        let (before, after) = (body(&pad), body(""));
+        let index = csfmt_syntax::LineIndex::new(&before);
+        let got: Vec<_> = whitespace_text_changes(&before, &after)
+            .iter()
+            .map(|(offset, old, new)| {
+                let (line, col) = index.line_col_one_based(*offset);
+                (line, col, old.chars().count(), new.clone())
+            })
+            .collect();
+        let indent = |n: usize| format!("{}{pad}", "\n".repeat(n));
+        assert_eq!(
+            got,
+            vec![
+                (5, 64, 14, indent(2)),
+                (8, 1, 25, indent(1)),
+                (9, 58, 13, indent(1)),
+                (10, 50, 13, indent(1)),
+                (11, 50, 14, indent(2)),
+                (13, 70, 14, indent(2)),
+            ]
+        );
+    }
 
     #[test]
     fn whitespace_changes_are_split_and_classified_like_dotnet_format() {
