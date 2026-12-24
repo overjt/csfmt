@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use csfmt_config::{
     ProjectError, WorkspaceDiscovery, WorkspaceKind, WorkspaceTarget, glob_match,
@@ -109,6 +110,17 @@ pub struct DiscoveredFile {
     /// (distinct from the first): `dotnet format style` also fixes what their analyzers
     /// report.
     pub other_targets: Vec<(Vec<String>, u16)>,
+    /// The files and symbols of that first project build, shared by its files: what
+    /// `dotnet format style` sees of the rest of the compilation (IDE0040 takes a partial
+    /// type's accessibility from all its parts). `None` for folders and loose files.
+    pub project_build: Option<Arc<ProjectBuildFiles>>,
+}
+
+/// The `.cs` files of one project build and its preprocessor symbols.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectBuildFiles {
+    pub files: Vec<PathBuf>,
+    pub preprocessor_symbols: Vec<String>,
 }
 
 /// Summary of a workspace discovery pass across one or more CLI targets.
@@ -196,6 +208,7 @@ fn discover_workspace_files_inner(
         mut symbol_map,
         mut lang_map,
         mut targets_map,
+        mut build_map,
         all_globals,
         projects_count,
         workspaces,
@@ -214,6 +227,7 @@ fn discover_workspace_files_inner(
                 other_targets.retain(|(syms, lv)| !(syms == &preprocessor_symbols && *lv == v));
             }
             DiscoveredFile {
+                project_build: build_map.remove(&path),
                 preprocessor_symbols,
                 language_version,
                 other_targets,
@@ -244,6 +258,8 @@ struct ScanAccumulator {
     lang_map: BTreeMap<PathBuf, u16>,
     /// File -> other target frameworks of its owning projects.
     targets_map: BTreeMap<PathBuf, Vec<(Vec<String>, u16)>>,
+    /// File -> the first project build that compiles it.
+    build_map: BTreeMap<PathBuf, Arc<ProjectBuildFiles>>,
     all_globals: BTreeSet<PathBuf>,
     projects_count: usize,
     workspaces: Vec<(WorkspaceKind, PathBuf)>,
@@ -260,6 +276,7 @@ fn absorb_discovery(
         symbol_map,
         lang_map,
         targets_map,
+        build_map,
         all_globals,
         projects_count,
         workspaces,
@@ -284,10 +301,15 @@ fn absorb_discovery(
             // frameworks) is formatted once, with the parse options of the first build
             // that compiles it, in solution then target framework order.
             for build in &proj.builds {
+                let build_files = Arc::new(ProjectBuildFiles {
+                    files: build.files.clone(),
+                    preprocessor_symbols: build.preprocessor_symbols.clone(),
+                });
                 for file in build.files.iter().filter(|f| matched.contains(f)) {
                     if !symbol_map.contains_key(file) {
                         symbol_map.insert(file.clone(), build.preprocessor_symbols.clone());
                         lang_map.insert(file.clone(), build.language_version);
+                        build_map.insert(file.clone(), Arc::clone(&build_files));
                     }
                     // `dotnet format style` runs the analyzers of every build that compiles
                     // the file and merges their fixes.

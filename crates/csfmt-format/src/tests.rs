@@ -14780,6 +14780,130 @@ fn code_style_accessibility_of_partial_types_comes_from_their_other_parts() {
 }
 
 #[test]
+fn code_style_omit_if_default_removes_default_accessibility_and_reorders_the_rest() {
+    // dotnet format style output (omit_if_default): `private` in classes, structs and records, `internal`
+    // at namespace level, `public` in interfaces; never static constructors, destructors,
+    // operators, `file` types or enum members. Like `SyntaxGenerator.WithAccessibility`, the
+    // remaining modifiers take the generator's order (`static private readonly` -> `static readonly`).
+    assert_code_style(
+        "namespace A\n{\n    internal class C1\n    {\n        private int x;\n        private static readonly int y = 1;\n        static private int z;\n        public int p;\n        protected int q;\n        private protected int r;\n        protected internal int s;\n        internal int t;\n        private C1() { }\n        static C1() { }\n        private void M() { }\n        private int P { get; set; }\n        private int this[int i] => i;\n        private event System.Action E;\n        private event System.Action F { add { } remove { } }\n        public static C1 operator +(C1 a, C1 b) => a;\n        public static implicit operator int(C1 c) => 0;\n        ~C1() { }\n        private class N1 { private int k; }\n        private struct N2 { private int k; }\n        private interface N3 { public void M(); }\n        private enum N4 { A }\n        private delegate void N5();\n        private record N6 { private int k; }\n        private record struct N7 { private int k; }\n        private const int K = 1;\n    }\n    internal struct S1 { private int x; }\n    internal interface I1\n    {\n        public void M();\n        private void N() { }\n        internal void O();\n        public int P { get; }\n        public static int Q;\n        public class Nested { }\n    }\n    internal enum E1 { A }\n    internal delegate void D1();\n    internal record R1;\n    internal record struct R2;\n    public class Pub { }\n    internal static class St { }\n    internal partial class Pa { }\n    partial class Pa { }\n    internal sealed partial class Pb { }\n    file class Fi { }\n    internal abstract class Ab { }\n}\n",
+        "namespace A\n{\n    class C1\n    {\n        int x;\n        static readonly int y = 1;\n        static int z;\n        public int p;\n        protected int q;\n        private protected int r;\n        protected internal int s;\n        internal int t;\n        C1() { }\n        static C1() { }\n        void M() { }\n        int P { get; set; }\n        int this[int i] => i;\n        event System.Action E;\n        event System.Action F { add { } remove { } }\n        public static C1 operator +(C1 a, C1 b) => a;\n        public static implicit operator int(C1 c) => 0;\n        ~C1() { }\n        class N1 { int k; }\n        struct N2 { int k; }\n        interface N3 { void M(); }\n        enum N4 { A }\n        delegate void N5();\n        record N6 { int k; }\n        record struct N7 { int k; }\n        const int K = 1;\n    }\n    struct S1 { int x; }\n    interface I1\n    {\n        void M();\n        private void N() { }\n        internal void O();\n        int P { get; }\n        static int Q;\n        class Nested { }\n    }\n    enum E1 { A }\n    delegate void D1();\n    record R1;\n    record struct R2;\n    public class Pub { }\n    static class St { }\n    partial class Pa { }\n    partial class Pa { }\n    sealed partial class Pb { }\n    file class Fi { }\n    abstract class Ab { }\n}\n",
+        "dotnet_style_require_accessibility_modifiers = omit_if_default:warning\ndotnet_diagnostic.IDE0040.severity = warning",
+    );
+}
+
+#[test]
+fn code_style_omit_if_default_drops_the_trivia_of_the_removed_modifier() {
+    // dotnet format style output: the declaration's leading trivia moves to the next token, the
+    // removed modifier's own trivia goes with it (a comment after it, the indentation after an
+    // attribute line) and nothing is formatted.
+    assert_code_style(
+        "internal class TopB\n{\n    // comment before\n    private int a;\n    /* block */ private int b;\n    private /* after */ int c;\n    private  int d;\n    [System.Obsolete] private int e;\n    [System.Obsolete]\n    private int f;\n    /// <summary>doc</summary>\n    private int g;\n    private\n        int h;\n    static private readonly int i = 1;\n    readonly private static int j = 1;\n    new private static int k;\n#if !NOPE\n    private int l;\n#endif\n    private int m; private int n;\n    private static void M1() { }\n    private async System.Threading.Tasks.Task M2() { await System.Threading.Tasks.Task.Yield(); }\n    private unsafe void M3() { }\n    private extern static void M4();\n}\n",
+        "class TopB\n{\n    // comment before\n    int a;\n    /* block */ int b;\n    int c;\n    int d;\n    [System.Obsolete] int e;\n    [System.Obsolete]\nint f;\n    /// <summary>doc</summary>\n    int g;\n            int h;\n    static readonly int i = 1;\n    static readonly int j = 1;\n    new static int k;\n#if !NOPE\n    int l;\n#endif\n    int m; int n;\n    static void M1() { }\n    async System.Threading.Tasks.Task M2() { await System.Threading.Tasks.Task.Yield(); }\n    unsafe void M3() { }\n    static extern void M4();\n}\n",
+        "dotnet_style_require_accessibility_modifiers = omit_if_default:warning\ndotnet_diagnostic.IDE0040.severity = warning",
+    );
+}
+
+#[test]
+fn code_style_omit_if_default_leaves_extension_members() {
+    // dotnet format style output: members of an `extension` block have no default to omit.
+    assert_code_style(
+        "namespace C;\n\ninternal class FC\n{\n\tprivate int x;\n}\n\ninternal static class Ext\n{\n    extension(int i)\n    {\n        private void M() { }\n        public void N() { }\n    }\n}\n",
+        "namespace C;\n\nclass FC\n{\n\tint x;\n}\n\nstatic class Ext\n{\n    extension(int i)\n    {\n        private void M() { }\n        public void N() { }\n    }\n}\n",
+        "dotnet_style_require_accessibility_modifiers = omit_if_default:warning\ndotnet_diagnostic.IDE0040.severity = warning",
+    );
+}
+
+#[test]
+fn code_style_always_adds_accessibility_in_the_generator_modifier_order() {
+    // dotnet format style output (always): `protected` for abstract members, `public` for virtual
+    // and interface members, `private` in extension blocks; the other modifiers take the
+    // generator's order (`readonly static` -> `static readonly`, `static new` -> `new static`).
+    assert_code_style(
+        "namespace A\n{\n    class C1\n    {\n        int x;\n        static readonly int y = 1;\n        readonly static int z = 1;\n        static new int w;\n        extern static void M4();\n        unsafe static void M5() { }\n        [System.Obsolete]\n        static int f;\n        [System.Obsolete]\n        int g;\n        [System.Obsolete] int h;\n        /* c */ int i;\n        static /* c */ readonly int j = 1;\n        static\n            readonly int k = 1;\n        int m; int n;\n        abstract class Ab { abstract void M(); virtual void N() { } }\n        partial struct PS { }\n        ref struct RS { }\n        readonly struct RO { }\n        static int operator +(C1 a, C1 b) => a;\n    }\n    interface I1\n    {\n        void M();\n        static int Q;\n        class Nested { }\n        static abstract int operator +(I1 a, I1 b);\n        int P { get; }\n        event System.Action E;\n    }\n    file class Fi { }\n    struct S { }\n    enum E { A }\n    delegate void D();\n    record R;\n    record struct RS2;\n    static class Ext\n    {\n        extension(int i)\n        {\n            void M() { }\n            static void N() { }\n            int P => 1;\n        }\n    }\n}\n",
+        "namespace A\n{\n    internal class C1\n    {\n        private int x;\n        private static readonly int y = 1;\n        private static readonly int z = 1;\n        private new static int w;\n        private static extern void M4();\n        private static unsafe void M5() { }\n        [System.Obsolete]\n        private static int f;\n        [System.Obsolete]\n        private int g;\n        [System.Obsolete] private int h;\n        /* c */\n        private int i;\n        private static /* c */ readonly int j = 1;\n        private static\n            readonly int k = 1;\n        private int m; private int n;\n        private abstract class Ab { protected abstract void M(); public virtual void N() { } }\n        private partial struct PS { }\n        private ref struct RS { }\n        private readonly struct RO { }\n        private static int operator +(C1 a, C1 b) => a;\n    }\n    internal interface I1\n    {\n        public void M();\n        public static int Q;\n        public class Nested { }\n        public abstract static int operator +(I1 a, I1 b);\n        public int P { get; }\n        public event System.Action E;\n    }\n    file class Fi { }\n    internal struct S { }\n    internal enum E { A }\n    internal delegate void D();\n    internal record R;\n    internal record struct RS2;\n    internal static class Ext\n    {\n        extension(int i)\n        {\n            private void M() { }\n            private static void N() { }\n            private int P => 1;\n        }\n    }\n}\n",
+        "dotnet_style_require_accessibility_modifiers = always:warning\ndotnet_diagnostic.IDE0040.severity = warning",
+    );
+}
+
+#[test]
+fn code_style_for_non_interface_members_removes_public_from_interface_members() {
+    // dotnet format style output (for_non_interface_members, end_of_line = crlf): `public` is
+    // removed from interface members, without formatting; added keywords are formatted.
+    assert_code_style(
+        "namespace F\r\n{\r\n    interface I\r\n    {\r\n        public void M();\r\n        /// doc\r\n        public int P { get; }\r\n        [System.Obsolete]\r\n        public void N();\r\n        public static int Q = 1;\r\n        public static abstract int operator +(I a, I b);\r\n        void K();\r\n        public class Nested { int x; }\r\n        protected void Pr() { }\r\n    }\r\n    class C\r\n    {\r\n\tint x;\r\n        static readonly int y = 1;\r\n        interface J { public void M(); void N(); }\r\n    }\r\n}\r\n",
+        "namespace F\r\n{\r\n    internal interface I\r\n    {\r\n        void M();\r\n        /// doc\r\n        int P { get; }\r\n        [System.Obsolete]\r\nvoid N();\r\n        static int Q = 1;\r\n        abstract static int operator +(I a, I b);\r\n        void K();\r\n        class Nested { private int x; }\r\n        protected void Pr() { }\r\n    }\r\n    internal class C\r\n    {\r\n        private int x;\r\n        private static readonly int y = 1;\r\n        private interface J { void M(); void N(); }\r\n    }\r\n}\r\n",
+        "dotnet_style_require_accessibility_modifiers = for_non_interface_members:warning\ndotnet_diagnostic.IDE0040.severity = warning\nend_of_line = crlf",
+    );
+}
+
+#[test]
+fn code_style_for_non_interface_members_in_regions_records_and_structs() {
+    // dotnet format style output (for_non_interface_members).
+    assert_code_style(
+        "namespace F2\n{\n    #region R\n    class C\n    {\n        #region Inner\n        int x;\n        #endregion\n        // c\n        static int y;\n    }\n    #endregion\n    public interface IPub\n    {\n        public event System.Action E;\n        public int this[int i] { get; }\n    }\n    record Rec(int A)\n    {\n        int b;\n    }\n    struct S\n    {\n        S(int a) { }\n        int x;\n    }\n}\n",
+        "namespace F2\n{\n    #region R\n    internal class C\n    {\n        #region Inner\n        private int x;\n        #endregion\n        // c\n        private static int y;\n    }\n    #endregion\n    public interface IPub\n    {\n        event System.Action E;\n        int this[int i] { get; }\n    }\n    internal record Rec(int A)\n    {\n        private int b;\n    }\n    internal struct S\n    {\n        private S(int a) { }\n        private int x;\n    }\n}\n",
+        "dotnet_style_require_accessibility_modifiers = for_non_interface_members:warning\ndotnet_diagnostic.IDE0040.severity = warning\nend_of_line = crlf",
+    );
+}
+
+#[test]
+fn code_style_modifier_order_keeps_the_trivia_of_each_position() {
+    // dotnet format style output (IDE0036): keywords are sorted stably (`partial` last), each
+    // takes the trivia of the keyword at its position, and nothing is formatted (`public  static`).
+    assert_code_style(
+        "namespace A\n{\n    partial public class C1\n    {\n        static public int a;\n        static /* c */ public int b;\n        static\n            public int c;\n        readonly static public int d = 1;\n        [System.Obsolete] static public int e;\n        [System.Obsolete]\n        static public int f;\n        // lead\n        static public int g;\n        static  public int h;\n        public int P { get; private set; }\n        static public int Q { get => 1; }\n        new static public void M() { }\n        async static private System.Threading.Tasks.Task N() { await System.Threading.Tasks.Task.Yield(); }\n        static public implicit operator int(C1 c) => 0;\n        static public C1 operator -(C1 c) => c;\n        static extern public void X();\n        unsafe static void U() { }\n        void L() { static int Local() => 1; Local(); }\n        public static ref readonly int R => ref Fld;\n        static int Fld;\n        public static partial void PM();\n        partial static public void PN();\n        static public event System.Action E;\n        static public event System.Action F { add { } remove { } }\n        static internal protected int pi;\n        protected static internal int pj;\n        virtual public void V() { }\n        override public string ToString() => \"\";\n        sealed public override int GetHashCode() => 0;\n    }\n    readonly public ref partial struct RS { readonly public int x; }\n    unsafe public struct US { fixed public int buf[4]; unsafe public fixed int buf2[4]; }\n    static internal class SC { }\n    abstract public class AC { abstract public void M(); }\n    sealed internal class SeC { }\n    static file class FC { }\n    new public delegate void D();\n    public partial class C1 { public static partial void PM() { } public static partial void PN() { } }\n}\n",
+        "namespace A\n{\n    public partial class C1\n    {\n        public static int a;\n        public /* c */ static int b;\n        public\n            static int c;\n        public static readonly int d = 1;\n        [System.Obsolete] public static int e;\n        [System.Obsolete]\n        public static int f;\n        // lead\n        public static int g;\n        public  static int h;\n        public int P { get; private set; }\n        public static int Q { get => 1; }\n        public static new void M() { }\n        private static async System.Threading.Tasks.Task N() { await System.Threading.Tasks.Task.Yield(); }\n        public static implicit operator int(C1 c) => 0;\n        public static C1 operator -(C1 c) => c;\n        public static extern void X();\n        static unsafe void U() { }\n        void L() { static int Local() => 1; Local(); }\n        public static ref readonly int R => ref Fld;\n        static int Fld;\n        public static partial void PM();\n        public static partial void PN();\n        public static event System.Action E;\n        public static event System.Action F { add { } remove { } }\n        protected internal static int pi;\n        protected internal static int pj;\n        public virtual void V() { }\n        public override string ToString() => \"\";\n        public sealed override int GetHashCode() => 0;\n    }\n    public readonly ref partial struct RS { public readonly int x; }\n    public unsafe struct US { fixed public int buf[4]; public unsafe fixed int buf2[4]; }\n    internal static class SC { }\n    public abstract class AC { public abstract void M(); }\n    internal sealed class SeC { }\n    file static class FC { }\n    public new delegate void D();\n    public partial class C1 { public static partial void PM() { } public static partial void PN() { } }\n}\n",
+        "csharp_preferred_modifier_order = public,private,protected,internal,file,static,extern,new,virtual,abstract,sealed,override,readonly,unsafe,required,volatile,async:warning\ndotnet_diagnostic.IDE0036.severity = warning",
+    );
+}
+
+#[test]
+fn code_style_modifier_order_of_ref_struct_members_and_accessors() {
+    // dotnet format style output (IDE0036): `ref` is a modifier only on a struct.
+    assert_code_style(
+        "public ref struct RF\n{\n    public ref int A;\n    ref readonly public int B => throw null;\n    readonly public ref int C;\n}\npublic enum E2 { A }\ninterface II { static abstract public void M(); abstract static public void N(); }\npublic class G { public int P { readonly get; set; } }\npublic struct S2 { public int P { readonly get => 1; set { } } }\n",
+        "public ref struct RF\n{\n    public ref int A;\n    ref readonly public int B => throw null;\n    public readonly ref int C;\n}\npublic enum E2 { A }\ninterface II { public static abstract void M(); public static abstract void N(); }\npublic class G { public int P { readonly get; set; } }\npublic struct S2 { public int P { readonly get => 1; set { } } }\n",
+        "csharp_preferred_modifier_order = public,private,protected,internal,file,static,extern,new,virtual,abstract,sealed,override,readonly,unsafe,required,volatile,async:warning\ndotnet_diagnostic.IDE0036.severity = warning",
+    );
+}
+
+#[test]
+fn code_style_block_body_fix_formats_the_header_of_the_rewritten_declaration() {
+    // dotnet format style output: `UseExpressionBodyCodeFixProvider` annotates the rewritten
+    // declaration with `Formatter.Annotation`, so the cleanup formats its header and the gap
+    // before it (the whitespace-only line, the attribute line, the double spaces).
+    assert_code_style(
+        "namespace R1;\n\nstatic class Constants {\n    public const string DefaultRestClient = \"DefaultRestClient\";\n    \n    public  static string  GetConfigName( string name ) => $\"{name}RestClient\";\n    \n    public static int X;\n    \n  public  int  P  =>  1;\n    \n    /// doc\n    public int Q => 1;\n    \n    [System.Obsolete]  public int R => 1;\n}\n",
+        "namespace R1;\n\nstatic class Constants {\n    public const string DefaultRestClient = \"DefaultRestClient\";\n\n    public static string GetConfigName(string name)\n    {\n        return $\"{name}RestClient\";\n    }\n\n    public static int X;\n\n    public int P\n    {\n        get\n        {\n            return 1;\n        }\n    }\n\n    /// doc\n    public int Q\n    {\n        get\n        {\n            return 1;\n        }\n    }\n\n    [System.Obsolete]\n    public int R\n    {\n        get\n        {\n            return 1;\n        }\n    }\n}\n",
+        "csharp_style_expression_bodied_methods = false:warning\ncsharp_style_expression_bodied_properties = false:warning\ncsharp_style_expression_bodied_accessors = false:warning",
+    );
+}
+
+#[test]
+fn code_style_block_body_fix_keeps_the_lines_of_a_multi_line_expression() {
+    // dotnet format style output: the lines of the moved expression keep their indentation
+    // (Respawn, Mapster).
+    assert_code_style(
+        "namespace R5\n{\n    public class Table\n    {\n        public string Name { get; }\n\n        public string GetFullName(char q) =>\n            Name == null\n                ? $\"{q}{Name}{q}\"\n                : $\"{q}{Name}{q}.{q}\";\n\n        public string Message => \n            \"Error while compiling\\n\" +\n            $\"source={Name}\\n\" +\n            $\"type={Name}\";\n    }\n}\n",
+        "namespace R5\n{\n    public class Table\n    {\n        public string Name { get; }\n\n        public string GetFullName(char q)\n        {\n            return Name == null\n                ? $\"{q}{Name}{q}\"\n                : $\"{q}{Name}{q}.{q}\";\n        }\n\n        public string Message\n        {\n            get\n            {\n                return \"Error while compiling\\n\" +\n            $\"source={Name}\\n\" +\n            $\"type={Name}\";\n            }\n        }\n    }\n}\n",
+        "csharp_style_expression_bodied_methods = false:warning\ncsharp_style_expression_bodied_properties = false:warning\ncsharp_style_expression_bodied_accessors = false:warning",
+    );
+}
+
+#[test]
+fn code_style_skips_declarations_in_generated_code() {
+    // dotnet format style output: no IDE0040 / IDE0036 fix in a declaration with
+    // `[GeneratedCode]` or nested in one; `[return: GeneratedCode]` does not count, nor does
+    // the attribute on a partial type with another part.
+    assert_code_style(
+        "using System.CodeDom.Compiler;\nnamespace G1\n{\n    [GeneratedCode(\"x\", \"1\")]\n    internal class Gen\n    {\n        private int a;\n        public static int b;\n        private class Nested { private int c; public static int d; }\n    }\n    internal class Normal\n    {\n        [GeneratedCode(\"x\", \"1\")]\n        private int e;\n        [System.CodeDom.Compiler.GeneratedCodeAttribute(\"x\", \"1\")]\n        public static int f;\n        [return: GeneratedCode(\"x\", \"1\")]\n        private int M() => 0;\n        private int g;\n        public static int h;\n    }\n    [global::System.CodeDom.Compiler.GeneratedCode(\"x\", \"1\")]\n    internal partial class Part { private int i; }\n    internal partial class Part { private int j; }\n}\n",
+        "using System.CodeDom.Compiler;\nnamespace G1\n{\n    [GeneratedCode(\"x\", \"1\")]\n    internal class Gen\n    {\n        private int a;\n        public static int b;\n        private class Nested { private int c; public static int d; }\n    }\n    class Normal\n    {\n        [GeneratedCode(\"x\", \"1\")]\n        private int e;\n        [System.CodeDom.Compiler.GeneratedCodeAttribute(\"x\", \"1\")]\n        public static int f;\n        [return: GeneratedCode(\"x\", \"1\")]\nint M() => 0;\n        int g;\n        static public int h;\n    }\n    [global::System.CodeDom.Compiler.GeneratedCode(\"x\", \"1\")]\npartial class Part { int i; }\n    partial class Part { int j; }\n}\n",
+        "dotnet_style_require_accessibility_modifiers = omit_if_default:warning\ndotnet_diagnostic.IDE0040.severity = warning\ncsharp_preferred_modifier_order = static,public,protected,internal,private,file,new,abstract,virtual,sealed,override,readonly,extern,unsafe,volatile,async,required:warning\ndotnet_diagnostic.IDE0036.severity = warning",
+    );
+}
+
+#[test]
 fn code_style_leaves_top_level_partial_types_another_file_may_declare() {
     // `partial class X` next to `public partial class X` in another file: dotnet format
     // style writes `public` (the merged symbol's accessibility), never `internal`, which
