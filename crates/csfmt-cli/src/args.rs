@@ -120,8 +120,6 @@ pub struct FormatArgs {
     pub command: FormatCommand,
     pub verify_no_changes: bool,
     pub diff: bool,
-    /// `--style`: csfmt's own whitespace + syntactic style pass (not a dotnet command).
-    pub style: bool,
     pub fix_naming: bool,
     pub folder: bool,
     pub no_restore: bool,
@@ -354,7 +352,6 @@ fn parse_format_args(args: &[String], command: FormatCommand) -> Result<Command,
     let mut command = command;
     let mut verify_no_changes = false;
     let mut diff = false;
-    let mut style = false;
     let mut fix_naming = false;
     let mut folder = false;
     let mut no_restore = false;
@@ -411,7 +408,6 @@ fn parse_format_args(args: &[String], command: FormatCommand) -> Result<Command,
             "-V" => return Ok(Command::Version),
             "--verify-no-changes" | "--check" => verify_no_changes = true,
             "--diff" => diff = true,
-            "--style" => style = true,
             "--fix-naming" => fix_naming = true,
             "--folder" => folder = true,
             "--no-restore" => no_restore = true,
@@ -529,8 +525,6 @@ fn parse_format_args(args: &[String], command: FormatCommand) -> Result<Command,
         command,
         verify_no_changes,
         diff,
-        // `--style`: csfmt's own whitespace + syntactic style pass (not a dotnet command).
-        style,
         fix_naming,
         folder,
         no_restore,

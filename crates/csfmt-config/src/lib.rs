@@ -2431,7 +2431,7 @@ EndProject
                 Some("dotnet_style_object_initializer")
             ));
             let mut info = opts.clone();
-            info.style_fix_threshold = Some(Severity::Suggestion);
+            info.style_fix_threshold = Severity::Suggestion;
             assert!(!info.is_rule_disabled(
                 "IDE0017",
                 Some("dotnet_style_object_initializer")
@@ -2655,15 +2655,10 @@ csharp_style_prefer_index_operator = true:hint
 
         // `--severity info` lowers the threshold; explicit `none` stays disabled.
         let mut info = opts.clone();
-        info.style_fix_threshold = Some(Severity::Suggestion);
+        info.style_fix_threshold = Severity::Suggestion;
         assert!(info.is_rule_disabled("IDE0017", Some("dotnet_style_object_initializer")));
         assert!(!info.is_rule_disabled("IDE0019", None));
 
-        // Legacy mode keeps the old "only `none` disables" behavior.
-        let mut legacy = opts.clone();
-        legacy.style_fix_threshold = None;
-        assert!(!legacy.is_rule_disabled("IDE0022", None));
-        assert!(legacy.is_rule_disabled("IDE0017", None));
     }
 
     #[test]

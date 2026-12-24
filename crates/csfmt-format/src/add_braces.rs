@@ -21,19 +21,14 @@ use csfmt_syntax::{SyntaxKind, SyntaxToken, TextRange};
 use crate::TextEdit;
 use crate::cst::{CstIndex, overlaps_any_error, target_eol};
 
-/// Adds the braces IDE0011 asks for. Returns the new text and, for `dotnet format style`,
-/// the byte ranges of the new text whose whitespace is final (gaps where Roslyn suppresses
-/// wrapping): the cleanup must not reformat them.
+/// Adds the braces IDE0011 asks for. Returns the new text and the byte ranges of the new
+/// text whose whitespace is final (gaps where Roslyn suppresses wrapping): the cleanup must
+/// not reformat them.
 ///
-/// `roslyn_trivia` (`dotnet format style`): the new `{` goes before the embedded statement's
-/// leading trivia, as `Block(statement)` does, so a comment line before the statement moves
-/// into the block, and wrapping suppression applies. Otherwise (`--style`, followed by a
-/// whole-file formatting) the `{` goes right before the statement's first token.
-pub(crate) fn add_braces(
-    source: &str,
-    options: &FormatOptions,
-    roslyn_trivia: bool,
-) -> (String, Vec<(usize, usize)>) {
+/// The new `{` goes before the embedded statement's leading trivia, as `Block(statement)`
+/// does, so a comment line before the statement moves into the block, and wrapping
+/// suppression applies.
+pub(crate) fn add_braces(source: &str, options: &FormatOptions) -> (String, Vec<(usize, usize)>) {
     if options.prefer_braces == PreferBraces::False
         || options.is_rule_disabled("IDE0011", Some("csharp_prefer_braces"))
     {
@@ -103,7 +98,7 @@ pub(crate) fn add_braces(
         targets.iter().any(|&b| first < cst.nodes[b].first_tok && last + 1 == cst.nodes[b].last_tok)
     };
     let suppressed =
-        |gap: usize| roslyn_trivia && wrapping_suppressed(&cst, options, gap, &elastic, &ends_at_new_brace);
+        |gap: usize| wrapping_suppressed(&cst, options, gap, &elastic, &ends_at_new_brace);
 
     let eol = target_eol(source, options);
     let mut gaps: Vec<usize> = opens.iter().chain(&closes).copied().collect();
@@ -127,7 +122,7 @@ pub(crate) fn add_braces(
             edits.push((TextEdit { range: TextRange::new(pos, pos), replacement }, false));
         }
         if n_open > 0 {
-            edits.push((open_brace_edit(&cst, options, gap, eol, roslyn_trivia), false));
+            edits.push((open_brace_edit(&cst, options, gap, eol), false));
         }
     }
 
@@ -180,7 +175,7 @@ fn one_line_gap(prev: &SyntaxToken, next: &SyntaxToken, n_open: usize, n_close: 
 
 /// The edit that puts a new `{` before token `gap` (the embedded statement's first token).
 ///
-/// With `roslyn_trivia` and no line break before a control block's `{`
+/// With no line break before a control block's `{`
 /// (`csharp_new_line_before_open_brace` without `control_blocks`), the `{` goes at the end of
 /// the previous token's line (the elastic gap gets a space), unless a line comment ends it.
 fn open_brace_edit(
@@ -188,7 +183,6 @@ fn open_brace_edit(
     options: &FormatOptions,
     gap: usize,
     eol: &str,
-    roslyn_trivia: bool,
 ) -> TextEdit {
     let prev_tok = cst.tokens[gap - 1].token;
     let first_tok = cst.tokens[gap].token;
@@ -200,8 +194,7 @@ fn open_brace_edit(
     let owner = cst.tokens[gap - 1].parent;
     let empty_for = cst.nodes[owner].kind == SyntaxKind::ForStatement
         && crate::spacing::is_empty_for_statement(cst, owner);
-    let brace_on_own_line = !roslyn_trivia
-        || options.new_line_before_open_brace.control_blocks
+    let brace_on_own_line = options.new_line_before_open_brace.control_blocks
         || prev_tok.trailing_trivia.iter().any(|t| t.kind == SyntaxKind::SingleLineComment)
         || (empty_for && !same_line);
     if same_line {
@@ -212,9 +205,6 @@ fn open_brace_edit(
             (false, false) => (prev_tok.range.end, format!(" {{{eol}")),
         };
         return TextEdit { range: TextRange::new(start, open_pos), replacement: text };
-    }
-    if !roslyn_trivia {
-        return TextEdit { range: TextRange::new(open_pos, open_pos), replacement: format!("{{{eol}") };
     }
     // Before the leading trivia, less its blank lines: the gap after the new `{` is elastic,
     // and the formatter gives it one line break.

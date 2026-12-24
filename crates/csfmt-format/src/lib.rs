@@ -32,7 +32,6 @@ mod simple_using;
 mod suppression;
 mod spacing;
 mod style;
-mod usings;
 
 use csfmt_config::{BinaryOperatorSpacing, EndOfLine, FormatOptions};
 use csfmt_syntax::{SyntaxError, SyntaxKind, SyntaxNode, TextRange};
@@ -43,6 +42,7 @@ pub use diff::unified_diff;
 #[doc(hidden)]
 pub use indentation_tree::{debug_containing_spans, debug_operations};
 pub use razor::format_razor_str;
+pub use style::APPLIED_CODE_STYLE_RULES;
 
 /// Formatting mode controlling which passes execute.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -53,9 +53,6 @@ pub enum FormatMode {
     /// for the whitespace inside the expression holes of interpolated strings.
     #[default]
     Whitespace,
-    /// Syntactic style formatting (`dotnet format style` subset + `using` sorting)
-    /// followed by all `Whitespace` passes (`dotnet format` without a subcommand).
-    Style,
     /// `dotnet format style` alone: organized imports and the syntactic code-style fixes,
     /// with whitespace formatted only around each fix (see [`code_style`]). The rest of
     /// the document, its line endings, final newline and encoding are left untouched.
@@ -181,30 +178,6 @@ pub(crate) fn format_impl(
         None
     };
 
-    // Pass 5 (runs first when `Style` mode is active): syntactic style rewrites + using sorting.
-    // Not on trees with syntax errors: only the whitespace passes, whose output must keep
-    // every token, run on those.
-    if mode == FormatMode::Style && syntax_errors.is_empty() {
-        let next = style::apply_style_rules(&current, options, Some(&mut tracker), None);
-        if next != current {
-            current = next;
-            cached_parse = None;
-        }
-
-        // Pass 1 (Style mode only): Using directives sorting & grouping. Like
-        // `dotnet format`, imports are only organized when an import-ordering option
-        // is explicitly configured (legacy mode always organizes them).
-        if options.import_ordering_configured || options.style_fix_threshold.is_none() {
-            let p = cached_parse.get_or_insert_with(|| parse_source(&current, options));
-            let next = usings::format_usings(&current, p.syntax(), p.errors(), options);
-            if next != current {
-                tracker.record_rule(&current, &next, "IMPORTS", "Fix imports ordering.");
-                current = next;
-                cached_parse = None;
-            }
-        }
-    }
-
     // Text before the whitespace passes, to attribute their changes.
     let before_whitespace = current.clone();
     let original_layout = indentation_tree::OriginalLayout::new(&before_whitespace, options);
@@ -216,11 +189,6 @@ pub(crate) fn format_impl(
      -> bool {
         if next == *current {
             return false;
-        }
-        if mode == FormatMode::Style {
-            *current = next;
-            *cached_parse = None;
-            return true;
         }
         let next_parsed = parse_source(&next, options);
         let matches = cached_parse
@@ -308,7 +276,7 @@ pub(crate) fn format_impl(
             options,
         );
         let body_next = next.strip_prefix('\u{feff}').unwrap_or(&next);
-        if body_next == current || mode == FormatMode::Style {
+        if body_next == current {
             next
         } else {
             let next_parsed = parse_source(&next, options);

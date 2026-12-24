@@ -14,7 +14,7 @@ use csfmt_config::{
     UsingDirectivePlacement,
 };
 use csfmt_format::{
-    FormatMode, format_razor_str, format_str_with_mode, is_generated_file_name, unified_diff,
+    FormatMode, FormatResult, format_razor_str, format_str_with_mode, is_generated_file_name, unified_diff,
     whitespace_text_changes,
 };
 use csfmt_lint::{
@@ -212,11 +212,25 @@ fn partial_type_maps(
 /// The csfmt format mode of a command, and whether the whitespace formatters run first.
 fn pipeline(args: &FormatArgs) -> (FormatMode, bool) {
     match args.command {
-        _ if args.style => (FormatMode::Style, false),
         FormatCommand::Whitespace => (FormatMode::Whitespace, false),
         FormatCommand::Style | FormatCommand::Analyzers => (FormatMode::CodeStyle, false),
         FormatCommand::Root => (FormatMode::CodeStyle, true),
     }
+}
+
+/// Formats a Razor document's C# blocks; without a subcommand, the whitespace formatters run
+/// first and the code-style fixes on their output, as for a C# document.
+fn format_razor(source: &str, options: &FormatOptions, mode: FormatMode, whitespace_first: bool) -> FormatResult {
+    if !whitespace_first {
+        return format_razor_str(source, options, mode);
+    }
+    let ws = format_razor_str(source, options, FormatMode::Whitespace);
+    if ws.skipped_auto_generated {
+        return ws;
+    }
+    let mut style = format_razor_str(&ws.formatted, options, mode);
+    style.changed = style.formatted != source;
+    style
 }
 
 /// `dotnet format`'s log levels: without `-v`, only warnings and errors.
@@ -327,7 +341,7 @@ pub fn run(mut args: FormatArgs) -> ExitCode {
 
     // Unused usings are removed with `--remove-unused-usings`, or in style mode when
     // IDE0005 is enabled at or above the `--severity` threshold (like `dotnet format`).
-    let ide0005_enabled = matches!(mode, FormatMode::Style | FormatMode::CodeStyle)
+    let ide0005_enabled = mode == FormatMode::CodeStyle
         && parallel_map(&scan.files, jobs, |f| {
             let mut opts = config_cache.resolve_options_with_globals(
                 &absolutize_for_config(&f.path),
@@ -771,7 +785,7 @@ fn run_stdin(args: &FormatArgs, mode: FormatMode, whitespace_first: bool) -> Exi
     };
 
     let working = if !is_razor
-        && matches!(mode, FormatMode::Style | FormatMode::CodeStyle)
+        && mode == FormatMode::CodeStyle
         && args.fix_naming
         && !has_auto_generated_header(&working)
     {
@@ -795,7 +809,7 @@ fn run_stdin(args: &FormatArgs, mode: FormatMode, whitespace_first: bool) -> Exi
         working
     };
     let result = if is_razor {
-        format_razor_str(&working, &options, if whitespace_first { FormatMode::Style } else { mode })
+        format_razor(&working, &options, mode, whitespace_first)
     } else {
         format_str_with_mode(&working, &options, mode)
     };
@@ -807,7 +821,7 @@ fn run_stdin(args: &FormatArgs, mode: FormatMode, whitespace_first: bool) -> Exi
     let changed = final_text != input;
 
     if !is_razor
-        && matches!(mode, FormatMode::Style | FormatMode::CodeStyle)
+        && mode == FormatMode::CodeStyle
         && !result.skipped_auto_generated
         && !args.verbosity.is_quiet()
     {
@@ -946,7 +960,7 @@ fn process_file(
         outcome.skipped_auto_generated = true;
         return outcome;
     }
-    let style_like = matches!(mode, FormatMode::Style | FormatMode::CodeStyle);
+    let style_like = mode == FormatMode::CodeStyle;
     let remove_unused = settings.remove_unused_usings || (style_like && !options.is_rule_disabled("IDE0005", None));
 
     // Optional `--remove-unused-usings` pre-pass (only confident, non-auto-generated `.cs` files).
@@ -1014,7 +1028,7 @@ fn process_file(
         .filter(|r| !r.skipped_auto_generated)
         .map_or(working_source.as_str(), |r| r.formatted.as_str());
     let result = if is_razor {
-        format_razor_str(style_input, &options, if whitespace_first { FormatMode::Style } else { mode })
+        format_razor(style_input, &options, mode, whitespace_first)
     } else {
         format_str_with_mode(style_input, &options, mode)
     };
@@ -1098,9 +1112,6 @@ fn process_file(
                     vec![Issue::formatter(1, 1, "WHITESPACE", "Fix whitespace formatting.".to_string())],
                 ));
             }
-        } else if mode == FormatMode::Style {
-            // csfmt's `--style`: its own attribution of the changes.
-            entries.extend(legacy_entries(style_input, &result.changes, &options));
         }
 
         if mode == FormatMode::CodeStyle {
@@ -1416,30 +1427,6 @@ fn utf16_line_col(text: &str, index: &LineIndex, offset: usize) -> (usize, usize
         .get(line_start..offset)
         .map_or(col, |s| s.encode_utf16().count() + 1);
     (line, column)
-}
-
-/// csfmt's `--style` changes, grouped like dotnet's formatters.
-fn legacy_entries(source: &str, changes: &[csfmt_format::FormatChange], options: &FormatOptions) -> Vec<(Stage, Vec<Issue>)> {
-    let index = LineIndex::new(source);
-    let mut by_stage: BTreeMap<Stage, Vec<Issue>> = BTreeMap::new();
-    for change in changes {
-        let (line, column) = utf16_line_col(source, &index, change.offset);
-        let id = change.diagnostic_id.as_str();
-        let (stage, issue) = match id {
-            "WHITESPACE" => (Stage::Whitespace, Issue::formatter(line, column, id, change.description.clone())),
-            "FINALNEWLINE" => (Stage::FinalNewline, Issue::formatter(line, column, id, change.description.clone())),
-            "ENDOFLINE" => (Stage::EndOfLine, Issue::formatter(line, column, id, change.description.clone())),
-            "CHARSET" => (Stage::Charset, Issue::formatter(line, column, id, change.description.clone())),
-            "IMPORTS" => (Stage::Imports, Issue::formatter(line, column, id, change.description.clone())),
-            _ => {
-                let (id, message) = diagnostic_message(id, &change.description, options, source, change.offset);
-                let severity = severity_word(options.effective_rule_severity(id, rule_option(id)));
-                (Stage::Diagnostics, Issue::diagnostic(line, column, id, severity, message))
-            }
-        };
-        by_stage.entry(stage).or_default().push(issue);
-    }
-    by_stage.into_iter().collect()
 }
 
 /// The `.editorconfig` option of a code-style rule (for its severity).
@@ -1791,12 +1778,12 @@ fn configure_fix_options(
     diagnostics: &[String],
     exclude_diagnostics: &[String],
 ) {
-    options.style_fix_threshold = Some(match severity {
+    options.style_fix_threshold = match severity {
         Some(MinSeverity::Hidden) => Severity::Silent,
         Some(MinSeverity::Info) => Severity::Suggestion,
         Some(MinSeverity::Error) => Severity::Error,
         Some(MinSeverity::Warn) | None => Severity::Warning,
-    });
+    };
     options.fix_only_diagnostics = diagnostics.to_vec();
     options.fix_excluded_diagnostics = exclude_diagnostics.to_vec();
 }

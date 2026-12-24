@@ -62,7 +62,7 @@ pub(crate) fn code_style_fixes(
         return body.to_string();
     }
     let after_fix = |before: &str, after: &str| format_around_edits(before, after, options);
-    style::apply_style_rules(body, options, tracker, Some(&after_fix))
+    style::apply_style_rules(body, options, tracker, &after_fix)
 }
 
 /// `end_of_line` as `EndOfLineFormatter.TryGetEndOfLine` reads it.

@@ -448,11 +448,7 @@ pub struct FormatOptions {
 
     /// Minimum effective severity a code-style rule must have to be fixed
     /// (`dotnet format style --severity`, default `warn`).
-    ///
-    /// `None` selects the legacy "apply every configured preference unless its
-    /// severity is `none`" behavior, which is only useful for unit tests that
-    /// exercise a single rewrite in isolation.
-    pub style_fix_threshold: Option<Severity>,
+    pub style_fix_threshold: Severity,
 
     /// `--diagnostics`: when non-empty, only these rule IDs are fixed.
     pub fix_only_diagnostics: Vec<String>,
@@ -596,7 +592,7 @@ impl Default for FormatOptions {
             ide0055_severity: None,
             severities: BTreeMap::new(),
             import_ordering_configured: false,
-            style_fix_threshold: Some(Severity::Warning),
+            style_fix_threshold: Severity::Warning,
             fix_only_diagnostics: Vec::new(),
             fix_excluded_diagnostics: Vec::new(),
             generated_code: None,
@@ -676,8 +672,7 @@ impl FormatOptions {
 
     /// Returns `true` when a code-style rule must not be fixed.
     ///
-    /// With a [`style_fix_threshold`](Self::style_fix_threshold) (the default), a rule is
-    /// fixed only when its effective severity is at least the threshold, matching
+    /// A rule is fixed only when its effective severity is at least the threshold, matching
     /// `dotnet format style --severity <info|warn|error>`. A severity of `none` always
     /// disables the rule.
     pub fn is_rule_disabled(&self, rule_id: &str, option_key: Option<&str>) -> bool {
@@ -701,26 +696,14 @@ impl FormatOptions {
         if effective == Severity::None {
             return true;
         }
-        match self.style_fix_threshold {
-            Some(threshold) => effective < threshold,
-            None => {
-                // Legacy mode: only explicit `none` disables a rule.
-                self.diagnostic_severity(rule_id) == Some(Severity::None)
-                    || option_key.is_some_and(|k| self.severity_for(k) == Some(Severity::None))
-            }
-        }
+        effective < self.style_fix_threshold
     }
 
     /// Returns a copy where every unconfigured code-style preference takes Roslyn's
     /// default value, so a rule enabled only through `dotnet_diagnostic.<RULE>.severity`
     /// (or a category/global severity) behaves like it does in `dotnet format`.
-    ///
-    /// Legacy mode (`style_fix_threshold == None`) keeps the options untouched.
     pub fn with_roslyn_style_defaults(&self) -> FormatOptions {
         let mut o = self.clone();
-        if o.style_fix_threshold.is_none() {
-            return o;
-        }
         fn fill(slot: &mut Option<bool>, value: bool) {
             if slot.is_none() {
                 *slot = Some(value);

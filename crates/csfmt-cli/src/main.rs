@@ -86,7 +86,6 @@ fn print_help(topic: Option<&str>) {
                  \n\
                  OPTIONS (csfmt):\n\
                      --diff                          Print a unified diff without modifying files\n\
-                     --style                         Also apply csfmt's syntactic style passes\n\
                      --include-razor                 Also format @code/@functions blocks in .razor and .cshtml files\n\
                      -d, --define <SYMBOLS>          Extra preprocessor symbols for #if (added to the project's)\n\
                      --skip-syntax-errors            Leave files with syntax errors untouched (default: format around them)\n\
@@ -118,7 +117,6 @@ fn print_help(topic: Option<&str>) {
                  \n\
                  OPTIONS (csfmt): those of `csfmt whitespace` and `csfmt style` (--diff, --include-razor,\n\
                  --fix-naming, --define, --stdin, ...), and:\n\
-                     --style                         Run csfmt's own whitespace + syntactic style pass instead\n\
                      -h, -?, --help                  Print help"
             );
         }

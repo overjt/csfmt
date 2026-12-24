@@ -223,7 +223,7 @@ fn whitespace_verify_no_changes_and_diff_do_not_modify_disk() {
 }
 
 #[test]
-fn whitespace_include_exclude_and_style_flags() {
+fn format_include_and_exclude_filters() {
     let dir = TempDir::new("filters");
     dir.write(
         ".editorconfig",
@@ -240,7 +240,6 @@ fn whitespace_include_exclude_and_style_flags() {
     let out = run_csfmt(&[
         "format",
         dir.path().to_str().unwrap(),
-        "--style",
         "--include",
         "**/*.cs",
         "--exclude",
@@ -250,7 +249,7 @@ fn whitespace_include_exclude_and_style_flags() {
     let keep_after = fs::read_to_string(&keep).unwrap();
     assert!(
         keep_after.contains("namespace Demo;"),
-        "expected file-scoped namespace with --style:\n{keep_after}"
+        "expected file-scoped namespace (code style runs in `csfmt format`):\n{keep_after}"
     );
     assert_eq!(fs::read_to_string(&skip).unwrap(), "class Skip{int x=1;}\n");
 }

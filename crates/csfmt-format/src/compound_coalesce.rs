@@ -27,9 +27,9 @@ use csfmt_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextRange
 use crate::TextEdit;
 use crate::cst::{CstIndex, apply_edits, overlaps_any_error};
 
-/// IDE0074's `if` form. `cleanup`: format the statements that take a comment from the
-/// body (`Formatter.Annotation`), as the code-fix cleanup of `dotnet format style` does.
-pub(crate) fn apply_compound_coalesce_if(source: &str, options: &FormatOptions, cleanup: bool) -> String {
+/// IDE0074's `if` form. The statements that take a comment from the body carry
+/// `Formatter.Annotation`: they are formatted, as the code-fix cleanup does.
+pub(crate) fn apply_compound_coalesce_if(source: &str, options: &FormatOptions) -> String {
     if options.prefer_compound_assignment != Some(true)
         || options.is_rule_disabled("IDE0074", Some("dotnet_style_prefer_compound_assignment"))
         || !options.language_at_least(80)
@@ -40,7 +40,7 @@ pub(crate) fn apply_compound_coalesce_if(source: &str, options: &FormatOptions, 
     // the others are, in a second pass.
     let (plain, _) = rewrite(source, options, false);
     let (annotated, ranges) = rewrite(&plain, options, true);
-    if !cleanup || ranges.is_empty() {
+    if ranges.is_empty() {
         return annotated;
     }
     crate::code_style::format_around_edits_with(&plain, &annotated, options, &ranges)

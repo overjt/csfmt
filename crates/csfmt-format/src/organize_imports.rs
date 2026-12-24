@@ -2,8 +2,7 @@
 //! `CSharpOrganizeImportsService` (`UsingsAndExternAliasesOrganizer.Organize`) run on the
 //! `extern alias` / `using` directives of the compilation unit and of every namespace.
 //!
-//! Unlike the whitespace-normalizing sorter of [`crate::usings`] (used when whitespace
-//! formatting runs afterwards), this keeps each directive's own trivia like Roslyn does:
+//! It keeps each directive's own trivia like Roslyn does:
 //!
 //! - nothing moves when the directives span a preprocessor directive, or when sorting
 //!   leaves the order unchanged;
