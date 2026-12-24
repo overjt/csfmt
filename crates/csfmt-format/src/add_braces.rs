@@ -71,7 +71,7 @@ pub(crate) fn add_braces(
             continue;
         };
         let body = &cst.nodes[body_id];
-        if in_generated_code(&cst, node_id)
+        if crate::style::in_generated_code_declaration(&cst, node_id)
             || cst.nodes[node_id].in_preprocessor_token_tree
             || overlaps_any_error(cst.nodes[node_id].node.trimmed_range(), errors)
             || body.node.descendants().any(|d| d.kind() == SyntaxKind::Error)
@@ -284,40 +284,6 @@ fn trailing_inline_end(tok: &SyntaxToken) -> usize {
         }
     }
     end
-}
-
-/// Whether `node_id` is inside a type or member declaration with a `[GeneratedCode]`
-/// attribute: the analyzer driver treats its code as generated and the IDE analyzers do
-/// not run there (`GeneratedCodeUtilities.IsGeneratedSymbolWithGeneratedCodeAttribute`).
-/// (Syntactic: the attribute's name, on the declarations of this file.)
-pub(crate) fn in_generated_code(cst: &CstIndex<'_>, node_id: usize) -> bool {
-    let mut node = cst.nodes[node_id].parent;
-    while let Some(id) = node {
-        if cst.nodes[id].kind.is_member_declaration()
-            && cst.direct_child_nodes_iter(id).any(|list| {
-                cst.nodes[list].kind == SyntaxKind::AttributeList
-                    && cst.direct_child_nodes_iter(list).any(|a| {
-                        cst.nodes[a].kind == SyntaxKind::Attribute && is_generated_code_attribute(cst, a)
-                    })
-            })
-        {
-            return true;
-        }
-        node = cst.nodes[id].parent;
-    }
-    false
-}
-
-/// `GeneratedCode`, `GeneratedCodeAttribute`, with or without a qualifier.
-fn is_generated_code_attribute(cst: &CstIndex<'_>, attribute: usize) -> bool {
-    let info = &cst.nodes[attribute];
-    let name = cst.tokens[info.first_tok..info.last_tok]
-        .iter()
-        .map(|t| t.token)
-        .take_while(|t| t.kind != SyntaxKind::OpenParen)
-        .filter(|t| t.kind == SyntaxKind::Identifier)
-        .last();
-    name.is_some_and(|t| t.text == "GeneratedCode" || t.text == "GeneratedCodeAttribute")
 }
 
 /// The embedded statement of `node_id` when `CSharpAddBracesDiagnosticAnalyzer` reports it.

@@ -1536,7 +1536,7 @@ fn accessibility_fixes(
 /// checks the containing symbols). An attribute on the return value or a parameter does
 /// not count, nor does one on a partial type with another part (a symbol with several
 /// declarations is never generated); csfmt sees the parts in this file only.
-fn in_generated_code_declaration(cst: &CstIndex<'_>, node_id: usize) -> bool {
+pub(crate) fn in_generated_code_declaration(cst: &CstIndex<'_>, node_id: usize) -> bool {
     let mut current = Some(node_id);
     while let Some(id) = current {
         if cst.nodes[id].kind.is_member_declaration() && has_generated_code_attribute(cst, id) {
