@@ -16671,3 +16671,42 @@ dotnet_diagnostic.IDE0025.severity = warning
 dotnet_diagnostic.IDE0027.severity = warning"#,
     );
 }
+
+/// Two fixes in a row: the kept `}` of the first type is not taken for a new one (no blank
+/// line after it).
+#[test]
+fn code_style_block_bodies_leave_the_container_brace_alone() {
+    assert_code_style(
+        r#"class B
+{
+    public int M() => 1;
+
+}
+class C
+{
+    public int M() => 1;
+}
+"#,
+        r#"class B
+{
+    public int M()
+    {
+        return 1;
+    }
+}
+class C
+{
+    public int M()
+    {
+        return 1;
+    }
+}
+"#,
+        r#"csharp_style_expression_bodied_methods = false:warning
+csharp_style_expression_bodied_properties = false:warning
+csharp_style_expression_bodied_accessors = false:warning
+dotnet_diagnostic.IDE0022.severity = warning
+dotnet_diagnostic.IDE0025.severity = warning
+dotnet_diagnostic.IDE0027.severity = warning"#,
+    );
+}

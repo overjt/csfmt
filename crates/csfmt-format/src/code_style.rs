@@ -169,7 +169,14 @@ pub(crate) fn format_around_edits_pinned(
     let gap_eq = |o: usize, a: usize| {
         u8::from(before_tokens.gap_text(before, o) == after_tokens.gap_text(after, a))
     };
-    let score = |a: usize, o: usize| gap_eq(o, a) + gap_eq(o + 1, a + 1);
+    // Ties go to the token whose line has the same indentation (a new `}` closing a body
+    // the fix added sits deeper than the kept `}` of its container).
+    let indent_eq = |o: usize, a: usize| {
+        let last_line = |gap: &str| gap.rsplit(['\n', '\r']).next().unwrap_or("").to_string();
+        let (b, f) = (before_tokens.gap_text(before, o), after_tokens.gap_text(after, a));
+        u8::from(b.contains('\n') == f.contains('\n') && last_line(b) == last_line(f))
+    };
+    let score = |a: usize, o: usize| 2 * (gap_eq(o, a) + gap_eq(o + 1, a + 1)) + indent_eq(o, a);
     let mut i = 0;
     while i < n {
         if matched[i].is_some() {
