@@ -94,6 +94,13 @@ pub fn format_str_with_mode(
     format_impl(source, options, mode, true)
 }
 
+/// The accessibility keywords each partial type declaration of `source` states, keyed by
+/// the type's qualified name with arities: what IDE0040's fix needs from the other files of
+/// a project ([`FormatOptions::partial_type_accessibility`]).
+pub fn declared_partial_type_accessibilities(source: &str, options: &FormatOptions) -> Vec<(String, String)> {
+    style::declared_partial_type_accessibilities(source, options)
+}
+
 /// The fixes of `dotnet format style`'s code-style analyzers alone, without organizing
 /// imports: what the analyzers of another target framework of the document's project
 /// (`options.preprocessor_symbols` / `options.language_version`) add to the document.

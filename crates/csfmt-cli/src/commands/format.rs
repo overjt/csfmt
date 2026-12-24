@@ -1,6 +1,6 @@
 //! `csfmt [whitespace|format|style]` subcommand implementation.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
 
-use csfmt_config::{DiskConfigFs, EditorConfigCache, FormatOptions, Severity};
+use csfmt_config::{AccessibilityModifierPreference, DiskConfigFs, EditorConfigCache, FormatOptions, Severity};
 use csfmt_format::{
     FormatMode, format_razor_str, format_str_with_mode, is_generated_file_name, unified_diff,
 };
@@ -26,7 +26,7 @@ const PLATFORM_NEWLINE: &str = if cfg!(windows) { "\r\n" } else { "\n" };
 use crate::parallel::{catch_panic, effective_jobs, parallel_map};
 use crate::source_io::{SourceText, encode, read_source, target_encoding, write_atomic};
 use crate::util::{absolutize_for_config, discover_auto_refs, json_escape, load_assemblies};
-use crate::walker::{DiscoveredFile, discover_format_files, is_razor_file};
+use crate::walker::{DiscoveredFile, ProjectBuildFiles, discover_format_files, is_razor_file};
 
 struct ReportChange {
     line_number: usize,
@@ -92,6 +92,59 @@ struct WorkItem {
     file: DiscoveredFile,
     preloaded: Option<Result<SourceText, String>>,
     uri: String,
+    /// The accessibility of the partial types of the file's project build (IDE0040).
+    partial_types: Option<PartialTypeMap>,
+}
+
+/// Partial type (qualified name with arities) -> the accessibility keywords a part states.
+type PartialTypeMap = Arc<BTreeMap<String, String>>;
+
+/// `csfmt style`: IDE0040's fix gives a partial type part without accessibility the
+/// accessibility of the merged symbol, which another file of the project may state. Reads
+/// the files of every project build that has a file IDE0040 adds accessibility to, before
+/// any file is rewritten.
+fn partial_type_maps(
+    files: &[DiscoveredFile],
+    jobs: usize,
+    config_cache: &EditorConfigCache,
+    args: &FormatArgs,
+) -> HashMap<*const ProjectBuildFiles, PartialTypeMap> {
+    let needed = parallel_map(files, jobs, |f| {
+        let build = f.project_build.as_ref()?;
+        let mut opts = config_cache.resolve_options_with_globals(
+            &absolutize_for_config(&f.path),
+            &f.global_configs,
+            &DiskConfigFs,
+        );
+        configure_fix_options(&mut opts, args.severity, &args.diagnostics, &args.exclude_diagnostics);
+        let adds = matches!(
+            opts.require_accessibility_modifiers,
+            AccessibilityModifierPreference::Always | AccessibilityModifierPreference::ForNonInterfaceMembers
+        ) && !opts.is_rule_disabled("IDE0040", Some("dotnet_style_require_accessibility_modifiers"));
+        adds.then(|| Arc::clone(build))
+    });
+    let mut maps = HashMap::new();
+    for build in needed.into_iter().flatten() {
+        let key = Arc::as_ptr(&build);
+        if maps.contains_key(&key) {
+            continue;
+        }
+        let options = FormatOptions {
+            preprocessor_symbols: Some(build.preprocessor_symbols.clone()),
+            ..FormatOptions::default()
+        };
+        let declared = parallel_map(&build.files, jobs, |path| {
+            read_source(path)
+                .map(|src| csfmt_format::declared_partial_type_accessibilities(&src.text, &options))
+                .unwrap_or_default()
+        });
+        let mut map = BTreeMap::new();
+        for (name, keywords) in declared.into_iter().flatten() {
+            map.entry(name).or_insert(keywords);
+        }
+        maps.insert(key, Arc::new(map));
+    }
+    maps
 }
 
 pub fn run(args: FormatArgs) -> ExitCode {
@@ -261,6 +314,7 @@ pub fn run(args: FormatArgs) -> ExitCode {
                     file,
                     preloaded: Some(res),
                     uri,
+                    partial_types: None,
                 });
             }
 
@@ -275,11 +329,25 @@ pub fn run(args: FormatArgs) -> ExitCode {
                         file,
                         preloaded: None,
                         uri,
+                        partial_types: None,
                     }
                 })
                 .collect();
             (items, None)
         };
+
+    let mut work_items = work_items;
+    if mode == FormatMode::CodeStyle {
+        let files: Vec<DiscoveredFile> = work_items.iter().map(|i| i.file.clone()).collect();
+        let maps = partial_type_maps(&files, jobs, &config_cache, &args);
+        for item in &mut work_items {
+            item.partial_types = item
+                .file
+                .project_build
+                .as_ref()
+                .and_then(|b| maps.get(&Arc::as_ptr(b)).cloned());
+        }
+    }
 
     let outcomes = parallel_map(&work_items, jobs, |item| {
         // A bug triggered by one file must not abort (or silently drop) the whole run.
@@ -689,6 +757,7 @@ fn process_file(
     }
     options.preprocessor_symbols = Some(symbols);
     options.language_version = item.file.language_version;
+    options.partial_type_accessibility = item.partial_types.clone();
     options.rewritten_whitespace_newline = Some(PLATFORM_NEWLINE);
     if settings.include_generated {
         options.generated_code = Some(false);

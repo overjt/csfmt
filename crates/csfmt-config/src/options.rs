@@ -478,6 +478,12 @@ pub struct FormatOptions {
     /// version (file-scoped namespaces need C# 10) do not run below it, like Roslyn's
     /// analyzers. `None` (folder workspaces, loose files): the latest version.
     pub language_version: Option<u16>,
+
+    /// The accessibility the parts of each partial type of the owning project declare
+    /// (qualified name with arities, as `csfmt_format::declared_partial_type_accessibilities`
+    /// writes it, to its keywords). IDE0040's fix gives a partial type part without one the
+    /// accessibility of the merged symbol. `None` when the project's files are not known.
+    pub partial_type_accessibility: Option<std::sync::Arc<BTreeMap<String, String>>>,
 }
 
 impl Default for FormatOptions {
@@ -585,6 +591,7 @@ impl Default for FormatOptions {
             preprocessor_symbols: None,
             rewritten_whitespace_newline: None,
             language_version: None,
+            partial_type_accessibility: None,
         }
     }
 }
