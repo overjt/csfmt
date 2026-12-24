@@ -65,6 +65,9 @@ pub struct ProjectBuild {
     /// C# language version of this build (see [`crate::symbols::project_language_version`]):
     /// `dotnet format style` gates code-style analyzers on it, per target framework.
     pub language_version: crate::symbols::LanguageVersion,
+    /// The diagnostic ids of `<NoWarn>`: the compilation suppresses them, so `dotnet format
+    /// style` neither reports nor fixes them.
+    pub no_warn: Vec<String>,
     /// The `.cs` files this build compiles (filled by [`resolve_project_files`]).
     pub files: Vec<PathBuf>,
     /// The build's properties, for item conditions.
@@ -848,10 +851,17 @@ impl ProjectEvaluator {
                     eval.props.get("langversion").or(self.props.get("langversion")).map(String::as_str),
                     tfm.as_deref(),
                 );
+                let no_warn = eval
+                    .props
+                    .get("nowarn")
+                    .or(self.props.get("nowarn"))
+                    .map(|raw| parse_no_warn(raw))
+                    .unwrap_or_default();
                 ProjectBuild {
                     target_framework: tfm,
                     preprocessor_symbols: eval.symbols,
                     language_version,
+                    no_warn,
                     files: Vec::new(),
                     props: eval.props,
                 }
@@ -2034,6 +2044,22 @@ fn replace_ascii_case_insensitive(haystack: &str, needle: &str, replacement: &st
     }
     out.push_str(&haystack[cursor..]);
     out
+}
+
+/// The diagnostic ids of a `<NoWarn>` value (`;` or `,` separated; a bare number is a
+/// compiler warning, `CS` + number).
+fn parse_no_warn(raw: &str) -> Vec<String> {
+    raw.split([';', ','])
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !contains_msbuild_var(s))
+        .map(|s| {
+            if s.bytes().all(|b| b.is_ascii_digit()) {
+                format!("CS{s:0>4}")
+            } else {
+                s.to_ascii_uppercase()
+            }
+        })
+        .collect()
 }
 
 fn split_msbuild_list(raw: &str) -> Vec<String> {

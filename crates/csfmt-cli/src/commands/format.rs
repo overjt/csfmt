@@ -928,6 +928,7 @@ fn process_file(
     }
     options.preprocessor_symbols = Some(symbols);
     options.language_version = item.file.language_version;
+    options.suppressed_diagnostics = item.file.suppressed_diagnostics.clone();
     options.partial_type_accessibility = item.partial_types.clone();
     options.rewritten_whitespace_newline = Some(PLATFORM_NEWLINE);
     if settings.include_generated {

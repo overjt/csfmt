@@ -338,6 +338,8 @@ pub(crate) fn evaluate_build(input: &BuildInput<'_>) -> BuildEvaluation {
         .map(|a| a.name.as_str())
         .collect();
     replayed.insert("defineconstants");
+    // `$(NoWarn);IDE0063` appends to a property the flat evaluation cannot expand.
+    replayed.insert("nowarn");
     // The flat evaluation merges both under each name.
     replayed.insert("targetframeworks");
     for name in &replayed {

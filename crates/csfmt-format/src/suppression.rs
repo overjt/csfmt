@@ -52,6 +52,94 @@ fn format_pragma(directive: &str) -> Option<bool> {
         .then_some(disable)
 }
 
+/// `true` when a diagnostic `id` reported at `offset` is suppressed in source, as Roslyn
+/// filters analyzer diagnostics (so `dotnet format` does not fix it):
+///
+/// - a `#pragma warning disable` naming `id`, or naming nothing, is in effect at `offset`
+///   (until the matching `#pragma warning restore`, or the end of the file);
+/// - a declaration containing `offset` has `[SuppressMessage("Category", "ID[:title]")]`
+///   (the id before `:` matches `id` exactly, case included).
+pub(crate) fn is_diagnostic_suppressed(root: &SyntaxNode, offset: usize, id: &str) -> bool {
+    pragma_suppresses(root, offset, id) || attribute_suppresses(root, offset, id)
+}
+
+fn pragma_suppresses(root: &SyntaxNode, offset: usize, id: &str) -> bool {
+    let mut all = false;
+    let mut ids: Vec<(String, bool)> = Vec::new();
+    'tokens: for token in root.tokens() {
+        for trivia in &token.leading_trivia {
+            if trivia.range.start >= offset {
+                break 'tokens;
+            }
+            if trivia.kind != SyntaxKind::PreprocessorDirective {
+                continue;
+            }
+            let Some((disable, list)) = warning_pragma(&trivia.text) else {
+                continue;
+            };
+            if list.is_empty() {
+                all = disable;
+                ids.clear();
+            } else {
+                for name in list {
+                    ids.retain(|(n, _)| !n.eq_ignore_ascii_case(&name));
+                    ids.push((name, disable));
+                }
+            }
+        }
+    }
+    ids.iter()
+        .rev()
+        .find(|(n, _)| n.eq_ignore_ascii_case(id))
+        .map_or(all, |&(_, disable)| disable)
+}
+
+/// `#pragma warning disable|restore [ids]`: `(disable, ids)`.
+fn warning_pragma(directive: &str) -> Option<(bool, Vec<String>)> {
+    let text = directive.trim_start().strip_prefix('#')?.trim_start();
+    let text = text.strip_prefix("pragma")?.trim_start();
+    let text = text.strip_prefix("warning")?.trim_start();
+    let (disable, rest) = if let Some(rest) = text.strip_prefix("disable") {
+        (true, rest)
+    } else {
+        (false, text.strip_prefix("restore")?)
+    };
+    let ids = rest.split("//").next().unwrap_or("");
+    let list = ids.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect();
+    Some((disable, list))
+}
+
+fn attribute_suppresses(node: &SyntaxNode, offset: usize, id: &str) -> bool {
+    for list in node.children_by_kind(SyntaxKind::AttributeList) {
+        for attribute in list.children_by_kind(SyntaxKind::Attribute) {
+            if suppress_message_id(attribute).is_some_and(|checked| checked == id) {
+                return true;
+            }
+        }
+    }
+    node.child_nodes()
+        .find(|child| child.range().start <= offset && offset < child.range().end)
+        .is_some_and(|child| attribute_suppresses(child, offset, id))
+}
+
+/// The check id of a `[SuppressMessage("Category", "ID:title")]` attribute.
+fn suppress_message_id(attribute: &SyntaxNode) -> Option<String> {
+    let name = attribute.children().first()?;
+    let last_name = match name {
+        csfmt_syntax::SyntaxElement::Token(t) => t.text.clone(),
+        csfmt_syntax::SyntaxElement::Node(n) => n.last_token()?.text.clone(),
+    };
+    if last_name != "SuppressMessage" && last_name != "SuppressMessageAttribute" {
+        return None;
+    }
+    let args = attribute.first_child_by_kind(SyntaxKind::ArgumentList)?;
+    let check = args.children_by_kind(SyntaxKind::Argument).nth(1)?;
+    let literal = check.child_tokens().find(|t| t.kind == SyntaxKind::StringLiteral)?;
+    let text = literal.text.strip_prefix('@').unwrap_or(&literal.text);
+    let text = text.strip_prefix('"')?.strip_suffix('"')?;
+    Some(text.split(':').next().unwrap_or("").trim().to_string())
+}
+
 /// Puts back the original whitespace of `before` wherever it touches a suppressed region.
 /// `after` must have the same tokens as `before` (whitespace changes only); otherwise it is
 /// returned unchanged.

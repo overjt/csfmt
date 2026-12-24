@@ -110,6 +110,9 @@ pub struct DiscoveredFile {
     /// (distinct from the first): `dotnet format style` also fixes what their analyzers
     /// report.
     pub other_targets: Vec<(Vec<String>, u16)>,
+    /// The `<NoWarn>` ids of the same project build: diagnostics `dotnet format` does not
+    /// report, so it does not fix them.
+    pub suppressed_diagnostics: Vec<String>,
     /// The files and symbols of that first project build, shared by its files: what
     /// `dotnet format style` sees of the rest of the compilation (IDE0040 takes a partial
     /// type's accessibility from all its parts). `None` for folders and loose files.
@@ -211,6 +214,7 @@ fn discover_workspace_files_inner(
         mut symbol_map,
         mut lang_map,
         mut targets_map,
+        mut no_warn_map,
         mut build_map,
         mut project_map,
         all_globals,
@@ -231,6 +235,7 @@ fn discover_workspace_files_inner(
                 other_targets.retain(|(syms, lv)| !(syms == &preprocessor_symbols && *lv == v));
             }
             DiscoveredFile {
+                suppressed_diagnostics: no_warn_map.remove(&path).unwrap_or_default(),
                 project_build: build_map.remove(&path),
                 project_path: project_map.remove(&path),
                 preprocessor_symbols,
@@ -263,6 +268,8 @@ struct ScanAccumulator {
     lang_map: BTreeMap<PathBuf, u16>,
     /// File -> other target frameworks of its owning projects.
     targets_map: BTreeMap<PathBuf, Vec<(Vec<String>, u16)>>,
+    /// File -> `<NoWarn>` ids of the first project build that compiles it.
+    no_warn_map: BTreeMap<PathBuf, Vec<String>>,
     /// File -> the first project build that compiles it.
     build_map: BTreeMap<PathBuf, Arc<ProjectBuildFiles>>,
     /// File -> the project of that build.
@@ -283,6 +290,7 @@ fn absorb_discovery(
         symbol_map,
         lang_map,
         targets_map,
+        no_warn_map,
         build_map,
         project_map,
         all_globals,
@@ -317,6 +325,7 @@ fn absorb_discovery(
                     if !symbol_map.contains_key(file) {
                         symbol_map.insert(file.clone(), build.preprocessor_symbols.clone());
                         lang_map.insert(file.clone(), build.language_version);
+                        no_warn_map.insert(file.clone(), build.no_warn.clone());
                         build_map.insert(file.clone(), Arc::clone(&build_files));
                         project_map.insert(file.clone(), proj.path.clone());
                     }

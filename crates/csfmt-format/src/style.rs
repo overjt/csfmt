@@ -27,6 +27,7 @@
 //! - `csharp_style_prefer_switch_expression` (`IDE0066`)
 //! - `csharp_style_expression_bodied_*` (`IDE0021`..`IDE0027`)
 //! - `csharp_prefer_braces` (`IDE0011`)
+//! - `csharp_prefer_simple_using_statement` (`IDE0063`)
 
 use std::collections::{HashMap, HashSet};
 
@@ -76,7 +77,24 @@ pub(crate) fn apply_style_rules(
         }};
     }
 
-    // 1. Namespace declaration style (block-scoped <-> file-scoped)
+    // 1. Using directive placement (outside <-> inside namespace). `dotnet format` fixes
+    // IDE0065 before IDE0161/IDE0160: the usings move out of (or into) the namespace as it
+    // was written, and the namespace is converted afterwards.
+    if after_fix.is_some() {
+        // `MisplacedUsingDirectivesCodeFixProvider`: the moved directives keep their trivia
+        // and carry `Formatter.Annotation`: they are formatted.
+        if let Some((next, moved)) = crate::misplaced_usings::move_misplaced_usings(&current, options) {
+            let next = crate::code_style::format_spans(&next, options, &moved);
+            if next != current {
+                if let Some(t) = tracker.as_deref_mut() {
+                    t.record_rule(&current, &next, "IDE0065", "Fix using directive placement.");
+                }
+                current = next;
+            }
+        }
+    }
+
+    // 2. Namespace declaration style (block-scoped <-> file-scoped)
     if after_fix.is_some() && options.namespace_declarations != NamespaceDeclarationPreference::Preserve {
         // `dotnet format style`: Roslyn's text-level conversion, with no formatting pass.
         let next = apply_namespace_declaration_style_text(&current, options);
@@ -90,21 +108,7 @@ pub(crate) fn apply_style_rules(
         step!(apply_namespace_declaration_style, "IDE0161", "Convert namespace declaration style.");
     }
 
-    // 2. Using directive placement (outside <-> inside namespace)
-    if after_fix.is_some() {
-        // The fix annotates the moved directives with `Formatter.Annotation`
-        // (`MisplacedUsingDirectivesCodeFixProvider`): all their whitespace is formatted.
-        let next = apply_using_directive_placement(&current, options);
-        if next != current {
-            let moved = moved_using_directives(&current, &next, options);
-            let next = crate::code_style::format_around_edits_with(&current, &next, options, &moved);
-            let next = separator_line_after_moved_usings(&current, &next, options);
-            if let Some(t) = tracker.as_deref_mut() {
-                t.record_rule(&current, &next, "IDE0065", "Fix using directive placement.");
-            }
-            current = next;
-        }
-    } else {
+    if after_fix.is_none() {
         step!(apply_using_directive_placement, "IDE0065", "Fix using directive placement.");
     }
 
@@ -232,6 +236,21 @@ pub(crate) fn apply_style_rules(
         }
     } else {
         step!(apply_prefer_braces_plain, "IDE0011", "Add braces.");
+    }
+
+    // 22. Simple using statements (`using (var x = e) { ... }` -> `using var x = e; ...`) (IDE0063)
+    let (next, expanded) = crate::simple_using::apply_simple_using_statement(&current, options);
+    if next != current {
+        // The fix annotates the new statements with `Formatter.Annotation`: they are
+        // formatted in full.
+        let next = match after_fix {
+            Some(_) => crate::code_style::format_around_edits_with(&current, &next, options, &expanded),
+            None => next,
+        };
+        if let Some(t) = tracker {
+            t.record_rule(&current, &next, "IDE0063", "Use simple 'using' statement.");
+        }
+        current = next;
     }
 
     current
@@ -968,160 +987,6 @@ fn convert_to_block_scoped_namespace(source: &str, options: &FormatOptions) -> S
 // =============================================================================
 // 2. `csharp_using_directive_placement`
 // =============================================================================
-
-/// Byte ranges (leading trivia included) of the using directives of `after` that changed
-/// container (compilation unit <-> namespace) from `before`.
-fn moved_using_directives(before: &str, after: &str, options: &FormatOptions) -> Vec<(usize, usize)> {
-    fn directives(text: &str, options: &FormatOptions) -> Vec<(bool, String, (usize, usize))> {
-        let parsed = crate::parse_source(text, options);
-        let mut out = Vec::new();
-        let visit = |node: &SyntaxNode, in_namespace: bool, out: &mut Vec<_>| {
-            for child in node.child_nodes().filter(|c| c.kind() == SyntaxKind::UsingDirective) {
-                let range = child.range();
-                let full_start = child.first_token().map_or(range.start, |t| t.full_range().start);
-                out.push((in_namespace, child.trimmed_text(), (full_start, child.trimmed_range().end)));
-            }
-        };
-        visit(parsed.syntax(), false, &mut out);
-        for ns in parsed.syntax().child_nodes().filter(|c| {
-            matches!(c.kind(), SyntaxKind::NamespaceDeclaration | SyntaxKind::FileScopedNamespaceDeclaration)
-        }) {
-            visit(ns, true, &mut out);
-        }
-        out
-    }
-    let old = directives(before, options);
-    directives(after, options)
-        .into_iter()
-        .filter(|(inside, text, _)| old.iter().any(|(o_inside, o_text, _)| o_inside != inside && o_text == text))
-        .map(|(_, _, range)| range)
-        .collect()
-}
-
-/// The gap `MisplacedUsingDirectivesCodeFixProvider` leaves between the moved usings and the
-/// first member of the container that receives them: the line break that ends the last
-/// using, then the member's original leading trivia (without the file banner, which goes
-/// before the usings). `EnsureLeadingBlankLineBeforeFirstMember` first inserts
-/// `SyntaxFactory.CarriageReturnLineFeed` in that trivia when it does not start with a line
-/// break: not elastic, so the blank line is `\r\n` whatever the configured newline.
-///
-/// Keeps `next` when its text around the usings does not have the expected shape.
-fn separator_line_after_moved_usings(current: &str, next: &str, options: &FormatOptions) -> String {
-    let outside = match options.using_directive_placement {
-        UsingDirectivePlacement::OutsideNamespace => true,
-        UsingDirectivePlacement::InsideNamespace => false,
-        UsingDirectivePlacement::Preserve => return next.to_string(),
-    };
-    // The member's leading trivia in `current`, without the file banner.
-    let original = || -> Option<(String, bool, Option<usize>)> {
-        let parsed = crate::parse_source(current, options);
-        let root = parsed.syntax();
-        let token = if outside {
-            root.child_nodes()
-                .find(|n| {
-                    !matches!(
-                        n.kind(),
-                        SyntaxKind::UsingDirective | SyntaxKind::ExternAliasDirective | SyntaxKind::AttributeList
-                    )
-                })?
-                .first_token()?
-        } else {
-            namespace_first_member(root)?.first_token()?
-        };
-        let mut trivia: Vec<&csfmt_syntax::SyntaxTrivia> = token.leading_trivia.iter().collect();
-        let at_file_start = token.full_range().start == 0;
-        let mut banner_len = None;
-        if at_file_start {
-            let kinds: Vec<SyntaxKind> = trivia.iter().map(|t| t.kind).collect();
-            let banner = crate::organize_imports::match_file_banner(&kinds, 0).unwrap_or(0);
-            banner_len = Some(trivia.drain(..banner).map(|t| t.text.len()).sum());
-        }
-        let starts_with_line_break = trivia.first().is_some_and(|t| t.kind == SyntaxKind::EndOfLine);
-        let text: String = trivia.iter().map(|t| t.text.as_str()).collect();
-        Some((text, starts_with_line_break, banner_len))
-    };
-    let Some((leading, starts_with_line_break, banner_len)) = original() else {
-        return next.to_string();
-    };
-    let parsed = crate::parse_source(next, options);
-    let root = parsed.syntax();
-    let container = if outside {
-        root
-    } else {
-        match root.child_nodes().find(|n| {
-            matches!(
-                n.kind(),
-                SyntaxKind::NamespaceDeclaration | SyntaxKind::FileScopedNamespaceDeclaration
-            )
-        }) {
-            Some(ns) => ns,
-            None => return next.to_string(),
-        }
-    };
-    let usings: Vec<&SyntaxNode> = container.child_nodes().filter(|n| n.kind() == SyntaxKind::UsingDirective).collect();
-    let (Some(first_using), Some(last_using)) = (usings.first(), usings.last()) else {
-        return next.to_string();
-    };
-    let (Some(first_using_start), Some(using_end)) = (
-        first_using.first_token().map(|t| t.range.start),
-        last_using.last_token().map(|t| t.range.end),
-    ) else {
-        return next.to_string();
-    };
-    let Some(member_start) = container
-        .child_nodes()
-        .find(|n| n.range().start >= using_end && n.kind() != SyntaxKind::AttributeList)
-        .and_then(|n| n.first_token())
-        .map(|t| t.range.start)
-    else {
-        return next.to_string();
-    };
-    let gap = &next[using_end..member_start];
-    // The last using's trailing trivia ends with its first line break.
-    let Some(break_at) = gap.find(['\r', '\n']) else {
-        return next.to_string();
-    };
-    let own_end = break_at + if gap[break_at..].starts_with("\r\n") { 2 } else { 1 };
-    let separator = if starts_with_line_break { "" } else { "\r\n" };
-
-    let mut out = String::with_capacity(next.len() + 2);
-    if outside
-        && let Some(banner) = banner_len
-        && !leading.is_empty()
-        && first_using_start == banner + leading.len()
-        && next.get(banner..first_using_start) == Some(leading.as_str())
-    {
-        // The member was the file's first token: its trivia stayed before the usings.
-        out.push_str(&next[..banner]);
-        out.push_str(&next[first_using_start..using_end + own_end]);
-    } else if !gap.ends_with(leading.as_str()) || gap.len() - leading.len() < own_end {
-        return next.to_string();
-    } else {
-        out.push_str(&next[..using_end + own_end]);
-    }
-    out.push_str(separator);
-    out.push_str(&leading);
-    out.push_str(&next[member_start..]);
-    out
-}
-
-fn namespace_first_member(root: &SyntaxNode) -> Option<&SyntaxNode> {
-    let ns = root.child_nodes().find(|n| {
-        matches!(
-            n.kind(),
-            SyntaxKind::NamespaceDeclaration | SyntaxKind::FileScopedNamespaceDeclaration
-        )
-    })?;
-    let anchor = ns
-        .child_tokens()
-        .find(|t| matches!(t.kind, SyntaxKind::OpenBrace | SyntaxKind::Semicolon))?
-        .range
-        .end;
-    ns.child_nodes().find(|n| {
-        n.range().start >= anchor
-            && !matches!(n.kind(), SyntaxKind::UsingDirective | SyntaxKind::ExternAliasDirective)
-    })
-}
 
 fn apply_using_directive_placement(source: &str, options: &FormatOptions) -> String {
     if options.is_rule_disabled("IDE0065", Some("csharp_using_directive_placement")) {

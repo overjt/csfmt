@@ -14459,6 +14459,16 @@ fn assert_code_style(input: &str, expected: &str, lines: &str) {
     assert_eq!(second.formatted, first.formatted, "code style is not idempotent");
 }
 
+/// [`assert_code_style`] with `DEBUG` defined, as in the Debug build `dotnet format` loads.
+fn assert_code_style_debug(input: &str, expected: &str, lines: &str) {
+    let mut options = code_style_options(lines);
+    options.preprocessor_symbols = Some(vec!["DEBUG".to_string()]);
+    let first = format_str_with_mode(input, &options, FormatMode::CodeStyle);
+    assert_eq!(first.formatted, expected, "code style output mismatch");
+    let second = format_str_with_mode(&first.formatted, &options, FormatMode::CodeStyle);
+    assert_eq!(second.formatted, first.formatted, "code style is not idempotent");
+}
+
 #[test]
 fn code_style_organizes_imports_and_fixes_line_ends_of_the_whole_document() {
     assert_code_style(
@@ -15005,6 +15015,322 @@ fn code_style_moved_usings_end_with_roslyn_separator_line() {
         "using System;\nnamespace N\n{\n\n    class C {}\n}\n",
         "namespace N\n{\n    using System;\n\n    class C {}\n}\n",
         "end_of_line = lf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+}
+
+#[test]
+fn code_style_simple_using_statement_expands_and_formats_the_statements() {
+    // `UseSimpleUsingStatementCodeFixProvider`: the declarations and the body statements
+    // replace the using statement with `Formatter.Annotation` (formatted in full); comments
+    // of the braces move onto the statements; a K&R `{` gets an elastic line break; a
+    // nested using chain becomes one declaration per using; a `return 0;` after it is fine.
+    assert_code_style(
+        "using System.IO;\n\nclass C\n{\n    void M()\n    {\n        using (var s = new MemoryStream())\n        {\n            s.WriteByte(1);\n            if (true)\n            {\n                  s.WriteByte( 2 );\n            }\n        }\n    }\n\n    void N()\n    {\n        using (var s = new MemoryStream()) {\n            s.WriteByte(1); // c\n        } // after\n    }\n\n    int R()\n    {\n        using (var a = new MemoryStream())\n        using (var b = new MemoryStream())\n        {\n            a.WriteByte(1);\n        }\n        return 0;\n    }\n\n    void S()\n    {\n        using (var s = new MemoryStream())\n            s.WriteByte(1);\n    }\n\n    void T()\n    {\n        using (var s = new MemoryStream())\n        {\n            // leading\n            s.WriteByte(1);\n            // trailing\n        }\n    }\n}\n",
+        "using System.IO;\n\nclass C\n{\n    void M()\n    {\n        using var s = new MemoryStream();\n        s.WriteByte(1);\n        if (true)\n        {\n            s.WriteByte(2);\n        }\n    }\n\n    void N()\n    {\n        using var s = new MemoryStream();\n        s.WriteByte(1); // c\n                        // after\n    }\n\n    int R()\n    {\n        using var a = new MemoryStream();\n        using var b = new MemoryStream();\n        a.WriteByte(1);\n        return 0;\n    }\n\n    void S()\n    {\n        using var s = new MemoryStream();\n        s.WriteByte(1);\n    }\n\n    void T()\n    {\n        using var s = new MemoryStream();\n        // leading\n        s.WriteByte(1);\n        // trailing\n    }\n}\n",
+        "csharp_prefer_simple_using_statement = true:warning\ndotnet_diagnostic.IDE0063.severity = warning",
+    );
+}
+
+#[test]
+fn code_style_simple_using_statement_follows_the_analyzer_conditions() {
+    // `UseSimpleUsingStatementDiagnosticAnalyzer`: `return <constant>` (literals, `default`,
+    // `nameof`, operators, constants and enum members of the file, `int.MaxValue`) but not
+    // a `static readonly` field or `default(T)`; local functions after it; no goto / label;
+    // not in a switch section; no name collision with lambda parameters, locals of nested
+    // blocks, local functions, `catch` / `foreach` / query variables (anonymous type
+    // members and tuple names do not count); every nested using must declare variables.
+    assert_code_style(
+        "using System;\nusing System.IO;\n\nenum E { A }\nclass C\n{\n    const int K = 3;\n    static readonly int RO = 4;\n    int R1() { using (var s = new MemoryStream()) { s.Flush(); } return default; }\n    int R2() { using (var s = new MemoryStream()) { s.Flush(); } return -1; }\n    int R3() { using (var s = new MemoryStream()) { s.Flush(); } return (int)1; }\n    string R4() { using (var s = new MemoryStream()) { s.Flush(); } return nameof(s); }\n    int R5() { using (var s = new MemoryStream()) { s.Flush(); } return K; }\n    E R6() { using (var s = new MemoryStream()) { s.Flush(); } return E.A; }\n    int R7() { using (var s = new MemoryStream()) { s.Flush(); } return int.MaxValue; }\n    int R8() { using (var s = new MemoryStream()) { s.Flush(); } return 1 + 2; }\n    string R9() { using (var s = new MemoryStream()) { s.Flush(); } return $\"x\"; }\n    int R10() { using (var s = new MemoryStream()) { s.Flush(); } return RO; }\n    T R11<T>() { using (var s = new MemoryStream()) { s.Flush(); } return default(T); }\n    string R12() { using (var s = new MemoryStream()) { s.Flush(); } return null; }\n    object R13() { using (var s = new MemoryStream()) { s.Flush(); } return default(int); }\n    bool R14() { using (var s = new MemoryStream()) { s.Flush(); } return !true; }\n    int R15() { using (var s = new MemoryStream()) { s.Flush(); } return (K); }\n    void L1() { using (var s = new MemoryStream()) { s.Flush(); } void F() { } }\n    void L2() { using (var s = new MemoryStream()) { s.Flush(); } void F() { } return; }\n    void G1() { x: using (var s = new MemoryStream()) { s.Flush(); } }\n    void G2() { using (var s = new MemoryStream()) { goto y; y: s.Flush(); } }\n    void G3() { while (true) { using (var s = new MemoryStream()) { s.Flush(); } continue; } }\n    void G4(int i) { switch (i) { case 1: { goto case 2; } case 2: using (var s = new MemoryStream()) { s.Flush(); } break; } }\n    void G5(int i) { switch (i) { case 1: { using (var s = new MemoryStream()) { s.Flush(); } break; } } }\n    void C1() { using (var s = new MemoryStream()) { s.Flush(); } Action a = () => { int s = 1; }; }\n    void C2() { Action a = () => { int s = 1; }; using (var s = new MemoryStream()) { s.Flush(); } }\n    void C3() { Func<int, int> a = s => s; using (var s = new MemoryStream()) { s.Flush(); } }\n    void C4() { { int s = 1; } using (var s = new MemoryStream()) { s.Flush(); } }\n    void C5() { { int t = 1; } using (var s = new MemoryStream()) { int t = 2; } }\n    void C6() { { int t = 1; } using (var s = new MemoryStream()) { if (o is int t) { } } }\n    void C7() { { int t = 1; } using (var s = new MemoryStream()) { Foo(out var t); } }\n    void C8() { var q = new { s = 1 }; using (var s = new MemoryStream()) { s.Flush(); } }\n    void C9() { int F(int s) => s; using (var s = new MemoryStream()) { s.Flush(); } }\n    void C10() { var t = (s: 1, b: 2); using (var s = new MemoryStream()) { s.Flush(); } }\n    void C11() { try { } catch (Exception s) { } using (var s = new MemoryStream()) { s.Flush(); } }\n    void C12() { foreach (var s in new int[0]) { } using (var s = new MemoryStream()) { s.Flush(); } }\n    void C13() { var r = from s in new int[0] select s; using (var s = new MemoryStream()) { s.Flush(); } }\n    void C14() { { int t = 1; } using (var s = new MemoryStream()) { while (o is int t) { } } }\n    void C15() { { int t = 1; } using (var s = new MemoryStream()) { Action a = () => { int t = 2; }; } }\n    void C16() { { void t() { } } using (var s = new MemoryStream()) { int t = 2; } }\n    void X1(IDisposable d) { using (d) { d.Dispose(); } }\n    void X2() { using (var s = new MemoryStream()) using (var t = new MemoryStream()) s.Flush(); }\n    void X3(IDisposable d) { using (var s = new MemoryStream()) using (d) { s.Flush(); } }\n    object o;\n    void Foo(out int x) { x = 1; }\n}\n",
+        "using System;\nusing System.IO;\n\nenum E { A }\nclass C\n{\n    const int K = 3;\n    static readonly int RO = 4;\n    int R1() {\n        using var s = new MemoryStream();\n        s.Flush(); return default; }\n    int R2() {\n        using var s = new MemoryStream();\n        s.Flush(); return -1; }\n    int R3() {\n        using var s = new MemoryStream();\n        s.Flush(); return (int)1; }\n    string R4() {\n        using var s = new MemoryStream();\n        s.Flush(); return nameof(s); }\n    int R5() {\n        using var s = new MemoryStream();\n        s.Flush(); return K; }\n    E R6() {\n        using var s = new MemoryStream();\n        s.Flush(); return E.A; }\n    int R7() {\n        using var s = new MemoryStream();\n        s.Flush(); return int.MaxValue; }\n    int R8() {\n        using var s = new MemoryStream();\n        s.Flush(); return 1 + 2; }\n    string R9() {\n        using var s = new MemoryStream();\n        s.Flush(); return $\"x\"; }\n    int R10() { using (var s = new MemoryStream()) { s.Flush(); } return RO; }\n    T R11<T>() { using (var s = new MemoryStream()) { s.Flush(); } return default(T); }\n    string R12() {\n        using var s = new MemoryStream();\n        s.Flush(); return null; }\n    object R13() {\n        using var s = new MemoryStream();\n        s.Flush(); return default(int); }\n    bool R14() {\n        using var s = new MemoryStream();\n        s.Flush(); return !true; }\n    int R15() {\n        using var s = new MemoryStream();\n        s.Flush(); return (K); }\n    void L1() {\n        using var s = new MemoryStream();\n        s.Flush(); void F() { } }\n    void L2() {\n        using var s = new MemoryStream();\n        s.Flush(); void F() { } return; }\n    void G1() { x: using (var s = new MemoryStream()) { s.Flush(); } }\n    void G2() { using (var s = new MemoryStream()) { goto y; y: s.Flush(); } }\n    void G3() { while (true) {\n            using var s = new MemoryStream();\n            s.Flush(); continue; } }\n    void G4(int i) { switch (i) { case 1: { goto case 2; } case 2: using (var s = new MemoryStream()) { s.Flush(); } break; } }\n    void G5(int i) { switch (i) { case 1: {\n                    using var s = new MemoryStream();\n                    s.Flush(); break; } } }\n    void C1() { using (var s = new MemoryStream()) { s.Flush(); } Action a = () => { int s = 1; }; }\n    void C2() { Action a = () => { int s = 1; }; using (var s = new MemoryStream()) { s.Flush(); } }\n    void C3() { Func<int, int> a = s => s; using (var s = new MemoryStream()) { s.Flush(); } }\n    void C4() { { int s = 1; } using (var s = new MemoryStream()) { s.Flush(); } }\n    void C5() { { int t = 1; } using (var s = new MemoryStream()) { int t = 2; } }\n    void C6() { { int t = 1; } using (var s = new MemoryStream()) { if (o is int t) { } } }\n    void C7() { { int t = 1; } using (var s = new MemoryStream()) { Foo(out var t); } }\n    void C8() { var q = new { s = 1 }; using var s = new MemoryStream();\n        s.Flush();\n    }\n    void C9() { int F(int s) => s; using (var s = new MemoryStream()) { s.Flush(); } }\n    void C10() { var t = (s: 1, b: 2); using var s = new MemoryStream();\n        s.Flush();\n    }\n    void C11() { try { } catch (Exception s) { } using (var s = new MemoryStream()) { s.Flush(); } }\n    void C12() { foreach (var s in new int[0]) { } using (var s = new MemoryStream()) { s.Flush(); } }\n    void C13() { var r = from s in new int[0] select s; using (var s = new MemoryStream()) { s.Flush(); } }\n    void C14() { { int t = 1; }\n        using var s = new MemoryStream();\n        while (o is int t) { }\n    }\n    void C15() { { int t = 1; }\n        using var s = new MemoryStream();\n        Action a = () => { int t = 2; };\n    }\n    void C16() { { void t() { } } using (var s = new MemoryStream()) { int t = 2; } }\n    void X1(IDisposable d) { using (d) { d.Dispose(); } }\n    void X2() { using var s = new MemoryStream(); using var t = new MemoryStream(); s.Flush(); }\n    void X3(IDisposable d) { using (var s = new MemoryStream()) using (d) { s.Flush(); } }\n    object o;\n    void Foo(out int x) { x = 1; }\n}\n",
+        "csharp_prefer_simple_using_statement = true:warning\ndotnet_diagnostic.IDE0063.severity = warning",
+    );
+}
+
+#[test]
+fn code_style_simple_using_statement_respects_suppressions() {
+    // `[SuppressMessage]` on a member or type (case-sensitive id) and
+    // `#pragma warning disable` (with the id or none, until restored or the end of file).
+    assert_code_style(
+        "using System.Diagnostics.CodeAnalysis;\nusing System.IO;\n\nclass C\n{\n    [SuppressMessage(\"Style\", \"IDE0063:Use simple 'using' statement\")]\n    void A() { using (var s = new MemoryStream()) { s.Flush(); } }\n    [SuppressMessage(\"Style\", \"ide0063\")]\n    void B() { using (var s = new MemoryStream()) { s.Flush(); } }\n    void C1()\n    {\n#pragma warning disable IDE0063 // why\n        using (var s = new MemoryStream()) { s.Flush(); }\n#pragma warning restore IDE0063\n    }\n    void D()\n    {\n#pragma warning disable\n        using (var s = new MemoryStream()) { s.Flush(); }\n#pragma warning restore\n    }\n    void E()\n    {\n#pragma warning disable CS0168, IDE0063\n        using (var s = new MemoryStream()) { s.Flush(); }\n    }\n    void F()\n    {\n        using (var s = new MemoryStream()) { s.Flush(); }\n    }\n}\n[SuppressMessage(\"Style\", \"IDE0063\")]\nclass G\n{\n    void F()\n    {\n        using (var s = new MemoryStream()) { s.Flush(); }\n    }\n}\n",
+        "using System.Diagnostics.CodeAnalysis;\nusing System.IO;\n\nclass C\n{\n    [SuppressMessage(\"Style\", \"IDE0063:Use simple 'using' statement\")]\n    void A() { using (var s = new MemoryStream()) { s.Flush(); } }\n    [SuppressMessage(\"Style\", \"ide0063\")]\n    void B() {\n        using var s = new MemoryStream();\n        s.Flush();\n    }\n    void C1()\n    {\n#pragma warning disable IDE0063 // why\n        using (var s = new MemoryStream()) { s.Flush(); }\n#pragma warning restore IDE0063\n    }\n    void D()\n    {\n#pragma warning disable\n        using (var s = new MemoryStream()) { s.Flush(); }\n#pragma warning restore\n    }\n    void E()\n    {\n#pragma warning disable CS0168, IDE0063\n        using (var s = new MemoryStream()) { s.Flush(); }\n    }\n    void F()\n    {\n        using (var s = new MemoryStream()) { s.Flush(); }\n    }\n}\n[SuppressMessage(\"Style\", \"IDE0063\")]\nclass G\n{\n    void F()\n    {\n        using (var s = new MemoryStream()) { s.Flush(); }\n    }\n}\n",
+        "csharp_prefer_simple_using_statement = true:warning\ndotnet_diagnostic.IDE0063.severity = warning",
+    );
+}
+
+#[test]
+fn code_style_no_warn_ids_are_not_fixed() {
+    // MimeKit's UnitTests.csproj: `<NoWarn>...;IDE0063;...</NoWarn>` beats
+    // `dotnet_diagnostic.IDE0063.severity = warning`: nothing is fixed.
+    let input = "class C\n{\n    void M()\n    {\n        using (var s = new S())\n        {\n            s.F();\n        }\n    }\n}\n";
+    let mut options = code_style_options(
+        "csharp_prefer_simple_using_statement = true:warning\ndotnet_diagnostic.IDE0063.severity = warning",
+    );
+    options.suppressed_diagnostics = vec!["IDE0063".to_string()];
+    assert_eq!(format_str_with_mode(input, &options, FormatMode::CodeStyle).formatted, input);
+    options.suppressed_diagnostics.clear();
+    assert_ne!(format_str_with_mode(input, &options, FormatMode::CodeStyle).formatted, input);
+}
+
+#[test]
+fn code_style_simple_using_statement_trivia_variations() {
+    assert_code_style(
+        "using System.IO;\nclass A {\n\tvoid M() {\n\t\tusing (var s = new MemoryStream() /* c */) { // after brace\n\t\t\ts.Flush();\n\t\t} // after close\n\t}\n\tasync System.Threading.Tasks.Task N() {\n\t\tawait using (var s = new MemoryStream()) {\n\n\t\t\ts.Flush();\n\n\t\t}\n\t}\n}\n",
+        "using System.IO;\nclass A {\n\tvoid M() {\n\t\tusing var s = new MemoryStream() /* c */;  // after brace\r\n\t\ts.Flush();\r\n\t\t// after close\r\n\t}\n\tasync System.Threading.Tasks.Task N() {\n\t\tawait using var s = new MemoryStream();\r\n\t\ts.Flush();\n\t}\n}\n",
+        "end_of_line = crlf\nindent_style = tab\ncsharp_prefer_simple_using_statement = true:warning\ndotnet_diagnostic.IDE0063.severity = warning\ncsharp_new_line_before_open_brace = none",
+    );
+    assert_code_style(
+        "using System.IO;\nusing (var s = new MemoryStream())\n{\n    s.Flush();\n}\n",
+        "using System.IO;\nusing var s = new MemoryStream();\r\ns.Flush();\n",
+        "end_of_line = crlf\nindent_style = tab\ncsharp_prefer_simple_using_statement = true:warning\ndotnet_diagnostic.IDE0063.severity = warning\ncsharp_new_line_before_open_brace = none",
+    );
+    assert_code_style_debug(
+        "using System.IO;\r\nclass C {\r\n\tvoid M() {\r\n\t\tusing (var s = new MemoryStream())\r\n\t\t{\r\n#if DEBUG\r\n\t\t\ts.Flush();\r\n#endif\r\n\t\t}\r\n\t}\r\n\tint P() {\r\n\t\tusing (var a = new MemoryStream())\r\n\t\tusing (var b = new MemoryStream()) {\r\n\t\t\treturn 1;\r\n\t\t}\r\n\t}\r\n}\r\n",
+        "using System.IO;\r\nclass C {\r\n\tvoid M() {\r\n\t\tusing var s = new MemoryStream();\r\n#if DEBUG\r\n\t\ts.Flush();\r\n#endif\r\n\t}\r\n\tint P() {\r\n\t\tusing var a = new MemoryStream();\r\n\t\tusing var b = new MemoryStream();\r\n\t\treturn 1;\r\n\t}\r\n}\r\n",
+        "end_of_line = crlf\nindent_style = tab\ncsharp_prefer_simple_using_statement = true:warning\ndotnet_diagnostic.IDE0063.severity = warning\ncsharp_new_line_before_open_brace = none",
+    );
+    assert_code_style(
+        "using System.IO;\nclass D {\n\tvoid M(bool f) {\n\t\tif (f) {\n\t\t\tusing (var s = new MemoryStream()) s.Flush();\n\t\t}\n\t\tusing (var t = new MemoryStream())\n\t\t\tt.Flush();\n\t\tvoid L() { }\n\t}\n}\n",
+        "using System.IO;\nclass D {\n\tvoid M(bool f) {\n\t\tif (f) {\n\t\t\tusing var s = new MemoryStream(); s.Flush();\n\t\t}\n\t\tusing var t = new MemoryStream();\r\n\t\tt.Flush();\n\t\tvoid L() { }\n\t}\n}\n",
+        "end_of_line = crlf\nindent_style = tab\ncsharp_prefer_simple_using_statement = true:warning\ndotnet_diagnostic.IDE0063.severity = warning\ncsharp_new_line_before_open_brace = none",
+    );
+    assert_code_style(
+        "using System.IO;\nclass A {\n\tvoid M1() {\n\t\tusing (var s = new MemoryStream()) {\n\n\t\t\t// c\n\t\t\ts.Flush();\n\t\t}\n\t}\n\tvoid M2() {\n\t\tusing (var s = new MemoryStream())\n\t\t{\n\n\t\t\ts.Flush();\n\n\t\t}\n\t}\n\tvoid M3() {\n\t\tusing (var s = new MemoryStream()) { /* c */\n\n\t\t\ts.Flush();\n\t\t}\n\t}\n\tvoid M4() {\n\t\tusing (var s = new MemoryStream()) {\n\n\n\t\t\ts.Flush();\n\t\t\ts.Flush();\n\t\t}\n\t}\n\tvoid M5() {\n\t\tusing (var s = new MemoryStream()) {\n\t\t\ts.Flush();\n\n\t\t\t// tail\n\t\t}\n\t}\n}\n",
+        "using System.IO;\nclass A {\n\tvoid M1() {\n\t\tusing var s = new MemoryStream();\r\n\r\n\t\t// c\r\n\t\ts.Flush();\n\t}\n\tvoid M2() {\n\t\tusing var s = new MemoryStream();\r\n\r\n\t\ts.Flush();\n\t}\n\tvoid M3() {\n\t\tusing var s = new MemoryStream();  /* c */\r\n\r\n\t\ts.Flush();\n\t}\n\tvoid M4() {\n\t\tusing var s = new MemoryStream();\r\n\t\ts.Flush();\r\n\t\ts.Flush();\n\t}\n\tvoid M5() {\n\t\tusing var s = new MemoryStream();\r\n\t\ts.Flush();\r\n\r\n\t\t// tail\r\n\t}\n}\n",
+        "end_of_line = crlf\nindent_style = tab\ncsharp_prefer_simple_using_statement = true:warning\ndotnet_diagnostic.IDE0063.severity = warning",
+    );
+}
+
+#[test]
+fn code_style_moved_outside_usings_keep_their_trivia() {
+    assert_code_style(
+        "//\n// Copyright\n//\n\nnamespace N\n{\n    using System;\n    using System.IO;\n\n    class A { }\n}\n",
+        "//\r\n// Copyright\r\n//\r\n\r\nusing System;\r\nusing System.IO;\n\r\nnamespace N\n{\n    class A { }\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "#region License\n// x\n#endregion\n\nnamespace N;\n\nusing System;\nusing System.Text;\n\n/// <summary>s</summary>\nclass B { }\n",
+        "\nusing System;\nusing System.Text;\n\r\n#region License\n// x\n#endregion\n\nnamespace N;\n/// <summary>s</summary>\nclass B { }\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "namespace N\n{\n    using System;\n    namespace Inner\n    {\n        using System.IO;\n\n        class D { }\n    }\n}\n",
+        "using System;\r\nusing System.IO;\n\r\nnamespace N\n{\n    namespace Inner\n    {\n        class D { }\n    }\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "// h\nnamespace N1\n{\n    using System;\n    class E1 { }\n}\n\nnamespace N2\n{\n\n    using System.IO;\n\n\n    class E2 { }\n}\n",
+        "// h\r\nusing System;\r\n\r\nusing System.IO;\n\r\nnamespace N1\n{\n    class E1 { }\n}\n\nnamespace N2\n{\n    class E2 { }\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "\n\n// not banner\nnamespace N\n{\n    using System;\n    class F { }\n}\n",
+        "using System;\n\n\n// not banner\nnamespace N\n{\n    class F { }\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+}
+
+#[test]
+fn code_style_moved_inside_usings_keep_their_trivia() {
+    assert_code_style(
+        "//\n// Copyright\n//\n\nusing System;\nusing System.IO;\n\nnamespace N\n{\n    class A { }\n}\n",
+        "//\n// Copyright\n//\n\nnamespace N\n{\r\n    using System;\r\n    using System.IO;\n\r\n    class A { }\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "#region License\n// x\n#endregion\n\nusing System;\nusing System.Text;\n\nnamespace N;\n\n/// <summary>s</summary>\nclass B { }\n",
+        "namespace N;\n#region License\n// x\n#endregion\n\nusing System;\nusing System.Text;\n\n/// <summary>s</summary>\nclass B { }\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "global using System.Buffers;\nusing System;\n\nnamespace N\n{\n    using System.Linq;\n\n    class C { }\n}\n",
+        "global using System.Buffers;\n\nnamespace N\n{\r\n    using System;\n    using System.Linq;\n\n    class C { }\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "// a\nusing System; // t\n// b\nusing System.IO;\nnamespace N;\nclass D { }\n",
+        "// a\nnamespace N;\r\n\r\nusing System; // t\n// b\nusing System.IO;\n\r\nclass D { }\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "using System;\n\n\nnamespace N\n{\n    // lead\n    class E { }\n}\n",
+        "namespace N\n{\r\n    using System;\n\r\n    // lead\n    class E { }\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "using System;\nnamespace N\n{\n}\n",
+        "namespace N\n{\r\n    using System;\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "using System;\nnamespace N\n{\n    namespace M { class G { } }\n}\n",
+        "using System;\nnamespace N\n{\n    namespace M { class G { } }\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+}
+
+#[test]
+fn code_style_moved_usings_take_directives_aliases_and_duplicates() {
+    assert_code_style(
+        "namespace N\n{\n\t#region usings\n\tusing System;\n\tusing System.IO;\n\t#endregion\n\n\tclass A { }\n}\n",
+        "#region usings\nusing System;\nusing System.IO;\n\r\nnamespace N\n{\n\t#endregion\n\n\tclass A { }\n}\n",
+        "indent_style = tab\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "namespace N;\n#pragma warning disable CS1591\nusing System;\n#pragma warning restore CS1591\nclass B { }\n",
+        "#pragma warning disable CS1591\nusing System;\n\r\nnamespace N;\n#pragma warning restore CS1591\nclass B { }\n",
+        "indent_style = tab\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "namespace N\n{\n\tusing X = System.Collections.Generic.List<int>;\n\tusing static System.Math;\n\n\n\tclass C { }\n}\n",
+        "using X = System.Collections.Generic.List<int>;\nusing static System.Math;\n\r\nnamespace N\n{\n\tclass C { }\n}\n",
+        "indent_style = tab\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "[assembly: System.CLSCompliant(true)]\nnamespace N\n{\n\tusing System;\n\tclass D { }\n}\n",
+        "using System;\n[assembly: System.CLSCompliant(true)]\n\r\nnamespace N\n{\n\tclass D { }\n}\n",
+        "indent_style = tab\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "namespace N\n{\n\tusing System;\n\tusing System;\n\tclass E { }\n}\n",
+        "using System;\n\r\nnamespace N\n{\n\tclass E { }\n}\n",
+        "indent_style = tab\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "namespace N { using System; class F { } }\n",
+        "using System;\nnamespace N { class F { } }\n",
+        "indent_style = tab\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "using System;\nnamespace N\n{\n\tusing System.IO;\n}\nnamespace M\n{\n\tusing System.Linq;\n\tclass H { }\n}\n",
+        "using System;\nusing System.IO;\nusing System.Linq;\n\r\nnamespace N\n{\n}\nnamespace M\n{\n\tclass H { }\n}\n",
+        "indent_style = tab\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+}
+
+#[test]
+fn code_style_moved_usings_rewrite_line_breaks_of_gaps_with_comments() {
+    assert_code_style(
+        "using System;\n\nnamespace FluentFTP {\n    /// <summary>\n    /// s\n    /// </summary>\n    enum B { }\n}\n",
+        "namespace FluentFTP {\r\n    using System;\n\r\n    /// <summary>\n    /// s\n    /// </summary>\n    enum B { }\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "using System;\n\nnamespace FluentFTP {\n    #region r\n    // c\n    enum B { }\n    #endregion\n}\n",
+        "namespace FluentFTP {\r\n    using System;\n\r\n    #region r\n    // c\n    enum B { }\n    #endregion\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "namespace N\n{\n\tusing System;\n\n\t#region r\n\t// c\n\tclass C { }\n\t#endregion\n}\n",
+        "using System;\n\r\nnamespace N\n{\n\t#region r\n\t// c\n\tclass C { }\n\t#endregion\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning\nindent_style = tab",
+    );
+    assert_code_style(
+        "using System; // c\nnamespace N\n{\n    class A { }\n}\n",
+        "namespace N\n{\r\n\tusing System; // c\r\n\r\n\tclass A { }\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning\nindent_style = tab",
+    );
+    assert_code_style(
+        "using System;\n\nnamespace FluentFTP {\n\t/// <summary>\n\t/// s\n\t/// </summary>\n\tenum B { }\n}\n",
+        "namespace FluentFTP {\r\n\tusing System;\r\n\r\n\t/// <summary>\n\t/// s\n\t/// </summary>\n\tenum B { }\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning\nindent_style = tab",
+    );
+    assert_code_style(
+        "using System;\r\n\r\nnamespace N {\r\n\t// x\r\n\tclass D { }\r\n}\r\n",
+        "namespace N {\r\n\tusing System;\r\n\r\n\t// x\r\n\tclass D { }\r\n}\r\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning\nindent_style = tab",
+    );
+}
+
+#[test]
+fn code_style_moves_usings_before_converting_the_namespace() {
+    assert_code_style(
+        "namespace N.T\n{\n    using System;\n    using System.IO;\n\n    internal static class Assets\n    {\n    }\n}\n",
+        "using System;\r\nusing System.IO;\n\r\nnamespace N.T;\n\ninternal static class Assets\n{\n}\n",
+        "csharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning\ncsharp_style_namespace_declarations = file_scoped:warning\ndotnet_diagnostic.IDE0161.severity = warning\nend_of_line = crlf",
+    );
+    assert_code_style(
+        "// banner\n\nnamespace N.T\n{\n    using System;\n\n    /// <summary>x</summary>\n    class B { }\n}\n",
+        "// banner\r\n\r\nusing System;\n\r\nnamespace N.T;\n\n/// <summary>x</summary>\nclass B { }\n",
+        "csharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning\ncsharp_style_namespace_declarations = file_scoped:warning\ndotnet_diagnostic.IDE0161.severity = warning\nend_of_line = crlf",
+    );
+    assert_code_style(
+        "using System;\n\nnamespace N.T\n{\n    using System.IO;\n    class C { }\n}\n",
+        "using System;\r\nusing System.IO;\n\nnamespace N.T;\n\nclass C { }\n",
+        "csharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning\ncsharp_style_namespace_declarations = file_scoped:warning\ndotnet_diagnostic.IDE0161.severity = warning\nend_of_line = crlf",
+    );
+    assert_code_style(
+        "using System;\nusing System.IO;\n\nnamespace N.T;\n\ninternal static class Assets\n{\n}\n",
+        "namespace N.T\r\n{\r\n    using System;\n    using System.IO;\n\n    internal static class Assets\n    {\n    }\n}\r\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning\ncsharp_style_namespace_declarations = block_scoped:warning\ndotnet_diagnostic.IDE0160.severity = warning",
+    );
+    assert_code_style(
+        "// banner\n\nusing System;\nnamespace N.T;\nusing System.Linq;\n/// <summary>x</summary>\nclass B { }\n",
+        "// banner\n\nnamespace N.T\r\n{\r\n    using System;\n    using System.Linq;\n\r\n    /// <summary>x</summary>\n    class B { }\n}\r\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning\ncsharp_style_namespace_declarations = block_scoped:warning\ndotnet_diagnostic.IDE0160.severity = warning",
+    );
+    assert_code_style(
+        "using System;\n\nnamespace N.T\n{\n    class C { }\n}\n",
+        "namespace N.T\n{\r\n    using System;\n\r\n    class C { }\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning\ncsharp_style_namespace_declarations = block_scoped:warning\ndotnet_diagnostic.IDE0160.severity = warning",
+    );
+}
+
+#[test]
+fn code_style_moved_usings_keep_the_meaning_of_their_names() {
+    assert_code_style(
+        "namespace A.B.C\n{\n    using C.D;\n    using B.E;\n    using K = Foo;\n    using static Foo;\n    using System;\n    class Foo { }\n}\nnamespace A.B.C.D { class X { } }\nnamespace A.B.E { class Y { } }\n",
+        "using A.B.C.D;\r\nusing A.B.E;\r\nusing K = A.B.C.Foo;\r\nusing static A.B.C.Foo;\r\nusing System;\n\r\nnamespace A.B.C\n{\n    class Foo { }\n}\nnamespace A.B.C.D { class X { } }\nnamespace A.B.E { class Y { } }\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "using A.Q;\nnamespace A\n{\n    using Q;\n    namespace Inner\n    {\n        using Q.R;\n        class Z { }\n    }\n}\nnamespace A.Q.R { class W { } }\n",
+        "using A.Q;\r\nusing A.Q.R;\n\r\nnamespace A\n{\n    namespace Inner\n    {\n        class Z { }\n    }\n}\nnamespace A.Q.R { class W { } }\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "using CsvHelper;\nusing CsvHelper.Configuration;\nusing System;\n\nnamespace RestSharp.Serializers.CsvHelper {\n    class S { }\n}\n",
+        "namespace RestSharp.Serializers.CsvHelper {\r\n    using global::CsvHelper;\r\n    using global::CsvHelper.Configuration;\r\n    using System;\n\r\n    class S { }\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "using System;\nusing Foo = System.Text;\nusing static Bar.Baz;\n\nnamespace N.M;\n\nclass System { }\nclass Bar { }\n",
+        "namespace N.M;\r\n\r\nusing global::System;\nusing Foo = global::System.Text;\nusing static global::Bar.Baz;\n\nclass System { }\nclass Bar { }\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+}
+
+// IDE0065 moving out a name csfmt cannot resolve: dotnet expands it with what other files
+// and assemblies declare (`using FluentValidation.Internal;`, `using System.Diagnostics;`,
+// `List<int>` -> `System.Collections.Generic.List<int>` and `Z` -> `Bar.Baz.Z`, which bound
+// through the compilation unit's usings). csfmt sees only the file: it would write a using
+// that no longer resolves, so it leaves the file's usings where they are.
+#[test]
+fn code_style_leaves_usings_whose_names_it_cannot_resolve_outside() {
+    let lines = "end_of_line = lf\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning";
+    for input in [
+        "namespace FluentValidation\n{\n    using Internal;\n\n    public class C\n    {\n        X x;\n    }\n}\n",
+        "using System.Collections.Generic;\n\nnamespace N\n{\n    using L = List<int>;\n\n    public class D\n    {\n        L l;\n    }\n}\n",
+        "using Bar.Baz;\n\nnamespace Q\n{\n    using Bar;\n    using L = System.Collections.Generic.List<Z>;\n\n    public class F\n    {\n        L l;\n    }\n}\n",
+        "namespace System.Runtime.CompilerServices\n{\n    using Diagnostics;\n\n    public class G\n    {\n        Debug d;\n    }\n}\n",
+    ] {
+        assert_code_style(input, input, lines);
+    }
+    // Global names still move: the BCL's `System`, the root of a namespace the file
+    // declares, the first name of a compilation-unit using, qualified generic arguments.
+    assert_code_style(
+        "namespace Foo.Tests\n{\n    using Foo.Core;\n    using System.Linq;\n\n    public class E\n    {\n        K k;\n    }\n}\n",
+        "using Foo.Core;\nusing System.Linq;\n\r\nnamespace Foo.Tests\n{\n    public class E\n    {\n        K k;\n    }\n}\n",
+        lines,
+    );
+    assert_code_style(
+        "using Bar.Baz;\n\nnamespace Q2\n{\n    using Bar;\n\n    public class H\n    {\n        Z z;\n    }\n}\n",
+        "using Bar.Baz;\nusing Bar;\n\nnamespace Q2\n{\n    public class H\n    {\n        Z z;\n    }\n}\n",
+        lines,
+    );
+    assert_code_style(
+        "// banner\n\nnamespace Q3\n{\n    using L = System.Collections.Generic.Dictionary<string, System.Collections.Generic.List<int>>;\n    using T = (int, string);\n\n    public class I\n    {\n        L l;\n    }\n}\n",
+        "// banner\n\nusing L = System.Collections.Generic.Dictionary<string, System.Collections.Generic.List<int>>;\nusing T = (int, string);\n\r\nnamespace Q3\n{\n    public class I\n    {\n        L l;\n    }\n}\n",
+        lines,
     );
 }
 
