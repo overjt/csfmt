@@ -123,8 +123,17 @@ pub(crate) fn apply_style_rules(
     // 3b. Make private fields `readonly` when never reassigned outside constructors (IDE0044)
     step!(apply_readonly_field, "IDE0044", "Make field readonly.");
 
-    // 4. Preferred modifier order (`public static readonly ...`)
-    step!(apply_preferred_modifier_order, "IDE0036", "Order modifiers.");
+    // 4. Preferred modifier order (`public static readonly ...`). The fix moves keywords
+    //    between the original tokens' trivia: nothing is formatted.
+    {
+        let next = apply_preferred_modifier_order(&current, options);
+        if next != current {
+            if let Some(t) = tracker.as_deref_mut() {
+                t.record_rule(&current, &next, "IDE0036", "Order modifiers.");
+            }
+            current = next;
+        }
+    }
 
     // 5. Predefined type names (`Int32` -> `int`, `String.Empty` -> `string.Empty`) (IDE0049)
     step!(apply_predefined_type_names, "IDE0049", "Simplify names.");
@@ -1843,104 +1852,101 @@ fn is_any_modifier_or_event(text: &str) -> bool {
 // 4. `csharp_preferred_modifier_order`
 // =============================================================================
 
+/// IDE0036 (`CSharpOrderModifiersDiagnosticAnalyzer` and `AbstractOrderModifiersCodeFixProvider`).
+///
+/// The analyzer checks the modifiers of every member declaration (recursing through
+/// namespaces and types, not into bodies) and of property, indexer and event accessors.
+/// The fix sorts the keywords stably by their position in the preferred order (keywords
+/// it does not list last, `partial` always last) and gives each sorted keyword the trivia
+/// of the keyword that was at its position (`WithTriviaFrom(modifiers[i])`): comments and
+/// line breaks between modifiers stay where they are, and nothing is formatted.
+/// An entry of the list that is not a C# keyword turns the rule off (`TryParse`).
 fn apply_preferred_modifier_order(source: &str, options: &FormatOptions) -> String {
-    if options.preferred_modifier_order.is_empty()
+    let order = &options.preferred_modifier_order;
+    if order.is_empty()
         || options.is_rule_disabled("IDE0036", Some("csharp_preferred_modifier_order"))
+        || !order
+            .iter()
+            .all(|m| SyntaxKind::is_reserved_keyword(m) || SyntaxKind::is_contextual_keyword(m))
     {
         return source.to_string();
     }
 
     let parsed = crate::parse_source(source, options);
-    let root = parsed.syntax();
     let errors = parsed.errors();
-    let cst = CstIndex::build(root);
+    let cst = CstIndex::build(parsed.syntax());
 
     let mut edits = Vec::new();
-
     for node_id in 0..cst.nodes.len() {
         let kind = cst.nodes[node_id].kind;
-        if !kind.is_member_declaration() || kind == SyntaxKind::EnumMemberDeclaration {
-            continue;
-        }
-        if overlaps_any_error(cst.nodes[node_id].node.trimmed_range(), errors) {
-            continue;
-        }
-
-        let Some(start_tok) = first_non_attribute_tok_idx(&cst, node_id) else {
-            continue;
+        let visited = if kind == SyntaxKind::AccessorDeclaration {
+            cst.parent_kind(node_id) == Some(SyntaxKind::AccessorList)
+                && cst.nodes[node_id]
+                    .parent
+                    .and_then(|list| cst.nodes[list].parent)
+                    .is_some_and(|member| visited_by_modifier_order_analyzer(&cst, member))
+        } else {
+            kind.is_member_declaration() && visited_by_modifier_order_analyzer(&cst, node_id)
         };
-
-        // Collect contiguous leading modifier tokens directly owned by `node_id`.
-        let mut mods: Vec<usize> = Vec::new();
-        let mut idx = start_tok;
-        while idx < cst.nodes[node_id].last_tok && cst.tokens[idx].parent == node_id {
-            let tok = cst.tokens[idx].token;
-            if !tok.kind.is_keyword() || !is_reorderable_modifier(&tok.text) {
-                break;
-            }
-            // In methods/properties/indexers, `ref` / `ref readonly` is a return modifier
-            // and must stay immediately before the return type.
-            if tok.text == "ref"
-                && matches!(
-                    kind,
-                    SyntaxKind::MethodDeclaration
-                        | SyntaxKind::PropertyDeclaration
-                        | SyntaxKind::IndexerDeclaration
-                )
-            {
-                break;
-            }
-            mods.push(idx);
-            idx += 1;
+        if !visited || overlaps_any_error(cst.nodes[node_id].node.trimmed_range(), errors) {
+            continue;
         }
 
+        let mods = declaration_modifiers(&cst, node_id);
         if mods.len() < 2 {
             continue;
         }
-
-        // Skip if modifiers span multiple lines or have comments between them.
-        let mut has_interleaved_trivia = false;
-        for w in mods.windows(2) {
-            if !cst.tokens_on_same_line(w[0], w[1])
-                || cst.has_comment_or_directive_between(w[0], w[1])
-            {
-                has_interleaved_trivia = true;
-                break;
-            }
-        }
-        if has_interleaved_trivia {
+        // A directive between the keywords: leave the declaration alone.
+        if mods.windows(2).any(|w| {
+            let (a, b) = (cst.tokens[w[0]].token, cst.tokens[w[1]].token);
+            a.trailing_trivia
+                .iter()
+                .chain(&b.leading_trivia)
+                .any(|t| matches!(t.kind, SyntaxKind::PreprocessorDirective | SyntaxKind::DisabledText))
+        }) {
             continue;
         }
 
+        let text_of = |t: usize| cst.tokens[t].token.text.as_str();
+        let rank = |t: usize| {
+            let text = text_of(t);
+            if text == "partial" {
+                return usize::MAX;
+            }
+            order.iter().position(|m| m == text).unwrap_or(usize::MAX)
+        };
         let mut sorted = mods.clone();
-        sorted.sort_by_key(|&tok_idx| {
-            let text = cst.tokens[tok_idx].token.text.as_str();
-            options
-                .preferred_modifier_order
-                .iter()
-                .position(|m| m == text)
-                .unwrap_or(usize::MAX)
-        });
-
+        sorted.sort_by_key(|&t| rank(t));
         if sorted == mods {
             continue;
         }
-
-        let span_start = cst.tokens[mods[0]].token.range.start;
-        let span_end = cst.tokens[*mods.last().unwrap()].token.range.end;
-        let replacement = sorted
-            .iter()
-            .map(|&ti| cst.tokens[ti].token.text.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
-
-        edits.push(TextEdit {
-            range: TextRange::new(span_start, span_end),
-            replacement,
-        });
+        for (&at, &keyword) in mods.iter().zip(&sorted) {
+            if at != keyword {
+                edits.push(TextEdit {
+                    range: cst.tokens[at].token.range,
+                    replacement: text_of(keyword).to_string(),
+                });
+            }
+        }
     }
 
     apply_edits(source, edits)
+}
+
+/// IDE0036 checks the member declarations of the compilation unit, namespaces and other
+/// member declarations (types, enums), not those in bodies.
+fn visited_by_modifier_order_analyzer(cst: &CstIndex<'_>, node_id: usize) -> bool {
+    let mut current = cst.nodes[node_id].parent;
+    while let Some(id) = current {
+        match cst.nodes[id].kind {
+            SyntaxKind::CompilationUnit => return true,
+            SyntaxKind::NamespaceDeclaration | SyntaxKind::FileScopedNamespaceDeclaration => {}
+            kind if kind.is_member_declaration() => {}
+            _ => return false,
+        }
+        current = cst.nodes[id].parent;
+    }
+    false
 }
 
 fn first_non_attribute_tok_idx(cst: &CstIndex<'_>, node_id: usize) -> Option<usize> {
@@ -1954,34 +1960,6 @@ fn first_non_attribute_tok_idx(cst: &CstIndex<'_>, node_id: usize) -> Option<usi
         }
     }
     (tok_idx < info.last_tok && tok_idx < cst.tokens.len()).then_some(tok_idx)
-}
-
-fn is_reorderable_modifier(text: &str) -> bool {
-    matches!(
-        text,
-        "public"
-            | "private"
-            | "protected"
-            | "internal"
-            | "file"
-            | "static"
-            | "extern"
-            | "new"
-            | "virtual"
-            | "abstract"
-            | "sealed"
-            | "override"
-            | "readonly"
-            | "unsafe"
-            | "required"
-            | "volatile"
-            | "async"
-            | "partial"
-            | "const"
-            | "ref"
-            | "scoped"
-            | "fixed"
-    )
 }
 
 
