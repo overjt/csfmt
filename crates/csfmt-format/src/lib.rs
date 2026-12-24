@@ -11,6 +11,8 @@
 
 mod changes;
 mod code_style;
+mod add_braces;
+mod compound_coalesce;
 mod comment_tabs;
 mod cst;
 mod diff;

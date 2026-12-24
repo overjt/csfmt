@@ -466,6 +466,12 @@ pub struct FormatOptions {
     /// what `dotnet format --folder` uses). `None` formats every branch.
     pub preprocessor_symbols: Option<Vec<String>>,
 
+    /// `dotnet format style` on a multi-target project: the preprocessor symbols of the
+    /// target frameworks whose fixes were applied before this pass. dotnet fixes each
+    /// target's document from the same text and merges the changes; IDE0011 leaves the
+    /// statements active under these symbols, which it analyzed there.
+    pub fixed_target_symbols: Vec<Vec<String>>,
+
     /// Newline Roslyn uses when it rewrites whitespace and `end_of_line` is not set: the
     /// platform newline (`Environment.NewLine`). When `Some`, the line breaks of every
     /// whitespace span the formatter changes are written with it, so a CRLF file formatted
@@ -592,6 +598,7 @@ impl Default for FormatOptions {
             fix_excluded_diagnostics: Vec::new(),
             generated_code: None,
             preprocessor_symbols: None,
+            fixed_target_symbols: Vec::new(),
             rewritten_whitespace_newline: None,
             language_version: None,
             suppressed_diagnostics: Vec::new(),

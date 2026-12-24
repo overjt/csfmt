@@ -127,6 +127,28 @@ pub(crate) fn format_around_edits_with(
     options: &FormatOptions,
     formatted_nodes: &[(usize, usize)],
 ) -> String {
+    format_around_edits_impl(before, after, options, formatted_nodes, &[])
+}
+
+/// [`format_around_edits`], keeping the gaps of `after` that lie within the byte ranges
+/// `kept` as they are: the fix wrote their final whitespace (IDE0011's braces in a gap where
+/// Roslyn suppresses wrapping).
+pub(crate) fn format_around_edits_keeping(
+    before: &str,
+    after: &str,
+    options: &FormatOptions,
+    kept: &[(usize, usize)],
+) -> String {
+    format_around_edits_impl(before, after, options, &[], kept)
+}
+
+fn format_around_edits_impl(
+    before: &str,
+    after: &str,
+    options: &FormatOptions,
+    formatted_nodes: &[(usize, usize)],
+    kept: &[(usize, usize)],
+) -> String {
     if before == after {
         return after.to_string();
     }
@@ -247,7 +269,10 @@ pub(crate) fn format_around_edits_with(
     let mut out = String::with_capacity(after.len() + 64);
     for k in 0..=n {
         let a_text = after_tokens.gap_text(after, k);
-        if touched[k] {
+        let gap_start = if k == 0 { 0 } else { after_tokens.ranges[k - 1].1 };
+        let gap_end = after_tokens.ranges.get(k).map_or(after.len(), |r| r.0);
+        let is_kept = kept.iter().any(|&(s, e)| s <= gap_start && gap_end <= e);
+        if touched[k] && !is_kept {
             let f_text = formatted_tokens.gap_text(&formatted, k);
             // A modifier a fix inserts first (IDE0040, IDE0036) takes over the leading trivia
             // of the declaration's first token: that gap is original trivia, not elastic, and
