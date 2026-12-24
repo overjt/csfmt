@@ -16757,3 +16757,14 @@ fn code_style_expression_bodied_to_block_after_a_new_close_brace_keeps_attribute
         "indent_style = tab\nend_of_line = crlf\ncsharp_style_expression_bodied_methods = false:warning",
     );
 }
+
+#[test]
+fn code_style_accessors_turned_into_blocks_after_a_block_accessor_get_a_blank_line() {
+    // After an accessor whose body is a block, new or not, a new block accessor gets a blank
+    // line, unless a comment is in the way.
+    assert_code_style(
+        "public class C\n{\n    int x;\n    public int A1 { get { return x; } set => x = value; }\n\n    public int A2\n    {\n        get { return x; }\n        set => x = value;\n    }\n\n    public int A4\n    {\n        get\n        {\n            return x;\n        }\n        set => x = value;\n    }\n\n    public int A5\n    {\n        set => x = value;\n        get { return x; }\n    }\n\n    public int A6\n    {\n        get { return x; }\n        // comment\n        set => x = value;\n    }\n\n    public int A7\n    {\n        get { return x; }\n\n        set => x = value;\n    }\n}\n",
+        "public class C\n{\n    int x;\n    public int A1\n    {\n        get { return x; }\n\n        set\n        {\n            x = value;\n        }\n    }\n\n    public int A2\n    {\n        get { return x; }\n\n        set\n        {\n            x = value;\n        }\n    }\n\n    public int A4\n    {\n        get\n        {\n            return x;\n        }\n\n        set\n        {\n            x = value;\n        }\n    }\n\n    public int A5\n    {\n        set\n        {\n            x = value;\n        }\n\n        get { return x; }\n    }\n\n    public int A6\n    {\n        get { return x; }\n        // comment\n        set\n        {\n            x = value;\n        }\n    }\n\n    public int A7\n    {\n        get { return x; }\n\n        set\n        {\n            x = value;\n        }\n    }\n}\n",
+        "csharp_style_expression_bodied_accessors = false:warning\ndotnet_diagnostic.IDE0027.severity = warning",
+    );
+}

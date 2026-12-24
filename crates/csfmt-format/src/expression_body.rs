@@ -1201,8 +1201,16 @@ fn accessor_list_fix(
             let first = accessor.first_token()?;
             // After a new `}`: a blank line, from the accessor's leading trivia (the old `;`
             // takes its trailing trivia into the block); elsewhere the gap keeps its blank lines.
+            // A changed accessor after one whose body is a block that stays gets a blank line
+            // too, unless comments are in the way.
+            let after_block = conv.is_some()
+                && previous_end != open.range.end
+                && cx.src[..previous_end].ends_with('}')
+                && cx.src[previous_end..first.range.start].trim().is_empty();
             let (gap_start, min, max) = if previous_new_close {
                 (first.full_range().start, 2, 2)
+            } else if after_block {
+                (previous_end, 2, usize::MAX)
             } else {
                 (previous_end, 1, usize::MAX)
             };
