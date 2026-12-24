@@ -514,11 +514,9 @@ fn collect_declared(node: &SyntaxNode, out: &mut Vec<(String, usize)>) {
                         .position(|c| matches!(c.kind(), SyntaxKind::Semicolon | SyntaxKind::CloseParen))
                         .map_or(ch.len(), |p| start + p);
                     let header = &ch[start..end];
-                    if header.len() >= 2 && header[1].as_token().is_some_and(can_be_name) {
-                        for name in declarator_names(header) {
-                            push_name(name, out);
-                        }
-                    } else if node.kind() == SyntaxKind::UsingStatement {
+                    if (header.len() >= 2 && header[1].as_token().is_some_and(can_be_name))
+                        || node.kind() == SyntaxKind::UsingStatement
+                    {
                         for name in declarator_names(header) {
                             push_name(name, out);
                         }
@@ -533,14 +531,12 @@ fn collect_declared(node: &SyntaxNode, out: &mut Vec<(String, usize)>) {
                 push_name(t, out);
             }
         }
-        SyntaxKind::LambdaExpression => {
-            if !ch.iter().any(|c| c.kind() == SyntaxKind::ParameterList) {
-                for c in ch {
-                    match c.as_token() {
-                        Some(t) if t.text == "=>" => break,
-                        Some(t) if !t.is_keyword("async") && !t.is_keyword("static") => push_name(t, out),
-                        _ => {}
-                    }
+        SyntaxKind::LambdaExpression if !ch.iter().any(|c| c.kind() == SyntaxKind::ParameterList) => {
+            for c in ch {
+                match c.as_token() {
+                    Some(t) if t.text == "=>" => break,
+                    Some(t) if !t.is_keyword("async") && !t.is_keyword("static") => push_name(t, out),
+                    _ => {}
                 }
             }
         }
@@ -766,20 +762,36 @@ impl Ctx<'_> {
                     return Some(&close_brace.leading_trivia);
                 };
                 // Prepended to the first statement, in this order.
-                if open_brace
+                let brace_leading = open_brace
                     .leading_trivia
                     .iter()
-                    .any(|t| is_comment(t) || t.kind == SyntaxKind::PreprocessorDirective)
-                {
+                    .any(|t| is_comment(t) || t.kind == SyntaxKind::PreprocessorDirective);
+                if brace_leading {
                     out.push_str(&trivia_text(src, &open_brace.leading_trivia));
                 }
-                if open_brace.trailing_trivia.iter().any(is_comment) {
+                let brace_trailing = open_brace.trailing_trivia.iter().any(is_comment);
+                if brace_trailing {
                     out.push_str(&trivia_text(src, &open_brace.trailing_trivia));
                 }
                 if !close_has_eol {
                     elastic_newline(out);
                 }
+                // With the elastic line break and nothing but whitespace in the gap, the
+                // formatter writes the rule's single line break: blank lines go.
+                let first_leading = first.first_token().map_or(&[][..], |t| &t.leading_trivia[..]);
+                let collapse = !close_has_eol
+                    && !brace_leading
+                    && !brace_trailing
+                    && first_leading
+                        .iter()
+                        .all(|t| matches!(t.kind, SyntaxKind::Whitespace | SyntaxKind::EndOfLine));
+                let at = out.len();
                 self.render(first.range().start, last.range().end, out, None);
+                if collapse {
+                    let blank = out[at..].len() - out[at..].trim_start_matches([' ', '\t', '\r', '\n']).len();
+                    let indent = out[at..at + blank].rfind(['\r', '\n']).map_or(0, |p| p + 1);
+                    out.replace_range(at..at + indent, "");
+                }
                 if close_brace.trailing_trivia.iter().any(is_comment) {
                     out.push_str(&trivia_text(src, &close_brace.trailing_trivia));
                 }

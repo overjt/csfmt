@@ -14458,6 +14458,16 @@ fn assert_code_style(input: &str, expected: &str, lines: &str) {
     assert_eq!(second.formatted, first.formatted, "code style is not idempotent");
 }
 
+/// [`assert_code_style`] with `DEBUG` defined, as in the Debug build `dotnet format` loads.
+fn assert_code_style_debug(input: &str, expected: &str, lines: &str) {
+    let mut options = code_style_options(lines);
+    options.preprocessor_symbols = Some(vec!["DEBUG".to_string()]);
+    let first = format_str_with_mode(input, &options, FormatMode::CodeStyle);
+    assert_eq!(first.formatted, expected, "code style output mismatch");
+    let second = format_str_with_mode(&first.formatted, &options, FormatMode::CodeStyle);
+    assert_eq!(second.formatted, first.formatted, "code style is not idempotent");
+}
+
 #[test]
 fn code_style_organizes_imports_and_fixes_line_ends_of_the_whole_document() {
     assert_code_style(
@@ -14935,4 +14945,33 @@ fn code_style_no_warn_ids_are_not_fixed() {
     assert_eq!(format_str_with_mode(input, &options, FormatMode::CodeStyle).formatted, input);
     options.suppressed_diagnostics.clear();
     assert_ne!(format_str_with_mode(input, &options, FormatMode::CodeStyle).formatted, input);
+}
+
+#[test]
+fn code_style_simple_using_statement_trivia_variations() {
+    assert_code_style(
+        "using System.IO;\nclass A {\n\tvoid M() {\n\t\tusing (var s = new MemoryStream() /* c */) { // after brace\n\t\t\ts.Flush();\n\t\t} // after close\n\t}\n\tasync System.Threading.Tasks.Task N() {\n\t\tawait using (var s = new MemoryStream()) {\n\n\t\t\ts.Flush();\n\n\t\t}\n\t}\n}\n",
+        "using System.IO;\nclass A {\n\tvoid M() {\n\t\tusing var s = new MemoryStream() /* c */;  // after brace\r\n\t\ts.Flush();\r\n\t\t// after close\r\n\t}\n\tasync System.Threading.Tasks.Task N() {\n\t\tawait using var s = new MemoryStream();\r\n\t\ts.Flush();\n\t}\n}\n",
+        "end_of_line = crlf\nindent_style = tab\ncsharp_prefer_simple_using_statement = true:warning\ndotnet_diagnostic.IDE0063.severity = warning\ncsharp_new_line_before_open_brace = none",
+    );
+    assert_code_style(
+        "using System.IO;\nusing (var s = new MemoryStream())\n{\n    s.Flush();\n}\n",
+        "using System.IO;\nusing var s = new MemoryStream();\r\ns.Flush();\n",
+        "end_of_line = crlf\nindent_style = tab\ncsharp_prefer_simple_using_statement = true:warning\ndotnet_diagnostic.IDE0063.severity = warning\ncsharp_new_line_before_open_brace = none",
+    );
+    assert_code_style_debug(
+        "using System.IO;\r\nclass C {\r\n\tvoid M() {\r\n\t\tusing (var s = new MemoryStream())\r\n\t\t{\r\n#if DEBUG\r\n\t\t\ts.Flush();\r\n#endif\r\n\t\t}\r\n\t}\r\n\tint P() {\r\n\t\tusing (var a = new MemoryStream())\r\n\t\tusing (var b = new MemoryStream()) {\r\n\t\t\treturn 1;\r\n\t\t}\r\n\t}\r\n}\r\n",
+        "using System.IO;\r\nclass C {\r\n\tvoid M() {\r\n\t\tusing var s = new MemoryStream();\r\n#if DEBUG\r\n\t\ts.Flush();\r\n#endif\r\n\t}\r\n\tint P() {\r\n\t\tusing var a = new MemoryStream();\r\n\t\tusing var b = new MemoryStream();\r\n\t\treturn 1;\r\n\t}\r\n}\r\n",
+        "end_of_line = crlf\nindent_style = tab\ncsharp_prefer_simple_using_statement = true:warning\ndotnet_diagnostic.IDE0063.severity = warning\ncsharp_new_line_before_open_brace = none",
+    );
+    assert_code_style(
+        "using System.IO;\nclass D {\n\tvoid M(bool f) {\n\t\tif (f) {\n\t\t\tusing (var s = new MemoryStream()) s.Flush();\n\t\t}\n\t\tusing (var t = new MemoryStream())\n\t\t\tt.Flush();\n\t\tvoid L() { }\n\t}\n}\n",
+        "using System.IO;\nclass D {\n\tvoid M(bool f) {\n\t\tif (f) {\n\t\t\tusing var s = new MemoryStream(); s.Flush();\n\t\t}\n\t\tusing var t = new MemoryStream();\r\n\t\tt.Flush();\n\t\tvoid L() { }\n\t}\n}\n",
+        "end_of_line = crlf\nindent_style = tab\ncsharp_prefer_simple_using_statement = true:warning\ndotnet_diagnostic.IDE0063.severity = warning\ncsharp_new_line_before_open_brace = none",
+    );
+    assert_code_style(
+        "using System.IO;\nclass A {\n\tvoid M1() {\n\t\tusing (var s = new MemoryStream()) {\n\n\t\t\t// c\n\t\t\ts.Flush();\n\t\t}\n\t}\n\tvoid M2() {\n\t\tusing (var s = new MemoryStream())\n\t\t{\n\n\t\t\ts.Flush();\n\n\t\t}\n\t}\n\tvoid M3() {\n\t\tusing (var s = new MemoryStream()) { /* c */\n\n\t\t\ts.Flush();\n\t\t}\n\t}\n\tvoid M4() {\n\t\tusing (var s = new MemoryStream()) {\n\n\n\t\t\ts.Flush();\n\t\t\ts.Flush();\n\t\t}\n\t}\n\tvoid M5() {\n\t\tusing (var s = new MemoryStream()) {\n\t\t\ts.Flush();\n\n\t\t\t// tail\n\t\t}\n\t}\n}\n",
+        "using System.IO;\nclass A {\n\tvoid M1() {\n\t\tusing var s = new MemoryStream();\r\n\r\n\t\t// c\r\n\t\ts.Flush();\n\t}\n\tvoid M2() {\n\t\tusing var s = new MemoryStream();\r\n\r\n\t\ts.Flush();\n\t}\n\tvoid M3() {\n\t\tusing var s = new MemoryStream();  /* c */\r\n\r\n\t\ts.Flush();\n\t}\n\tvoid M4() {\n\t\tusing var s = new MemoryStream();\r\n\t\ts.Flush();\r\n\t\ts.Flush();\n\t}\n\tvoid M5() {\n\t\tusing var s = new MemoryStream();\r\n\t\ts.Flush();\r\n\r\n\t\t// tail\r\n\t}\n}\n",
+        "end_of_line = crlf\nindent_style = tab\ncsharp_prefer_simple_using_statement = true:warning\ndotnet_diagnostic.IDE0063.severity = warning",
+    );
 }
