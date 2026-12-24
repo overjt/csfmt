@@ -16429,3 +16429,12 @@ static class A
     assert_eq!(second.formatted, first.formatted, "code style is not idempotent");
 }
 
+/// The line break after a doc comment that follows a new `}` keeps its text (LF in a CRLF file).
+#[test]
+fn code_style_block_bodies_keep_the_line_break_of_a_following_doc_comment() {
+    assert_code_style(
+        "class C\r\n{\r\n    public C(int x) => X = x;\r\n\r\n    /// <summary>X.</summary>\n    public int X { get; }\r\n}\r\n",
+        "class C\r\n{\r\n    public C(int x)\r\n    {\r\n        X = x;\r\n    }\r\n\r\n    /// <summary>X.</summary>\n    public int X { get; }\r\n}\r\n",
+        "end_of_line = crlf\ncsharp_style_expression_bodied_constructors = false:warning\ndotnet_diagnostic.IDE0021.severity = warning",
+    );
+}

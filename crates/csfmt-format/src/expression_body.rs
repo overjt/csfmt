@@ -1275,13 +1275,8 @@ fn gap_after_member_close(cx: &Cx<'_>, next: &SyntaxToken, member_indent: usize)
             } else {
                 gap.push_str(&indentation);
             }
-            for t in &leading[first..] {
-                if t.kind == SyntaxKind::EndOfLine {
-                    gap.push_str(nl);
-                } else {
-                    gap.push_str(&t.text);
-                }
-            }
+            // Line breaks after the comment keep their text (CRLF or LF).
+            gap.push_str(&trivia_text(&leading[first..]));
             Some(gap)
         }
         // A directive keeps its lines: the `}` gets its own.
