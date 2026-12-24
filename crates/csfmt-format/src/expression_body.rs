@@ -163,13 +163,28 @@ fn run_pass(
     // Declarations converted to a block body in this pass, by the start of their last token
     // (for the continuation lines of the next declaration).
     let mut blocks: Vec<BlockInfo> = Vec::new();
+    // The driver drops the diagnostics of declarations marked `[GeneratedCode]`.
+    let cst = crate::cst::CstIndex::build(root);
+    let ids: std::collections::HashMap<*const SyntaxNode, usize> =
+        cst.nodes.iter().enumerate().map(|(i, n)| (std::ptr::from_ref(n.node), i)).collect();
     let mut parents: Vec<&SyntaxNode> = Vec::new();
     visit(root, &mut parents, &mut |node, parents| {
         if !matches_target(node, target) {
             return;
         }
+        if ids
+            .get(&std::ptr::from_ref(node))
+            .is_some_and(|&id| crate::style::in_generated_code_declaration(&cst, id))
+        {
+            return;
+        }
         let fix = if target == Target::Accessor {
-            accessor_list_fix(&cx, node, parents, pref)
+            // An accessor marked `[GeneratedCode]` is not reported either.
+            let generated = |accessor: &SyntaxNode| {
+                ids.get(&std::ptr::from_ref(accessor))
+                    .is_some_and(|&id| crate::style::has_generated_code_attribute(&cst, id))
+            };
+            accessor_list_fix(&cx, node, parents, pref, &generated)
         } else if pref == ExpressionBodyPreference::False {
             to_block(&cx, node, parents, target, &mut blocks)
         } else {
@@ -1027,6 +1042,7 @@ fn accessor_list_fix(
     list: &SyntaxNode,
     parents: &[&SyntaxNode],
     pref: ExpressionBodyPreference,
+    generated: &dyn Fn(&SyntaxNode) -> bool,
 ) -> Option<Fix> {
     let owner = *parents.last()?;
     if !matches!(
@@ -1050,6 +1066,10 @@ fn accessor_list_fix(
         let indent = decl_indentation(cx, owner, &parents[..parents.len() - 1]);
         let mut converted = Vec::new();
         for &accessor in &accessors {
+            if generated(accessor) {
+                converted.push(None);
+                continue;
+            }
             let text = match (arrow_parts(cx, accessor), create_return(cx, accessor, Target::Accessor)) {
                 (Some(parts), Some(ret)) => {
                     Some(block_body_text(cx, accessor, Target::Accessor, &parts, ret, indent + unit, 0, 0).0)
@@ -1143,6 +1163,10 @@ fn accessor_list_fix(
     // To expression bodies.
     let mut converted = Vec::new();
     for &accessor in &accessors {
+        if generated(accessor) {
+            converted.push(None);
+            continue;
+        }
         let text = block_expression_body(cx, accessor, Target::Accessor, pref).and_then(|eb| {
             let start = accessor.first_token()?.range.start;
             expression_body_text(cx, accessor, &eb, cx.line_indentation(start))

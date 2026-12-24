@@ -16738,3 +16738,105 @@ fn code_style_block_bodies_after_a_namespace_conversion_take_the_formatter_inden
         "indent_style = tab\nindent_size = 2\ncsharp_style_namespace_declarations = block_scoped:warning\ndotnet_diagnostic.IDE0160.severity = warning\ncsharp_style_expression_bodied_methods = false:warning\ncsharp_style_expression_bodied_properties = false:warning\ncsharp_style_expression_bodied_accessors = false:warning\ndotnet_diagnostic.IDE0022.severity = warning\ndotnet_diagnostic.IDE0025.severity = warning\ndotnet_diagnostic.IDE0027.severity = warning",
     );
 }
+
+/// Declarations (and accessors) marked `[GeneratedCode]`, or inside one, are not reported; a
+/// partial type with another part is not generated code.
+#[test]
+fn code_style_expression_bodies_skip_generated_code() {
+    assert_code_style(
+        r#"using System.CodeDom.Compiler;
+
+class A
+{
+    [GeneratedCode("x", "1")]
+    public int M() { return 1; }
+
+    public int N() { return 2; }
+
+    [System.CodeDom.Compiler.GeneratedCodeAttribute("x", "1")]
+    public int P { get { return 3; } }
+
+    public int Q { [GeneratedCode("x", "1")] get { return 4; } set { } }
+
+    public void L()
+    {
+        int F() { return 5; }
+    }
+
+    [GeneratedCode("x", "1")]
+    public void G()
+    {
+        int F() { return 5; }
+    }
+}
+
+[GeneratedCode("x", "1")]
+class B
+{
+    public int M() { return 1; }
+}
+
+[GeneratedCode("x", "1")]
+partial class C
+{
+    public int M() { return 1; }
+}
+
+partial class C
+{
+    public int N() { return 1; }
+}
+"#,
+        r#"using System.CodeDom.Compiler;
+
+class A
+{
+    [GeneratedCode("x", "1")]
+    public int M() { return 1; }
+
+    public int N() => 2;
+
+    [System.CodeDom.Compiler.GeneratedCodeAttribute("x", "1")]
+    public int P { get { return 3; } }
+
+    public int Q { [GeneratedCode("x", "1")] get { return 4; } set { } }
+
+    public void L()
+    {
+        int F() => 5;
+    }
+
+    [GeneratedCode("x", "1")]
+    public void G()
+    {
+        int F() { return 5; }
+    }
+}
+
+[GeneratedCode("x", "1")]
+class B
+{
+    public int M() { return 1; }
+}
+
+[GeneratedCode("x", "1")]
+partial class C
+{
+    public int M() => 1;
+}
+
+partial class C
+{
+    public int N() => 1;
+}
+"#,
+        r#"csharp_style_expression_bodied_methods = true:warning
+csharp_style_expression_bodied_properties = true:warning
+csharp_style_expression_bodied_accessors = true:warning
+csharp_style_expression_bodied_local_functions = true:warning
+dotnet_diagnostic.IDE0022.severity = warning
+dotnet_diagnostic.IDE0025.severity = warning
+dotnet_diagnostic.IDE0027.severity = warning
+dotnet_diagnostic.IDE0061.severity = warning"#,
+    );
+}
