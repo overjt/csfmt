@@ -1439,28 +1439,28 @@ csharp_space_between_method_call_name_and_opening_parenthesis = true
 
         let opts = resolve_options(Path::new("/repo/App.cs"), &fs);
         assert!(opts.trim_trailing_whitespace);
-        assert_eq!(opts.var_when_type_is_apparent, Some(true));
+        assert_eq!(opts.style_values.get("csharp_style_var_when_type_is_apparent").map(String::as_str), Some("true"));
         assert_eq!(
             opts.severity_for("csharp_style_var_when_type_is_apparent"),
             Some(Severity::Suggestion)
         );
-        assert_eq!(opts.var_for_built_in_types, Some(false));
+        assert_eq!(opts.style_values.get("csharp_style_var_for_built_in_types").map(String::as_str), Some("false"));
         assert_eq!(
             opts.severity_for("csharp_style_var_for_built_in_types"),
             Some(Severity::Warning)
         );
-        assert_eq!(opts.var_elsewhere, Some(true));
+        assert_eq!(opts.style_values.get("csharp_style_var_elsewhere").map(String::as_str), Some("true"));
         assert_eq!(
             opts.severity_for("csharp_style_var_elsewhere"),
             Some(Severity::None)
         );
-        assert_eq!(opts.inlined_variable_declaration, Some(true));
-        assert_eq!(opts.throw_expression, Some(true));
+        assert_eq!(opts.style_values.get("csharp_style_inlined_variable_declaration").map(String::as_str), Some("true"));
+        assert_eq!(opts.style_values.get("csharp_style_throw_expression").map(String::as_str), Some("true"));
         assert_eq!(
             opts.severity_for("csharp_style_throw_expression"),
             Some(Severity::Error)
         );
-        assert_eq!(opts.conditional_delegate_call, Some(false));
+        assert_eq!(opts.style_values.get("csharp_style_conditional_delegate_call").map(String::as_str), Some("false"));
         assert_eq!(
             opts.severity_for("csharp_style_conditional_delegate_call"),
             Some(Severity::Silent)
@@ -1484,7 +1484,7 @@ csharp_space_between_method_call_name_and_opening_parenthesis = true
         reset.apply_property("trim_trailing_whitespace", "unset");
         reset.apply_property("csharp_style_var_when_type_is_apparent", "unset");
         assert!(!reset.trim_trailing_whitespace);
-        assert_eq!(reset.var_when_type_is_apparent, None);
+        assert_eq!(reset.style_values.get("csharp_style_var_when_type_is_apparent").map(String::as_str), None);
         assert_eq!(
             reset.severity_for("csharp_style_var_when_type_is_apparent"),
             None
@@ -1763,7 +1763,7 @@ dotnet_diagnostic.IDE0055.severity = error
         );
         // `.editorconfig` overrode `.globalconfig` for IDE0055.
         assert_eq!(normal.options.ide0055_severity, Some(Severity::Error));
-        assert_eq!(normal.options.var_elsewhere, Some(true));
+        assert_eq!(normal.options.style_values.get("csharp_style_var_elsewhere").map(String::as_str), Some("true"));
 
         let special =
             resolve_options_with_globals(Path::new("/repo/src/Special.cs"), &globals, &fs);
@@ -2281,9 +2281,9 @@ EndProject
 
             let opts = cache.resolve_options(&repos_root.join("Dapper/Dapper/SqlMapper.cs"), &disk);
             assert!(!opts.trim_trailing_whitespace);
-            assert_eq!(opts.inlined_variable_declaration, Some(true));
-            assert_eq!(opts.throw_expression, Some(true));
-            assert_eq!(opts.conditional_delegate_call, Some(true));
+            assert_eq!(opts.style_values.get("csharp_style_inlined_variable_declaration").map(String::as_str), Some("true"));
+            assert_eq!(opts.style_values.get("csharp_style_throw_expression").map(String::as_str), Some("true"));
+            assert_eq!(opts.style_values.get("csharp_style_conditional_delegate_call").map(String::as_str), Some("true"));
             assert_eq!(
                 opts.expression_bodied_constructors,
                 ExpressionBodyPreference::True
@@ -2404,21 +2404,18 @@ EndProject
         let dapper_ec_target = repos_root.join("Dapper/Dapper/SqlMapper.cs");
         if dapper_ec_target.is_file() {
             let opts = cache.resolve_options(&dapper_ec_target, &disk);
-            assert_eq!(opts.qualification_for_field, Some(false));
-            assert_eq!(opts.qualification_for_property, Some(false));
-            assert_eq!(opts.qualification_for_method, Some(false));
-            assert_eq!(opts.qualification_for_event, Some(false));
-            assert_eq!(
-                opts.predefined_type_for_locals_parameters_members,
-                Some(true)
-            );
-            assert_eq!(opts.predefined_type_for_member_access, Some(true));
-            assert_eq!(opts.object_initializer, Some(true));
-            assert_eq!(opts.collection_initializer, Some(true));
-            assert_eq!(opts.coalesce_expression, Some(true));
-            assert_eq!(opts.null_propagation, Some(true));
-            assert_eq!(opts.pattern_matching_over_is_with_cast_check, Some(true));
-            assert_eq!(opts.pattern_matching_over_as_with_null_check, Some(true));
+            assert_eq!(opts.style_values.get("dotnet_style_qualification_for_field").map(String::as_str), Some("false"));
+            assert_eq!(opts.style_values.get("dotnet_style_qualification_for_property").map(String::as_str), Some("false"));
+            assert_eq!(opts.style_values.get("dotnet_style_qualification_for_method").map(String::as_str), Some("false"));
+            assert_eq!(opts.style_values.get("dotnet_style_qualification_for_event").map(String::as_str), Some("false"));
+            assert_eq!(opts.style_values.get("dotnet_style_predefined_type_for_locals_parameters_members").map(String::as_str), Some("true"));
+            assert_eq!(opts.style_values.get("dotnet_style_predefined_type_for_member_access").map(String::as_str), Some("true"));
+            assert_eq!(opts.style_values.get("dotnet_style_object_initializer").map(String::as_str), Some("true"));
+            assert_eq!(opts.style_values.get("dotnet_style_collection_initializer").map(String::as_str), Some("true"));
+            assert_eq!(opts.style_values.get("dotnet_style_coalesce_expression").map(String::as_str), Some("true"));
+            assert_eq!(opts.style_values.get("dotnet_style_null_propagation").map(String::as_str), Some("true"));
+            assert_eq!(opts.style_values.get("csharp_style_pattern_matching_over_is_with_cast_check").map(String::as_str), Some("true"));
+            assert_eq!(opts.style_values.get("csharp_style_pattern_matching_over_as_with_null_check").map(String::as_str), Some("true"));
             assert!(opts.is_rule_disabled(
                 "IDE0022",
                 Some("csharp_style_expression_bodied_methods")
@@ -2449,25 +2446,22 @@ EndProject
             assert_eq!(opts.tab_width, 2);
             assert_eq!(opts.indent_size, ROSLYN_INDENT_SIZE_FOR_TAB);
             assert_eq!(opts.end_of_line, EndOfLine::CrLf);
-            assert_eq!(opts.var_elsewhere, Some(true));
+            assert_eq!(opts.style_values.get("csharp_style_var_elsewhere").map(String::as_str), Some("true"));
             assert_eq!(
                 opts.severity_for("csharp_style_var_elsewhere"),
                 Some(Severity::Suggestion)
             );
-            assert_eq!(
-                opts.predefined_type_for_locals_parameters_members,
-                Some(true)
-            );
+            assert_eq!(opts.style_values.get("dotnet_style_predefined_type_for_locals_parameters_members").map(String::as_str), Some("true"));
             assert_eq!(
                 opts.severity_for("dotnet_style_predefined_type_for_locals_parameters_members"),
                 Some(Severity::Suggestion)
             );
-            assert_eq!(opts.predefined_type_for_member_access, Some(true));
+            assert_eq!(opts.style_values.get("dotnet_style_predefined_type_for_member_access").map(String::as_str), Some("true"));
             assert_eq!(
                 opts.severity_for("dotnet_style_predefined_type_for_member_access"),
                 Some(Severity::Suggestion)
             );
-            assert_eq!(opts.qualification_for_field, Some(false));
+            assert_eq!(opts.style_values.get("dotnet_style_qualification_for_field").map(String::as_str), Some("false"));
             assert_eq!(
                 opts.severity_for("dotnet_style_qualification_for_field"),
                 Some(Severity::Warning)
@@ -2487,21 +2481,21 @@ EndProject
     #[test]
     fn parses_all_15_new_style_options_hint_severity_and_unset() {
         let defaults = FormatOptions::default();
-        assert_eq!(defaults.predefined_type_for_locals_parameters_members, None);
-        assert_eq!(defaults.predefined_type_for_member_access, None);
-        assert_eq!(defaults.coalesce_expression, None);
-        assert_eq!(defaults.null_propagation, None);
-        assert_eq!(defaults.object_initializer, None);
-        assert_eq!(defaults.collection_initializer, None);
-        assert_eq!(defaults.pattern_matching_over_is_with_cast_check, None);
-        assert_eq!(defaults.pattern_matching_over_as_with_null_check, None);
-        assert_eq!(defaults.prefer_index_operator, None);
-        assert_eq!(defaults.prefer_range_operator, None);
-        assert_eq!(defaults.prefer_not_pattern, None);
-        assert_eq!(defaults.qualification_for_field, None);
-        assert_eq!(defaults.qualification_for_property, None);
-        assert_eq!(defaults.qualification_for_method, None);
-        assert_eq!(defaults.qualification_for_event, None);
+        assert_eq!(defaults.style_values.get("dotnet_style_predefined_type_for_locals_parameters_members").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("dotnet_style_predefined_type_for_member_access").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("dotnet_style_coalesce_expression").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("dotnet_style_null_propagation").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("dotnet_style_object_initializer").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("dotnet_style_collection_initializer").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("csharp_style_pattern_matching_over_is_with_cast_check").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("csharp_style_pattern_matching_over_as_with_null_check").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("csharp_style_prefer_index_operator").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("csharp_style_prefer_range_operator").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("csharp_style_prefer_not_pattern").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("dotnet_style_qualification_for_field").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("dotnet_style_qualification_for_property").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("dotnet_style_qualification_for_method").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("dotnet_style_qualification_for_event").map(String::as_str), None);
 
         assert_eq!(Severity::parse("hint"), Some(Severity::Suggestion));
         assert_eq!(Severity::parse("HINT"), Some(Severity::Suggestion));
@@ -2536,45 +2530,45 @@ dotnet_style_qualification_for_event = false:suggestion
         );
 
         let opts = resolve_options(Path::new("/repo/App.cs"), &fs);
-        assert_eq!(opts.predefined_type_for_locals_parameters_members, Some(true));
+        assert_eq!(opts.style_values.get("dotnet_style_predefined_type_for_locals_parameters_members").map(String::as_str), Some("true"));
         assert_eq!(
             opts.severity_for("dotnet_style_predefined_type_for_locals_parameters_members"),
             Some(Severity::Suggestion)
         );
-        assert_eq!(opts.predefined_type_for_member_access, Some(true));
-        assert_eq!(opts.coalesce_expression, Some(true));
+        assert_eq!(opts.style_values.get("dotnet_style_predefined_type_for_member_access").map(String::as_str), Some("true"));
+        assert_eq!(opts.style_values.get("dotnet_style_coalesce_expression").map(String::as_str), Some("true"));
         assert_eq!(
             opts.severity_for("dotnet_style_coalesce_expression"),
             Some(Severity::Warning)
         );
-        assert_eq!(opts.null_propagation, Some(true));
+        assert_eq!(opts.style_values.get("dotnet_style_null_propagation").map(String::as_str), Some("true"));
         assert_eq!(
             opts.severity_for("dotnet_style_null_propagation"),
             Some(Severity::Error)
         );
-        assert_eq!(opts.object_initializer, Some(false));
+        assert_eq!(opts.style_values.get("dotnet_style_object_initializer").map(String::as_str), Some("false"));
         assert_eq!(
             opts.severity_for("dotnet_style_object_initializer"),
             Some(Severity::None)
         );
-        assert_eq!(opts.collection_initializer, Some(true));
+        assert_eq!(opts.style_values.get("dotnet_style_collection_initializer").map(String::as_str), Some("true"));
         assert_eq!(
             opts.severity_for("dotnet_style_collection_initializer"),
             Some(Severity::Silent)
         );
-        assert_eq!(opts.pattern_matching_over_is_with_cast_check, Some(true));
-        assert_eq!(opts.pattern_matching_over_as_with_null_check, Some(false));
+        assert_eq!(opts.style_values.get("csharp_style_pattern_matching_over_is_with_cast_check").map(String::as_str), Some("true"));
+        assert_eq!(opts.style_values.get("csharp_style_pattern_matching_over_as_with_null_check").map(String::as_str), Some("false"));
         assert_eq!(
             opts.severity_for("csharp_style_pattern_matching_over_as_with_null_check"),
             Some(Severity::Suggestion)
         );
-        assert_eq!(opts.prefer_index_operator, Some(true));
-        assert_eq!(opts.prefer_range_operator, Some(true));
-        assert_eq!(opts.prefer_not_pattern, Some(true));
-        assert_eq!(opts.qualification_for_field, Some(false));
-        assert_eq!(opts.qualification_for_property, Some(false));
-        assert_eq!(opts.qualification_for_method, Some(true));
-        assert_eq!(opts.qualification_for_event, Some(false));
+        assert_eq!(opts.style_values.get("csharp_style_prefer_index_operator").map(String::as_str), Some("true"));
+        assert_eq!(opts.style_values.get("csharp_style_prefer_range_operator").map(String::as_str), Some("true"));
+        assert_eq!(opts.style_values.get("csharp_style_prefer_not_pattern").map(String::as_str), Some("true"));
+        assert_eq!(opts.style_values.get("dotnet_style_qualification_for_field").map(String::as_str), Some("false"));
+        assert_eq!(opts.style_values.get("dotnet_style_qualification_for_property").map(String::as_str), Some("false"));
+        assert_eq!(opts.style_values.get("dotnet_style_qualification_for_method").map(String::as_str), Some("true"));
+        assert_eq!(opts.style_values.get("dotnet_style_qualification_for_event").map(String::as_str), Some("false"));
 
         // Verify `unset` resets every option and clears severity.
         let mut reset = opts;
@@ -2598,21 +2592,21 @@ dotnet_style_qualification_for_event = false:suggestion
             reset.apply_property(key, "unset");
             assert_eq!(reset.severity_for(key), None);
         }
-        assert_eq!(reset.predefined_type_for_locals_parameters_members, None);
-        assert_eq!(reset.predefined_type_for_member_access, None);
-        assert_eq!(reset.coalesce_expression, None);
-        assert_eq!(reset.null_propagation, None);
-        assert_eq!(reset.object_initializer, None);
-        assert_eq!(reset.collection_initializer, None);
-        assert_eq!(reset.pattern_matching_over_is_with_cast_check, None);
-        assert_eq!(reset.pattern_matching_over_as_with_null_check, None);
-        assert_eq!(reset.prefer_index_operator, None);
-        assert_eq!(reset.prefer_range_operator, None);
-        assert_eq!(reset.prefer_not_pattern, None);
-        assert_eq!(reset.qualification_for_field, None);
-        assert_eq!(reset.qualification_for_property, None);
-        assert_eq!(reset.qualification_for_method, None);
-        assert_eq!(reset.qualification_for_event, None);
+        assert_eq!(reset.style_values.get("dotnet_style_predefined_type_for_locals_parameters_members").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("dotnet_style_predefined_type_for_member_access").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("dotnet_style_coalesce_expression").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("dotnet_style_null_propagation").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("dotnet_style_object_initializer").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("dotnet_style_collection_initializer").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("csharp_style_pattern_matching_over_is_with_cast_check").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("csharp_style_pattern_matching_over_as_with_null_check").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("csharp_style_prefer_index_operator").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("csharp_style_prefer_range_operator").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("csharp_style_prefer_not_pattern").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("dotnet_style_qualification_for_field").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("dotnet_style_qualification_for_property").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("dotnet_style_qualification_for_method").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("dotnet_style_qualification_for_event").map(String::as_str), None);
     }
 
     #[test]
@@ -3403,9 +3397,9 @@ tab_width = 2
     fn parses_4_new_roslyn_style_options_with_severities_and_unset() {
         let defaults = FormatOptions::default();
         assert_eq!(defaults.prefer_compound_assignment, None);
-        assert_eq!(defaults.prefer_switch_expression, None);
-        assert_eq!(defaults.readonly_field, None);
-        assert_eq!(defaults.explicit_tuple_names, None);
+        assert_eq!(defaults.style_values.get("csharp_style_prefer_switch_expression").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("dotnet_style_readonly_field").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("dotnet_style_explicit_tuple_names").map(String::as_str), None);
 
         let mut fs = MemoryConfigFs::default();
         fs.insert(
@@ -3427,17 +3421,17 @@ dotnet_style_explicit_tuple_names = false:none
             opts.severity_for("dotnet_style_prefer_compound_assignment"),
             Some(Severity::Suggestion)
         );
-        assert_eq!(opts.prefer_switch_expression, Some(true));
+        assert_eq!(opts.style_values.get("csharp_style_prefer_switch_expression").map(String::as_str), Some("true"));
         assert_eq!(
             opts.severity_for("csharp_style_prefer_switch_expression"),
             Some(Severity::Warning)
         );
-        assert_eq!(opts.readonly_field, Some(true));
+        assert_eq!(opts.style_values.get("dotnet_style_readonly_field").map(String::as_str), Some("true"));
         assert_eq!(
             opts.severity_for("dotnet_style_readonly_field"),
             Some(Severity::Error)
         );
-        assert_eq!(opts.explicit_tuple_names, Some(false));
+        assert_eq!(opts.style_values.get("dotnet_style_explicit_tuple_names").map(String::as_str), Some("false"));
         assert_eq!(
             opts.severity_for("dotnet_style_explicit_tuple_names"),
             Some(Severity::None)
@@ -3460,9 +3454,9 @@ dotnet_style_explicit_tuple_names = false:none
             assert_eq!(reset.severity_for(key), None);
         }
         assert_eq!(reset.prefer_compound_assignment, None);
-        assert_eq!(reset.prefer_switch_expression, None);
-        assert_eq!(reset.readonly_field, None);
-        assert_eq!(reset.explicit_tuple_names, None);
+        assert_eq!(reset.style_values.get("csharp_style_prefer_switch_expression").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("dotnet_style_readonly_field").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("dotnet_style_explicit_tuple_names").map(String::as_str), None);
     }
 
     // =========================================================================
@@ -3596,9 +3590,9 @@ dotnet_style_explicit_tuple_names = false:none
                 &hum_root.join("src/Humanizer/StringHumanizeExtensions.cs"),
                 &DiskConfigFs,
             );
-            assert_eq!(opts.explicit_tuple_names, Some(true));
-            assert_eq!(opts.readonly_field, Some(true));
-            assert_eq!(opts.prefer_switch_expression, Some(true));
+            assert_eq!(opts.style_values.get("dotnet_style_explicit_tuple_names").map(String::as_str), Some("true"));
+            assert_eq!(opts.style_values.get("dotnet_style_readonly_field").map(String::as_str), Some("true"));
+            assert_eq!(opts.style_values.get("csharp_style_prefer_switch_expression").map(String::as_str), Some("true"));
         }
     }
 

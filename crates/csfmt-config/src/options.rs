@@ -400,33 +400,9 @@ pub struct FormatOptions {
     pub using_directive_placement: UsingDirectivePlacement,
     pub preferred_modifier_order: Vec<String>,
     pub require_accessibility_modifiers: AccessibilityModifierPreference,
-    pub var_when_type_is_apparent: Option<bool>,
-    pub var_for_built_in_types: Option<bool>,
-    pub var_elsewhere: Option<bool>,
-    pub inlined_variable_declaration: Option<bool>,
-    pub throw_expression: Option<bool>,
-    pub conditional_delegate_call: Option<bool>,
-    pub predefined_type_for_locals_parameters_members: Option<bool>,
-    pub predefined_type_for_member_access: Option<bool>,
-    pub coalesce_expression: Option<bool>,
-    pub null_propagation: Option<bool>,
-    pub object_initializer: Option<bool>,
-    pub collection_initializer: Option<bool>,
-    pub pattern_matching_over_is_with_cast_check: Option<bool>,
-    pub pattern_matching_over_as_with_null_check: Option<bool>,
-    pub prefer_index_operator: Option<bool>,
-    pub prefer_range_operator: Option<bool>,
-    pub prefer_not_pattern: Option<bool>,
     pub prefer_compound_assignment: Option<bool>,
-    pub prefer_switch_expression: Option<bool>,
     /// `csharp_prefer_simple_using_statement` (IDE0063).
     pub prefer_simple_using_statement: Option<bool>,
-    pub readonly_field: Option<bool>,
-    pub explicit_tuple_names: Option<bool>,
-    pub qualification_for_field: Option<bool>,
-    pub qualification_for_property: Option<bool>,
-    pub qualification_for_method: Option<bool>,
-    pub qualification_for_event: Option<bool>,
     pub expression_bodied_methods: ExpressionBodyPreference,
     pub expression_bodied_constructors: ExpressionBodyPreference,
     pub expression_bodied_operators: ExpressionBodyPreference,
@@ -558,32 +534,8 @@ impl Default for FormatOptions {
             using_directive_placement: UsingDirectivePlacement::Preserve,
             preferred_modifier_order: default_modifier_order(),
             require_accessibility_modifiers: AccessibilityModifierPreference::Preserve,
-            var_when_type_is_apparent: None,
-            var_for_built_in_types: None,
-            var_elsewhere: None,
-            inlined_variable_declaration: None,
-            throw_expression: None,
-            conditional_delegate_call: None,
-            predefined_type_for_locals_parameters_members: None,
-            predefined_type_for_member_access: None,
-            coalesce_expression: None,
-            null_propagation: None,
-            object_initializer: None,
-            collection_initializer: None,
-            pattern_matching_over_is_with_cast_check: None,
-            pattern_matching_over_as_with_null_check: None,
-            prefer_index_operator: None,
-            prefer_range_operator: None,
-            prefer_not_pattern: None,
             prefer_compound_assignment: None,
-            prefer_switch_expression: None,
             prefer_simple_using_statement: None,
-            readonly_field: None,
-            explicit_tuple_names: None,
-            qualification_for_field: None,
-            qualification_for_property: None,
-            qualification_for_method: None,
-            qualification_for_event: None,
             expression_bodied_methods: ExpressionBodyPreference::Preserve,
             expression_bodied_constructors: ExpressionBodyPreference::Preserve,
             expression_bodied_operators: ExpressionBodyPreference::Preserve,
@@ -832,32 +784,8 @@ impl FormatOptions {
         if o.require_accessibility_modifiers == AccessibilityModifierPreference::Preserve {
             o.require_accessibility_modifiers = AccessibilityModifierPreference::ForNonInterfaceMembers;
         }
-        fill(&mut o.var_when_type_is_apparent, false);
-        fill(&mut o.var_for_built_in_types, false);
-        fill(&mut o.var_elsewhere, false);
-        fill(&mut o.inlined_variable_declaration, true);
-        fill(&mut o.throw_expression, true);
-        fill(&mut o.conditional_delegate_call, true);
-        fill(&mut o.predefined_type_for_locals_parameters_members, true);
-        fill(&mut o.predefined_type_for_member_access, true);
-        fill(&mut o.coalesce_expression, true);
-        fill(&mut o.null_propagation, true);
-        fill(&mut o.object_initializer, true);
-        fill(&mut o.collection_initializer, true);
-        fill(&mut o.pattern_matching_over_is_with_cast_check, true);
-        fill(&mut o.pattern_matching_over_as_with_null_check, true);
-        fill(&mut o.prefer_index_operator, true);
-        fill(&mut o.prefer_range_operator, true);
-        fill(&mut o.prefer_not_pattern, true);
         fill(&mut o.prefer_compound_assignment, true);
-        fill(&mut o.prefer_switch_expression, true);
         fill(&mut o.prefer_simple_using_statement, true);
-        fill(&mut o.readonly_field, true);
-        fill(&mut o.explicit_tuple_names, true);
-        fill(&mut o.qualification_for_field, false);
-        fill(&mut o.qualification_for_property, false);
-        fill(&mut o.qualification_for_method, false);
-        fill(&mut o.qualification_for_event, false);
         for (slot, default) in [
             (&mut o.expression_bodied_methods, ExpressionBodyPreference::False),
             (&mut o.expression_bodied_constructors, ExpressionBodyPreference::False),
@@ -1024,92 +952,11 @@ impl FormatOptions {
                     matched = false;
                 }
             }
-            "csharp_style_var_when_type_is_apparent" => {
-                matched = assign_opt_bool(&mut self.var_when_type_is_apparent, val);
-            }
-            "csharp_style_var_for_built_in_types" => {
-                matched = assign_opt_bool(&mut self.var_for_built_in_types, val);
-            }
-            "csharp_style_var_elsewhere" => {
-                matched = assign_opt_bool(&mut self.var_elsewhere, val);
-            }
-            "csharp_style_inlined_variable_declaration" => {
-                matched = assign_opt_bool(&mut self.inlined_variable_declaration, val);
-            }
-            "csharp_style_throw_expression" => {
-                matched = assign_opt_bool(&mut self.throw_expression, val);
-            }
-            "csharp_style_conditional_delegate_call" => {
-                matched = assign_opt_bool(&mut self.conditional_delegate_call, val);
-            }
-            "dotnet_style_predefined_type_for_locals_parameters_members" => {
-                matched = assign_opt_bool(
-                    &mut self.predefined_type_for_locals_parameters_members,
-                    val,
-                );
-            }
-            "dotnet_style_predefined_type_for_member_access" => {
-                matched = assign_opt_bool(&mut self.predefined_type_for_member_access, val);
-            }
-            "dotnet_style_coalesce_expression" => {
-                matched = assign_opt_bool(&mut self.coalesce_expression, val);
-            }
-            "dotnet_style_null_propagation" => {
-                matched = assign_opt_bool(&mut self.null_propagation, val);
-            }
-            "dotnet_style_object_initializer" => {
-                matched = assign_opt_bool(&mut self.object_initializer, val);
-            }
-            "dotnet_style_collection_initializer" => {
-                matched = assign_opt_bool(&mut self.collection_initializer, val);
-            }
-            "csharp_style_pattern_matching_over_is_with_cast_check" => {
-                matched = assign_opt_bool(
-                    &mut self.pattern_matching_over_is_with_cast_check,
-                    val,
-                );
-            }
-            "csharp_style_pattern_matching_over_as_with_null_check" => {
-                matched = assign_opt_bool(
-                    &mut self.pattern_matching_over_as_with_null_check,
-                    val,
-                );
-            }
-            "csharp_style_prefer_index_operator" => {
-                matched = assign_opt_bool(&mut self.prefer_index_operator, val);
-            }
-            "csharp_style_prefer_range_operator" => {
-                matched = assign_opt_bool(&mut self.prefer_range_operator, val);
-            }
-            "csharp_style_prefer_not_pattern" => {
-                matched = assign_opt_bool(&mut self.prefer_not_pattern, val);
-            }
             "dotnet_style_prefer_compound_assignment" => {
                 matched = assign_opt_bool(&mut self.prefer_compound_assignment, val);
             }
-            "csharp_style_prefer_switch_expression" => {
-                matched = assign_opt_bool(&mut self.prefer_switch_expression, val);
-            }
             "csharp_prefer_simple_using_statement" => {
                 matched = assign_opt_bool(&mut self.prefer_simple_using_statement, val);
-            }
-            "dotnet_style_readonly_field" => {
-                matched = assign_opt_bool(&mut self.readonly_field, val);
-            }
-            "dotnet_style_explicit_tuple_names" => {
-                matched = assign_opt_bool(&mut self.explicit_tuple_names, val);
-            }
-            "dotnet_style_qualification_for_field" => {
-                matched = assign_opt_bool(&mut self.qualification_for_field, val);
-            }
-            "dotnet_style_qualification_for_property" => {
-                matched = assign_opt_bool(&mut self.qualification_for_property, val);
-            }
-            "dotnet_style_qualification_for_method" => {
-                matched = assign_opt_bool(&mut self.qualification_for_method, val);
-            }
-            "dotnet_style_qualification_for_event" => {
-                matched = assign_opt_bool(&mut self.qualification_for_event, val);
             }
             "csharp_style_expression_bodied_methods" => {
                 if let Some(pref) = ExpressionBodyPreference::parse(val) {
