@@ -45,6 +45,25 @@ pub(crate) fn add_braces(
     let cst = CstIndex::build(parse.syntax());
     let directives = DirectiveGroups::build(&cst);
 
+    // `dotnet format style` fixes the document of each target framework's project from the
+    // same text and merges the changes. csfmt fixes the targets one after the other: a
+    // statement that is also active under a target fixed before was analyzed there, on the
+    // text before any new braces.
+    let fixed_before: Vec<Vec<(usize, usize)>> = options
+        .fixed_target_symbols
+        .iter()
+        .map(|symbols| {
+            let mut other = options.clone();
+            other.preprocessor_symbols = Some(symbols.clone());
+            let parse = crate::parse_source(source, &other);
+            let other_cst = CstIndex::build(parse.syntax());
+            let mut active: Vec<(usize, usize)> =
+                other_cst.tokens.iter().map(|t| (t.token.range.start, t.token.range.end)).collect();
+            active.sort_unstable();
+            active
+        })
+        .collect();
+
     // The embedded statement of every reported statement.
     let mut targets: Vec<usize> = Vec::new();
     for node_id in 0..cst.nodes.len() {
@@ -60,6 +79,10 @@ pub(crate) fn add_braces(
             || body.first_tok >= body.last_tok
             || body.last_tok >= cst.tokens.len()
         {
+            continue;
+        }
+        let first = cst.tokens[body.first_tok].token.range;
+        if fixed_before.iter().any(|active| active.binary_search(&(first.start, first.end)).is_ok()) {
             continue;
         }
         targets.push(body_id);

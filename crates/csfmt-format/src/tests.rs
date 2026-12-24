@@ -15028,3 +15028,19 @@ fn code_style_braces_without_new_line_before_control_block_braces() {
     );
 }
 
+#[test]
+fn code_style_braces_analyze_every_target_framework_on_the_same_text() {
+    // `net10.0;netstandard2.0`: dotnet fixes each target's document from the same text and
+    // merges the changes, so `when_multiline` does not see the braces the other target adds;
+    // code active only under the second target is fixed (and cleaned up) in its pass.
+    let input = "class C\n{\n    bool b;\n    int M()\n    {\n        if (b)\n            M();\n        else\n        {\n            M();\n        }\n        if (b)\n        {\n            M();\n        }\n        else\n            M();\n#if NET\n        if (b)\n            M();\n#else\n        if (!b)\n            M();\n#endif\n        if (b)\n            return M(\n                );\n        else\n            return 1;\n        return 0;\n    }\n}\n";
+    let expected = "class C\n{\n    bool b;\n    int M()\n    {\n        if (b)\n        {\n            M();\n        }\n        else\n        {\n            M();\n        }\n        if (b)\n        {\n            M();\n        }\n        else\n        {\n            M();\n        }\n#if NET\n        if (b)\n            M();\n#else\n        if (!b)\n            M();\n#endif\n        if (b)\n        {\n            return M(\n                );\n        }\n        else\n            return 1;\n        return 0;\n    }\n}\n";
+    let mut options = code_style_options("csharp_prefer_braces = when_multiline:warning");
+    options.preprocessor_symbols = Some(vec!["NET".to_string()]);
+    let first = format_str_with_mode(input, &options, FormatMode::CodeStyle);
+    // The CLI's pass for the second target: statements active under `NET` were fixed.
+    options.preprocessor_symbols = Some(vec!["NETSTANDARD".to_string()]);
+    options.fixed_target_symbols = vec![vec!["NET".to_string()]];
+    let second = crate::apply_code_style_fixes(&first.formatted, &options);
+    assert_eq!(second, expected);
+}
