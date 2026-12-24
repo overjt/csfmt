@@ -127,17 +127,40 @@ pub(crate) fn format_around_edits_with(
     options: &FormatOptions,
     formatted_nodes: &[(usize, usize)],
 ) -> String {
-    format_around_edits_pinned(before, after, options, formatted_nodes, &[])
+    format_around_edits_impl(before, after, options, formatted_nodes, &[], &[])
+}
+
+/// [`format_around_edits`], keeping the gaps of `after` that lie within the byte ranges
+/// `kept` as they are: the fix wrote their final whitespace (IDE0011's braces in a gap where
+/// Roslyn suppresses wrapping).
+pub(crate) fn format_around_edits_keeping(
+    before: &str,
+    after: &str,
+    options: &FormatOptions,
+    kept: &[(usize, usize)],
+) -> String {
+    format_around_edits_impl(before, after, options, &[], kept, &[])
 }
 
 /// [`format_around_edits_with`], but the gaps before the tokens of `after` that start in
-/// one of the `pinned` byte ranges keep their text: the fix already wrote them as the
-/// cleanup formats them.
+/// one of the `pinned` byte ranges keep the line breaks and comments the fix wrote (it lays
+/// them out as the cleanup does), with the formatter's indentation.
 pub(crate) fn format_around_edits_pinned(
     before: &str,
     after: &str,
     options: &FormatOptions,
     formatted_nodes: &[(usize, usize)],
+    pinned: &[(usize, usize)],
+) -> String {
+    format_around_edits_impl(before, after, options, formatted_nodes, &[], pinned)
+}
+
+fn format_around_edits_impl(
+    before: &str,
+    after: &str,
+    options: &FormatOptions,
+    formatted_nodes: &[(usize, usize)],
+    kept: &[(usize, usize)],
     pinned: &[(usize, usize)],
 ) -> String {
     if before == after {
@@ -268,11 +291,13 @@ pub(crate) fn format_around_edits_pinned(
     for k in 0..=n {
         let a_text = after_tokens.gap_text(after, k);
         let token_start = after_tokens.ranges.get(k).map_or(after.len(), |r| r.0);
+        let gap_start = if k == 0 { 0 } else { after_tokens.ranges[k - 1].1 };
+        let is_kept = kept.iter().any(|&(s, e)| s <= gap_start && token_start <= e);
         if pinned.iter().any(|&(s, e)| s <= token_start && token_start < e) {
             // The fix's lines, with the indentation the formatter gives the token and the
             // comments before it.
             out.push_str(&with_formatted_indentation(a_text, formatted_tokens.gap_text(&formatted, k)));
-        } else if touched[k] {
+        } else if touched[k] && !is_kept {
             let f_text = formatted_tokens.gap_text(&formatted, k);
             // A modifier a fix inserts first (IDE0040, IDE0036) takes over the leading trivia
             // of the declaration's first token: that gap is original trivia, not elastic, and

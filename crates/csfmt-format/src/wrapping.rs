@@ -24,6 +24,60 @@ struct Operation {
     /// `NoWrapping` (from `AddSuppressAllOperationIfOnMultipleLine`): kept whatever the
     /// layout, unlike `NoWrappingIfOnSingleLine`.
     always: bool,
+    /// `SuppressOption.IgnoreElasticWrapping` (lambdas and local functions): a code fix's
+    /// cleanup keeps it even when a token at its edge has elastic trivia.
+    ignore_elastic: bool,
+}
+
+/// A suppress operation of one node, as a code fix's cleanup sees it (token indices,
+/// inclusive).
+pub(crate) struct SuppressOperation {
+    pub first: usize,
+    pub last: usize,
+    /// Kept whatever the layout (`NoWrapping`), not only when on one line.
+    pub always: bool,
+    /// `IgnoreElasticWrapping`.
+    pub ignore_elastic: bool,
+}
+
+/// The wrapping suppress operations Roslyn's rules give `node_id` (after
+/// `WrappingFormattingRule`'s removals), before the one-line test.
+pub(crate) fn node_suppress_operations(
+    cst: &CstIndex<'_>,
+    options: &FormatOptions,
+    node_id: usize,
+) -> Vec<SuppressOperation> {
+    let node = &cst.nodes[node_id];
+    if node.in_preprocessor_token_tree || node.kind == SyntaxKind::Error {
+        return Vec::new();
+    }
+    let mut ops = Vec::new();
+    Generator { cst }.node_operations(node_id, options, &mut ops);
+    push_global_statement_operation(cst, node_id, &mut ops);
+    ops.into_iter()
+        .map(|op| SuppressOperation {
+            first: op.first,
+            last: op.last,
+            always: op.always,
+            ignore_elastic: op.ignore_elastic,
+        })
+        .collect()
+}
+
+/// A top-level statement is wrapped in a `GlobalStatement`, a member declaration:
+/// `SuppressFormattingRule` keeps a member on one line when it is written so, and
+/// `WrappingFormattingRule` removes only the operations of statements and braces, so the
+/// preserve options do not break it (`if (a) b();` stays one line).
+fn push_global_statement_operation(cst: &CstIndex<'_>, node_id: usize, ops: &mut Vec<Operation>) {
+    let node = &cst.nodes[node_id];
+    if node.kind.is_statement() && cst.parent_kind(node_id) == Some(SyntaxKind::CompilationUnit) {
+        ops.push(Operation {
+            first: node.first_tok,
+            last: node.last_tok.saturating_sub(1),
+            always: false,
+            ignore_elastic: false,
+        });
+    }
 }
 
 /// Which token gaps Roslyn will not break.
@@ -66,19 +120,7 @@ impl WrappingSuppression {
             }
             ops.clear();
             generator.node_operations(node_id, options, &mut ops);
-            // A top-level statement is wrapped in a `GlobalStatement`, a member declaration:
-            // `SuppressFormattingRule` keeps a member on one line when it is written so, and
-            // `WrappingFormattingRule` removes only the operations of statements and braces,
-            // so the preserve options do not break it (`if (a) b();` stays one line).
-            if node.kind.is_statement()
-                && cst.parent_kind(node_id) == Some(SyntaxKind::CompilationUnit)
-            {
-                ops.push(Operation {
-                    first: node.first_tok,
-                    last: node.last_tok.saturating_sub(1),
-                    always: false,
-                });
-            }
+            push_global_statement_operation(cst, node_id, &mut ops);
             for op in &ops {
                 if op.first >= op.last || op.last >= count {
                     continue;
@@ -377,7 +419,7 @@ impl Generator<'_, '_> {
         let first = self.first(node_id);
         let last = self.last(node_id);
         let add = |ops: &mut Vec<Operation>, first: usize, last: usize| {
-            ops.push(Operation { first, last, always: false });
+            ops.push(Operation { first, last, always: false, ignore_elastic: false });
         };
 
         // QueryExpressionFormattingRule (up to the query's last token, which can be a missing
@@ -393,13 +435,13 @@ impl Generator<'_, '_> {
             if let Some((open, close)) = self.cst.brace_pair(node_id)
                 && open > 0
             {
-                ops.push(Operation { first: open - 1, last: close, always: true });
+                ops.push(Operation { first: open - 1, last: close, always: true, ignore_elastic: false });
             }
         } else if kind == SyntaxKind::CollectionExpression {
             if let Some((open, close)) =
                 self.cst.delim_pair(node_id, SyntaxKind::OpenBracket, SyntaxKind::CloseBracket)
             {
-                ops.push(Operation { first: open, last: close, always: true });
+                ops.push(Operation { first: open, last: close, always: true, ignore_elastic: false });
             }
         } else if matches!(
             kind,
@@ -481,7 +523,7 @@ impl Generator<'_, '_> {
         let first = self.first(node_id);
         let last = self.last(node_id);
         let add = |ops: &mut Vec<Operation>, first: usize, last: usize| {
-            ops.push(Operation { first, last, always: false });
+            ops.push(Operation { first, last, always: false, ignore_elastic: false });
         };
         match kind {
             SyntaxKind::IfStatement => {
@@ -576,10 +618,12 @@ impl Generator<'_, '_> {
                     add(ops, self.first(labels[labels.len() - 1]), last);
                 }
             }
-            SyntaxKind::LambdaExpression | SyntaxKind::LocalFunctionStatement => add(ops, first, last),
+            SyntaxKind::LambdaExpression | SyntaxKind::LocalFunctionStatement => {
+                ops.push(Operation { first, last, always: false, ignore_elastic: true });
+            }
             SyntaxKind::Parameter => {
                 if let Some(attribute) = self.child_of_kind(node_id, SyntaxKind::AttributeList) {
-                    ops.push(Operation { first: self.first(attribute), last, always: true });
+                    ops.push(Operation { first: self.first(attribute), last, always: true, ignore_elastic: false });
                 }
             }
             SyntaxKind::TryStatement | SyntaxKind::CatchClause | SyntaxKind::FinallyClause => {

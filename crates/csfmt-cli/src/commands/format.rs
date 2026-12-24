@@ -877,6 +877,7 @@ fn process_file(
     // merges their fixes into the file: code only active for another framework is fixed
     // too (imports are organized for the first framework's document only).
     if mode == FormatMode::CodeStyle && !is_razor {
+        let mut fixed_target_symbols = vec![options.preprocessor_symbols.clone().unwrap_or_default()];
         for (symbols, version) in &item.file.other_targets {
             let mut target_options = options.clone();
             let mut symbols = symbols.clone();
@@ -885,6 +886,8 @@ fn process_file(
                     symbols.push(extra.clone());
                 }
             }
+            target_options.fixed_target_symbols = fixed_target_symbols.clone();
+            fixed_target_symbols.push(symbols.clone());
             target_options.preprocessor_symbols = Some(symbols);
             target_options.language_version = Some(*version);
             final_text = csfmt_format::apply_code_style_fixes(&final_text, &target_options);

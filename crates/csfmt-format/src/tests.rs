@@ -1823,12 +1823,13 @@ fn style_prefer_braces_true_and_when_multiline() {
 "#;
     assert_style(input, expected_true, &opts_true);
 
-    // PreferBraces::WhenMultiline keeps single-line `if (n > 0) return;` unwrapped!
+    // PreferBraces::WhenMultiline (Roslyn's `IsConsideredMultiLine`): a header and an
+    // embedded statement that each fit on one line are not multi-line, even on two lines,
+    // and no part of the `if` chain has braces: nothing changes.
     let mut opts_multi = test_options();
     opts_multi.prefer_braces = PreferBraces::WhenMultiline;
     let res_multi = format_str_with_mode(input, &opts_multi, FormatMode::Style);
-    assert!(res_multi.formatted.contains("if (n > 0) return;"));
-    assert!(res_multi.formatted.contains("else if (n < 0)\n        {\n            Throw();\n        }"));
+    assert_eq!(res_multi.formatted, input);
     let res_multi_2 = format_str_with_mode(&res_multi.formatted, &opts_multi, FormatMode::Style);
     assert!(!res_multi_2.changed);
 }
@@ -3904,8 +3905,8 @@ fn razor_style_mode_and_crlf_and_empty_blocks() {
 #[test]
 fn style_ide0054_ide0074_prefer_compound_assignment_and_guards() {
     // Checked with dotnet format style: `x = x + 1` / `obj.Value = obj.Value + 1` become
-    // `x++` / `obj.Value++`; the guards stay (dotnet also writes `x++` for
-    // `x = /* keep */ x + 1`, dropping the comment: csfmt keeps that statement).
+    // `x++` / `obj.Value++`; the guards stay; `x = /* keep */ x + 1` is `x++` (the fix drops
+    // the trivia of the tokens it removes).
     let input = r#"class C
 {
     private int _field;
@@ -3972,7 +3973,7 @@ fn style_ide0054_ide0074_prefer_compound_assignment_and_guards() {
         arr[i++] = arr[i++] + 1;
         GetObj().Value = GetObj().Value + 1;
         var f = new Foo { Value = Value + 1 };
-        x = /* keep */ x + 1;
+        x++;
     }
 }
 "#;
@@ -14915,11 +14916,10 @@ fn code_style_leaves_top_level_partial_types_another_file_may_declare() {
 
 #[test]
 fn code_style_compound_assignment_of_one_is_increment_or_decrement() {
-    // dotnet format style output, except `f = f + One`: dotnet writes `f++` (the constant's
-    // value is 1), which needs binding; csfmt writes `f += One`.
+    // dotnet format style output (`f = f + One`: the constant's value is 1, `f++`).
     let options = code_style_options("dotnet_style_prefer_compound_assignment = true:warning");
     let input = "enum E { A, B }\nclass C\n{\n    const int One = 1;\n    int f; long l; double d; decimal m; string s = \"\"; E e; char c; float g;\n    int P { get; set; }\n    void M(int p, uint u)\n    {\n        var v = 0;\n        f = f + 1;\n        f = f - 1;\n        l = l + 1L;\n        l = l + 1;\n        d = d + 1.0;\n        d = d + 1;\n        m = m + 1m;\n        s = s + 1;\n        e = e + 1;\n        g = g + 1f;\n        p = p + 1;\n        u = u + 1u;\n        v = v + 1;\n        P = P + 1;\n        f = f + One;\n        f = f + 0x1;\n        f = f + -1;\n        f = f - -1;\n        f = f + 2;\n        f = f + (1);\n    }\n}\n";
-    assert_eq!(format_str_with_mode(input, &options, FormatMode::CodeStyle).formatted, "enum E { A, B }\nclass C\n{\n    const int One = 1;\n    int f; long l; double d; decimal m; string s = \"\"; E e; char c; float g;\n    int P { get; set; }\n    void M(int p, uint u)\n    {\n        var v = 0;\n        f++;\n        f--;\n        l++;\n        l++;\n        d++;\n        d++;\n        m++;\n        s++;\n        e++;\n        g++;\n        p++;\n        u++;\n        v++;\n        P++;\n        f += One;\n        f++;\n        f--;\n        f++;\n        f += 2;\n        f++;\n    }\n}\n");
+    assert_eq!(format_str_with_mode(input, &options, FormatMode::CodeStyle).formatted, "enum E { A, B }\nclass C\n{\n    const int One = 1;\n    int f; long l; double d; decimal m; string s = \"\"; E e; char c; float g;\n    int P { get; set; }\n    void M(int p, uint u)\n    {\n        var v = 0;\n        f++;\n        f--;\n        l++;\n        l++;\n        d++;\n        d++;\n        m++;\n        s++;\n        e++;\n        g++;\n        p++;\n        u++;\n        v++;\n        P++;\n        f++;\n        f++;\n        f--;\n        f++;\n        f += 2;\n        f++;\n    }\n}\n");
 }
 
 #[test]
@@ -16838,5 +16838,270 @@ dotnet_diagnostic.IDE0022.severity = warning
 dotnet_diagnostic.IDE0025.severity = warning
 dotnet_diagnostic.IDE0027.severity = warning
 dotnet_diagnostic.IDE0061.severity = warning"#,
+    );
+}
+
+// IDE0011 (`csharp_prefer_braces`, `crate::add_braces`): expectations are dotnet format style's
+// output for a `net10.0` project built in Debug (`DEBUG` and `TRACE` defined). One run only:
+// dotnet's IDE0011 is not idempotent either (`when_multiline` braces an `if` once its `else`
+// has a block).
+
+fn assert_code_style_braces(input: &str, expected: &str, lines: &str) {
+    let mut options = code_style_options(lines);
+    options.preprocessor_symbols = Some(vec!["DEBUG".to_string(), "TRACE".to_string()]);
+    let first = format_str_with_mode(input, &options, FormatMode::CodeStyle);
+    assert_eq!(first.formatted, expected, "code style output mismatch");
+    assert_eq!(apply_edits(input, first.edits.clone()), first.formatted);
+}
+
+#[test]
+fn code_style_braces_for_using_lock_fixed_but_not_their_stacks() {
+    assert_code_style_braces(
+        "using System;\nunsafe class C\n{\n    object o;\n    void M(IDisposable d, int[] a)\n    {\n        using (d)\n            Console.WriteLine();\n        lock (o)\n            Console.WriteLine();\n        fixed (int* p = a)\n            Console.WriteLine();\n        using (d)\n        using (d)\n            Console.WriteLine();\n        lock (o)\n        lock (o)\n            Console.WriteLine();\n        using (d)\n        lock (o)\n            Console.WriteLine();\n    }\n}\n",
+        "using System;\nunsafe class C\n{\n    object o;\n    void M(IDisposable d, int[] a)\n    {\n        using (d)\n        {\n            Console.WriteLine();\n        }\n\n        lock (o)\n        {\n            Console.WriteLine();\n        }\n\n        fixed (int* p = a)\n        {\n            Console.WriteLine();\n        }\n\n        using (d)\n        using (d)\n        {\n            Console.WriteLine();\n        }\n\n        lock (o)\n        lock (o)\n            {\n                Console.WriteLine();\n            }\n\n        using (d)\n        {\n            lock (o)\n            {\n                Console.WriteLine();\n            }\n        }\n    }\n}\n",
+        "csharp_prefer_braces = true:warning",
+    );
+}
+
+#[test]
+fn code_style_braces_go_before_comment_lines_of_the_statement() {
+    assert_code_style_braces(
+        "class C\n{\n    void M(bool b)\n    {\n        if (b)\n            // comment\n            M(b);\n        if (b) // trailing\n            M(b);\n        if (b)\n            M(b); // after\n        if (b)\n            /* c */ M(b);\n        while (b)\n\n            M(b);\n    }\n}\n",
+        "class C\n{\n    void M(bool b)\n    {\n        if (b)\n        {\n            // comment\n            M(b);\n        }\n\n        if (b) // trailing\n        {\n            M(b);\n        }\n\n        if (b)\n        {\n            M(b); // after\n        }\n\n        if (b)\n        {\n            /* c */\n            M(b);\n        }\n\n        while (b)\n        {\n            M(b);\n        }\n    }\n}\n",
+        "csharp_prefer_braces = true:warning",
+    );
+    assert_code_style_braces(
+        "class C\n{\n\tvoid M(bool b)\n\t{\n\t\tif (b)\n\t\t\tM(b);\n\t\tfor (;;)\n\t\t\t// c\n\t\t\tM(b);\n\t}\n}\n",
+        "class C\n{\n\tvoid M(bool b)\n\t{\n\t\tif (b)\n        {\n            M(b);\n        }\n\n        for (;;)\n        {\n            // c\n            M(b);\n        }\n    }\n}\n",
+        "csharp_prefer_braces = true:warning",
+    );
+}
+
+#[test]
+fn code_style_braces_for_every_embedded_statement_owner() {
+    assert_code_style_braces(
+        "class C\n{\n    void M(bool b)\n    {\n        if (b) return;\n        if (b) M(b); else M(!b);\n        if (b) M(b);\n        else if (!b) M(b);\n        else M(b);\n        do M(b); while (b);\n        for (;;) M(b);\n        foreach (var x in new int[0]) M(b);\n        foreach (var (x, y) in new (int, int)[0]) M(b);\n        while (b) ;\n        { if (b) return; }\n    }\n}\n",
+        "class C\n{\n    void M(bool b)\n    {\n        if (b)\n        {\n            return;\n        }\n\n        if (b)\n        {\n            M(b);\n        }\n        else\n        {\n            M(!b);\n        }\n\n        if (b)\n        {\n            M(b);\n        }\n        else if (!b)\n        {\n            M(b);\n        }\n        else\n        {\n            M(b);\n        }\n\n        do\n        {\n            M(b);\n        }\n        while (b);\n        for (;;)\n        {\n            M(b);\n        }\n\n        foreach (var x in new int[0])\n        {\n            M(b);\n        }\n\n        foreach (var (x, y) in new (int, int)[0])\n        {\n            M(b);\n        }\n\n        while (b)\n        {\n            ;\n        }\n\n        { if (b)\n            {\n                return;\n            }\n        }\n    }\n}\n",
+        "csharp_prefer_braces = true:warning",
+    );
+    assert_code_style_braces(
+        "class C\n{\n    void M(bool b)\n    {\n        if (b)\n            if (!b)\n                return;\n            else\n                M(b);\n        do\n            M(b);\n        while (b);\n        if (b)\n            M(b);\n        else\n            if (!b)\n                M(b);\n    }\n}\n",
+        "class C\n{\n    void M(bool b)\n    {\n        if (b)\n        {\n            if (!b)\n            {\n                return;\n            }\n            else\n            {\n                M(b);\n            }\n        }\n\n        do\n        {\n            M(b);\n        }\n        while (b);\n        if (b)\n        {\n            M(b);\n        }\n        else\n            if (!b)\n            {\n                M(b);\n            }\n    }\n}\n",
+        "csharp_prefer_braces = true:warning",
+    );
+    assert_code_style_braces(
+        "class C\n{\n    void M(bool b)\n    {\n        if (b)\n            M(b);\n        M(b);\n        if (b)\n            M(b);\n\n        M(b);\n        if (b)\n            M(b);\n        // next\n        M(b);\n        if (b)\n            M(b);\n    }\n\n    void N(bool b) { if (b) M(b); }\n}\n",
+        "class C\n{\n    void M(bool b)\n    {\n        if (b)\n        {\n            M(b);\n        }\n\n        M(b);\n        if (b)\n        {\n            M(b);\n        }\n\n        M(b);\n        if (b)\n        {\n            M(b);\n        }\n        // next\n        M(b);\n        if (b)\n        {\n            M(b);\n        }\n    }\n\n    void N(bool b) { if (b)\n        {\n            M(b);\n        }\n    }\n}\n",
+        "csharp_prefer_braces = true:warning",
+    );
+}
+
+#[test]
+fn code_style_braces_skip_statements_with_interleaved_directives() {
+    assert_code_style_braces(
+        "class C\n{\n    int M(bool b)\n    {\n#if DEBUG\n        if (b)\n            return 1;\n#endif\n        if (b)\n#if DEBUG\n            return 1;\n#else\n            return 2;\n#endif\n        if (b)\n            return 3;\n#if X\n        else\n            return 4;\n#endif\n        return 0;\n    }\n}\n",
+        "class C\n{\n    int M(bool b)\n    {\n#if DEBUG\n        if (b)\n        {\n            return 1;\n        }\n#endif\n        if (b)\n#if DEBUG\n            return 1;\n#else\n            return 2;\n#endif\n        if (b)\n        {\n            return 3;\n        }\n#if X\n        else\n            return 4;\n#endif\n        return 0;\n    }\n}\n",
+        "csharp_prefer_braces = true:warning",
+    );
+}
+
+#[test]
+fn code_style_braces_when_multiline_follows_is_considered_multiline() {
+    assert_code_style_braces(
+        "class C\n{\n    int M(bool b, int x)\n    {\n        if (b)\n            return 1;\n        if (b) return 2;\n        if (b &&\n            x > 0)\n            return 3;\n        if (b)\n            M(b,\n              x);\n        if (b)\n            return 4;\n        else\n            return 5;\n        if (b)\n        {\n            M(b, x);\n        }\n        else\n            return 6;\n        if (b)\n            M(b, x);\n        else if (x > 1)\n            M(b, x);\n        else\n        {\n            M(b, x);\n        }\n        do\n            M(b, x);\n        while (b);\n        do M(b, x); while (b);\n        do M(b, x);\n        while (b &&\n               x > 0);\n        for (int i = 0;\n             i < 10;\n             i++)\n            M(b, x);\n        while (b)\n            M(b, x);\n        return 0;\n    }\n}\n",
+        "class C\n{\n    int M(bool b, int x)\n    {\n        if (b)\n            return 1;\n        if (b) return 2;\n        if (b &&\n            x > 0)\n        {\n            return 3;\n        }\n\n        if (b)\n        {\n            M(b,\n              x);\n        }\n\n        if (b)\n            return 4;\n        else\n            return 5;\n        if (b)\n        {\n            M(b, x);\n        }\n        else\n        {\n            return 6;\n        }\n\n        if (b)\n        {\n            M(b, x);\n        }\n        else if (x > 1)\n        {\n            M(b, x);\n        }\n        else\n        {\n            M(b, x);\n        }\n        do\n            M(b, x);\n        while (b);\n        do M(b, x); while (b);\n        do\n        {\n            M(b, x);\n        }\n        while (b &&\n               x > 0);\n        for (int i = 0;\n             i < 10;\n             i++)\n        {\n            M(b, x);\n        }\n\n        while (b)\n            M(b, x);\n        return 0;\n    }\n}\n",
+        "csharp_prefer_braces = when_multiline:warning",
+    );
+    assert_code_style_braces(
+        "using System;\nclass C\n{\n    object o;\n    void M(bool b, IDisposable d)\n    {\n        using (d)\n            M(b, d);\n        lock (o)\n            M(\n                b, d);\n        foreach (var x in new int[0])\n            if (b)\n                M(b, d);\n        if (b)\n            // c\n            M(b, d);\n        if (b) // c\n            M(b, d);\n        if (b)\n            M(b, d); // c\n        if (b)\n            M(b, d);\n        else\n            M(b,\n              d);\n        if (b) M(b, d);\n        else M(b, d);\n        if (b)\n            if (!b)\n                M(b, d);\n            else\n            {\n                M(b, d);\n            }\n        Action a = () => { if (b) M(b, d); };\n        if (b) M(b, () =>\n        {\n        });\n    }\n}\n",
+        "using System;\nclass C\n{\n    object o;\n    void M(bool b, IDisposable d)\n    {\n        using (d)\n            M(b, d);\n        lock (o)\n        {\n            M(\n                b, d);\n        }\n\n        foreach (var x in new int[0])\n        {\n            if (b)\n                M(b, d);\n        }\n\n        if (b)\n            // c\n            M(b, d);\n        if (b) // c\n            M(b, d);\n        if (b)\n            M(b, d); // c\n        if (b)\n            M(b, d);\n        else\n        {\n            M(b,\n              d);\n        }\n\n        if (b) M(b, d);\n        else M(b, d);\n        if (b)\n        {\n            if (!b)\n            {\n                M(b, d);\n            }\n            else\n            {\n                M(b, d);\n            }\n        }\n\n        Action a = () => { if (b) M(b, d); };\n        if (b)\n        {\n            M(b, () =>\n        {\n        });\n        }\n    }\n}\n",
+        "csharp_prefer_braces = when_multiline:warning",
+    );
+    assert_code_style_braces(
+        "class C\n{\n    void M(bool b)\n    {\n        if (b) M(@\"a\nb\");\n        if (b)\n            M(@\"x\ny\");\n        if (b) /* x\n        */ M(b);\n        if (b)\n            M(b) /* x\n              */ ;\n    }\n    void M(string s) { }\n}\n",
+        "class C\n{\n    void M(bool b)\n    {\n        if (b)\n        {\n            M(@\"a\nb\");\n        }\n\n        if (b)\n        {\n            M(@\"x\ny\");\n        }\n\n        if (b) /* x\n        */ M(b);\n        if (b)\n        {\n            M(b) /* x\n              */ ;\n        }\n    }\n    void M(string s) { }\n}\n",
+        "csharp_prefer_braces = when_multiline:warning",
+    );
+}
+
+#[test]
+fn code_style_braces_stay_on_one_line_where_wrapping_is_suppressed() {
+    assert_code_style_braces(
+        "using System;\nusing System.Collections.Generic;\nclass C\n{\n    int P { get { if (b) return 1; return 2; } }\n    bool b;\n    void N(bool b) { if (b) M(b); return; }\n    void O(bool b) { if (b) M(b); }\n    void M(bool b)\n    {\n        Action a = () => { if (b) M(b); };\n        Action a2 = () => { if (b) M(b); M(b); };\n        new List<int>().ForEach(x => { if (b) M(b); });\n        if (b) M(b); else { M(b); }\n        if (b) { M(b); } else M(b);\n        if (b) M(b); else if (!b) M(b); else { M(b); }\n        while (b) if (b) M(b);\n        do M(b); while (b);\n        foreach (var x in new int[0]) M(b); M(b);\n        Func<int> f = () => { while (b) M(b); return 1; };\n        switch (1) { case 1: if (b) M(b); break; }\n        try { if (b) M(b); } finally { }\n    }\n}\n",
+        "using System;\nusing System.Collections.Generic;\nclass C\n{\n    int P { get { if (b) { return 1; } return 2; } }\n    bool b;\n    void N(bool b) { if (b) { M(b); } return; }\n    void O(bool b) { if (b)\n        {\n            M(b);\n        }\n    }\n    void M(bool b)\n    {\n        Action a = () => { if (b) { M(b); } };\n        Action a2 = () => { if (b) { M(b); } M(b); };\n        new List<int>().ForEach(x => { if (b) { M(b); } });\n        if (b) { M(b); } else { M(b); }\n        if (b) { M(b); } else\n        {\n            M(b);\n        }\n\n        if (b) { M(b); } else if (!b) { M(b); } else { M(b); }\n        while (b)\n        {\n            if (b)\n            {\n                M(b);\n            }\n        }\n\n        do\n        {\n            M(b);\n        }\n        while (b);\n        foreach (var x in new int[0])\n        {\n            M(b);\n        }\n\n        M(b);\n        Func<int> f = () => { while (b) { M(b); } return 1; };\n        switch (1) { case 1: if (b) { M(b); } break; }\n        try { if (b) { M(b); } } finally { }\n    }\n}\n",
+        "csharp_prefer_braces = true:warning",
+    );
+    assert_code_style_braces(
+        "using System;\nclass C\n{\n    bool b;\n    void M(bool c)\n    {\n        Action a = () => { if (b) M(b); }; M(b);\n        Action a3 = () =>\n        { if (b) M(b); };\n        Action a4 = delegate { if (b) M(b); };\n        M(() => { if (b) M(b); });\n        var q = new { X = (Action)(() => { if (b) M(b); }) };\n    }\n    void M(Action a) { }\n}\n",
+        "using System;\nclass C\n{\n    bool b;\n    void M(bool c)\n    {\n        Action a = () => { if (b) { M(b); } }; M(b);\n        Action a3 = () =>\n        { if (b)\n            {\n                M(b);\n            }\n        };\n        Action a4 = delegate { if (b) { M(b); } };\n        M(() => { if (b) { M(b); } });\n        var q = new { X = (Action)(() => { if (b) { M(b); } }) };\n    }\n    void M(Action a) { }\n}\n",
+        "csharp_prefer_braces = true:warning",
+    );
+}
+
+#[test]
+fn code_style_braces_in_collection_initializers_and_local_functions() {
+    assert_code_style_braces(
+        "using System;\nusing System.Collections.Generic;\nclass C\n{\n    bool b;\n    void M()\n    {\n        var arr = new Action[]\n        {\n            () =>\n            {\n                if (b)\n                    M();\n            },\n        };\n        List<Action> l = [\n            () =>\n            {\n                if (b)\n                    M();\n            }\n        ];\n        var o = new { A = 1, B = (Action)(() =>\n        {\n            if (b)\n                M();\n        }) };\n        void L() { if (b) M(); }\n        void L2() { if (b) M(); M(); }\n    }\n}\n",
+        "using System;\nusing System.Collections.Generic;\nclass C\n{\n    bool b;\n    void M()\n    {\n        var arr = new Action[]\n        {\n            () =>\n            {\n                if (b) { M(); } },\n        };\n        List<Action> l = [\n            () =>\n            {\n                if (b) { M(); } }\n        ];\n        var o = new { A = 1, B = (Action)(() =>\n        {\n            if (b)\n            {\n                M();\n            }\n        }) };\n        void L() { if (b) { M(); } }\n        void L2() { if (b) { M(); } M(); }\n    }\n}\n",
+        "csharp_prefer_braces = true:warning",
+    );
+}
+
+#[test]
+fn code_style_braces_for_await_statements_pragmas_and_comments() {
+    assert_code_style_braces(
+        "using System;\nusing System.Collections.Generic;\nusing System.Threading.Tasks;\nclass C\n{\n    bool b;\n    int[] a;\n    async Task M(IAsyncEnumerable<int> e, IAsyncDisposable d)\n    {\n        await foreach (var x in e)\n            M2();\n        await using (d)\n            M2();\n        if (b)\n#pragma warning disable CS0168\n            M2();\n#pragma warning restore CS0168\n        if (b)\n#region r\n            M2();\n#endregion\n        if (b)\n            M2();\n        else // c\n            M2();\n        if (b)\n            M2();\n        // between\n        else\n            M2();\n        if (b) M2(); // trailing\n        else M2(); /* t */\n        int[] q = { 1 };\n        var l = new List<Action> { () => { if (b) M2(); }, () =>\n        {\n            if (b)\n                M2();\n        } };\n        if (b)\n            if (b)\n                M2();\n            else if (!b)\n                M2();\n            else\n                M2();\n        else\n            M2();\n        while (b)\n            // a\n\n            // b\n            M2();\n    }\n    void M2() { }\n}\n",
+        "using System;\nusing System.Collections.Generic;\nusing System.Threading.Tasks;\nclass C\n{\n    bool b;\n    int[] a;\n    async Task M(IAsyncEnumerable<int> e, IAsyncDisposable d)\n    {\n        await foreach (var x in e)\n        {\n            M2();\n        }\n\n        await using (d)\n        {\n            M2();\n        }\n\n        if (b)\n        {\n#pragma warning disable CS0168\n            M2();\n        }\n#pragma warning restore CS0168\n        if (b)\n#region r\n            M2();\n#endregion\n        if (b)\n        {\n            M2();\n        }\n        else // c\n        {\n            M2();\n        }\n\n        if (b)\n        {\n            M2();\n        }\n        // between\n        else\n        {\n            M2();\n        }\n\n        if (b)\n        {\n            M2(); // trailing\n        }\n        else\n        {\n            M2(); /* t */\n        }\n\n        int[] q = { 1 };\n        var l = new List<Action> { () => { if (b) { M2(); } }, () =>\n        {\n            if (b) { M2(); } } };\n        if (b)\n        {\n            if (b)\n            {\n                M2();\n            }\n            else if (!b)\n            {\n                M2();\n            }\n            else\n            {\n                M2();\n            }\n        }\n        else\n        {\n            M2();\n        }\n\n        while (b)\n        {\n            // a\n\n            // b\n            M2();\n        }\n    }\n    void M2() { }\n}\n",
+        "csharp_prefer_braces = true:warning",
+    );
+    assert_code_style_braces(
+        "class C\n{\n    bool b;\n    void M()\n    {\n        if (b)\n            M();\n#if DEBUG\n        else\n            M();\n#endif\n        for (int i = 0; i < 1; i++)\n#if DEBUG\n            M();\n#else\n            M();\n#endif\n        if (b)\n            M();\n        else\n#if X\n            M();\n#else\n            M();\n#endif\n    }\n}\n",
+        "class C\n{\n    bool b;\n    void M()\n    {\n        if (b)\n        {\n            M();\n        }\n#if DEBUG\n        else\n        {\n            M();\n        }\n#endif\n        for (int i = 0; i < 1; i++)\n#if DEBUG\n            M();\n#else\n            M();\n#endif\n        if (b)\n        {\n            M();\n        }\n        else\n#if X\n            M();\n#else\n            M();\n#endif\n    }\n}\n",
+        "csharp_prefer_braces = true:warning",
+    );
+}
+
+#[test]
+fn code_style_braces_skip_generated_code() {
+    assert_code_style_braces(
+        "using System.CodeDom.Compiler;\n[GeneratedCode(\"x\", \"1\")]\nclass C\n{\n    bool b;\n    void M()\n    {\n        if (b)\n            M();\n    }\n    class Nested\n    {\n        bool b;\n        void M()\n        {\n            if (b)\n                M();\n        }\n    }\n}\nclass D\n{\n    bool b;\n    [GeneratedCode(\"x\", \"1\")]\n    void M()\n    {\n        if (b)\n            M();\n    }\n    [System.CodeDom.Compiler.GeneratedCodeAttribute(\"x\", \"1\")]\n    int P\n    {\n        get\n        {\n            if (b)\n                return 1;\n            return 0;\n        }\n    }\n    void N()\n    {\n        if (b)\n            N();\n    }\n}\n",
+        "using System.CodeDom.Compiler;\n[GeneratedCode(\"x\", \"1\")]\nclass C\n{\n    bool b;\n    void M()\n    {\n        if (b)\n            M();\n    }\n    class Nested\n    {\n        bool b;\n        void M()\n        {\n            if (b)\n                M();\n        }\n    }\n}\nclass D\n{\n    bool b;\n    [GeneratedCode(\"x\", \"1\")]\n    void M()\n    {\n        if (b)\n            M();\n    }\n    [System.CodeDom.Compiler.GeneratedCodeAttribute(\"x\", \"1\")]\n    int P\n    {\n        get\n        {\n            if (b)\n                return 1;\n            return 0;\n        }\n    }\n    void N()\n    {\n        if (b)\n        {\n            N();\n        }\n    }\n}\n",
+        "csharp_prefer_braces = true:warning",
+    );
+}
+
+#[test]
+fn code_style_braces_without_new_line_before_control_block_braces() {
+    assert_code_style_braces(
+        "class C\n{\n    void M(bool b)\n    {\n        if (b) return;\n        if (b) M(b); else M(!b);\n        if (b) M(b);\n        else if (!b) M(b);\n        else M(b);\n        do M(b); while (b);\n        for (;;) M(b);\n        foreach (var x in new int[0]) M(b);\n        foreach (var (x, y) in new (int, int)[0]) M(b);\n        while (b) ;\n        { if (b) return; }\n    }\n}\n",
+        "class C\n{\n    void M(bool b)\n    {\n        if (b) {\n            return;\n        }\n\n        if (b) {\n            M(b);\n        }\n        else {\n            M(!b);\n        }\n\n        if (b) {\n            M(b);\n        }\n        else if (!b) {\n            M(b);\n        }\n        else {\n            M(b);\n        }\n\n        do {\n            M(b);\n        }\n        while (b);\n        for (;;) {\n            M(b);\n        }\n\n        foreach (var x in new int[0]) {\n            M(b);\n        }\n\n        foreach (var (x, y) in new (int, int)[0]) {\n            M(b);\n        }\n\n        while (b) {\n            ;\n        }\n\n        { if (b) {\n                return;\n            }\n        }\n    }\n}\n",
+        "csharp_prefer_braces = true:warning\ncsharp_new_line_before_open_brace = none",
+    );
+    assert_code_style_braces(
+        "class C\n{\n\tvoid M(bool b)\n\t{\n\t\tif (b)\n\t\t\tM(b);\n\t\tfor (;;)\n\t\t\t// c\n\t\t\tM(b);\n\t}\n}\n",
+        "class C\n{\n\tvoid M(bool b)\n\t{\n\t\tif (b) {\n            M(b);\n        }\n\n        for (;;)\n{\n            // c\n            M(b);\n        }\n    }\n}\n",
+        "csharp_prefer_braces = true:warning\ncsharp_new_line_before_open_brace = none",
+    );
+}
+
+#[test]
+fn code_style_braces_analyze_every_target_framework_on_the_same_text() {
+    // `net10.0;netstandard2.0`: dotnet fixes each target's document from the same text and
+    // merges the changes, so `when_multiline` does not see the braces the other target adds;
+    // code active only under the second target is fixed (and cleaned up) in its pass.
+    let input = "class C\n{\n    bool b;\n    int M()\n    {\n        if (b)\n            M();\n        else\n        {\n            M();\n        }\n        if (b)\n        {\n            M();\n        }\n        else\n            M();\n#if NET\n        if (b)\n            M();\n#else\n        if (!b)\n            M();\n#endif\n        if (b)\n            return M(\n                );\n        else\n            return 1;\n        return 0;\n    }\n}\n";
+    let expected = "class C\n{\n    bool b;\n    int M()\n    {\n        if (b)\n        {\n            M();\n        }\n        else\n        {\n            M();\n        }\n        if (b)\n        {\n            M();\n        }\n        else\n        {\n            M();\n        }\n#if NET\n        if (b)\n            M();\n#else\n        if (!b)\n            M();\n#endif\n        if (b)\n        {\n            return M(\n                );\n        }\n        else\n            return 1;\n        return 0;\n    }\n}\n";
+    let mut options = code_style_options("csharp_prefer_braces = when_multiline:warning");
+    options.preprocessor_symbols = Some(vec!["NET".to_string()]);
+    let first = format_str_with_mode(input, &options, FormatMode::CodeStyle);
+    // The CLI's pass for the second target: statements active under `NET` were fixed.
+    options.preprocessor_symbols = Some(vec!["NETSTANDARD".to_string()]);
+    options.fixed_target_symbols = vec![vec!["NET".to_string()]];
+    let second = crate::apply_code_style_fixes(&first.formatted, &options);
+    assert_eq!(second, expected);
+}
+
+/// IDE0054: `x = (x + 1)` is `x++` (`WalkDownParentheses`), the comments of the removed
+/// tokens go, `>>>` is not converted, a unit `const` of the file is `++`, and the value of
+/// an assignment that is read becomes `++x`.
+#[test]
+fn code_style_ide0054_unparenthesizes_and_drops_the_trivia_of_the_removed_tokens() {
+    assert_code_style(
+        "class C1\n{\n    const int One = 1;\n    const int MinusOne = -1;\n    const int Two = 2;\n    int f;\n    int P { get; set; }\n    void M(int x, int[] a, C1 o)\n    {\n        x = x + One;\n        x = x - One;\n        x = x + MinusOne;\n        x = x + Two;\n        x = (x + 1);\n        x = ((x * 2));\n        x = /* c */ x + 1;\n        x = x /* d */ + 1;\n        x = x + /* e */ 1;\n        x = x + 1 /* g */;\n        x = /* c */ x + 3;\n        x = x /* d */ + 3;\n        x = x + /* e */ 3;\n        x = x +\n            3;\n        x = x\n            + 3;\n        a[0] = a[0] + 2;\n        o.f = o.f + 2;\n        o.P = o.P + 2;\n        this.f = this.f + 2;\n        f = f + 2;\n        P = P + 2;\n        x = x >>> 2;\n        x = x >> 2;\n        int y = x = x + 2;\n        M(x = x + 1, a, o);\n        for (int i = 0; i < 3; i = i + 1) { }\n        var z = (x = x + 1);\n    }\n}\n",
+        "class C1\n{\n    const int One = 1;\n    const int MinusOne = -1;\n    const int Two = 2;\n    int f;\n    int P { get; set; }\n    void M(int x, int[] a, C1 o)\n    {\n        x++;\n        x--;\n        x--;\n        x += Two;\n        x++;\n        x *= 2;\n        x++;\n        x++;\n        x++;\n        x++ /* g */;\n        x += /* c */ 3;\n        x += 3;\n        x += 3;\n        x += 3;\n        x += 3;\n        a[0] = a[0] + 2;\n        o.f += 2;\n        o.P += 2;\n        this.f += 2;\n        f += 2;\n        P += 2;\n        x = x >>> 2;\n        x >>= 2;\n        int y = x += 2;\n        M(++x, a, o);\n        for (int i = 0; i < 3; i++) { }\n        var z = (++x);\n    }\n}\n",
+        "dotnet_style_prefer_compound_assignment = true:warning\ndotnet_diagnostic.IDE0054.severity = warning\ndotnet_diagnostic.IDE0074.severity = warning",
+    );
+}
+
+/// IDE0054: `+=` takes the trivia of `=`; the right operand loses its leading whitespace
+/// and line breaks only; `++` keeps a comment after the left side; postfix in statements and
+/// `for` incrementors, prefix elsewhere.
+#[test]
+fn code_style_ide0054_keeps_the_trivia_of_the_equals_and_the_right_operand() {
+    assert_code_style(
+        "class C3\n{\n    int f;\n    C3 o;\n    int P { get; set; }\n    C3 Q { get; set; }\n    void M(int x, string s)\n    {\n        x /* k */ = x + 1;\n        x = x + 1; // t\n        x =\n            x + 3;\n        x = x + \n            // c\n            3;\n        x = x +\n            /* c */ 3;\n        x = (x) + 3;\n        x = x + (3);\n        x = (/* p */ x + 3);\n        s = s + 1;\n        s = s + \"a\";\n        o.o.f = o.o.f + 2;\n        o?.o.f.ToString();\n        x = x + +1;\n        x = x - -1;\n        x = x + 1u;\n        x = x * 1;\n        x = x+1;\n        x =x - 1;\n        x = x + 1 + 2;\n        x = x - (1 + 2);\n        x = (int)(x + 1);\n        while ((x = x - 1) > 0) { }\n        for (x = x + 1; x < 3; x = x + 1, x = x - 1) { }\n        System.Action a = () => x = x + 1;\n        System.Func<int> g = () => x = x + 1;\n        unchecked { x = x + 1; }\n    }\n    C3(int y) => f = f + 1;\n    int R => f = f + 1;\n}\n",
+        "class C3\n{\n    int f;\n    C3 o;\n    int P { get; set; }\n    C3 Q { get; set; }\n    void M(int x, string s)\n    {\n        x /* k */ ++;\n        x++; // t\n        x +=\n3;\n        x += // c\n            3;\n        x += /* c */ 3;\n        x = (x) + 3;\n        x += (3);\n        x += 3;\n        s++;\n        s += \"a\";\n        o.o.f += 2;\n        o?.o.f.ToString();\n        x++;\n        x++;\n        x++;\n        x *= 1;\n        x++;\n        x--;\n        x = x + 1 + 2;\n        x -= (1 + 2);\n        x = (int)(x + 1);\n        while ((--x) > 0) { }\n        for (++x; x < 3; x++, x--) { }\n        System.Action a = () => ++x;\n        System.Func<int> g = () => ++x;\n        unchecked { x++; }\n    }\n    C3(int y) => ++f;\n    int R => ++f;\n}\n",
+        "dotnet_style_prefer_compound_assignment = true:warning\ndotnet_diagnostic.IDE0054.severity = warning\ndotnet_diagnostic.IDE0074.severity = warning",
+    );
+}
+
+/// IDE0074: `x ?? (x = y)` and `if (x == null) x = y;` (also `is null`, `ReferenceEquals`)
+/// become `x ??= y`; `x = x ?? throw ...` is left; comments of the body move with it.
+#[test]
+fn code_style_ide0074_converts_null_checked_assignments() {
+    assert_code_style(
+        "class C2\n{\n    string s;\n    C2 c;\n    int? n;\n    void M(string t, object o)\n    {\n        s = s ?? t;\n        s = s ?? throw new System.Exception();\n        var r = s ?? (s = t);\n        if (s == null) s = t;\n        if (s == null)\n            s = t;\n        if (s == null)\n        {\n            s = t;\n        }\n        if (s is null) s = \"a\";\n        if (ReferenceEquals(s, null)) s = \"b\";\n        if (null == s) s = t;\n        if (s == null) { s = t; } else { }\n        // lead\n        if (s == null)\n        {\n            // inner\n            s = t; // trail\n        }\n    }\n}\n",
+        "class C2\n{\n    string s;\n    C2 c;\n    int? n;\n    void M(string t, object o)\n    {\n        s ??= t;\n        s = s ?? throw new System.Exception();\n        var r = s ??= t;\n        s ??= t;\n        s ??= t;\n        s ??= t;\n        s ??= \"a\";\n        s ??= \"b\";\n        if (null == s) s = t;\n        if (s == null) { s = t; } else { }\n        // lead\n        // inner\n        s ??= t; // trail\n    }\n}\n",
+        "dotnet_style_prefer_compound_assignment = true:warning\ndotnet_diagnostic.IDE0054.severity = warning\ndotnet_diagnostic.IDE0074.severity = warning",
+    );
+}
+
+/// IDE0074 `if` form: not for types with a user-defined `==` (`Type`, `Version`, `Uri`,
+/// records, `DateTime?`, types of the file), events, a property under the top level,
+/// pointers, unresolved names, an `else`, or a directive.
+#[test]
+fn code_style_ide0074_needs_a_built_in_equality_and_a_side_effect_free_target() {
+    assert_code_style(
+        "using System;\nusing System.Collections.Generic;\nrecord R(int A);\nstruct S { public static bool operator ==(S a, S b) => true; public static bool operator !=(S a, S b) => false; }\nclass K { public static bool operator ==(K a, K b) => true; public static bool operator !=(K a, K b) => false; }\ninterface I { }\nunsafe class D1<T> where T : class\n{\n    Type type; Version ver; R rec; S? s; K k; I i; T t; int? n; DateTime? dt; object o; List<int> list; string str;\n    Action act; int* p; D1<T> other;\n    event Action Ev;\n    D1<T> Prop { get; set; }\n    int[] arr;\n    void M(Type t2, Uri u)\n    {\n        if (type == null) type = typeof(int);\n        if (t2 == null) t2 = typeof(int);\n        if (ver == null) ver = new Version();\n        if (rec == null) rec = new R(1);\n        if (s == null) s = new S();\n        if (k == null) k = new K();\n        if (i == null) i = null;\n        if (t == null) t = default;\n        if (n == null) n = 1;\n        if (dt == null) dt = DateTime.Now;\n        if (o == null) o = 1;\n        if (list == null) list = new List<int>();\n        if (str == null) str = \"\";\n        if (act == null) act = () => { };\n        if (p == null) p = (int*)0;\n        if (Ev == null) Ev = () => { };\n        if (Prop == null) Prop = this;\n        if (Prop.other == null) Prop.other = this;\n        if (other.Prop == null) other.Prop = this;\n        if (this.other == null) this.other = this;\n        if (u == null) u = new Uri(\"a:b\");\n        if (arr == null) arr = new int[0];\n        if (type is null) type = typeof(int);\n        if (ver is null) ver = new Version();\n        if (object.ReferenceEquals(ver, null)) ver = new Version();\n        if (ReferenceEquals(null, ver)) ver = new Version();\n        if ((o) == null) o = 1;\n        if (o == null) (o) = 1;\n        if (o == null) o = 1; else if (str == null) str = \"\";\n        if (o == null)\n#if DEBUG\n            o = 1;\n#endif\n        if (o == null) { o = 1; o = 2; }\n        if (o == null) { }\n        if (o == null) o ??= 2;\n        if (o == null) o += \"\";\n        var loc = new object();\n        if (loc == null) loc = 2;\n        if (zz == null) zz = 2;\n    }\n}\n",
+        "using System;\nusing System.Collections.Generic;\nrecord R(int A);\nstruct S { public static bool operator ==(S a, S b) => true; public static bool operator !=(S a, S b) => false; }\nclass K { public static bool operator ==(K a, K b) => true; public static bool operator !=(K a, K b) => false; }\ninterface I { }\nunsafe class D1<T> where T : class\n{\n    Type type; Version ver; R rec; S? s; K k; I i; T t; int? n; DateTime? dt; object o; List<int> list; string str;\n    Action act; int* p; D1<T> other;\n    event Action Ev;\n    D1<T> Prop { get; set; }\n    int[] arr;\n    void M(Type t2, Uri u)\n    {\n        if (type == null) type = typeof(int);\n        if (t2 == null) t2 = typeof(int);\n        if (ver == null) ver = new Version();\n        if (rec == null) rec = new R(1);\n        if (s == null) s = new S();\n        if (k == null) k = new K();\n        i ??= null;\n        t ??= default;\n        n ??= 1;\n        if (dt == null) dt = DateTime.Now;\n        o ??= 1;\n        list ??= new List<int>();\n        str ??= \"\";\n        act ??= () => { };\n        if (p == null) p = (int*)0;\n        if (Ev == null) Ev = () => { };\n        Prop ??= this;\n        if (Prop.other == null) Prop.other = this;\n        other.Prop ??= this;\n        this.other ??= this;\n        if (u == null) u = new Uri(\"a:b\");\n        arr ??= new int[0];\n        type ??= typeof(int);\n        ver ??= new Version();\n        ver ??= new Version();\n        ver ??= new Version();\n        if ((o) == null) o = 1;\n        if (o == null) (o) = 1;\n        if (o == null) o = 1; else str ??= \"\";\n        if (o == null)\n#if DEBUG\n            o = 1;\n#endif\n        if (o == null) { o = 1; o = 2; }\n        if (o == null) { }\n        if (o == null) o ??= 2;\n        if (o == null) o += \"\";\n        var loc = new object();\n        loc ??= 2;\n        if (zz == null) zz = 2;\n    }\n}\n",
+        "dotnet_style_prefer_compound_assignment = true:warning\ndotnet_diagnostic.IDE0054.severity = warning\ndotnet_diagnostic.IDE0074.severity = warning",
+    );
+}
+
+/// IDE0074 `if` form: the statement takes the `if`'s leading and trailing trivia, keeps its
+/// own trailing comment, and is formatted when its leading trivia has a comment.
+#[test]
+fn code_style_ide0074_statement_takes_the_trivia_of_the_if() {
+    assert_code_style(
+        "using System.Collections.Generic;\nclass E1\n{\n    List<int> a, b;\n    string s;\n    void M(string t)\n    {\n        if (a == null) // why\n            a = new List<int>();\n        if (a == null)\n            a = new List<int>(); // trail\n        if (a == null) { a = new List<int>(); } // t2\n        if (a == null)\n        {\n            a = new List<int>();\n        } // t3\n\n        if (a == null)\n            /* c */ a = new List<int>();\n        if (a == null)\n        {\n            /* d */\n            a = new List<int>();\n        }\n        if (a == null)\n        {\n                // e (deep)\n                a = new List<int>();\n        }\n        if (a == null)\n            a =\n                new List<int>();\n        if (a == null) a=new List<int>();\n        if (a == null)\n        {\n            a = new List<int>(); /* x */ // y\n        }\n        System.Action f = () =>\n        {\n            if (s == null) s = t;\n        };\n        if (b == null)\n            b = new List<int>();\n        else if (s == null)\n            s = t;\n        while (s == null) if (s == null) s = t;\n        if (t == null) t = \"\";\n        if (this.s == null)\n        {\n            // only\n            this.s = t;\n        }\n    }\n}\n",
+        "using System.Collections.Generic;\nclass E1\n{\n    List<int> a, b;\n    string s;\n    void M(string t)\n    {\n        a ??= new List<int>();\n        a ??= new List<int>(); // trail\n        a ??= new List<int>(); // t2\n        a ??= new List<int>(); // t3\n\n        /* c */\n        a ??= new List<int>();\n        /* d */\n        a ??= new List<int>();\n        // e (deep)\n        a ??= new List<int>();\n        a ??=\n                new List<int>();\n        a??=new List<int>();\n        a ??= new List<int>(); /* x */ // y\n        System.Action f = () =>\n        {\n            s ??= t;\n        };\n        if (b == null)\n            b = new List<int>();\n        else s ??= t;\n        while (s == null) s ??= t;\n        t ??= \"\";\n        // only\n        this.s ??= t;\n    }\n}\n",
+        "dotnet_style_prefer_compound_assignment = true:warning\ndotnet_diagnostic.IDE0054.severity = warning\ndotnet_diagnostic.IDE0074.severity = warning",
+    );
+}
+
+/// IDE0074 `if` form with CRLF and tabs: the body with a comment is formatted (platform
+/// newline), the rest keeps its bytes.
+#[test]
+fn code_style_ide0074_formats_a_body_with_a_comment_using_the_platform_newline() {
+    assert_code_style(
+        "class E2\r\n{\r\n    string s;\r\n    void M()\r\n    {\r\n        if (s == null)\r\n        {\r\n            // c\r\n            s = \"\";\r\n        }\r\n\tif (s == null)\r\n\t{\r\n\t\t// tab\r\n\t\ts = \"\";\r\n\t}\r\n    }\r\n}\r\n",
+        "class E2\r\n{\r\n    string s;\r\n    void M()\r\n    {\n        // c\n        s ??= \"\";\n        // tab\n        s ??= \"\";\r\n    }\r\n}\r\n",
+        "dotnet_style_prefer_compound_assignment = true:warning\ndotnet_diagnostic.IDE0054.severity = warning\ndotnet_diagnostic.IDE0074.severity = warning",
+    );
+}
+
+/// IDE0074 coalesce form: the cast Roslyn adds goes for reference types, then the parentheses
+/// go only where `CanRemoveParentheses` needs no precedence (`??=` has none).
+#[test]
+fn code_style_ide0074_coalesce_form_removes_parentheses_where_no_precedence_is_needed() {
+    assert_code_style(
+        "using System;\nusing System.Collections.Generic;\nclass F1<T> where T : struct\n{\n    string s; int? n; DateTime? dt; Nullable<long> nl; T? tv; List<int> l; object o;\n    string P => s ?? (s = \"\");\n    string Q { get { return s ?? (s = \"\"); } }\n    void M(string t, Func<string> g)\n    {\n        var a = s ?? (s = t);\n        Use(s ?? (s = t));\n        if ((s ?? (s = t)) != null) { }\n        var len = (s ?? (s = t)).Length;\n        g = () => s ?? (s = t);\n        g = () => { return s ?? (s = t); };\n        var c = t != null ? s ?? (s = t) : \"\";\n        var d = s ?? (s = t) ?? \"x\";\n        var e = (s ?? (s = t));\n        var k = l ?? (l = new List<int>());\n        object m = o ?? (o = 1);\n        var p = (object)(s ?? (s = t));\n        var q = s ?? (s = /* c */ t);\n        var r = s /* a */ ?? /* b */ (s = t);\n        var u = s ?? (s =\n            t);\n        Use(s ?? (s = t), 1);\n        foreach (var x in l ?? (l = new List<int>())) { }\n        var w = new[] { s ?? (s = t) };\n        lock (s ?? (s = t)) { }\n        var y = n ?? (n = 1) + 1;\n        var z = s ?? (s = null);\n    }\n    void Use(string x, int y = 0) { }\n    string R() => s ?? (s = \"\");\n    IEnumerable<string> It() { yield return s ?? (s = \"\"); }\n}\n",
+        "using System;\nusing System.Collections.Generic;\nclass F1<T> where T : struct\n{\n    string s; int? n; DateTime? dt; Nullable<long> nl; T? tv; List<int> l; object o;\n    string P => s ??= \"\";\n    string Q { get { return s ??= \"\"; } }\n    void M(string t, Func<string> g)\n    {\n        var a = s ??= t;\n        Use(s ??= t);\n        if ((s ??= t) != null) { }\n        var len = (s ??= t).Length;\n        g = () => (s ??= t);\n        g = () => { return s ??= t; };\n        var c = t != null ? (s ??= t) : \"\";\n        var d = s ?? (s = t) ?? \"x\";\n        var e = (s ??= t);\n        var k = l ??= new List<int>();\n        object m = o ??= 1;\n        var p = (object)(s ??= t);\n        var q = s ??= /* c */ t;\n        var r = s ??= t;\n        var u = s ??=\n            t;\n        Use(s ??= t, 1);\n        foreach (var x in l ??= new List<int>()) { }\n        var w = new[] { (s ??= t) };\n        lock (s ??= t) { }\n        var y = n ?? (n = 1) + 1;\n        var z = s ??= null;\n    }\n    void Use(string x, int y = 0) { }\n    string R() => s ??= \"\";\n    IEnumerable<string> It() { yield return s ??= \"\"; }\n}\n",
+        "dotnet_style_prefer_compound_assignment = true:warning\ndotnet_diagnostic.IDE0054.severity = warning\ndotnet_diagnostic.IDE0074.severity = warning",
+    );
+}
+
+/// IDE0054 / IDE0074 and what the file declares: a property under the top level, an event,
+/// a member of a `dynamic` value are not side effect free (dotnet leaves them; `d = d + 1`
+/// on a `dynamic` local is `d++`); a directive before the statement stays and does not block
+/// the fix, one inside the `if` does.
+#[test]
+fn code_style_compound_assignment_targets_must_be_side_effect_free_as_declared() {
+    assert_code_style(
+        "using System;\nclass G1\n{\n    int f;\n    G1 o;\n    G1 Q { get; set; }\n    G1 M2() => this;\n    event Action E;\n    Action A;\n    void M(int x, string s, Func<Uri, bool> ex, G1 p)\n    {\n        dynamic d = new object();\n        d.Price = d.Price / 2;\n        d = d + 1;\n        Q.f = Q.f + 2;\n        this.Q.f = this.Q.f + 2;\n        Q.o.f = Q.o.f + 2;\n        p.Q.f = p.Q.f + 2;\n        p.o.f = p.o.f + 2;\n        E = E + (() => { });\n        this.E = this.E + (() => { });\n        A = A + (() => { });\n        #region R\n        ex = ex ?? (uri => false);\n        #endregion\n        if (s == null)\n#if DEBUG\n            s = \"\";\n#endif\n        #region S\n        if (s == null) s = \"\";\n        #endregion\n    }\n}\n",
+        "using System;\nclass G1\n{\n    int f;\n    G1 o;\n    G1 Q { get; set; }\n    G1 M2() => this;\n    event Action E;\n    Action A;\n    void M(int x, string s, Func<Uri, bool> ex, G1 p)\n    {\n        dynamic d = new object();\n        d.Price = d.Price / 2;\n        d++;\n        Q.f = Q.f + 2;\n        this.Q.f = this.Q.f + 2;\n        Q.o.f = Q.o.f + 2;\n        p.Q.f = p.Q.f + 2;\n        p.o.f += 2;\n        E = E + (() => { });\n        this.E = this.E + (() => { });\n        A += (() => { });\n        #region R\n        ex ??= (uri => false);\n        #endregion\n        if (s == null)\n#if DEBUG\n            s = \"\";\n#endif\n        #region S\n        s ??= \"\";\n        #endregion\n    }\n}\n",
+        "dotnet_style_prefer_compound_assignment = true:warning\ndotnet_diagnostic.IDE0054.severity = warning\ndotnet_diagnostic.IDE0074.severity = warning",
+    );
+}
+
+
+/// IDE0161: a verbatim string that starts with an escaped quote (`@"""x"" "`) is not a raw
+/// string: its lines keep their indentation (dnlib `DotNetAssemblyResolverTests`).
+#[test]
+fn code_style_file_scoped_namespace_keeps_verbatim_strings_starting_with_an_escaped_quote() {
+    assert_code_style(
+        "namespace N\n{\n    class H1\n    {\n        string a = @\"\"\"Ports\"\": {\n            x\"\" }\";\n        string b = @\"\"\"\"\"\n            y\";\n        string d = $@\"\"\"{1}\"\" {{\n            w\";\n        string r = \"\"\"\n            raw\n            \"\"\";\n    }\n}\n",
+        "namespace N;\n\nclass H1\n{\n    string a = @\"\"\"Ports\"\": {\n            x\"\" }\";\n    string b = @\"\"\"\"\"\n            y\";\n    string d = $@\"\"\"{1}\"\" {{\n            w\";\n    string r = \"\"\"\n        raw\n        \"\"\";\n}\n",
+        "csharp_style_namespace_declarations = file_scoped:warning\ndotnet_diagnostic.IDE0161.severity = warning",
     );
 }
