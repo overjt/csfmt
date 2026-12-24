@@ -1076,7 +1076,6 @@ fn process_file(
         // The whitespace formatters: what `dotnet format whitespace` changes (their stages
         // are told apart only when the issues are shown).
         let whitespace_out = match (&whitespace_result, mode) {
-            _ if !capture_report => None,
             (Some(r), _) => Some(r.formatted.as_str()),
             (None, FormatMode::Whitespace) => Some(final_text.as_str()),
             _ => None,
@@ -1084,13 +1083,21 @@ fn process_file(
         if let Some(whitespace_out) = whitespace_out {
             let encoding_changed = output_encoding != original_encoding
                 || working_source.starts_with('\u{feff}') != whitespace_out.starts_with('\u{feff}');
-            entries.extend(whitespace_entries(
-                &working_source,
-                whitespace_out,
-                &options,
-                settings.verify,
-                encoding_changed,
-            ));
+            if capture_report {
+                entries.extend(whitespace_entries(
+                    &working_source,
+                    whitespace_out,
+                    &options,
+                    settings.verify,
+                    encoding_changed,
+                ));
+            } else if encoding_changed || whitespace_out != working_source {
+                // The document is formatted by the whitespace formatters (listed first).
+                entries.push((
+                    Stage::Whitespace,
+                    vec![Issue::formatter(1, 1, "WHITESPACE", "Fix whitespace formatting.".to_string())],
+                ));
+            }
         } else if mode == FormatMode::Style {
             // csfmt's `--style`: its own attribution of the changes.
             entries.extend(legacy_entries(style_input, &result.changes, &options));
