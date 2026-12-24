@@ -199,6 +199,7 @@ impl WorkspaceTarget {
         match ext.as_deref() {
             Some("sln") => discover_sln(path),
             Some("slnx") => discover_slnx(path),
+            Some("slnf") => discover_slnf(path),
             Some("csproj") => discover_single_csproj(path),
             _ => Err(ProjectError::UnsupportedTarget(path.to_path_buf())),
         }
@@ -1115,6 +1116,130 @@ fn discover_slnx(slnx_path: &Path) -> Result<WorkspaceDiscovery, ProjectError> {
         .collect();
 
     assemble_solution(WorkspaceKind::SolutionXml, root, project_paths)
+}
+
+/// A solution filter (`.slnf`): the projects of `solution.path` (relative to the filter)
+/// listed in `solution.projects` (relative to the solution), in solution order.
+fn discover_slnf(slnf_path: &Path) -> Result<WorkspaceDiscovery, ProjectError> {
+    let content = std::fs::read_to_string(slnf_path).map_err(|e| ProjectError::Io {
+        path: slnf_path.to_path_buf(),
+        message: e.to_string(),
+    })?;
+    let root = normalize_path(slnf_path);
+    let parse_error = |message: &str| ProjectError::ParseError {
+        path: root.clone(),
+        message: message.to_string(),
+    };
+    let (solution, filter) = parse_slnf(&content).ok_or_else(|| parse_error("invalid solution filter"))?;
+    let filter_dir = root
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let solution_path = join_normalized(&filter_dir, &normalize_relative_path_str(&solution));
+    let solution_projects = solution_project_paths(&solution_path)?;
+    let solution_dir = solution_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let wanted: Vec<String> = filter
+        .iter()
+        .map(|p| {
+            join_normalized(&solution_dir, &normalize_relative_path_str(p))
+                .to_string_lossy()
+                .to_ascii_lowercase()
+        })
+        .collect();
+    let project_paths: Vec<PathBuf> = solution_projects
+        .into_iter()
+        .filter(|p| wanted.contains(&p.to_string_lossy().to_ascii_lowercase()))
+        .collect();
+    assemble_solution(WorkspaceKind::Solution, root, project_paths)
+}
+
+/// The project paths of a `.sln` or `.slnx`, in solution order (not loaded).
+fn solution_project_paths(path: &Path) -> Result<Vec<PathBuf>, ProjectError> {
+    let content = std::fs::read_to_string(path).map_err(|e| ProjectError::Io {
+        path: path.to_path_buf(),
+        message: e.to_string(),
+    })?;
+    let root = normalize_path(path);
+    let base_dir = root
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let is_slnx = root
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("slnx"));
+    let rel_paths: Vec<String> = if is_slnx {
+        parse_slnx(&content).map_err(|message| ProjectError::ParseError {
+            path: root.clone(),
+            message,
+        })?
+    } else {
+        parse_sln(&content).into_iter().map(|e| e.relative_path).collect()
+    };
+    Ok(rel_paths.iter().map(|rel| join_normalized(&base_dir, rel)).collect())
+}
+
+/// `{"solution": {"path": "...", "projects": ["...", ...]}}`: the solution path and the
+/// project paths of a solution filter.
+fn parse_slnf(content: &str) -> Option<(String, Vec<String>)> {
+    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
+    let path_at = find_json_key(content, "path")?;
+    let (solution, _) = parse_json_string(&content[path_at..])?;
+    let projects_at = find_json_key(content, "projects")?;
+    let rest = content[projects_at..].trim_start().strip_prefix('[')?;
+    let mut projects = Vec::new();
+    let mut rest = rest.trim_start();
+    while !rest.starts_with(']') {
+        let (value, after) = parse_json_string(rest)?;
+        projects.push(value);
+        rest = after.trim_start();
+        rest = rest.strip_prefix(',').unwrap_or(rest).trim_start();
+    }
+    Some((solution, projects))
+}
+
+/// The position after `"key":` in a JSON text.
+fn find_json_key(content: &str, key: &str) -> Option<usize> {
+    let quoted = format!("\"{key}\"");
+    let mut from = 0;
+    while let Some(at) = content[from..].find(&quoted) {
+        let after = from + at + quoted.len();
+        let rest = content[after..].trim_start();
+        if let Some(value) = rest.strip_prefix(':') {
+            return Some(content.len() - value.len());
+        }
+        from = after;
+    }
+    None
+}
+
+/// Parses the JSON string at the start of `text` (after whitespace); returns it and the rest.
+fn parse_json_string(text: &str) -> Option<(String, &str)> {
+    let text = text.trim_start().strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = text.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '"' => return Some((out, &text[i + 1..])),
+            '\\' => match chars.next()?.1 {
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                'r' => out.push('\r'),
+                'b' => out.push('\u{8}'),
+                'f' => out.push('\u{c}'),
+                'u' => {
+                    let hex: String = (0..4).filter_map(|_| chars.next().map(|(_, c)| c)).collect();
+                    out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+                }
+                other => out.push(other),
+            },
+            c => out.push(c),
+        }
+    }
+    None
 }
 
 fn assemble_solution(
@@ -2348,4 +2473,54 @@ fn unescape_xml(raw: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+#[cfg(test)]
+mod slnf_tests {
+    use super::*;
+
+    #[test]
+    fn solution_filters_keep_their_projects_in_solution_order() {
+        // `dotnet format whitespace S.slnf` formats only the filter's projects (paths
+        // relative to the solution, which is relative to the filter).
+        let dir = std::env::temp_dir().join(format!("csfmt-slnf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let csproj = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>\n";
+        for p in ["a/A.csproj", "b/B.csproj"] {
+            let path = dir.join(p);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, csproj).unwrap();
+        }
+        let entry = |name: &str, rel: &str, n: u32| {
+            format!(
+                "Project(\"{{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}}\") = \"{name}\", \"{rel}\", \"{{00000000-0000-0000-0000-00000000000{n}}}\"\nEndProject\n"
+            )
+        };
+        let sln = format!(
+            "Microsoft Visual Studio Solution File, Format Version 12.00\n{}{}",
+            entry("A", "a\\A.csproj", 1),
+            entry("B", "b\\B.csproj", 2)
+        );
+        std::fs::write(dir.join("S.sln"), sln).unwrap();
+        std::fs::create_dir_all(dir.join("f")).unwrap();
+        let filter = dir.join("f/F.slnf");
+        std::fs::write(
+            &filter,
+            "\u{feff}{\n  \"solution\": {\n    \"path\": \"..\\\\S.sln\",\n    \"projects\": [\n      \"b\\\\B.csproj\"\n    ]\n  }\n}\n",
+        )
+        .unwrap();
+        let discovery = WorkspaceTarget::discover(&filter).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(discovery.kind, WorkspaceKind::Solution);
+        let names: Vec<&str> = discovery.projects.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, vec!["B"]);
+    }
+
+    #[test]
+    fn parse_slnf_reads_path_and_projects() {
+        let (solution, projects) =
+            parse_slnf("{\"solution\":{\"path\":\"S.sln\",\"projects\":[\"a\\\\A.csproj\", \"b/B.csproj\"]}}").unwrap();
+        assert_eq!(solution, "S.sln");
+        assert_eq!(projects, vec!["a\\A.csproj", "b/B.csproj"]);
+    }
 }
