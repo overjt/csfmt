@@ -2,6 +2,8 @@
 //! (`dotnet format` whitespace / IDE0055, `using` directives, and syntactic style rules).
 
 use std::collections::BTreeMap;
+
+use crate::roslyn_rules::{ROSLYN_RULES, RoslynRule};
 use std::sync::LazyLock;
 
 use crate::naming::{NamingConfig, NamingRule};
@@ -440,6 +442,9 @@ pub struct FormatOptions {
     // --- Diagnostics & Severities ---
     pub ide0055_severity: Option<Severity>,
     pub severities: BTreeMap<String, Severity>,
+    /// The value (without `:severity`) of every code-style option, keyed by its lowercase
+    /// name: what decides whether a Roslyn rule csfmt does not apply asks for a fix.
+    pub style_values: BTreeMap<String, String>,
 
     /// `true` when `dotnet_sort_system_directives_first` or
     /// `dotnet_separate_import_directive_groups` is explicitly configured.
@@ -591,6 +596,7 @@ impl Default for FormatOptions {
 
             ide0055_severity: None,
             severities: BTreeMap::new(),
+            style_values: BTreeMap::new(),
             import_ordering_configured: false,
             style_fix_threshold: Severity::Warning,
             fix_only_diagnostics: Vec::new(),
@@ -697,6 +703,114 @@ impl FormatOptions {
             return true;
         }
         effective < self.style_fix_threshold
+    }
+
+    /// The diagnostics `dotnet format` would fix in this document that csfmt does not:
+    ///
+    /// - Roslyn's C# code-style rules with a code fix ([`ROSLYN_RULES`]) outside `applied`,
+    ///   whose effective severity reaches [`style_fix_threshold`](Self::style_fix_threshold)
+    ///   and whose preference asks for the fix (`dotnet_style_coalesce_expression = false`
+    ///   reports nothing);
+    /// - with `analyzers` (`dotnet format` without a subcommand, `dotnet format analyzers`),
+    ///   the other analyzers' diagnostics set at or above the threshold with
+    ///   `dotnet_diagnostic.<ID>.severity`.
+    ///
+    /// `--diagnostics` and `--exclude-diagnostics` filter both. Ids are uppercase and sorted.
+    pub fn unapplied_enabled_diagnostics(&self, applied: &[&str], analyzers: bool) -> Vec<String> {
+        // IDE0055 is the whitespace formatter; csfmt removes unnecessary usings (IDE0005) and
+        // reports naming violations (IDE1006) itself.
+        const HANDLED: &[&str] = &["IDE0005", "IDE0055", "IDE1006"];
+        let filtered_out = |id: &str| {
+            (!self.fix_only_diagnostics.is_empty()
+                && !self.fix_only_diagnostics.iter().any(|d| d.eq_ignore_ascii_case(id)))
+                || self
+                    .fix_excluded_diagnostics
+                    .iter()
+                    .chain(&self.suppressed_diagnostics)
+                    .any(|d| d.eq_ignore_ascii_case(id))
+        };
+        let mut out: Vec<String> = ROSLYN_RULES
+            .iter()
+            .filter(|r| r.fixable && !applied.contains(&r.id) && !HANDLED.contains(&r.id))
+            .filter(|r| !filtered_out(r.id))
+            .filter(|r| self.roslyn_rule_enabled(r))
+            .map(|r| r.id.to_string())
+            .collect();
+        if analyzers {
+            for (key, sev) in &self.severities {
+                if let Some(id) = key.strip_prefix("dotnet_diagnostic.").and_then(|k| k.strip_suffix(".severity"))
+                    && !id.starts_with("ide")
+                    && *sev != Severity::None
+                    && *sev >= self.style_fix_threshold
+                    && !filtered_out(id)
+                {
+                    out.push(id.to_ascii_uppercase());
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// Whether a Roslyn rule reports at or above the threshold. A rule with options reports
+    /// for an option whose value asks for the fix, at that option's severity: Roslyn's
+    /// analyzers take the notification of the option that applies to each case
+    /// (`csharp_style_var_for_built_in_types = true:error` leaves IDE0008 at the default
+    /// `silent` of `csharp_style_var_elsewhere`).
+    fn roslyn_rule_enabled(&self, rule: &RoslynRule) -> bool {
+        let reaches = |sev: Severity| sev != Severity::None && sev >= self.style_fix_threshold;
+        if rule.options.is_empty() {
+            return reaches(self.roslyn_rule_severity(rule, None));
+        }
+        if rule.id == "IDE0073" {
+            let template = self.style_values.get("file_header_template").is_some_and(|v| !v.is_empty());
+            return template && reaches(self.roslyn_rule_severity(rule, None));
+        }
+        rule.options
+            .iter()
+            .any(|o| self.option_asks_for_fix(rule.id, o) && reaches(self.roslyn_rule_severity(rule, Some(o))))
+    }
+
+    /// A Roslyn rule's effective severity for one of its options: `dotnet_diagnostic.<ID>.
+    /// severity`, else the option's `:severity` suffix, else the bulk settings of the rule's
+    /// category and of every analyzer, else the default.
+    fn roslyn_rule_severity(&self, rule: &RoslynRule, option: Option<&str>) -> Severity {
+        if let Some(sev) = self.diagnostic_severity(rule.id) {
+            return sev;
+        }
+        if let Some(sev) = option.and_then(|o| self.severity_for(o)) {
+            return sev;
+        }
+        let category = format!("dotnet_analyzer_diagnostic.category-{}.severity", rule.category.to_ascii_lowercase());
+        if let Some(sev) = self.severities.get(&category) {
+            return *sev;
+        }
+        if let Some(sev) = self.severities.get("dotnet_analyzer_diagnostic.severity") {
+            return *sev;
+        }
+        rule.default_severity
+    }
+
+    /// Whether option `option` of rule `id` asks for the rule's fix. Unset options take
+    /// Roslyn's defaults.
+    fn option_asks_for_fix(&self, id: &str, option: &str) -> bool {
+        let value = self.style_values.get(option).map(|v| v.to_ascii_lowercase());
+        let is = |default: &str, wanted: &str| value.as_deref().unwrap_or(default) == wanted;
+        match id {
+            // `this.` qualification: IDE0003 removes it (`false`, the default), IDE0009 adds it.
+            "IDE0003" => is("false", "false"),
+            "IDE0009" => is("false", "true"),
+            // `var`: IDE0007 uses it (`true`), IDE0008 spells the type (`false`, the default).
+            "IDE0007" => is("false", "true"),
+            "IDE0008" => is("false", "false"),
+            // Parentheses: IDE0047 removes them, IDE0048 adds them for clarity (the default).
+            "IDE0047" => is("always_for_clarity", "never_if_unnecessary"),
+            "IDE0048" => is("always_for_clarity", "always_for_clarity"),
+            // The experimental blank-line rules report what their option disallows.
+            id if id.starts_with("IDE200") => is("true", "false"),
+            _ => value.as_deref() != Some("false"),
+        }
     }
 
     /// Returns a copy where every unconfigured code-style preference takes Roslyn's
@@ -837,6 +951,13 @@ impl FormatOptions {
             return;
         }
 
+        if key.starts_with("dotnet_") || key.starts_with("csharp_") || key == "file_header_template" {
+            if val.eq_ignore_ascii_case("unset") {
+                self.style_values.remove(&key);
+            } else {
+                self.style_values.insert(key.clone(), val.to_string());
+            }
+        }
         let mut matched = true;
         match key.as_str() {
             // --- .NET Using Directives ---
@@ -1040,7 +1161,8 @@ impl FormatOptions {
                 }
             }
 
-            _ => matched = false,
+            // Options of rules csfmt does not apply: their severity still counts.
+            _ => {}
         }
 
         if matched {
@@ -1213,16 +1335,13 @@ fn parse_int(value: &str) -> Option<i32> {
     value.parse::<i32>().ok()
 }
 
-/// Built-in default severity of the code-style rules `csfmt` can fix, mirroring the
-/// defaults Roslyn ships (`true:suggestion`, `false:silent`, ...). Unknown rules default
-/// to `silent`, which is never fixed by `dotnet format` at its default `warn` threshold.
+/// The default severity of a Roslyn code-style rule ([`ROSLYN_RULES`]): `silent` for unknown
+/// ids, which `dotnet format` never fixes at its default `warn` threshold.
 pub fn default_rule_severity(rule_id: &str) -> Severity {
-    match rule_id.to_ascii_uppercase().as_str() {
-        "IDE0016" | "IDE0017" | "IDE0018" | "IDE0019" | "IDE0020" | "IDE0028" | "IDE0029"
-        | "IDE0030" | "IDE0031" | "IDE0033" | "IDE0038" | "IDE0044" | "IDE0054" | "IDE0056"
-        | "IDE0057" | "IDE0063" | "IDE0066" | "IDE0074" | "IDE0083" | "IDE1005" => Severity::Suggestion,
-        _ => Severity::Silent,
-    }
+    ROSLYN_RULES
+        .iter()
+        .find(|r| r.id.eq_ignore_ascii_case(rule_id))
+        .map_or(Severity::Silent, |r| r.default_severity)
 }
 
 fn default_modifier_order() -> Vec<String> {

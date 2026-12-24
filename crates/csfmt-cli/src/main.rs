@@ -3,6 +3,7 @@
 
 mod args;
 mod commands;
+mod dotnet_fallback;
 mod parallel;
 mod source_io;
 mod util;
@@ -100,7 +101,8 @@ fn print_help(topic: Option<&str>) {
                 "csfmt [format] [WORKSPACE] [OPTIONS]\n\
                  \n\
                  Do what `dotnet format` without a subcommand does: `whitespace`, then `style` (the code-style\n\
-                 fixes enabled at --severity and above). Third-party analyzers are not run.\n\
+                 fixes enabled at --severity and above). csfmt names the enabled diagnostics it does not fix\n\
+                 (rules that need semantic analysis, other analyzers); --dotnet-fallback runs dotnet format on them.\n\
                  \n\
                  OPTIONS (dotnet format):\n\
                      --severity <info|warn|error|hidden>  Minimum severity of the diagnostics to fix (default warn)\n\
@@ -117,6 +119,7 @@ fn print_help(topic: Option<&str>) {
                  \n\
                  OPTIONS (csfmt): those of `csfmt whitespace` and `csfmt style` (--diff, --include-razor,\n\
                  --fix-naming, --define, --stdin, ...), and:\n\
+                     --dotnet-fallback               Run `dotnet format` on the enabled diagnostics csfmt does not fix\n\
                      -h, -?, --help                  Print help"
             );
         }
@@ -127,8 +130,8 @@ fn print_help(topic: Option<&str>) {
                  Do what `dotnet format style` does: sort usings (when configured), apply the\n\
                  syntactic code-style fixes enabled at --severity and above, remove unused usings\n\
                  (IDE0005) and report .editorconfig IDE1006 naming violations. No whitespace,\n\
-                 line-ending, final-newline or charset formatting; rules that need semantic\n\
-                 analysis (var, this., readonly, ...) are not applied.\n\
+                 line-ending, final-newline or charset formatting. csfmt names the enabled rules\n\
+                 it does not fix (those that need semantic analysis: var, this., readonly, ...).\n\
                  \n\
                  OPTIONS:\n\
                      --folder                        Treat target path(s) as folders instead of .sln/.csproj workspaces\n\
@@ -138,6 +141,7 @@ fn print_help(topic: Option<&str>) {
                      --include-generated             Also format generated code (skipped by default, like dotnet format)\n\
                      --include-razor                 Also format @code/@functions blocks in .razor and .cshtml files\n\
                      --fix-naming                    Safely rename eligible file-local IDE1006 naming violations\n\
+                     --dotnet-fallback               Run `dotnet format style` on the enabled diagnostics csfmt does not fix\n\
                      --severity <hidden|info|warn|error>  Minimum severity of style/naming fixes (default warn, like dotnet format)\n\
                      --diagnostics <IDS>             Only fix these diagnostic IDs (space or comma separated)\n\
                      --exclude-diagnostics <IDS>     Never fix these diagnostic IDs\n\
@@ -160,11 +164,12 @@ fn print_help(topic: Option<&str>) {
         }
         Some("analyzers") => {
             println!(
-                "csfmt analyzers\n\
+                "csfmt analyzers [WORKSPACE] --dotnet-fallback [OPTIONS]\n\
                  \n\
-                 Not supported: `dotnet format analyzers` runs third-party (NuGet) analyzers and their code\n\
-                 fixes, which csfmt does not execute. It exits with code 1. The built-in IDE code-style\n\
-                 rules run with `csfmt style` and `csfmt` without a subcommand."
+                 `dotnet format analyzers` runs third-party (NuGet) analyzers and their code fixes, which csfmt\n\
+                 does not execute: with --dotnet-fallback, csfmt runs `dotnet format analyzers` with the same\n\
+                 options; without it, it exits with code 1. The built-in IDE code-style rules run with\n\
+                 `csfmt style` and `csfmt` without a subcommand."
             );
         }
         Some("lint") => {

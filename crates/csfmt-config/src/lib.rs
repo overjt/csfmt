@@ -19,6 +19,7 @@ pub mod naming;
 pub mod options;
 pub mod project;
 pub mod references;
+pub mod roslyn_rules;
 pub mod symbols;
 
 use std::collections::HashMap;
@@ -45,6 +46,7 @@ pub use project::{
 pub use symbols::{
     LATEST_LANGUAGE_VERSION, LanguageVersion, PREVIEW_LANGUAGE_VERSION, project_language_version,
 };
+pub use roslyn_rules::{ROSLYN_RULES, RoslynRule};
 pub use references::{
     ReferenceDiscovery, discover_dotnet_sdk_dlls, discover_project_references,
     discover_workspace_references, find_dotnet_sdk_root, is_managed_dll, parse_project_assets_json,
@@ -2659,6 +2661,57 @@ csharp_style_prefer_index_operator = true:hint
         assert!(info.is_rule_disabled("IDE0017", Some("dotnet_style_object_initializer")));
         assert!(!info.is_rule_disabled("IDE0019", None));
 
+    }
+
+    #[test]
+    fn unapplied_enabled_diagnostics_follow_roslyn_severities_and_preferences() {
+        let opts = |lines: &[(&str, &str)]| {
+            let mut o = FormatOptions::default();
+            for (k, v) in lines {
+                o.apply_property(k, v);
+            }
+            o
+        };
+        let applied = ["IDE0011", "IDE0040"];
+        // Defaults: nothing reaches `warning`.
+        assert!(opts(&[]).unapplied_enabled_diagnostics(&applied, true).is_empty());
+        // The option's `:severity`, a `dotnet_diagnostic` entry, and the preference's value.
+        let o = opts(&[
+            ("dotnet_style_coalesce_expression", "true:warning"),
+            ("dotnet_style_null_propagation", "false:warning"),
+            ("csharp_style_var_for_built_in_types", "true:error"),
+            ("dotnet_diagnostic.IDE0090.severity", "warning"),
+            ("csharp_prefer_braces", "true:warning"),
+            ("dotnet_diagnostic.CA1822.severity", "warning"),
+            ("dotnet_diagnostic.CA2000.severity", "suggestion"),
+        ]);
+        assert_eq!(
+            o.unapplied_enabled_diagnostics(&applied, false),
+            ["IDE0007", "IDE0029", "IDE0030", "IDE0090", "IDE0270"]
+        );
+        assert_eq!(
+            o.unapplied_enabled_diagnostics(&applied, true),
+            ["CA1822", "IDE0007", "IDE0029", "IDE0030", "IDE0090", "IDE0270"]
+        );
+        // `--severity info` also reaches the rules whose default is `suggestion` (IDE0034);
+        // `--exclude-diagnostics` and `--diagnostics` filter.
+        let mut info = o.clone();
+        info.style_fix_threshold = Severity::Suggestion;
+        info.fix_excluded_diagnostics = vec!["IDE0270".to_string(), "CA1822".to_string()];
+        let ids = info.unapplied_enabled_diagnostics(&applied, true);
+        assert!(["CA2000", "IDE0007", "IDE0034", "IDE0090"].iter().all(|id| ids.contains(&id.to_string())));
+        assert!(!ids.contains(&"IDE0270".to_string()) && !ids.contains(&"CA1822".to_string()));
+        assert!(!ids.contains(&"IDE0031".to_string()), "dotnet_style_null_propagation = false");
+        info.fix_only_diagnostics = vec!["IDE0090".to_string()];
+        assert_eq!(info.unapplied_enabled_diagnostics(&applied, true), ["IDE0090"]);
+        // A category setting enables every rule of the category at its default preference.
+        let bulk = opts(&[("dotnet_analyzer_diagnostic.category-Style.severity", "warning")]);
+        let ids = bulk.unapplied_enabled_diagnostics(&applied, false);
+        assert!(ids.contains(&"IDE0003".to_string()) && !ids.contains(&"IDE0009".to_string()));
+        assert!(ids.contains(&"IDE0008".to_string()) && !ids.contains(&"IDE0007".to_string()));
+        assert!(!ids.contains(&"IDE0011".to_string()) && !ids.contains(&"IDE0073".to_string()));
+        assert!(!ids.contains(&"IDE0064".to_string()), "IDE0064 is CodeQuality");
+        assert!(!ids.contains(&"IDE2000".to_string()));
     }
 
     #[test]

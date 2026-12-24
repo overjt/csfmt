@@ -255,6 +255,39 @@ fn format_include_and_exclude_filters() {
 }
 
 #[test]
+fn format_names_the_enabled_diagnostics_it_does_not_fix() {
+    let dir = TempDir::new("unfixed");
+    dir.write(
+        "A.csproj",
+        "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <TargetFramework>net10.0</TargetFramework>\n  </PropertyGroup>\n</Project>\n",
+    );
+    dir.write(
+        ".editorconfig",
+        "root = true\n[*.cs]\ncsharp_prefer_braces = true:warning\n\
+         csharp_style_implicit_object_creation_when_type_is_apparent = true:warning\n\
+         dotnet_diagnostic.CA1822.severity = warning\n",
+    );
+    dir.write("A.cs", "class C\n{\n    int M(bool b)\n    {\n        if (b) return 1;\n        return 0;\n    }\n}\n");
+    let project = dir.path().join("A.csproj");
+    let out = run_csfmt(&[project.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("csfmt does not fix IDE0090, CA1822, which the configuration enables at --severity warn"),
+        "{stderr}"
+    );
+    // `dotnet format style` runs no analyzers: only IDE0090 is left.
+    let out = run_csfmt(&["style", project.to_str().unwrap()]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("csfmt does not fix IDE0090, which"), "{stderr}");
+    // `--exclude-diagnostics` and `-v q` silence it.
+    let out = run_csfmt(&[project.to_str().unwrap(), "--exclude-diagnostics", "IDE0090", "CA1822"]);
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("does not fix"));
+    let out = run_csfmt(&[project.to_str().unwrap(), "-v", "q"]);
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("does not fix"));
+}
+
+#[test]
 fn lint_list_rules_json_filtering_and_fix() {
     let rules_text = run_csfmt(&["lint", "--list-rules"]);
     assert_eq!(rules_text.status.code(), Some(0));

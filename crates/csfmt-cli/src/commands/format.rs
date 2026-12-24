@@ -14,7 +14,7 @@ use csfmt_config::{
     UsingDirectivePlacement,
 };
 use csfmt_format::{
-    FormatMode, FormatResult, format_razor_str, format_str_with_mode, is_generated_file_name, unified_diff,
+    APPLIED_CODE_STYLE_RULES, FormatMode, FormatResult, format_razor_str, format_str_with_mode, is_generated_file_name, unified_diff,
     whitespace_text_changes,
 };
 use csfmt_lint::{
@@ -24,6 +24,7 @@ use csfmt_sema::{UnusedUsing, WorkspaceIndex};
 use csfmt_syntax::LineIndex;
 
 use crate::args::{FormatArgs, FormatCommand, MinSeverity, Verbosity};
+use crate::dotnet_fallback;
 /// `Environment.NewLine`: what Roslyn writes in rewritten whitespace when `end_of_line` is
 /// not configured.
 const PLATFORM_NEWLINE: &str = if cfg!(windows) { "\r\n" } else { "\n" };
@@ -240,8 +241,20 @@ fn shows_information(args: &FormatArgs) -> bool {
 
 pub fn run(mut args: FormatArgs) -> ExitCode {
     if args.command == FormatCommand::Analyzers {
+        if args.dotnet_fallback {
+            let result = workspace::resolve(&args.paths, args.implicit_workspace, args.folder)
+                .map_err(|err| err.to_string())
+                .and_then(|w| dotnet_fallback::run_analyzers(&args, &w.paths));
+            return match result {
+                Ok(code) => ExitCode::from(code),
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    ExitCode::from(1)
+                }
+            };
+        }
         eprintln!(
-            "csfmt does not run third-party analyzers: `dotnet format analyzers` has no csfmt equivalent. \
+            "csfmt does not run third-party analyzers: pass --dotnet-fallback to run `dotnet format analyzers`. \
              The built-in IDE code-style rules run with `csfmt style` (and `csfmt` without a subcommand)."
         );
         return ExitCode::from(1);
@@ -456,6 +469,24 @@ pub fn run(mut args: FormatArgs) -> ExitCode {
         }
     }
 
+    // The enabled diagnostics csfmt does not fix: named at the end, or left to `dotnet format`
+    // with `--dotnet-fallback`.
+    let unfixed = if mode == FormatMode::CodeStyle {
+        let analyzers = args.command == FormatCommand::Root;
+        let per_file = parallel_map(&work_items, jobs, |item| {
+            let mut opts = config_cache.resolve_options_with_globals(
+                &absolutize_for_config(&item.file.path),
+                &item.file.global_configs,
+                &DiskConfigFs,
+            );
+            configure_fix_options(&mut opts, args.severity, &args.diagnostics, &args.exclude_diagnostics);
+            opts.unapplied_enabled_diagnostics(APPLIED_CODE_STYLE_RULES, analyzers)
+        });
+        dotnet_fallback::Unfixed::from_ids(per_file.into_iter().flatten())
+    } else {
+        dotnet_fallback::Unfixed::default()
+    };
+
     let outcomes = parallel_map(&work_items, jobs, |item| {
         // A bug triggered by one file must not abort (or silently drop) the whole run.
         catch_panic(|| process_file(item, &settings, &config_cache, sema_index.as_deref()))
@@ -665,11 +696,29 @@ pub fn run(mut args: FormatArgs) -> ExitCode {
 
     // Like dotnet: under `--verify-no-changes`, exit 2 when any document was formatted or
     // got a diagnostic at or above the severity (even one without a fix).
-    if args.verify_no_changes && !formatted_files.is_empty() {
-        return ExitCode::from(2);
-    }
+    let code: u8 = if args.verify_no_changes && !formatted_files.is_empty() { 2 } else { 0 };
 
-    ExitCode::SUCCESS
+    if unfixed.is_empty() {
+        return ExitCode::from(code);
+    }
+    if !args.dotnet_fallback || args.diff {
+        if !args.verbosity.is_quiet() {
+            eprintln!("{}", dotnet_fallback::warning(&unfixed, args.severity));
+        }
+        return ExitCode::from(code);
+    }
+    let report = args
+        .report
+        .as_ref()
+        .filter(|r| !r.as_os_str().is_empty())
+        .map(|r| resolve_report_path(r));
+    match dotnet_fallback::run(&unfixed, &args, &workspace.paths, report.as_deref()) {
+        Ok(dotnet_code) => ExitCode::from(code.max(dotnet_code)),
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 /// `--include -` / `--exclude -` (or `/dev/stdin`): like dotnet, the paths are read from

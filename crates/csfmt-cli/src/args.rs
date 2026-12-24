@@ -121,6 +121,8 @@ pub struct FormatArgs {
     pub verify_no_changes: bool,
     pub diff: bool,
     pub fix_naming: bool,
+    /// `--dotnet-fallback`: run `dotnet format` on the enabled diagnostics csfmt does not fix.
+    pub dotnet_fallback: bool,
     pub folder: bool,
     pub no_restore: bool,
     pub include_generated: bool,
@@ -353,6 +355,7 @@ fn parse_format_args(args: &[String], command: FormatCommand) -> Result<Command,
     let mut verify_no_changes = false;
     let mut diff = false;
     let mut fix_naming = false;
+    let mut dotnet_fallback = false;
     let mut folder = false;
     let mut no_restore = false;
     let mut include_generated = false;
@@ -409,6 +412,7 @@ fn parse_format_args(args: &[String], command: FormatCommand) -> Result<Command,
             "--verify-no-changes" | "--check" => verify_no_changes = true,
             "--diff" => diff = true,
             "--fix-naming" => fix_naming = true,
+            "--dotnet-fallback" => dotnet_fallback = true,
             "--folder" => folder = true,
             "--no-restore" => no_restore = true,
             "--include-generated" => include_generated = true,
@@ -526,6 +530,7 @@ fn parse_format_args(args: &[String], command: FormatCommand) -> Result<Command,
         verify_no_changes,
         diff,
         fix_naming,
+        dotnet_fallback,
         folder,
         no_restore,
         include_generated,
