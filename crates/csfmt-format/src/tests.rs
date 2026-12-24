@@ -16277,3 +16277,155 @@ dotnet_diagnostic.IDE0061.severity = warning"#);
     let second = format_str_with_mode(&first.formatted, &options, FormatMode::CodeStyle);
     assert_eq!(second.formatted, first.formatted, "code style is not idempotent");
 }
+
+/// Other directives (`#pragma`, `#region`) around the statement go with the expression too;
+/// an `#if` without `#else` keeps the block.
+#[test]
+fn code_style_expression_bodies_take_pragmas_and_regions_around_the_statement() {
+    let mut options = code_style_options(r#"csharp_style_expression_bodied_methods = when_on_single_line:warning
+csharp_style_expression_bodied_constructors = true:warning
+csharp_style_expression_bodied_operators = when_on_single_line:warning
+csharp_style_expression_bodied_properties = true:warning
+csharp_style_expression_bodied_indexers = true:warning
+csharp_style_expression_bodied_accessors = true:warning
+csharp_style_expression_bodied_local_functions = when_on_single_line:warning
+dotnet_diagnostic.IDE0021.severity = warning
+dotnet_diagnostic.IDE0022.severity = warning
+dotnet_diagnostic.IDE0023.severity = warning
+dotnet_diagnostic.IDE0024.severity = warning
+dotnet_diagnostic.IDE0025.severity = warning
+dotnet_diagnostic.IDE0026.severity = warning
+dotnet_diagnostic.IDE0027.severity = warning
+dotnet_diagnostic.IDE0061.severity = warning
+csharp_style_expression_bodied_properties = true:warning
+csharp_style_expression_bodied_accessors = true:warning"#);
+    options.preprocessor_symbols = Some(vec!["NET".to_string()]);
+    let input = r#"using System;
+using System.Reflection;
+
+static class A
+{
+    public static MethodInfo M1(this Delegate d)
+    {
+#if NET
+        return d.Method;
+#else
+        return d.GetMethodInfo();
+#endif
+    }
+
+    public static MethodInfo M2(this Delegate d)
+    {
+#if NOTDEF
+        return d.Method;
+#else
+        return d.GetMethodInfo();
+#endif
+    }
+
+    public static void M3(Array array, int index)
+    {
+#pragma warning disable RCS1079 // Throwing.
+        throw new NotImplementedException();
+#pragma warning restore RCS1079 // Throwing.
+    }
+
+    public static void M4()
+    {
+#pragma warning disable 0618
+        Console.WriteLine();
+#pragma warning restore 0618
+    }
+
+    public static int M5()
+    {
+        #region r
+        return 1;
+        #endregion
+    }
+
+    public static int M6()
+    {
+#if NET
+        return 1;
+#endif
+    }
+
+    public static int M7()
+    {
+#if NOTDEF
+        return 2;
+#elif NET
+        return 1;
+#else
+        return 3;
+#endif
+    }
+
+    public static int M8() => 1;
+}
+"#;
+    let first = format_str_with_mode(input, &options, FormatMode::CodeStyle);
+    assert_eq!(first.formatted, r#"using System;
+using System.Reflection;
+
+static class A
+{
+    public static MethodInfo M1(this Delegate d) =>
+#if NET
+        d.Method;
+#else
+        return d.GetMethodInfo();
+#endif
+
+
+    public static MethodInfo M2(this Delegate d) =>
+#if NOTDEF
+        return d.Method;
+#else
+        d.GetMethodInfo();
+#endif
+
+
+    public static void M3(Array array, int index) =>
+#pragma warning disable RCS1079 // Throwing.
+        throw new NotImplementedException();
+#pragma warning restore RCS1079 // Throwing.
+
+
+    public static void M4() =>
+#pragma warning disable 0618
+        Console.WriteLine();
+#pragma warning restore 0618
+
+
+    public static int M5() =>
+    #region r
+        1;
+    #endregion
+
+
+    public static int M6()
+    {
+#if NET
+        return 1;
+#endif
+    }
+
+    public static int M7() =>
+#if NOTDEF
+        return 2;
+#elif NET
+        1;
+#else
+        return 3;
+#endif
+
+
+    public static int M8() => 1;
+}
+"#);
+    let second = format_str_with_mode(&first.formatted, &options, FormatMode::CodeStyle);
+    assert_eq!(second.formatted, first.formatted, "code style is not idempotent");
+}
+

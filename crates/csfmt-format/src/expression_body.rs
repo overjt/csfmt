@@ -413,14 +413,10 @@ fn conditional_kind(t: &SyntaxTrivia) -> Option<&'static str> {
 }
 
 /// `HasAcceptableDirectiveShape`: the statement may sit in an `#if`/`#elif`/`#else`/`#endif`
-/// chain wholly inside the block, whose other branches each hold one statement. csfmt does
-/// not convert bodies with other directives (`#region`) around the statement.
+/// chain wholly inside the block, whose other branches each hold one statement. Other
+/// directives (`#pragma`, `#region`) do not matter.
 fn acceptable_directive_shape(cx: &Cx<'_>, body: &BodyExpression<'_>, open: &SyntaxToken, close: &SyntaxToken) -> bool {
     let Some(stmt_first) = body.statement.first_token() else { return false };
-    let other = |t: &SyntaxTrivia| t.kind == SyntaxKind::PreprocessorDirective && conditional_kind(t).is_none();
-    if stmt_first.leading_trivia.iter().any(other) || close.leading_trivia.iter().any(other) {
-        return false;
-    }
     let leading: Vec<&SyntaxTrivia> = stmt_first.leading_trivia.iter().filter(|t| conditional_kind(t).is_some()).collect();
     let close_directives: Vec<&SyntaxTrivia> =
         close.leading_trivia.iter().filter(|t| conditional_kind(t).is_some()).collect();
