@@ -1921,6 +1921,25 @@ EndProject
     }
 
     #[test]
+    fn no_warn_ids_are_read_per_build() {
+        // MimeKit's UnitTests.csproj has IDE0063 in `<NoWarn>`: the compilation suppresses
+        // it, so `dotnet format style` does not fix it even at `warning` in `.editorconfig`.
+        let tmp = TempDirGuard::new("no_warn");
+        tmp.write(
+            "Directory.Build.props",
+            "<Project><PropertyGroup><NoWarn>$(NoWarn);CS1591</NoWarn></PropertyGroup></Project>",
+        );
+        tmp.write("A.cs", "class A {}");
+        tmp.write(
+            "App.csproj",
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><NoWarn>$(NoWarn);1701;IDE0063,ide0011</NoWarn></PropertyGroup></Project>",
+        );
+        let discovery = WorkspaceTarget::discover(&tmp.0.join("App.csproj")).expect("discover");
+        let build = &discovery.projects[0].builds[0];
+        assert_eq!(build.no_warn, ["CS1591", "CS1701", "IDE0063", "IDE0011"]);
+    }
+
+    #[test]
     fn imports_through_this_file_directory_resolve_for_relative_workspace_paths() {
         // MiniProfiler: `samples/Directory.Build.props` imports
         // `$(MSBuildThisFileDirectory)..\Directory.Build.props`, which sets `LangVersion`

@@ -109,6 +109,9 @@ pub struct DiscoveredFile {
     /// (distinct from the first): `dotnet format style` also fixes what their analyzers
     /// report.
     pub other_targets: Vec<(Vec<String>, u16)>,
+    /// The `<NoWarn>` ids of the same project build: diagnostics `dotnet format` does not
+    /// report, so it does not fix them.
+    pub suppressed_diagnostics: Vec<String>,
 }
 
 /// Summary of a workspace discovery pass across one or more CLI targets.
@@ -196,6 +199,7 @@ fn discover_workspace_files_inner(
         mut symbol_map,
         mut lang_map,
         mut targets_map,
+        mut no_warn_map,
         all_globals,
         projects_count,
         workspaces,
@@ -214,6 +218,7 @@ fn discover_workspace_files_inner(
                 other_targets.retain(|(syms, lv)| !(syms == &preprocessor_symbols && *lv == v));
             }
             DiscoveredFile {
+                suppressed_diagnostics: no_warn_map.remove(&path).unwrap_or_default(),
                 preprocessor_symbols,
                 language_version,
                 other_targets,
@@ -244,6 +249,8 @@ struct ScanAccumulator {
     lang_map: BTreeMap<PathBuf, u16>,
     /// File -> other target frameworks of its owning projects.
     targets_map: BTreeMap<PathBuf, Vec<(Vec<String>, u16)>>,
+    /// File -> `<NoWarn>` ids of the first project build that compiles it.
+    no_warn_map: BTreeMap<PathBuf, Vec<String>>,
     all_globals: BTreeSet<PathBuf>,
     projects_count: usize,
     workspaces: Vec<(WorkspaceKind, PathBuf)>,
@@ -260,6 +267,7 @@ fn absorb_discovery(
         symbol_map,
         lang_map,
         targets_map,
+        no_warn_map,
         all_globals,
         projects_count,
         workspaces,
@@ -288,6 +296,7 @@ fn absorb_discovery(
                     if !symbol_map.contains_key(file) {
                         symbol_map.insert(file.clone(), build.preprocessor_symbols.clone());
                         lang_map.insert(file.clone(), build.language_version);
+                        no_warn_map.insert(file.clone(), build.no_warn.clone());
                     }
                     // `dotnet format style` runs the analyzers of every build that compiles
                     // the file and merges their fixes.

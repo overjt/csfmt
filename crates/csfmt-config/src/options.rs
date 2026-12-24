@@ -476,6 +476,10 @@ pub struct FormatOptions {
     /// version (file-scoped namespaces need C# 10) do not run below it, like Roslyn's
     /// analyzers. `None` (folder workspaces, loose files): the latest version.
     pub language_version: Option<u16>,
+
+    /// Diagnostic ids the owning project suppresses (`<NoWarn>`): `dotnet format style`
+    /// does not fix them, whatever their configured severity.
+    pub suppressed_diagnostics: Vec<String>,
 }
 
 impl Default for FormatOptions {
@@ -582,6 +586,7 @@ impl Default for FormatOptions {
             preprocessor_symbols: None,
             rewritten_whitespace_newline: None,
             language_version: None,
+            suppressed_diagnostics: Vec::new(),
         }
     }
 }
@@ -668,6 +673,7 @@ impl FormatOptions {
         if self
             .fix_excluded_diagnostics
             .iter()
+            .chain(&self.suppressed_diagnostics)
             .any(|id| id.eq_ignore_ascii_case(rule_id))
         {
             return true;

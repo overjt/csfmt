@@ -689,6 +689,7 @@ fn process_file(
     }
     options.preprocessor_symbols = Some(symbols);
     options.language_version = item.file.language_version;
+    options.suppressed_diagnostics = item.file.suppressed_diagnostics.clone();
     options.rewritten_whitespace_newline = Some(PLATFORM_NEWLINE);
     if settings.include_generated {
         options.generated_code = Some(false);
