@@ -314,9 +314,12 @@ pub fn run(mut args: FormatArgs) -> ExitCode {
     let write_to_disk = !args.verify_no_changes && !args.diff;
     let capture_diff = args.diff;
     let capture_sources = args.verbosity.is_detailed();
-    // Changes are collected for `--report`, to list them under `--verify-no-changes`, and
-    // to count the formatted files.
-    let capture_report = true;
+    // The issues are told apart in full (formatter stages, each target framework's
+    // diagnostics) only when they are shown: `--report`, `--verify-no-changes`, `-v d`.
+    // Otherwise the formatted files are still listed.
+    let capture_report = args.verify_no_changes
+        || args.report.as_ref().is_some_and(|r| !r.as_os_str().is_empty())
+        || args.verbosity.is_detailed();
     let severity_filter = args.severity;
 
     // Thread-safe shared `.editorconfig` + `.globalconfig` cache across the worker pool.
@@ -1069,9 +1072,11 @@ fn process_file(
     };
 
     let mut entries: Vec<(Stage, Vec<Issue>)> = Vec::new();
-    if capture_report {
-        // The whitespace formatters: what `dotnet format whitespace` changes.
+    {
+        // The whitespace formatters: what `dotnet format whitespace` changes (their stages
+        // are told apart only when the issues are shown).
         let whitespace_out = match (&whitespace_result, mode) {
+            _ if !capture_report => None,
             (Some(r), _) => Some(r.formatted.as_str()),
             (None, FormatMode::Whitespace) => Some(final_text.as_str()),
             _ => None,
@@ -1147,7 +1152,7 @@ fn process_file(
             naming_issues(&naming_diagnostics, &mut diagnostics);
             // dotnet loads a project per target framework, and each one's analyzers report
             // the diagnostics of the code it compiles.
-            if !is_razor {
+            if !is_razor && capture_report {
                 for (symbols, version) in &item.file.other_targets {
                     let target = target_options(&options, symbols, *version, &settings.define);
                     // (No target fixed anything when the merged fixes changed nothing.)
