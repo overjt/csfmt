@@ -52,6 +52,8 @@ pub enum SyntaxKind {
     ClassDeclaration,
     StructDeclaration,
     RecordDeclaration,
+    /// C# 15 `union U(A, B);`.
+    UnionDeclaration,
     InterfaceDeclaration,
     EnumDeclaration,
     DelegateDeclaration,
@@ -213,6 +215,7 @@ impl SyntaxKind {
             self,
             Self::ClassDeclaration
                 | Self::StructDeclaration
+                | Self::UnionDeclaration
                 | Self::RecordDeclaration
                 | Self::InterfaceDeclaration
                 | Self::EnumDeclaration
@@ -427,6 +430,7 @@ impl SyntaxKind {
                 | "scoped"
                 | "select"
                 | "set"
+                | "union"
                 | "unmanaged"
                 | "value"
                 | "var"

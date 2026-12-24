@@ -206,6 +206,7 @@ impl Generator<'_, '_> {
             SyntaxKind::NamespaceDeclaration
             | SyntaxKind::ClassDeclaration
             | SyntaxKind::StructDeclaration
+            | SyntaxKind::UnionDeclaration
             | SyntaxKind::RecordDeclaration
             | SyntaxKind::InterfaceDeclaration
             | SyntaxKind::EnumDeclaration
@@ -249,6 +250,7 @@ impl Generator<'_, '_> {
                 | SyntaxKind::FileScopedNamespaceDeclaration
                 | SyntaxKind::ClassDeclaration
                 | SyntaxKind::StructDeclaration
+                | SyntaxKind::UnionDeclaration
                 | SyntaxKind::RecordDeclaration
                 | SyntaxKind::InterfaceDeclaration
                 | SyntaxKind::EnumDeclaration

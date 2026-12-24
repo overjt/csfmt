@@ -508,6 +508,7 @@ fn declared_type_name(node: &SyntaxNode) -> Option<&str> {
     match node.kind() {
         SyntaxKind::ClassDeclaration
         | SyntaxKind::StructDeclaration
+        | SyntaxKind::UnionDeclaration
         | SyntaxKind::RecordDeclaration
         | SyntaxKind::InterfaceDeclaration
         | SyntaxKind::EnumDeclaration => {

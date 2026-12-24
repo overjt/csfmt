@@ -540,7 +540,7 @@ impl Parser {
             return self.peek(1).is_some_and(|next| {
                 matches!(
                     next.text.as_str(),
-                    "class" | "struct" | "interface" | "enum" | "record" | "namespace"
+                    "class" | "struct" | "interface" | "enum" | "record" | "union" | "namespace"
                 )
             });
         }
@@ -813,6 +813,7 @@ impl Parser {
                     n.kind(),
                     SyntaxKind::ClassDeclaration
                         | SyntaxKind::StructDeclaration
+                        | SyntaxKind::UnionDeclaration
                         | SyntaxKind::RecordDeclaration
                         | SyntaxKind::InterfaceDeclaration
                 ) && n
@@ -1023,6 +1024,14 @@ impl Parser {
             t.kind.is_keyword()
                 && match t.text.as_str() {
                     "class" | "struct" | "record" | "interface" | "enum" => true,
+                    // C# 15 `union U(A, B)`: Roslyn reads the contextual keyword as a type
+                    // declaration wherever one can start; the name after it keeps `union` as a
+                    // type or a member name (`union.M()`, `union u;`) what it was.
+                    "union" => self.peek(idx + 1).is_some_and(|n| {
+                        matches!(n.kind, SyntaxKind::Identifier | SyntaxKind::ContextualKeyword)
+                    }) && !self
+                        .peek(idx + 2)
+                        .is_some_and(|n| matches!(n.text.as_str(), ";" | "=" | ",")),
                     // `delegate*<...>` is a C# 9 function pointer type, not a delegate declaration.
                     "delegate" => !self.at_n_text(idx + 1, "*"),
                     _ => false,
@@ -1051,6 +1060,9 @@ impl Parser {
         } else if self.at_kw("struct") {
             self.bump_into(&mut children);
             SyntaxKind::StructDeclaration
+        } else if self.at_kw("union") {
+            self.bump_into(&mut children);
+            SyntaxKind::UnionDeclaration
         } else if self.at_kw("record") {
             self.bump_into(&mut children);
             if self.at_kw("class") || self.at_kw("struct") {
@@ -1080,9 +1092,14 @@ impl Parser {
             children.push(SyntaxElement::Node(self.parse_type_parameter_list()));
         }
 
-        // Primary constructor parameter list `(string name)` (C# 9 records, C# 12 classes/structs)
+        // Primary constructor parameter list `(string name)` (C# 9 records, C# 12 classes/structs),
+        // or the case types of a union `(Cat, Dog)`, which need no name.
         if self.at(SyntaxKind::OpenParen) {
-            children.push(SyntaxElement::Node(self.parse_parameter_list()));
+            children.push(SyntaxElement::Node(if kind == SyntaxKind::UnionDeclaration {
+                self.parse_lambda_parameter_list()
+            } else {
+                self.parse_parameter_list()
+            }));
         }
 
         // Base list `: Base(args), IInterface`
@@ -3439,6 +3456,10 @@ impl Parser {
     fn parse_break_statement(&mut self) -> SyntaxNode {
         let mut children = Vec::new();
         self.expect_text("break", "expected 'break'", &mut children);
+        // C# 15 `break label;`
+        if self.at_ident_like() {
+            self.bump_into(&mut children);
+        }
         self.expect_kind(SyntaxKind::Semicolon, "expected ';' after break", &mut children);
         SyntaxNode::new(SyntaxKind::BreakStatement, children)
     }
@@ -3446,6 +3467,10 @@ impl Parser {
     fn parse_continue_statement(&mut self) -> SyntaxNode {
         let mut children = Vec::new();
         self.expect_text("continue", "expected 'continue'", &mut children);
+        // C# 15 `continue label;`
+        if self.at_ident_like() {
+            self.bump_into(&mut children);
+        }
         self.expect_kind(SyntaxKind::Semicolon, "expected ';' after continue", &mut children);
         SyntaxNode::new(SyntaxKind::ContinueStatement, children)
     }
@@ -4450,10 +4475,12 @@ impl Parser {
             self.expect_kind(SyntaxKind::CloseParen, "expected ')'", &mut children);
             return SyntaxElement::Node(SyntaxNode::new(SyntaxKind::TypeOfExpression, children));
         }
-        if (self.at_kw("checked") || self.at_kw("unchecked")) && self.at_n(1, SyntaxKind::OpenParen)
+        // C# 15 (preview) `unsafe(expr)`, parsed like `checked(expr)`.
+        if (self.at_kw("checked") || self.at_kw("unchecked") || self.at_kw("unsafe"))
+            && self.at_n(1, SyntaxKind::OpenParen)
         {
             let mut children = Vec::new();
-            self.bump_into(&mut children); // checked / unchecked
+            self.bump_into(&mut children); // checked / unchecked / unsafe
             self.bump_into(&mut children); // (
             let expr = self.parse_expression();
             children.push(expr);

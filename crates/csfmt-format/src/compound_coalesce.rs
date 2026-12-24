@@ -390,6 +390,7 @@ fn is_type_declaration(kind: SyntaxKind) -> bool {
         kind,
         SyntaxKind::ClassDeclaration
             | SyntaxKind::StructDeclaration
+            | SyntaxKind::UnionDeclaration
             | SyntaxKind::RecordDeclaration
             | SyntaxKind::InterfaceDeclaration
     )
@@ -562,6 +563,7 @@ impl<'c, 'a> Binder<'c, 'a> {
                     n.kind,
                     SyntaxKind::ClassDeclaration
                         | SyntaxKind::StructDeclaration
+                        | SyntaxKind::UnionDeclaration
                         | SyntaxKind::RecordDeclaration
                         | SyntaxKind::InterfaceDeclaration
                         | SyntaxKind::EnumDeclaration
@@ -901,6 +903,7 @@ impl<'c, 'a> Binder<'c, 'a> {
                 }
                 SyntaxKind::ClassDeclaration
                 | SyntaxKind::StructDeclaration
+                | SyntaxKind::UnionDeclaration
                 | SyntaxKind::RecordDeclaration
                 | SyntaxKind::InterfaceDeclaration
                 | SyntaxKind::EnumDeclaration

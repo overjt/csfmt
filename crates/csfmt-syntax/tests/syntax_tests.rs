@@ -251,7 +251,7 @@ var naïve_变量 = @class;
         "var", "async", "await", "record", "init", "required", "file", "scoped", "global",
         "partial", "where", "get", "set", "add", "remove", "yield", "from", "select", "orderby",
         "group", "join", "into", "let", "when", "and", "or", "not", "with", "nameof", "nint",
-        "nuint", "extension",
+        "nuint", "extension", "union",
     ] {
         let t = tokenize(kw);
         assert_eq!(
@@ -1311,6 +1311,42 @@ static class PolyfillAndExtensions
         3
     );
     assert_eq!(count_descendants(root, SyntaxKind::ConstructorDeclaration), 0);
+}
+
+#[test]
+fn parses_csharp_15_unions_labeled_jumps_and_unsafe_expressions() {
+    let src = r#"
+public union Pet(Cat, Dog, Bird);
+public partial union Shape<T>(Circle, (int a, int b), List<T>?) where T : class
+{
+    public double Area => 0;
+}
+internal union Empty { }
+class C
+{
+    union Inner(int, long);
+    int union;
+    void M()
+    {
+        var union = 1;
+        union.ToString();
+        List<int> a = [with(capacity: 2), 1];
+        outer: for (;;)
+        {
+            if (union > 0) break outer;
+            continue outer;
+        }
+        var x = unsafe(*p);
+    }
+}
+"#;
+    let parsed = assert_clean_parse(src);
+    let root = parsed.syntax();
+    assert!(SyntaxKind::UnionDeclaration.is_type_declaration());
+    assert_eq!(count_descendants(root, SyntaxKind::UnionDeclaration), 4);
+    assert_eq!(count_descendants(root, SyntaxKind::FieldDeclaration), 1);
+    assert_eq!(count_descendants(root, SyntaxKind::BreakStatement), 1);
+    assert_eq!(count_descendants(root, SyntaxKind::ContinueStatement), 1);
 }
 
 #[test]

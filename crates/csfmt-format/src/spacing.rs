@@ -617,9 +617,9 @@ fn desired_spacing(
     // -------------------------------------------------------------------------
     // 5. Parentheses in expressions, control-flow conditions, and other forms
     // -------------------------------------------------------------------------
-    // `checked(x)` / `unchecked(x)` (parsed as a parenthesized expression led by the keyword)
-    // is a CheckedExpression in Roslyn: no parenthesis option, TokenBasedFormattingRule
-    // leaves no space inside.
+    // `checked(x)` / `unchecked(x)` / C# 15 `unsafe(x)` (parsed as a parenthesized expression
+    // led by the keyword) is a CheckedExpression / UnsafeExpression in Roslyn: no parenthesis
+    // option, TokenBasedFormattingRule leaves no space inside.
     if (prev.kind == SyntaxKind::OpenParen
         && prev_pk == SyntaxKind::ParenthesizedExpression
         && is_checked_expression(cst, prev_parent))
@@ -1370,6 +1370,7 @@ fn is_method_like_decl(parent_kind: Option<SyntaxKind>) -> bool {
                 | SyntaxKind::OperatorDeclaration
                 | SyntaxKind::ClassDeclaration
                 | SyntaxKind::StructDeclaration
+                | SyntaxKind::UnionDeclaration
                 | SyntaxKind::RecordDeclaration
                 | SyntaxKind::InterfaceDeclaration
                 | SyntaxKind::ExtensionDeclaration
@@ -1593,11 +1594,11 @@ fn is_ref_keyword_argument_list(cst: &CstIndex<'_>, list: usize) -> bool {
         })
 }
 
-/// A `checked(...)` / `unchecked(...)` expression, which the parser builds as a
-/// `ParenthesizedExpression` whose first token is the keyword.
+/// A `checked(...)` / `unchecked(...)` / `unsafe(...)` expression, which the parser builds as
+/// a `ParenthesizedExpression` whose first token is the keyword.
 fn is_checked_expression(cst: &CstIndex<'_>, node_id: usize) -> bool {
     let first = cst.tokens[cst.nodes[node_id].first_tok].token;
-    first.is_keyword("checked") || first.is_keyword("unchecked")
+    first.is_keyword("checked") || first.is_keyword("unchecked") || first.is_keyword("unsafe")
 }
 
 fn is_predefined_type_keyword(text: &str) -> bool {
