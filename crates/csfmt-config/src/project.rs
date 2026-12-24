@@ -1612,9 +1612,21 @@ fn expand_msbuild_vars_for_path(
     project_dir: &Path,
     props: &BTreeMap<String, String>,
 ) -> String {
-    let file_dir_slash = dir_with_trailing_slash(file_dir);
+    // MSBuild's directory properties are absolute. Expanding them to a relative directory
+    // (a workspace given as a relative path) would make callers join the importing file's
+    // directory twice (`samples/samples/../Directory.Build.props`).
+    let absolute = |dir: &Path| {
+        if is_absolute_or_drive_path(dir) {
+            dir.to_path_buf()
+        } else {
+            std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf())
+        }
+    };
+    let file_dir = absolute(file_dir);
+    let project_dir = absolute(project_dir);
+    let file_dir_slash = dir_with_trailing_slash(&file_dir);
     let project_dir_str = project_dir.to_string_lossy().replace('\\', "/");
-    let project_dir_slash = dir_with_trailing_slash(project_dir);
+    let project_dir_slash = dir_with_trailing_slash(&project_dir);
 
     let mut s = raw.trim().to_string();
     for needle in [

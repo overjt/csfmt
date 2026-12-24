@@ -1921,6 +1921,44 @@ EndProject
     }
 
     #[test]
+    fn imports_through_this_file_directory_resolve_for_relative_workspace_paths() {
+        // MiniProfiler: `samples/Directory.Build.props` imports
+        // `$(MSBuildThisFileDirectory)..\Directory.Build.props`, which sets `LangVersion`
+        // and `DefineConstants`. Given as a relative path (`csfmt style MiniProfiler.sln`),
+        // the import was joined to `samples/` twice and missed.
+        // A directory under the current one, so the path is relative without `..`.
+        let rel_root = PathBuf::from(format!("csfmt_config_test_{}_relative_imports", std::process::id()));
+        let _ = std::fs::remove_dir_all(&rel_root);
+        let tmp = TempDirGuard(std::env::current_dir().expect("cwd").join(&rel_root));
+        tmp.write(
+            "Directory.Build.props",
+            "<Project><PropertyGroup><LangVersion>latest</LangVersion><DefineConstants>$(DefineConstants);ROOT_PROPS</DefineConstants></PropertyGroup></Project>",
+        );
+        tmp.write(
+            "samples/Directory.Build.props",
+            "<Project><Import Project=\"$(MSBuildThisFileDirectory)..\\Directory.Build.props\" /></Project>",
+        );
+        tmp.write("samples/App/A.cs", "class A {}");
+        tmp.write(
+            "samples/App/App.csproj",
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net472</TargetFramework></PropertyGroup></Project>",
+        );
+        let abs = tmp.0.join("samples/App/App.csproj");
+        let relative = rel_root.join("samples/App/App.csproj");
+        for path in [abs.clone(), relative] {
+            let discovery = WorkspaceTarget::discover(&path).expect("discover");
+            let proj = &discovery.projects[0];
+            assert_eq!(proj.language_version, LATEST_LANGUAGE_VERSION, "{}", path.display());
+            assert!(
+                proj.preprocessor_symbols.iter().any(|s| s == "ROOT_PROPS"),
+                "{}: {:?}",
+                path.display(),
+                proj.preprocessor_symbols
+            );
+        }
+    }
+
+    #[test]
     fn discovers_sdk_csproj_with_compile_remove_excludes_globals_and_metadata() {
         let tmp = TempDirGuard::new("sdk_csproj");
         tmp.write("Shared/SharedUtil.cs", "class SharedUtil {}");
