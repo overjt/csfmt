@@ -204,8 +204,10 @@ mod tests {
     fn extensions_and_full_paths_follow_dotnet() {
         assert_eq!(extension_of("/a/b/S.SLNF"), "slnf");
         assert_eq!(extension_of("/a/b/"), "");
-        assert_eq!(full_path(Path::new("/w"), "x/../y/P.csproj"), "/w/y/P.csproj");
-        assert_eq!(full_path(Path::new("/w"), "nodir/"), "/w/nodir/");
+        // The platform's separators, like Path.GetFullPath.
+        let full = |raw| full_path(Path::new("/w"), raw).replace('\\', "/");
+        assert_eq!(full("x/../y/P.csproj"), "/w/y/P.csproj");
+        assert_eq!(full("nodir/"), "/w/nodir/");
         assert_eq!(
             find_file("/nowhere/nodir/").unwrap_err().0,
             "The file '' does not appear to be a valid project or solution file."
