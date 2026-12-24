@@ -172,7 +172,12 @@ pub(crate) fn apply_style_rules(
     step!(apply_prefer_switch_expression, "IDE0066", "Convert switch statement to expression.");
 
     // 20. Expression-bodied members (methods, ctors, operators, properties, indexers, accessors) (IDE0021..IDE0027)
-    step!(apply_expression_bodied_members, "IDE0022", "Use preferred member body style.");
+    if after_fix.is_some() {
+        // `dotnet format style`: one fix-all pass per diagnostic id, each with its cleanup.
+        current = crate::expression_body::apply_expression_body_rules(&current, options, tracker.as_deref_mut());
+    } else {
+        step!(apply_expression_bodied_members, "IDE0022", "Use preferred member body style.");
+    }
 
     // 21. Prefer braces on control-flow statements (`if`, `else`, `for`, `foreach`, `while`, `do`) (IDE0011)
     step!(apply_prefer_braces, "IDE0011", "Add braces.");
