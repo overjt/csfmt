@@ -249,9 +249,21 @@ pub(crate) fn format_around_edits_with(
         let a_text = after_tokens.gap_text(after, k);
         if touched[k] {
             let f_text = formatted_tokens.gap_text(&formatted, k);
-            let elastic = (k > 0 && is_new[k - 1]) || (k < n && is_new[k]);
+            // A modifier a fix inserts first (IDE0040, IDE0036) takes over the leading trivia
+            // of the declaration's first token: that gap is original trivia, not elastic, and
+            // keeps its text unless formatting changes it.
+            let carried = k < n
+                && is_new[k]
+                && !(k > 0 && is_new[k - 1])
+                && is_modifier(&after_tokens.tokens[k].1)
+                && matched
+                    .get(k + 1)
+                    .copied()
+                    .flatten()
+                    .is_some_and(|o| before_tokens.gap_text(before, o) == a_text);
+            let elastic = !carried && ((k > 0 && is_new[k - 1]) || (k < n && is_new[k]));
             let mut gap = if elastic || normalize_line_endings(f_text, "\n") != normalize_line_endings(a_text, "\n") {
-                rewrite_newlines(f_text, newline)
+                rewrite_newlines(f_text, newline, a_text)
             } else {
                 a_text.to_string()
             };
@@ -296,6 +308,15 @@ impl TokensAndGaps {
     }
 }
 
+fn is_modifier(token: &str) -> bool {
+    matches!(
+        token,
+        "public" | "private" | "protected" | "internal" | "file" | "static" | "extern" | "new"
+            | "virtual" | "abstract" | "sealed" | "override" | "readonly" | "unsafe" | "required"
+            | "volatile" | "async" | "partial" | "const"
+    )
+}
+
 /// The tokens of `text` (without the end-of-file token) and their ranges.
 fn tokens_and_gaps(text: &str, options: &FormatOptions) -> Option<TokensAndGaps> {
     let parse = parse_source(text, options);
@@ -333,8 +354,17 @@ fn closes_do_body(tokens: &TokensAndGaps, index: usize) -> bool {
     tokens.parents.get(index) == Some(&SyntaxKind::DoStatement)
 }
 
-/// Writes every line break of `gap` outside comments with `newline`.
-fn rewrite_newlines(gap: &str, newline: &str) -> String {
+/// Writes every line break of `gap` outside comments with `newline`, but those of the
+/// documentation comment lines, which keep their `original` line breaks.
+fn rewrite_newlines(gap: &str, newline: &str, original: &str) -> String {
+    // The line breaks of the documentation comment lines of the unformatted gap, in order.
+    let mut doc_breaks = original
+        .match_indices("///")
+        .filter(|&(p, _)| is_doc_comment_line(&original[p..]) && !original[..p].ends_with('/'))
+        .map(|(p, _)| {
+            let end = original[p..].find(['\r', '\n']).map_or(original.len(), |q| p + q);
+            &original[end..end + line_break_len(&original[end..])]
+        });
     let mut out = String::with_capacity(gap.len() + 4);
     let bytes = gap.as_bytes();
     let mut i = 0;
@@ -344,8 +374,15 @@ fn rewrite_newlines(gap: &str, newline: &str) -> String {
             out.push_str(&gap[i..end]);
             i = end;
         } else if gap[i..].starts_with("//") {
-            let end = gap[i..].find(['\r', '\n']).map_or(gap.len(), |p| i + p);
+            let mut end = gap[i..].find(['\r', '\n']).map_or(gap.len(), |p| i + p);
             out.push_str(&gap[i..end]);
+            if is_doc_comment_line(&gap[i..]) {
+                // A documentation comment is structured trivia that the formatter does not
+                // rewrite: its lines keep their line breaks.
+                let len = line_break_len(&gap[end..]);
+                out.push_str(doc_breaks.next().unwrap_or(&gap[end..end + len]));
+                end += len;
+            }
             i = end;
         } else if bytes[i] == b'\r' {
             i += if bytes.get(i + 1) == Some(&b'\n') { 2 } else { 1 };
@@ -388,4 +425,19 @@ fn ensure_blank_line(gap: &str, newline: &str) -> String {
     let indent_start = gap.rfind(['\n', '\r']).map_or(0, |p| p + 1);
     let (head, indent) = gap.split_at(indent_start);
     format!("{head}{newline}{indent}")
+}
+
+/// `///` starts a single-line documentation comment (`////` is a regular comment).
+fn is_doc_comment_line(text: &str) -> bool {
+    text.starts_with("///") && !text.starts_with("////")
+}
+
+fn line_break_len(text: &str) -> usize {
+    if text.starts_with("\r\n") {
+        2
+    } else if text.starts_with(['\r', '\n']) {
+        1
+    } else {
+        0
+    }
 }

@@ -14797,3 +14797,26 @@ fn code_style_compound_assignment_of_one_is_increment_or_decrement() {
     let input = "enum E { A, B }\nclass C\n{\n    const int One = 1;\n    int f; long l; double d; decimal m; string s = \"\"; E e; char c; float g;\n    int P { get; set; }\n    void M(int p, uint u)\n    {\n        var v = 0;\n        f = f + 1;\n        f = f - 1;\n        l = l + 1L;\n        l = l + 1;\n        d = d + 1.0;\n        d = d + 1;\n        m = m + 1m;\n        s = s + 1;\n        e = e + 1;\n        g = g + 1f;\n        p = p + 1;\n        u = u + 1u;\n        v = v + 1;\n        P = P + 1;\n        f = f + One;\n        f = f + 0x1;\n        f = f + -1;\n        f = f - -1;\n        f = f + 2;\n        f = f + (1);\n    }\n}\n";
     assert_eq!(format_str_with_mode(input, &options, FormatMode::CodeStyle).formatted, "enum E { A, B }\nclass C\n{\n    const int One = 1;\n    int f; long l; double d; decimal m; string s = \"\"; E e; char c; float g;\n    int P { get; set; }\n    void M(int p, uint u)\n    {\n        var v = 0;\n        f++;\n        f--;\n        l++;\n        l++;\n        d++;\n        d++;\n        m++;\n        s++;\n        e++;\n        g++;\n        p++;\n        u++;\n        v++;\n        P++;\n        f += One;\n        f++;\n        f--;\n        f++;\n        f += 2;\n        f++;\n    }\n}\n");
 }
+
+#[test]
+fn code_style_modifier_takes_over_the_declaration_trivia_and_keeps_its_line_breaks() {
+    // Bogus (`end_of_line = crlf`, LF files): IDE0040's `public` takes the member's leading
+    // trivia; where the indentation already fits, dotnet leaves those line breaks alone.
+    assert_code_style(
+        "namespace N;\n\npublic interface I\n{\n   /// <summary>\n   /// x\n   /// </summary>\n   void M();\n\n   // c\n   void K();\n}\n\nclass C\n{\n   int x;\n}\n",
+        "namespace N;\n\npublic interface I\n{\n   /// <summary>\n   /// x\n   /// </summary>\n   public void M();\n\n   // c\n   public void K();\n}\n\ninternal class C\n{\n   private int x;\n}\n",
+        "indent_size = 3\nend_of_line = crlf\ndotnet_style_require_accessibility_modifiers = always:warning\ndotnet_diagnostic.IDE0040.severity = warning",
+    );
+}
+
+#[test]
+fn code_style_reindented_gaps_keep_the_line_breaks_of_documentation_comments() {
+    // A gap the fix cleanup reindents takes the configured newline, but the lines of a
+    // documentation comment (structured trivia) keep theirs.
+    assert_code_style(
+        "namespace N\n{\n   class C\n   {\n      /// <summary>\n      /// x\n      /// </summary>\n      int x;\n\n      void M() { }\n\n\n    int y;\n   }\n}\n",
+        "namespace N\n{\r\n    internal class C\n   {\r\n        /// <summary>\n        /// x\n        /// </summary>\n        private int x;\r\n\r\n        private void M() { }\r\n\r\n\r\n        private int y;\n   }\n}\n",
+        "end_of_line = crlf\ndotnet_style_require_accessibility_modifiers = always:warning\ndotnet_diagnostic.IDE0040.severity = warning",
+    );
+}
+
