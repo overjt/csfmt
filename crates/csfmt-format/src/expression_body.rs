@@ -1250,11 +1250,20 @@ fn trim_trailing_whitespace(text: &mut String) {
 /// when no line break precedes the comment); before a directive, one line break and the
 /// trivia as it is. `None` when `next` does not start a member.
 fn gap_after_member_close(cx: &Cx<'_>, next: &SyntaxToken, member_indent: usize) -> Option<String> {
-    if matches!(next.kind, SyntaxKind::CloseBrace | SyntaxKind::Eof) {
+    if next.kind == SyntaxKind::Eof {
         return None;
     }
     let nl = cx.newline;
     let leading = &next.leading_trivia;
+    // The container's `}`: its comments and directives keep their lines after one line
+    // break; with nothing but whitespace, the `}` goes on the next line.
+    if next.kind == SyntaxKind::CloseBrace {
+        if leading.iter().any(|t| !is_ws_or_eol(t)) {
+            return Some(format!("{nl}{}", trivia_text(leading)));
+        }
+        let indentation = cx.indentation(member_indent.saturating_sub(cx.unit()));
+        return Some(format!("{nl}{indentation}"));
+    }
     // A member that does not start its line gets the indentation of the members.
     let indentation = match leading.last() {
         Some(t) if t.kind == SyntaxKind::Whitespace && leading.iter().any(|t| t.kind == SyntaxKind::EndOfLine) => {

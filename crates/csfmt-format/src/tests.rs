@@ -16562,3 +16562,112 @@ fn code_style_block_bodies_keep_the_line_break_of_a_following_doc_comment() {
         "end_of_line = crlf\ncsharp_style_expression_bodied_constructors = false:warning\ndotnet_diagnostic.IDE0021.severity = warning",
     );
 }
+
+/// After a member's new `}`, the comments and directives before the container's `}` keep
+/// their lines; with only whitespace there, the `}` follows on the next line.
+#[test]
+fn code_style_block_bodies_keep_the_trivia_before_the_container_brace() {
+    assert_code_style(
+        r#"class A
+{
+    #region R1
+    public int M() => 1;
+
+    #endregion
+}
+class B
+{
+    public int M() => 1;
+
+}
+class C
+{
+    public int M() => 1;
+    // c
+}
+class D
+{
+    public int M() => 1;
+
+    // c
+
+}
+class E
+{
+    #region R
+    public int M() => 1;
+    #endregion
+}
+class F
+{
+    public int M() => 1;
+
+
+    #region R
+    #endregion
+}
+"#,
+        r#"class A
+{
+    #region R1
+    public int M()
+    {
+        return 1;
+    }
+
+    #endregion
+}
+class B
+{
+    public int M()
+    {
+        return 1;
+    }
+}
+class C
+{
+    public int M()
+    {
+        return 1;
+    }
+    // c
+}
+class D
+{
+    public int M()
+    {
+        return 1;
+    }
+
+    // c
+
+}
+class E
+{
+    #region R
+    public int M()
+    {
+        return 1;
+    }
+    #endregion
+}
+class F
+{
+    public int M()
+    {
+        return 1;
+    }
+
+
+    #region R
+    #endregion
+}
+"#,
+        r#"csharp_style_expression_bodied_methods = false:warning
+csharp_style_expression_bodied_properties = false:warning
+csharp_style_expression_bodied_accessors = false:warning
+dotnet_diagnostic.IDE0022.severity = warning
+dotnet_diagnostic.IDE0025.severity = warning
+dotnet_diagnostic.IDE0027.severity = warning"#,
+    );
+}
