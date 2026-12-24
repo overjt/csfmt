@@ -27,6 +27,7 @@
 //! - `csharp_style_prefer_switch_expression` (`IDE0066`)
 //! - `csharp_style_expression_bodied_*` (`IDE0021`..`IDE0027`)
 //! - `csharp_prefer_braces` (`IDE0011`)
+//! - `csharp_prefer_simple_using_statement` (`IDE0063`)
 
 use std::collections::{HashMap, HashSet};
 
@@ -176,6 +177,21 @@ pub(crate) fn apply_style_rules(
 
     // 21. Prefer braces on control-flow statements (`if`, `else`, `for`, `foreach`, `while`, `do`) (IDE0011)
     step!(apply_prefer_braces, "IDE0011", "Add braces.");
+
+    // 22. Simple using statements (`using (var x = e) { ... }` -> `using var x = e; ...`) (IDE0063)
+    let (next, expanded) = crate::simple_using::apply_simple_using_statement(&current, options);
+    if next != current {
+        // The fix annotates the new statements with `Formatter.Annotation`: they are
+        // formatted in full.
+        let next = match after_fix {
+            Some(_) => crate::code_style::format_around_edits_with(&current, &next, options, &expanded),
+            None => next,
+        };
+        if let Some(t) = tracker.as_deref_mut() {
+            t.record_rule(&current, &next, "IDE0063", "Use simple 'using' statement.");
+        }
+        current = next;
+    }
 
     current
 }

@@ -417,6 +417,8 @@ pub struct FormatOptions {
     pub prefer_not_pattern: Option<bool>,
     pub prefer_compound_assignment: Option<bool>,
     pub prefer_switch_expression: Option<bool>,
+    /// `csharp_prefer_simple_using_statement` (IDE0063).
+    pub prefer_simple_using_statement: Option<bool>,
     pub readonly_field: Option<bool>,
     pub explicit_tuple_names: Option<bool>,
     pub qualification_for_field: Option<bool>,
@@ -561,6 +563,7 @@ impl Default for FormatOptions {
             prefer_not_pattern: None,
             prefer_compound_assignment: None,
             prefer_switch_expression: None,
+            prefer_simple_using_statement: None,
             readonly_field: None,
             explicit_tuple_names: None,
             qualification_for_field: None,
@@ -735,6 +738,7 @@ impl FormatOptions {
         fill(&mut o.prefer_not_pattern, true);
         fill(&mut o.prefer_compound_assignment, true);
         fill(&mut o.prefer_switch_expression, true);
+        fill(&mut o.prefer_simple_using_statement, true);
         fill(&mut o.readonly_field, true);
         fill(&mut o.explicit_tuple_names, true);
         fill(&mut o.qualification_for_field, false);
@@ -964,6 +968,9 @@ impl FormatOptions {
             }
             "csharp_style_prefer_switch_expression" => {
                 matched = assign_opt_bool(&mut self.prefer_switch_expression, val);
+            }
+            "csharp_prefer_simple_using_statement" => {
+                matched = assign_opt_bool(&mut self.prefer_simple_using_statement, val);
             }
             "dotnet_style_readonly_field" => {
                 matched = assign_opt_bool(&mut self.readonly_field, val);
@@ -1206,7 +1213,7 @@ pub fn default_rule_severity(rule_id: &str) -> Severity {
     match rule_id.to_ascii_uppercase().as_str() {
         "IDE0016" | "IDE0017" | "IDE0018" | "IDE0019" | "IDE0020" | "IDE0028" | "IDE0029"
         | "IDE0030" | "IDE0031" | "IDE0033" | "IDE0038" | "IDE0044" | "IDE0054" | "IDE0056"
-        | "IDE0057" | "IDE0066" | "IDE0074" | "IDE0083" | "IDE1005" => Severity::Suggestion,
+        | "IDE0057" | "IDE0063" | "IDE0066" | "IDE0074" | "IDE0083" | "IDE1005" => Severity::Suggestion,
         _ => Severity::Silent,
     }
 }

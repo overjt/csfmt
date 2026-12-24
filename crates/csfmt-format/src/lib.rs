@@ -24,6 +24,7 @@ mod organize_imports;
 mod patterns;
 mod razor;
 mod rewritten_trivia;
+mod simple_using;
 mod suppression;
 mod spacing;
 mod style;
