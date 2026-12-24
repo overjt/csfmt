@@ -290,6 +290,62 @@ pub(crate) fn format_around_edits_with(
     out
 }
 
+/// Formats the nodes of `text` at `ranges` (nodes a fix annotates with
+/// `Formatter.Annotation` and whose trivia it keeps, none of it elastic): the gap before
+/// each token that starts in a range is formatted, and rewritten (with Roslyn's newline)
+/// only when formatting changes it, or when it holds comments, ends a line and the file
+/// indents with tabs. Every other gap keeps its text.
+pub(crate) fn format_spans(text: &str, options: &FormatOptions, ranges: &[(usize, usize)]) -> String {
+    let Some(tokens) = tokens_and_gaps(text, options) else {
+        return text.to_string();
+    };
+    let n = tokens.tokens.len();
+    let touched: Vec<bool> = (0..=n)
+        .map(|k| {
+            let start = tokens.ranges.get(k).map_or(text.len(), |r| r.0);
+            ranges.iter().any(|&(s, e)| s <= start && start < e)
+        })
+        .collect();
+    if !touched.iter().any(|&t| t) {
+        return text.to_string();
+    }
+    let mut ws_options = options.clone();
+    ws_options.insert_final_newline = None;
+    ws_options.charset = csfmt_config::Charset::Preserve;
+    let formatted = crate::format_impl(text, &ws_options, FormatMode::Whitespace, true).formatted;
+    let formatted = formatted.strip_prefix('\u{feff}').unwrap_or(&formatted).to_string();
+    let Some(formatted_tokens) = tokens_and_gaps(&formatted, options) else {
+        return text.to_string();
+    };
+    if formatted_tokens.tokens.len() != n {
+        return text.to_string();
+    }
+    let newline = fallback_newline(options);
+    let tabs = options.indent_style == csfmt_config::IndentStyle::Tab;
+    let mut out = String::with_capacity(text.len() + 64);
+    for (k, &touched) in touched.iter().enumerate() {
+        let a_text = tokens.gap_text(text, k);
+        let f_text = formatted_tokens.gap_text(&formatted, k);
+        // A gap with comments or directives that ends a line is always rebuilt when the file
+        // indents with tabs (`ComplexTrivia.ShouldFormat`): its line breaks are rewritten.
+        let complex_on_tabs = tabs
+            && a_text.contains(['\n', '\r'])
+            && (a_text.contains("//") || a_text.contains("/*") || a_text.contains('#'));
+        if touched
+            && (complex_on_tabs || normalize_line_endings(f_text, "\n") != normalize_line_endings(a_text, "\n"))
+        {
+            out.push_str(&rewrite_newlines(f_text, newline, a_text));
+        } else {
+            out.push_str(a_text);
+        }
+        if k < n {
+            let (s, e) = tokens.ranges[k];
+            out.push_str(&text[s..e]);
+        }
+    }
+    out
+}
+
 struct TokensAndGaps {
     tokens: Vec<(SyntaxKind, String)>,
     /// Byte range of each token.

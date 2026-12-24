@@ -14975,3 +14975,144 @@ fn code_style_simple_using_statement_trivia_variations() {
         "end_of_line = crlf\nindent_style = tab\ncsharp_prefer_simple_using_statement = true:warning\ndotnet_diagnostic.IDE0063.severity = warning",
     );
 }
+
+#[test]
+fn code_style_moved_outside_usings_keep_their_trivia() {
+    assert_code_style(
+        "//\n// Copyright\n//\n\nnamespace N\n{\n    using System;\n    using System.IO;\n\n    class A { }\n}\n",
+        "//\r\n// Copyright\r\n//\r\n\r\nusing System;\r\nusing System.IO;\n\r\nnamespace N\n{\n    class A { }\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "#region License\n// x\n#endregion\n\nnamespace N;\n\nusing System;\nusing System.Text;\n\n/// <summary>s</summary>\nclass B { }\n",
+        "\nusing System;\nusing System.Text;\n\r\n#region License\n// x\n#endregion\n\nnamespace N;\n/// <summary>s</summary>\nclass B { }\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "namespace N\n{\n    using System;\n    namespace Inner\n    {\n        using System.IO;\n\n        class D { }\n    }\n}\n",
+        "using System;\r\nusing System.IO;\n\r\nnamespace N\n{\n    namespace Inner\n    {\n        class D { }\n    }\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "// h\nnamespace N1\n{\n    using System;\n    class E1 { }\n}\n\nnamespace N2\n{\n\n    using System.IO;\n\n\n    class E2 { }\n}\n",
+        "// h\r\nusing System;\r\n\r\nusing System.IO;\n\r\nnamespace N1\n{\n    class E1 { }\n}\n\nnamespace N2\n{\n    class E2 { }\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "\n\n// not banner\nnamespace N\n{\n    using System;\n    class F { }\n}\n",
+        "using System;\n\n\n// not banner\nnamespace N\n{\n    class F { }\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+}
+
+#[test]
+fn code_style_moved_inside_usings_keep_their_trivia() {
+    assert_code_style(
+        "//\n// Copyright\n//\n\nusing System;\nusing System.IO;\n\nnamespace N\n{\n    class A { }\n}\n",
+        "//\n// Copyright\n//\n\nnamespace N\n{\r\n    using System;\r\n    using System.IO;\n\r\n    class A { }\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "#region License\n// x\n#endregion\n\nusing System;\nusing System.Text;\n\nnamespace N;\n\n/// <summary>s</summary>\nclass B { }\n",
+        "namespace N;\n#region License\n// x\n#endregion\n\nusing System;\nusing System.Text;\n\n/// <summary>s</summary>\nclass B { }\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "global using System.Buffers;\nusing System;\n\nnamespace N\n{\n    using System.Linq;\n\n    class C { }\n}\n",
+        "global using System.Buffers;\n\nnamespace N\n{\r\n    using System;\n    using System.Linq;\n\n    class C { }\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "// a\nusing System; // t\n// b\nusing System.IO;\nnamespace N;\nclass D { }\n",
+        "// a\nnamespace N;\r\n\r\nusing System; // t\n// b\nusing System.IO;\n\r\nclass D { }\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "using System;\n\n\nnamespace N\n{\n    // lead\n    class E { }\n}\n",
+        "namespace N\n{\r\n    using System;\n\r\n    // lead\n    class E { }\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "using System;\nnamespace N\n{\n}\n",
+        "namespace N\n{\r\n    using System;\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "using System;\nnamespace N\n{\n    namespace M { class G { } }\n}\n",
+        "using System;\nnamespace N\n{\n    namespace M { class G { } }\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+}
+
+#[test]
+fn code_style_moved_usings_take_directives_aliases_and_duplicates() {
+    assert_code_style(
+        "namespace N\n{\n\t#region usings\n\tusing System;\n\tusing System.IO;\n\t#endregion\n\n\tclass A { }\n}\n",
+        "#region usings\nusing System;\nusing System.IO;\n\r\nnamespace N\n{\n\t#endregion\n\n\tclass A { }\n}\n",
+        "indent_style = tab\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "namespace N;\n#pragma warning disable CS1591\nusing System;\n#pragma warning restore CS1591\nclass B { }\n",
+        "#pragma warning disable CS1591\nusing System;\n\r\nnamespace N;\n#pragma warning restore CS1591\nclass B { }\n",
+        "indent_style = tab\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "namespace N\n{\n\tusing X = System.Collections.Generic.List<int>;\n\tusing static System.Math;\n\n\n\tclass C { }\n}\n",
+        "using X = System.Collections.Generic.List<int>;\nusing static System.Math;\n\r\nnamespace N\n{\n\tclass C { }\n}\n",
+        "indent_style = tab\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "[assembly: System.CLSCompliant(true)]\nnamespace N\n{\n\tusing System;\n\tclass D { }\n}\n",
+        "using System;\n[assembly: System.CLSCompliant(true)]\n\r\nnamespace N\n{\n\tclass D { }\n}\n",
+        "indent_style = tab\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "namespace N\n{\n\tusing System;\n\tusing System;\n\tclass E { }\n}\n",
+        "using System;\n\r\nnamespace N\n{\n\tclass E { }\n}\n",
+        "indent_style = tab\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "namespace N { using System; class F { } }\n",
+        "using System;\nnamespace N { class F { } }\n",
+        "indent_style = tab\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "using System;\nnamespace N\n{\n\tusing System.IO;\n}\nnamespace M\n{\n\tusing System.Linq;\n\tclass H { }\n}\n",
+        "using System;\nusing System.IO;\nusing System.Linq;\n\r\nnamespace N\n{\n}\nnamespace M\n{\n\tclass H { }\n}\n",
+        "indent_style = tab\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+}
+
+#[test]
+fn code_style_moved_usings_rewrite_line_breaks_of_gaps_with_comments() {
+    assert_code_style(
+        "using System;\n\nnamespace FluentFTP {\n    /// <summary>\n    /// s\n    /// </summary>\n    enum B { }\n}\n",
+        "namespace FluentFTP {\r\n    using System;\n\r\n    /// <summary>\n    /// s\n    /// </summary>\n    enum B { }\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "using System;\n\nnamespace FluentFTP {\n    #region r\n    // c\n    enum B { }\n    #endregion\n}\n",
+        "namespace FluentFTP {\r\n    using System;\n\r\n    #region r\n    // c\n    enum B { }\n    #endregion\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "namespace N\n{\n\tusing System;\n\n\t#region r\n\t// c\n\tclass C { }\n\t#endregion\n}\n",
+        "using System;\n\r\nnamespace N\n{\n\t#region r\n\t// c\n\tclass C { }\n\t#endregion\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning\nindent_style = tab",
+    );
+    assert_code_style(
+        "using System; // c\nnamespace N\n{\n    class A { }\n}\n",
+        "namespace N\n{\r\n\tusing System; // c\r\n\r\n\tclass A { }\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning\nindent_style = tab",
+    );
+    assert_code_style(
+        "using System;\n\nnamespace FluentFTP {\n\t/// <summary>\n\t/// s\n\t/// </summary>\n\tenum B { }\n}\n",
+        "namespace FluentFTP {\r\n\tusing System;\r\n\r\n\t/// <summary>\n\t/// s\n\t/// </summary>\n\tenum B { }\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning\nindent_style = tab",
+    );
+    assert_code_style(
+        "using System;\r\n\r\nnamespace N {\r\n\t// x\r\n\tclass D { }\r\n}\r\n",
+        "namespace N {\r\n\tusing System;\r\n\r\n\t// x\r\n\tclass D { }\r\n}\r\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning\nindent_style = tab",
+    );
+}
