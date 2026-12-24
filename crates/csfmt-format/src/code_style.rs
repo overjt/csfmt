@@ -127,6 +127,19 @@ pub(crate) fn format_around_edits_with(
     options: &FormatOptions,
     formatted_nodes: &[(usize, usize)],
 ) -> String {
+    format_around_edits_pinned(before, after, options, formatted_nodes, &[])
+}
+
+/// [`format_around_edits_with`], but the gaps before the tokens of `after` that start in
+/// one of the `pinned` byte ranges keep their text: the fix already wrote them as the
+/// cleanup formats them.
+pub(crate) fn format_around_edits_pinned(
+    before: &str,
+    after: &str,
+    options: &FormatOptions,
+    formatted_nodes: &[(usize, usize)],
+    pinned: &[(usize, usize)],
+) -> String {
     if before == after {
         return after.to_string();
     }
@@ -247,7 +260,10 @@ pub(crate) fn format_around_edits_with(
     let mut out = String::with_capacity(after.len() + 64);
     for k in 0..=n {
         let a_text = after_tokens.gap_text(after, k);
-        if touched[k] {
+        let token_start = after_tokens.ranges.get(k).map_or(after.len(), |r| r.0);
+        if pinned.iter().any(|&(s, e)| s <= token_start && token_start < e) {
+            out.push_str(a_text);
+        } else if touched[k] {
             let f_text = formatted_tokens.gap_text(&formatted, k);
             // A modifier a fix inserts first (IDE0040, IDE0036) takes over the leading trivia
             // of the declaration's first token: that gap is original trivia, not elastic, and
