@@ -15116,3 +15116,37 @@ fn code_style_moved_usings_rewrite_line_breaks_of_gaps_with_comments() {
         "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning\nindent_style = tab",
     );
 }
+
+#[test]
+fn code_style_moves_usings_before_converting_the_namespace() {
+    assert_code_style(
+        "namespace N.T\n{\n    using System;\n    using System.IO;\n\n    internal static class Assets\n    {\n    }\n}\n",
+        "using System;\r\nusing System.IO;\n\r\nnamespace N.T;\n\ninternal static class Assets\n{\n}\n",
+        "csharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning\ncsharp_style_namespace_declarations = file_scoped:warning\ndotnet_diagnostic.IDE0161.severity = warning\nend_of_line = crlf",
+    );
+    assert_code_style(
+        "// banner\n\nnamespace N.T\n{\n    using System;\n\n    /// <summary>x</summary>\n    class B { }\n}\n",
+        "// banner\r\n\r\nusing System;\n\r\nnamespace N.T;\n\n/// <summary>x</summary>\nclass B { }\n",
+        "csharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning\ncsharp_style_namespace_declarations = file_scoped:warning\ndotnet_diagnostic.IDE0161.severity = warning\nend_of_line = crlf",
+    );
+    assert_code_style(
+        "using System;\n\nnamespace N.T\n{\n    using System.IO;\n    class C { }\n}\n",
+        "using System;\r\nusing System.IO;\n\nnamespace N.T;\n\nclass C { }\n",
+        "csharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning\ncsharp_style_namespace_declarations = file_scoped:warning\ndotnet_diagnostic.IDE0161.severity = warning\nend_of_line = crlf",
+    );
+    assert_code_style(
+        "using System;\nusing System.IO;\n\nnamespace N.T;\n\ninternal static class Assets\n{\n}\n",
+        "namespace N.T\r\n{\r\n    using System;\n    using System.IO;\n\n    internal static class Assets\n    {\n    }\n}\r\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning\ncsharp_style_namespace_declarations = block_scoped:warning\ndotnet_diagnostic.IDE0160.severity = warning",
+    );
+    assert_code_style(
+        "// banner\n\nusing System;\nnamespace N.T;\nusing System.Linq;\n/// <summary>x</summary>\nclass B { }\n",
+        "// banner\n\nnamespace N.T\r\n{\r\n    using System;\n    using System.Linq;\n\r\n    /// <summary>x</summary>\n    class B { }\n}\r\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning\ncsharp_style_namespace_declarations = block_scoped:warning\ndotnet_diagnostic.IDE0160.severity = warning",
+    );
+    assert_code_style(
+        "using System;\n\nnamespace N.T\n{\n    class C { }\n}\n",
+        "namespace N.T\n{\r\n    using System;\n\r\n    class C { }\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning\ncsharp_style_namespace_declarations = block_scoped:warning\ndotnet_diagnostic.IDE0160.severity = warning",
+    );
+}

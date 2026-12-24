@@ -77,7 +77,24 @@ pub(crate) fn apply_style_rules(
         }};
     }
 
-    // 1. Namespace declaration style (block-scoped <-> file-scoped)
+    // 1. Using directive placement (outside <-> inside namespace). `dotnet format` fixes
+    // IDE0065 before IDE0161/IDE0160: the usings move out of (or into) the namespace as it
+    // was written, and the namespace is converted afterwards.
+    if after_fix.is_some() {
+        // `MisplacedUsingDirectivesCodeFixProvider`: the moved directives keep their trivia
+        // and carry `Formatter.Annotation`: they are formatted.
+        if let Some((next, moved)) = crate::misplaced_usings::move_misplaced_usings(&current, options) {
+            let next = crate::code_style::format_spans(&next, options, &moved);
+            if next != current {
+                if let Some(t) = tracker.as_deref_mut() {
+                    t.record_rule(&current, &next, "IDE0065", "Fix using directive placement.");
+                }
+                current = next;
+            }
+        }
+    }
+
+    // 2. Namespace declaration style (block-scoped <-> file-scoped)
     if after_fix.is_some() && options.namespace_declarations != NamespaceDeclarationPreference::Preserve {
         // `dotnet format style`: Roslyn's text-level conversion, with no formatting pass.
         let next = apply_namespace_declaration_style_text(&current, options);
@@ -91,20 +108,7 @@ pub(crate) fn apply_style_rules(
         step!(apply_namespace_declaration_style, "IDE0161", "Convert namespace declaration style.");
     }
 
-    // 2. Using directive placement (outside <-> inside namespace)
-    if after_fix.is_some() {
-        // `MisplacedUsingDirectivesCodeFixProvider`: the moved directives keep their trivia
-        // and carry `Formatter.Annotation`: they are formatted.
-        if let Some((next, moved)) = crate::misplaced_usings::move_misplaced_usings(&current, options) {
-            let next = crate::code_style::format_spans(&next, options, &moved);
-            if next != current {
-                if let Some(t) = tracker.as_deref_mut() {
-                    t.record_rule(&current, &next, "IDE0065", "Fix using directive placement.");
-                }
-                current = next;
-            }
-        }
-    } else {
+    if after_fix.is_none() {
         step!(apply_using_directive_placement, "IDE0065", "Fix using directive placement.");
     }
 
