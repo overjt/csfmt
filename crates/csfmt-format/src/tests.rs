@@ -14975,3 +14975,15 @@ fn code_style_compound_assignment_targets_must_be_side_effect_free_as_declared()
         "dotnet_style_prefer_compound_assignment = true:warning\ndotnet_diagnostic.IDE0054.severity = warning\ndotnet_diagnostic.IDE0074.severity = warning",
     );
 }
+
+
+/// IDE0161: a verbatim string that starts with an escaped quote (`@"""x"" "`) is not a raw
+/// string: its lines keep their indentation (dnlib `DotNetAssemblyResolverTests`).
+#[test]
+fn code_style_file_scoped_namespace_keeps_verbatim_strings_starting_with_an_escaped_quote() {
+    assert_code_style(
+        "namespace N\n{\n    class H1\n    {\n        string a = @\"\"\"Ports\"\": {\n            x\"\" }\";\n        string b = @\"\"\"\"\"\n            y\";\n        string d = $@\"\"\"{1}\"\" {{\n            w\";\n        string r = \"\"\"\n            raw\n            \"\"\";\n    }\n}\n",
+        "namespace N;\n\nclass H1\n{\n    string a = @\"\"\"Ports\"\": {\n            x\"\" }\";\n    string b = @\"\"\"\"\"\n            y\";\n    string d = $@\"\"\"{1}\"\" {{\n            w\";\n    string r = \"\"\"\n        raw\n        \"\"\";\n}\n",
+        "csharp_style_namespace_declarations = file_scoped:warning\ndotnet_diagnostic.IDE0161.severity = warning",
+    );
+}

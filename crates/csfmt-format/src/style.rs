@@ -542,7 +542,9 @@ impl StringLiterals {
             .filter(|t| t.kind == SyntaxKind::StringLiteral)
             .map(|t| {
                 let after_prefix = t.text.trim_start_matches(['$', '@']);
-                let raw = after_prefix.starts_with("\"\"\"");
+                // `@"""x"" "` is a verbatim string starting with an escaped quote: a raw
+                // string has no `@`.
+                let raw = !t.text[..t.text.len() - after_prefix.len()].contains('@') && after_prefix.starts_with("\"\"\"");
                 let holes = if !raw && t.text.starts_with(['$', '@']) && t.text.contains('$') {
                     interpolation_holes(&t.text, t.range.start)
                 } else {
