@@ -15150,3 +15150,27 @@ fn code_style_moves_usings_before_converting_the_namespace() {
         "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning\ncsharp_style_namespace_declarations = block_scoped:warning\ndotnet_diagnostic.IDE0160.severity = warning",
     );
 }
+
+#[test]
+fn code_style_moved_usings_keep_the_meaning_of_their_names() {
+    assert_code_style(
+        "namespace A.B.C\n{\n    using C.D;\n    using B.E;\n    using K = Foo;\n    using static Foo;\n    using System;\n    class Foo { }\n}\nnamespace A.B.C.D { class X { } }\nnamespace A.B.E { class Y { } }\n",
+        "using A.B.C.D;\r\nusing A.B.E;\r\nusing K = A.B.C.Foo;\r\nusing static A.B.C.Foo;\r\nusing System;\n\r\nnamespace A.B.C\n{\n    class Foo { }\n}\nnamespace A.B.C.D { class X { } }\nnamespace A.B.E { class Y { } }\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "using A.Q;\nnamespace A\n{\n    using Q;\n    namespace Inner\n    {\n        using Q.R;\n        class Z { }\n    }\n}\nnamespace A.Q.R { class W { } }\n",
+        "using A.Q;\r\nusing A.Q.R;\n\r\nnamespace A\n{\n    namespace Inner\n    {\n        class Z { }\n    }\n}\nnamespace A.Q.R { class W { } }\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "using CsvHelper;\nusing CsvHelper.Configuration;\nusing System;\n\nnamespace RestSharp.Serializers.CsvHelper {\n    class S { }\n}\n",
+        "namespace RestSharp.Serializers.CsvHelper {\r\n    using global::CsvHelper;\r\n    using global::CsvHelper.Configuration;\r\n    using System;\n\r\n    class S { }\n}\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "using System;\nusing Foo = System.Text;\nusing static Bar.Baz;\n\nnamespace N.M;\n\nclass System { }\nclass Bar { }\n",
+        "namespace N.M;\r\n\r\nusing global::System;\nusing Foo = global::System.Text;\nusing static global::Bar.Baz;\n\nclass System { }\nclass Bar { }\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+}

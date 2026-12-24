@@ -18,12 +18,21 @@
 //!    trivia does not start with a line break.
 //! 4. `AddFileHeader`: the banner goes back before the new first token.
 //!
+//! Before moving, `ExpandUsingDirectivesAsync` expands each directive's name so that it
+//! keeps its meaning in the new place (and the duplicates are found on the expanded
+//! names): a name a using binds inside `namespace A.B` (`A.B.X`, then `A.X`, then `X`)
+//! is qualified when moved out, and a name that would bind to something else inside the
+//! namespace gets `global::` when moved in. csfmt knows the namespaces and types the file
+//! itself declares (other files and referenced assemblies are not seen).
+//!
 //! The moved directives carry `Formatter.Annotation`: the cleanup formats them, from the
 //! token before the first one to the token after each one. Nothing else is formatted, and no
 //! trivia is elastic.
 
 use csfmt_config::{FormatOptions, UsingDirectivePlacement};
-use csfmt_syntax::{SyntaxKind, SyntaxNode, SyntaxToken, SyntaxTrivia};
+use std::collections::HashSet;
+
+use csfmt_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, SyntaxTrivia};
 
 use crate::parse_source;
 
@@ -111,6 +120,9 @@ struct Doc<'a> {
     /// End of the file banner (in the first token's leading trivia).
     banner_end: usize,
     edits: Vec<Edit>,
+    /// The namespaces (with every prefix) and the namespace-level types the file declares,
+    /// by full name.
+    declared: HashSet<String>,
 }
 
 impl<'a> Doc<'a> {
@@ -119,11 +131,39 @@ impl<'a> Doc<'a> {
         let kinds: Vec<SyntaxKind> = first.leading_trivia.iter().map(|t| t.kind).collect();
         let count = crate::organize_imports::match_file_banner(&kinds, 0).unwrap_or(0);
         let banner_end = if count == 0 { 0 } else { first.leading_trivia[count - 1].range.end };
-        Some(Doc { src, root, banner_end, edits: Vec::new() })
+        let mut declared = HashSet::new();
+        collect_declared(root, "", &mut declared);
+        Some(Doc { src, root, banner_end, edits: Vec::new(), declared })
     }
 
-    fn full_text(&self, node: &SyntaxNode) -> &'a str {
-        &self.src[node.range().start..node.range().end]
+    /// The using's text from `start`, with its name expanded for its new place, and the
+    /// key `RemoveDuplicateUsings` compares (the expanded tokens).
+    ///
+    /// Moving out of namespace `from`: the first identifier of the name binds to `P.X` for
+    /// the longest prefix `P` of `from` that declares `X`, and is written so. Moving into
+    /// namespace `into`: `global::` is added when a prefix of `into` declares `X`.
+    fn expanded(&self, using: &SyntaxNode, start: usize, from: Option<&str>, into: Option<&str>) -> (String, String) {
+        let tokens: Vec<&SyntaxToken> = using.tokens().collect();
+        let mut text = self.src[start..using.range().end].to_string();
+        let mut key: Vec<String> = tokens.iter().map(|t| t.text.clone()).collect();
+        if let Some(i) = name_head(&tokens) {
+            let head = &tokens[i];
+            let replacement = match (from, into) {
+                (Some(from), _) => prefixes(from)
+                    .find(|p| self.declared.contains(&format!("{p}.{}", head.text)))
+                    .map(|p| format!("{p}.{}", head.text)),
+                (_, Some(into)) => prefixes(into)
+                    .any(|p| self.declared.contains(&format!("{p}.{}", head.text)))
+                    .then(|| format!("global::{}", head.text)),
+                _ => None,
+            };
+            if let Some(replacement) = replacement {
+                let at = head.range.start - start;
+                text.replace_range(at..at + head.text.len(), &replacement);
+                key[i] = replacement.replace("::", " :: ").replace('.', " . ");
+            }
+        }
+        (text, key.join(" "))
     }
 
     /// The leading trivia of `node`'s first token, less the banner when it is the file's
@@ -175,23 +215,23 @@ impl<'a> Doc<'a> {
     fn move_outside(&mut self) -> Option<()> {
         let root = self.root;
         let namespaces: Vec<&SyntaxNode> = root.child_nodes().filter(|n| is_namespace(n)).collect();
-        let mut collected: Vec<&SyntaxNode> = Vec::new();
+        let mut collected: Vec<(&SyntaxNode, String)> = Vec::new();
         for ns in &namespaces {
-            self.remove_usings_from_namespace(ns, &mut collected);
+            self.remove_usings_from_namespace(ns, "", &mut collected);
         }
         if collected.is_empty() {
             return None;
         }
-        if collected.iter().any(|u| has_directive(u)) {
+        if collected.iter().any(|(u, _)| has_directive(u)) {
             return None;
         }
-        // `RemoveDuplicateUsings`.
+        // `RemoveDuplicateUsings`, on the expanded names.
         let existing = usings(root);
         let mut seen: Vec<String> = existing.iter().map(|u| tokens_key(u)).collect();
         let mut kept: Vec<String> = Vec::new();
         let mut orphaned = String::new();
-        for u in collected {
-            let key = tokens_key(u);
+        for (u, from) in collected {
+            let (expanded, key) = self.expanded(u, u.range().start, Some(&from), None);
             if seen.contains(&key) {
                 let leading = self.leading(u);
                 if leading.iter().any(|t| !matches!(t.kind, SyntaxKind::Whitespace | SyntaxKind::EndOfLine)) {
@@ -200,7 +240,7 @@ impl<'a> Doc<'a> {
             } else {
                 seen.push(key);
                 let mut text = std::mem::take(&mut orphaned);
-                text.push_str(self.full_text(u));
+                text.push_str(&expanded);
                 kept.push(text);
             }
         }
@@ -243,15 +283,21 @@ impl<'a> Doc<'a> {
 
     /// `RemoveUsingsFromNamespace`, recursively: collects the usings (outer first) and
     /// removes them, then the blank lines before the first member.
-    fn remove_usings_from_namespace(&mut self, ns: &'a SyntaxNode, collected: &mut Vec<&'a SyntaxNode>) {
+    fn remove_usings_from_namespace(
+        &mut self,
+        ns: &'a SyntaxNode,
+        outer: &str,
+        collected: &mut Vec<(&'a SyntaxNode, String)>,
+    ) {
+        let name = join_name(outer, &namespace_name(ns));
         let own = usings(ns);
         let nested: Vec<&SyntaxNode> = members(ns).into_iter().filter(|n| is_namespace(n)).collect();
         for u in &own {
             self.edits.push(Edit { start: u.range().start, end: u.range().end, pieces: Vec::new() });
-            collected.push(u);
+            collected.push((u, name.clone()));
         }
         for inner in nested {
-            self.remove_usings_from_namespace(inner, collected);
+            self.remove_usings_from_namespace(inner, &name, collected);
         }
         if let Some(first) = members(ns).into_iter().next() {
             self.remove_leading_blank_lines(first);
@@ -285,11 +331,12 @@ impl<'a> Doc<'a> {
         if to_move.len() == all.len() {
             self.remove_leading_blank_lines(ns);
         }
+        let into = namespace_name(ns);
         let kept: Vec<String> = to_move
             .iter()
             .map(|u| {
                 let start = if u.range().start == 0 { self.banner_end } else { u.range().start };
-                self.src[start..u.range().end].to_string()
+                self.expanded(u, start, None, Some(&into)).0
             })
             .collect();
         // The usings go first among the namespace's usings (after its externs).
@@ -369,4 +416,86 @@ fn trivia_text(src: &str, trivia: &[&SyntaxTrivia]) -> String {
         (Some(first), Some(last)) => src[first.range.start..last.range.end].to_string(),
         _ => String::new(),
     }
+}
+
+/// The dotted name of a namespace declaration.
+fn namespace_name(ns: &SyntaxNode) -> String {
+    let mut name = String::new();
+    for t in ns.tokens().skip_while(|t| !t.is_keyword("namespace")).skip(1) {
+        if matches!(t.kind, SyntaxKind::OpenBrace | SyntaxKind::Semicolon) {
+            break;
+        }
+        name.push_str(&t.text);
+    }
+    name
+}
+
+fn join_name(outer: &str, inner: &str) -> String {
+    if outer.is_empty() { inner.to_string() } else { format!("{outer}.{inner}") }
+}
+
+/// `A.B.C`, `A.B`, `A`: the namespaces a name is looked up in, innermost first.
+fn prefixes(name: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(name), |n| n.rfind('.').map(|i| &n[..i])).filter(|n| !n.is_empty())
+}
+
+/// The namespaces the file declares (each with its prefixes) and the types declared
+/// directly in a namespace, by full name.
+fn collect_declared(container: &SyntaxNode, outer: &str, out: &mut HashSet<String>) {
+    for node in container.child_nodes() {
+        if is_namespace(node) {
+            let name = join_name(outer, &namespace_name(node));
+            out.extend(prefixes(&name).map(str::to_string));
+            collect_declared(node, &name, out);
+        } else if !outer.is_empty()
+            && let Some(name) = declared_type_name(node)
+        {
+            out.insert(format!("{outer}.{name}"));
+        }
+    }
+}
+
+/// The name of a class, struct, record, interface, enum or delegate declaration.
+fn declared_type_name(node: &SyntaxNode) -> Option<&str> {
+    let tokens = node.children().iter().filter_map(SyntaxElement::as_token);
+    match node.kind() {
+        SyntaxKind::ClassDeclaration
+        | SyntaxKind::StructDeclaration
+        | SyntaxKind::RecordDeclaration
+        | SyntaxKind::InterfaceDeclaration
+        | SyntaxKind::EnumDeclaration => {
+            let mut after_keyword = false;
+            for t in tokens {
+                if ["class", "struct", "record", "interface", "enum"].iter().any(|k| t.is_keyword(k)) {
+                    after_keyword = true;
+                } else if after_keyword && t.kind == SyntaxKind::Identifier {
+                    return Some(&t.text);
+                }
+            }
+            None
+        }
+        SyntaxKind::DelegateDeclaration => {
+            let children = node.children();
+            let end = children
+                .iter()
+                .position(|c| matches!(c.kind(), SyntaxKind::TypeParameterList | SyntaxKind::ParameterList))?;
+            children[..end].iter().rev().find_map(SyntaxElement::as_token).filter(|t| t.kind == SyntaxKind::Identifier).map(|t| t.text.as_str())
+        }
+        _ => None,
+    }
+}
+
+/// The index of the first identifier of the directive's name (after `using`, `static` or
+/// the alias' `=`); `None` when the name starts with `global::`.
+fn name_head(tokens: &[&SyntaxToken]) -> Option<usize> {
+    let start = tokens.iter().position(|t| t.text == "=").map_or_else(
+        || tokens.iter().position(|t| t.is_keyword("using")).map(|i| i + 1),
+        |i| Some(i + 1),
+    )?;
+    let start = if tokens.get(start).is_some_and(|t| t.is_keyword("static")) { start + 1 } else { start };
+    let head = tokens.get(start)?;
+    if head.kind != SyntaxKind::Identifier || tokens.get(start + 1).is_some_and(|t| t.text == "::") {
+        return None;
+    }
+    Some(start)
 }
