@@ -14830,3 +14830,56 @@ fn code_style_blank_line_after_a_new_close_brace_goes_before_a_documentation_com
         "csharp_prefer_braces = true:warning\ndotnet_diagnostic.IDE0011.severity = warning",
     );
 }
+
+#[test]
+fn code_style_moved_usings_end_with_roslyn_separator_line() {
+    // `MisplacedUsingDirectivesCodeFixProvider`: the line break of the last using, a hard
+    // `\r\n` when the first member's leading trivia (without the file banner) does not start
+    // with a line break, then that trivia. Outside: plain, with a banner, after blank lines.
+    // Inside: block namespace, a comment before the member, blank lines, file-scoped.
+    assert_code_style(
+        "namespace N\n{\n    using System;\n    using System.IO;\n\n    class C {}\n}\n",
+        "using System;\nusing System.IO;\n\r\nnamespace N\n{\n    class C {}\n}\n",
+        "end_of_line = lf\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "// h\n\nnamespace N\n{\n    using System;\n    class C {}\n}\n",
+        "// h\n\nusing System;\n\r\nnamespace N\n{\n    class C {}\n}\n",
+        "end_of_line = lf\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "\n\nnamespace N\n{\n    using System;\n    class C {}\n}\n",
+        "using System;\n\n\nnamespace N\n{\n    class C {}\n}\n",
+        "end_of_line = lf\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "using System;\n\nnamespace N\n{\n    class C {}\n}\n",
+        "namespace N\n{\n    using System;\n\r\n    class C {}\n}\n",
+        "end_of_line = lf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "using System;\nnamespace N\n{\n    // c\n    class C {}\n}\n",
+        "namespace N\n{\n    using System;\n\r\n    // c\n    class C {}\n}\n",
+        "end_of_line = lf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "using System;\nnamespace N\n{\n\n\n    class C {}\n}\n",
+        "namespace N\n{\n    using System;\n\n\n    class C {}\n}\n",
+        "end_of_line = lf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "using System;\nnamespace N;\n\nclass C {}\n",
+        "namespace N;\n\nusing System;\n\nclass C {}\n",
+        "end_of_line = lf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "using System;\nnamespace N;\nclass C {}\n",
+        "namespace N;\n\nusing System;\n\r\nclass C {}\n",
+        "end_of_line = lf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+    assert_code_style(
+        "using System;\nnamespace N\n{\n\n    class C {}\n}\n",
+        "namespace N\n{\n    using System;\n\n    class C {}\n}\n",
+        "end_of_line = lf\ncsharp_using_directive_placement = inside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning",
+    );
+}

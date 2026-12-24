@@ -616,7 +616,7 @@ fn match_banner(kinds: &[SyntaxKind], start: usize) -> Option<usize> {
     match_blank_lines(kinds, i, true)
 }
 
-fn match_file_banner(kinds: &[SyntaxKind], start: usize) -> Option<usize> {
+pub(crate) fn match_file_banner(kinds: &[SyntaxKind], start: usize) -> Option<usize> {
     let i = match_comment_lines(kinds, start)?;
     match_blank_lines(kinds, i, false)
 }
