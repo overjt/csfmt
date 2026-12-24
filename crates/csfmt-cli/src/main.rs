@@ -20,7 +20,18 @@ fn main() -> ExitCode {
 }
 
 fn run_cli() -> ExitCode {
-    match parse_args(std::env::args().skip(1).collect()) {
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    // The command whose help follows a parse error.
+    let topic = raw
+        .iter()
+        .find(|a| !a.starts_with('-'))
+        .and_then(|a| {
+            ["whitespace", "style", "analyzers", "lint", "parse-check", "inspect-dll", "check-sema", "lsp"]
+                .into_iter()
+                .find(|t| t == a)
+        })
+        .unwrap_or("format");
+    match parse_args(raw) {
         Ok(Command::Format(args)) => commands::format::run(args),
         Ok(Command::Lint(args)) => commands::lint::run(args),
         Ok(Command::ParseCheck(args)) => commands::parse_check::run(args),
@@ -43,10 +54,10 @@ fn run_cli() -> ExitCode {
         }
         Err(msg) => {
             // Like dotnet format (System.CommandLine): the error and a blank line on stderr,
-            // the usage on stdout.
+            // the command's help on stdout.
             eprintln!("{msg}");
             eprintln!();
-            println!("Run `csfmt --help` for usage.");
+            print_help(Some(topic));
             ExitCode::from(1)
         }
     }
