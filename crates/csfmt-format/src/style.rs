@@ -1428,7 +1428,9 @@ fn accessibility_fixes(
         if !kind.is_member_declaration() || !visited_by_accessibility_analyzer(cst, node_id) {
             continue;
         }
-        if overlaps_any_error(cst.nodes[node_id].node.trimmed_range(), errors) {
+        if overlaps_any_error(cst.nodes[node_id].node.trimmed_range(), errors)
+            || in_generated_code_declaration(cst, node_id)
+        {
             continue;
         }
         let modifiers = declaration_modifiers(cst, node_id);
@@ -1515,6 +1517,60 @@ fn accessibility_fixes(
         fixes.push((node_id, fix));
     }
     fixes
+}
+
+/// The analyzer driver drops a code-style diagnostic located in generated code: in a
+/// declaration with `[GeneratedCode]` (`System.CodeDom.Compiler.GeneratedCodeAttribute`),
+/// or nested in one (`GeneratedCodeUtilities.IsGeneratedSymbolWithGeneratedCodeAttribute`
+/// checks the containing symbols). An attribute on the return value or a parameter does
+/// not count, nor does one on a partial type with another part (a symbol with several
+/// declarations is never generated); csfmt sees the parts in this file only.
+fn in_generated_code_declaration(cst: &CstIndex<'_>, node_id: usize) -> bool {
+    let mut current = Some(node_id);
+    while let Some(id) = current {
+        if cst.nodes[id].kind.is_member_declaration() && has_generated_code_attribute(cst, id) {
+            let partial = cst.direct_child_tokens_iter(id).any(|t| {
+                let tok = cst.tokens[t].token;
+                tok.kind.is_keyword() && tok.text == "partial"
+            });
+            let other_part = partial && {
+                let identity = type_identity(cst, id);
+                (0..cst.nodes.len())
+                    .any(|o| o != id && cst.nodes[o].kind.is_type_declaration() && type_identity(cst, o) == identity)
+            };
+            if !other_part {
+                return true;
+            }
+        }
+        current = cst.nodes[id].parent;
+    }
+    false
+}
+
+fn has_generated_code_attribute(cst: &CstIndex<'_>, node_id: usize) -> bool {
+    cst.direct_child_nodes_iter(node_id)
+        .filter(|&list| cst.nodes[list].kind == SyntaxKind::AttributeList)
+        .filter(|&list| {
+            // `[return: ...]`, `[param: ...]`, `[field: ...]` apply to something else.
+            let tokens: Vec<usize> = cst.direct_child_tokens_iter(list).collect();
+            !tokens.windows(2).any(|w| {
+                cst.tokens[w[1]].token.kind == SyntaxKind::Colon
+                    && matches!(cst.tokens[w[0]].token.text.as_str(), "return" | "param" | "field" | "typevar")
+            })
+        })
+        .flat_map(|list| cst.direct_child_nodes_iter(list).collect::<Vec<_>>())
+        .filter(|&attr| cst.nodes[attr].kind == SyntaxKind::Attribute)
+        .any(|attr| {
+            let name_end = cst
+                .direct_child_nodes_iter(attr)
+                .find(|&c| cst.nodes[c].kind == SyntaxKind::ArgumentList)
+                .map_or(cst.nodes[attr].last_tok, |args| cst.nodes[args].first_tok);
+            name_end > cst.nodes[attr].first_tok
+                && matches!(
+                    cst.tokens[name_end - 1].token.text.as_str(),
+                    "GeneratedCode" | "GeneratedCodeAttribute"
+                )
+        })
 }
 
 /// The analyzer visits the members of the compilation unit, of namespaces and of type
@@ -1933,7 +1989,10 @@ fn apply_preferred_modifier_order(source: &str, options: &FormatOptions) -> Stri
         } else {
             kind.is_member_declaration() && visited_by_modifier_order_analyzer(&cst, node_id)
         };
-        if !visited || overlaps_any_error(cst.nodes[node_id].node.trimmed_range(), errors) {
+        if !visited
+            || overlaps_any_error(cst.nodes[node_id].node.trimmed_range(), errors)
+            || in_generated_code_declaration(&cst, node_id)
+        {
             continue;
         }
 

@@ -14892,6 +14892,18 @@ fn code_style_block_body_fix_keeps_the_lines_of_a_multi_line_expression() {
 }
 
 #[test]
+fn code_style_skips_declarations_in_generated_code() {
+    // dotnet format style output: no IDE0040 / IDE0036 fix in a declaration with
+    // `[GeneratedCode]` or nested in one; `[return: GeneratedCode]` does not count, nor does
+    // the attribute on a partial type with another part.
+    assert_code_style(
+        "using System.CodeDom.Compiler;\nnamespace G1\n{\n    [GeneratedCode(\"x\", \"1\")]\n    internal class Gen\n    {\n        private int a;\n        public static int b;\n        private class Nested { private int c; public static int d; }\n    }\n    internal class Normal\n    {\n        [GeneratedCode(\"x\", \"1\")]\n        private int e;\n        [System.CodeDom.Compiler.GeneratedCodeAttribute(\"x\", \"1\")]\n        public static int f;\n        [return: GeneratedCode(\"x\", \"1\")]\n        private int M() => 0;\n        private int g;\n        public static int h;\n    }\n    [global::System.CodeDom.Compiler.GeneratedCode(\"x\", \"1\")]\n    internal partial class Part { private int i; }\n    internal partial class Part { private int j; }\n}\n",
+        "using System.CodeDom.Compiler;\nnamespace G1\n{\n    [GeneratedCode(\"x\", \"1\")]\n    internal class Gen\n    {\n        private int a;\n        public static int b;\n        private class Nested { private int c; public static int d; }\n    }\n    class Normal\n    {\n        [GeneratedCode(\"x\", \"1\")]\n        private int e;\n        [System.CodeDom.Compiler.GeneratedCodeAttribute(\"x\", \"1\")]\n        public static int f;\n        [return: GeneratedCode(\"x\", \"1\")]\nint M() => 0;\n        int g;\n        static public int h;\n    }\n    [global::System.CodeDom.Compiler.GeneratedCode(\"x\", \"1\")]\npartial class Part { int i; }\n    partial class Part { int j; }\n}\n",
+        "dotnet_style_require_accessibility_modifiers = omit_if_default:warning\ndotnet_diagnostic.IDE0040.severity = warning\ncsharp_preferred_modifier_order = static,public,protected,internal,private,file,new,abstract,virtual,sealed,override,readonly,extern,unsafe,volatile,async,required:warning\ndotnet_diagnostic.IDE0036.severity = warning",
+    );
+}
+
+#[test]
 fn code_style_leaves_top_level_partial_types_another_file_may_declare() {
     // `partial class X` next to `public partial class X` in another file: dotnet format
     // style writes `public` (the merged symbol's accessibility), never `internal`, which
