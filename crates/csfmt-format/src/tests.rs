@@ -16711,6 +16711,23 @@ dotnet_diagnostic.IDE0027.severity = warning"#,
     );
 }
 
+/// Expanded accessor lists: a gap keeps its own line breaks (LF in a CRLF project) and blank
+/// lines; the line breaks the fix adds are CRLF, and after a new `}` they come from the next
+/// token's leading trivia only.
+#[test]
+fn code_style_accessor_block_bodies_keep_the_line_breaks_they_had() {
+    assert_code_style(
+        "class A\n{\n    int _x;\n    public int P\n    {\n        get => _x;\n        set\n        {\n            _x = value;\n        }\n    }\n\n    public int Q { get => _x; set => _x = value; }\n\n    public int R\n    {\n\n        get => _x;\n\n\n        set => _x = value;\n\n    }\n}\n",
+        "class A\n{\n    int _x;\n    public int P\n    {\n        get\r\n        {\r\n            return _x;\r\n        }\r\n\r\n        set\n        {\n            _x = value;\n        }\n    }\n\n    public int Q\r\n    {\r\n        get\r\n        {\r\n            return _x;\r\n        }\r\n\r\n        set\r\n        {\r\n            _x = value;\r\n        }\r\n    }\n\n    public int R\n    {\n\n        get\r\n        {\r\n            return _x;\r\n        }\n\n        set\r\n        {\r\n            _x = value;\r\n        }\n    }\n}\n",
+        "end_of_line = crlf\ncsharp_style_expression_bodied_properties = false:warning\ncsharp_style_expression_bodied_accessors = false:warning\ndotnet_diagnostic.IDE0025.severity = warning\ndotnet_diagnostic.IDE0027.severity = warning",
+    );
+    assert_code_style(
+        "class C\n{\n    int _x;\n    /// <summary>\n    /// P\n    /// </summary>\n    public int P\n    {\n        get => _x;\n        set => _x = value;\n    }\n\n    /// <summary>\n    /// Q\n    /// </summary>\n    public int Q\n    {\n        get => _x;\n        set => _x = value;\n    }\n}\n",
+        "class C\n{\n    int _x;\n    /// <summary>\n    /// P\n    /// </summary>\n    public int P\n    {\n        get\r\n        {\r\n            return _x;\r\n        }\r\n\r\n        set\r\n        {\r\n            _x = value;\r\n        }\r\n    }\n\n    /// <summary>\n    /// Q\n    /// </summary>\n    public int Q\n    {\n        get\r\n        {\r\n            return _x;\r\n        }\r\n\r\n        set\r\n        {\r\n            _x = value;\r\n        }\r\n    }\n}\n",
+        "end_of_line = crlf\ncsharp_style_expression_bodied_properties = false:warning\ncsharp_style_expression_bodied_accessors = false:warning\ndotnet_diagnostic.IDE0025.severity = warning\ndotnet_diagnostic.IDE0027.severity = warning",
+    );
+}
+
 /// After IDE0160 re-indents the file, the member after a new `}` and its doc comment get the
 /// indentation the cleanup computes, not the one they had.
 #[test]

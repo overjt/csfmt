@@ -1073,20 +1073,31 @@ fn accessor_list_fix(
             text.push_str(&trivia_text(&after[..=last]));
         }
         if flag || after.iter().any(|t| t.kind == SyntaxKind::SingleLineComment) {
-            text.push_str(nl);
+            text.push_str(&line_breaks(&cx.src[before_open.range.end..open.range.start], 1, 1, nl));
             text.push_str(&cx.indentation(indent));
         } else {
             text.push(' ');
         }
         text.push('{');
         let mut previous_new_close = false;
+        let mut previous_end = open.range.end;
+        // The gaps after a new `}` keep the line breaks written here.
+        let mut pinned = Vec::new();
         for (accessor, conv) in accessors.iter().zip(&converted) {
-            text.push_str(nl);
-            if previous_new_close {
-                text.push_str(nl);
-            }
-            text.push_str(&cx.indentation(indent + unit));
             let first = accessor.first_token()?;
+            // After a new `}`: a blank line, from the accessor's leading trivia (the old `;`
+            // takes its trailing trivia into the block); elsewhere the gap keeps its blank lines.
+            let (gap_start, min, max) = if previous_new_close {
+                (first.full_range().start, 2, 2)
+            } else {
+                (previous_end, 1, usize::MAX)
+            };
+            text.push_str(&line_breaks(&cx.src[gap_start..first.range.start], min, max, nl));
+            previous_end = accessor.last_token()?.range.end;
+            text.push_str(&cx.indentation(indent + unit));
+            if previous_new_close {
+                pinned.push((text.len(), text.len() + 1));
+            }
             for c in first.leading_trivia.iter().filter(|t| is_comment(t)) {
                 text.push_str(&c.text);
                 text.push_str(nl);
@@ -1109,8 +1120,13 @@ fn accessor_list_fix(
             }
             previous_new_close = conv.is_some();
         }
-        text.push_str(nl);
+        let (gap_start, max) =
+            if previous_new_close { (close.full_range().start, 1) } else { (previous_end, usize::MAX) };
+        text.push_str(&line_breaks(&cx.src[gap_start..close.range.start], 1, max, nl));
         text.push_str(&cx.indentation(indent));
+        if previous_new_close {
+            pinned.push((text.len(), text.len() + 1));
+        }
         text.push('}');
         return Some(Fix {
             start: before_open.range.end,
@@ -1118,7 +1134,7 @@ fn accessor_list_fix(
             text,
             format_end: cx.next(close).map_or(cx.src.len(), |t| t.range.start),
             extra_format: Some((open.range.start, close.range.start)),
-            pinned: Vec::new(),
+            pinned,
             // The accessor list's `}` is the original one: no blank line after it.
             pinned_original: cx.next(close).map(|t| (t.range.start, t.range.start + 1)).into_iter().collect(),
         });
@@ -1196,6 +1212,23 @@ fn accessor_list_fix(
         // Wrapping is suppressed in the property: the gap before its `{` stays.
         pinned_original: if all_bodiless { vec![(open.range.start, open.range.start + 1)] } else { Vec::new() },
     })
+}
+
+/// The line breaks of a gap the fix lays out, `min` to `max` of them: the gap's own (LF stays
+/// LF in a CRLF file), the first `max` of them, when it has at least `min`; else `min` new
+/// ones with the formatter's newline.
+fn line_breaks(gap: &str, min: usize, max: usize, nl: &str) -> String {
+    if gap.chars().any(|c| !c.is_whitespace()) {
+        return nl.repeat(min);
+    }
+    let mut found = Vec::new();
+    let mut rest = gap;
+    while let Some(i) = rest.find(['\n', '\r']) {
+        let len = if rest[i..].starts_with("\r\n") { 2 } else { 1 };
+        found.push(&rest[i..i + len]);
+        rest = &rest[i + len..];
+    }
+    if found.len() >= min { found[..found.len().min(max)].concat() } else { nl.repeat(min) }
 }
 
 /// Writes `trivia` without the whitespace that ends a line; the cleanup that removes it
