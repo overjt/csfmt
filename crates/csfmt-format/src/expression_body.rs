@@ -385,8 +385,7 @@ fn body_expression<'a>(cx: &Cx<'_>, block: &'a SyntaxNode) -> Option<BodyExpress
 /// count: only `StringLiteralToken` and `InterpolatedStringTextToken` are checked.
 fn on_single_line(cx: &Cx<'_>, first: &SyntaxToken, last: &SyntaxToken) -> bool {
     let (Some(i), Some(j)) = (cx.index_of(first), cx.index_of(last)) else { return false };
-    for k in i..=j {
-        let t = cx.tokens[k];
+    for (k, t) in cx.tokens.iter().enumerate().take(j + 1).skip(i) {
         if k > i && t.leading_trivia.iter().any(|tr| tr.text.contains(['\n', '\r'])) {
             return false;
         }
