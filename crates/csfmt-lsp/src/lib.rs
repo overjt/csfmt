@@ -1028,7 +1028,7 @@ public class Worker
             .find(|d| {
                 d.get("message")
                     .and_then(JsonValue::as_str)
-                    .is_some_and(|m| m.contains("UserService") && m.contains("IUserService"))
+                    .is_some_and(|m| m == "Naming rule violation: Missing prefix: 'I'")
             })
             .expect("expected IDE1006 for UserService");
         assert_eq!(
@@ -1045,7 +1045,7 @@ public class Worker
             .find(|d| {
                 d.get("message")
                     .and_then(JsonValue::as_str)
-                    .is_some_and(|m| m.contains("count") && m.contains("_count"))
+                    .is_some_and(|m| m == "Naming rule violation: Missing prefix: '_'")
             })
             .expect("expected IDE1006 for count");
         assert_eq!(
