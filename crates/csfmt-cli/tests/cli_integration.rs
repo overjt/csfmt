@@ -1645,7 +1645,7 @@ fn style_gives_partial_types_the_accessibility_of_their_other_parts() {
     let project = TempDir::new("partial_accessibility");
     project.write(
         ".editorconfig",
-        "root = true\n[*.cs]\ndotnet_style_require_accessibility_modifiers = always:warning\ndotnet_diagnostic.IDE0040.severity = warning\n",
+        "root = true\n[*.cs]\nend_of_line = lf\ndotnet_style_require_accessibility_modifiers = always:warning\ndotnet_diagnostic.IDE0040.severity = warning\n",
     );
     project.write(
         "P.csproj",
