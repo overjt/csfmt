@@ -19,12 +19,14 @@ pub mod naming;
 pub mod options;
 pub mod project;
 pub mod references;
+pub mod roslyn_rules;
+pub mod symbols;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-pub use glob::{GlobPattern, glob_match};
+pub use glob::{GlobPattern, editorconfig_section_match, glob_match};
 pub use naming::{
     Capitalization, NamingConfig, NamingRule, NamingStyle, NamingSymbolSpec, SymbolAccessibility,
     SymbolKind, SymbolModifier,
@@ -33,13 +35,18 @@ pub use options::{
     AccessibilityModifierPreference, BinaryOperatorSpacing, Charset, DEFAULT_MODIFIER_ORDER,
     DeclarationStatementSpacing, EndOfLine, ExpressionBodyPreference, FormatOptions, IndentStyle,
     LabelIndentation, NamespaceDeclarationPreference, NewLineBeforeOpenBrace, ParenthesesSpacing,
-    PreferBraces, Severity, UsingDirectivePlacement, split_value_and_severity,
+    PreferBraces, Severity, UsingDirectivePlacement, default_rule_severity,
+    split_value_and_severity,
 };
 pub use project::{
     CompileItem, ProjectError, ProjectInfo, SlnProjectEntry, WorkspaceDiscovery, WorkspaceKind,
     WorkspaceTarget, find_directory_build_files, normalize_path, parse_csproj, parse_sln,
     parse_slnx, resolve_project_files,
 };
+pub use symbols::{
+    LATEST_LANGUAGE_VERSION, LanguageVersion, PREVIEW_LANGUAGE_VERSION, project_language_version,
+};
+pub use roslyn_rules::{ROSLYN_RULES, RoslynRule};
 pub use references::{
     ReferenceDiscovery, discover_dotnet_sdk_dlls, discover_project_references,
     discover_workspace_references, find_dotnet_sdk_root, is_managed_dll, parse_project_assets_json,
@@ -63,6 +70,47 @@ pub struct EditorConfigSection {
     pub properties: Vec<(String, String)>,
 }
 
+/// Roslyn's `AnalyzerConfig` section line, `^\s*\[(([^#;]|\\#|\\;)+)\]\s*([#;].*)?$`: the
+/// pattern between `[` and the last `]` before an optional `#`/`;` comment. The pattern holds
+/// no `#` or `;` unless escaped with `\`.
+fn section_header(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix('[')?;
+    let bytes = rest.as_bytes();
+    // The first unescaped `#` or `;` starts the comment (or ends the line).
+    let mut limit = bytes.len();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if matches!(bytes.get(i + 1), Some(b'#' | b';')) => i += 2,
+            b'#' | b';' => {
+                limit = i;
+                break;
+            }
+            _ => i += 1,
+        }
+    }
+    let head = rest[..limit].trim_end();
+    let pattern = head.strip_suffix(']')?;
+    (!pattern.is_empty()).then_some(pattern)
+}
+
+/// Roslyn's `AnalyzerConfig` property line, `^\s*([\w\.\-_]+)\s*[=:]\s*(.*?)\s*([#;].*)?$`: a
+/// key of word characters, `.` and `-`, then `=` or `:`, then the value up to the first `#`
+/// or `;` (a trailing comment), trimmed.
+fn property_line(line: &str) -> Option<(&str, &str)> {
+    let key_end = line
+        .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '.' | '-')))
+        .unwrap_or(line.len());
+    let key = &line[..key_end];
+    let rest = line[key_end..].trim_start();
+    let rest = rest.strip_prefix(['=', ':'])?;
+    if key.is_empty() {
+        return None;
+    }
+    let value = rest.find(['#', ';']).map_or(rest, |end| &rest[..end]);
+    Some((key, value.trim()))
+}
+
 impl EditorConfig {
     /// Parses the text contents of an `.editorconfig` or `.globalconfig` file
     /// according to the official EditorConfig / Roslyn AnalyzerConfig syntax.
@@ -80,23 +128,17 @@ impl EditorConfig {
             if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
                 continue;
             }
-            if line.starts_with('[') && line.ends_with(']') && line.len() >= 2 {
+            if let Some(pattern) = section_header(line) {
                 if let Some(section) = current_section.take() {
                     sections.push(section);
                 }
-                let pattern = line[1..line.len() - 1].to_string();
                 current_section = Some(EditorConfigSection {
-                    pattern,
+                    pattern: pattern.to_string(),
                     properties: Vec::new(),
                 });
                 continue;
             }
-            if let Some((k, v)) = line.split_once('=') {
-                let key = k.trim();
-                let value = v.trim();
-                if key.is_empty() {
-                    continue;
-                }
+            if let Some((key, value)) = property_line(line) {
                 if let Some(section) = current_section.as_mut() {
                     section.properties.push((key.to_string(), value.to_string()));
                 } else if key.eq_ignore_ascii_case("root") {
@@ -215,8 +257,6 @@ pub fn resolve_options_with_globals_and_sources(
             }
         }
     }
-    parsed_globals.sort_by_key(|(_, cfg)| cfg.global_level);
-
     let mut chain: Vec<(PathBuf, PathBuf, EditorConfig)> = Vec::new();
     let mut dir = file_path.parent();
 
@@ -224,6 +264,13 @@ pub fn resolve_options_with_globals_and_sources(
         let candidate = current_dir.join(".editorconfig");
         if let Some(content) = fs.read_to_string(&candidate) {
             let parsed = EditorConfig::parse(&content);
+            // Roslyn reads `is_global` from any analyzer config: such an `.editorconfig`
+            // is a global config, not a section-matched one.
+            if parsed.is_global {
+                parsed_globals.push((candidate, parsed));
+                dir = current_dir.parent();
+                continue;
+            }
             let is_root = parsed.root;
             chain.push((current_dir.to_path_buf(), candidate, parsed));
             if is_root {
@@ -232,6 +279,7 @@ pub fn resolve_options_with_globals_and_sources(
         }
         dir = current_dir.parent();
     }
+    parsed_globals.sort_by_key(|(_, cfg)| cfg.global_level);
 
     let mut options = FormatOptions::default();
     let mut sources = Vec::with_capacity(parsed_globals.len() + chain.len());
@@ -260,7 +308,7 @@ pub fn resolve_options_with_globals_and_sources(
     }
 
     if indent_size_is_tab {
-        options.indent_size = options.tab_width;
+        options.indent_size = ROSLYN_INDENT_SIZE_FOR_TAB;
     }
 
     ResolvedConfig { options, sources }
@@ -399,12 +447,16 @@ impl EditorConfigCache {
                 parsed_globals.push((path.clone(), cfg));
             }
         }
-        parsed_globals.sort_by_key(|(_, cfg)| cfg.global_level);
-
         let mut chain: Vec<(PathBuf, PathBuf, Arc<EditorConfig>)> = Vec::new();
         let mut dir = file_path.parent();
         while let Some(current_dir) = dir {
             if let Some(cfg) = self.get_dir_config(current_dir, fs) {
+                // An `.editorconfig` with `is_global = true` is a global config to Roslyn.
+                if cfg.is_global {
+                    parsed_globals.push((current_dir.join(".editorconfig"), cfg));
+                    dir = current_dir.parent();
+                    continue;
+                }
                 let is_root = cfg.root;
                 chain.push((
                     current_dir.to_path_buf(),
@@ -417,6 +469,7 @@ impl EditorConfigCache {
             }
             dir = current_dir.parent();
         }
+        parsed_globals.sort_by_key(|(_, cfg)| cfg.global_level);
 
         let mut options = FormatOptions::default();
         let mut sources = Vec::with_capacity(parsed_globals.len() + chain.len());
@@ -445,12 +498,19 @@ impl EditorConfigCache {
         }
 
         if indent_size_is_tab {
-            options.indent_size = options.tab_width;
+            options.indent_size = ROSLYN_INDENT_SIZE_FOR_TAB;
         }
 
         ResolvedConfig { options, sources }
     }
 }
+
+/// Indentation size Roslyn (and therefore `dotnet format`) uses for `indent_size = tab`.
+///
+/// The EditorConfig spec says `tab` means "use `tab_width`", but Roslyn cannot parse the
+/// value and falls back to its default of 4 columns on every platform (with `tab_width = 2`
+/// that yields two tabs per level). `csfmt` matches `dotnet format` byte-for-byte here.
+pub const ROSLYN_INDENT_SIZE_FOR_TAB: usize = 4;
 
 fn apply_property_tracked(
     key: &str,
@@ -459,14 +519,8 @@ fn apply_property_tracked(
     indent_size_is_tab: &mut bool,
 ) {
     if key.trim().eq_ignore_ascii_case("indent_size") {
-        let (val, _) = split_value_and_severity(value);
-        if val.eq_ignore_ascii_case("tab") {
-            *indent_size_is_tab = true;
-        } else if val.eq_ignore_ascii_case("unset")
-            || val.parse::<usize>().is_ok_and(|n| n > 0)
-        {
-            *indent_size_is_tab = false;
-        }
+        // The last `indent_size` wins, whatever its value (no `:severity` suffix).
+        *indent_size_is_tab = value.trim().eq_ignore_ascii_case("tab");
     }
     options.apply_property(key, value);
 }
@@ -484,7 +538,7 @@ fn apply_editorconfig(
         .to_string_lossy()
         .replace('\\', "/");
     for section in &config.sections {
-        if glob_match(&section.pattern, &rel) {
+        if editorconfig_section_match(&section.pattern, &rel) {
             for (k, v) in &section.properties {
                 apply_property_tracked(k, v, options, indent_size_is_tab);
             }
@@ -640,9 +694,15 @@ mod tests {
         assert!(glob_match("{src,tests}/**/*.{cs,csx}", "tests/sub/B.csx"));
         assert!(!glob_match("{src,tests}/**/*.{cs,csx}", "docs/A.cs"));
 
-        // Single-element brace without comma or range is literal per spec
-        assert!(glob_match("{single}.cs", "{single}.cs"));
-        assert!(!glob_match("{single}.cs", "single.cs"));
+        // A brace group without comma or range is still a choice, as in Roslyn (orleans uses
+        // `[*.{received,verified}.{cs}]`); an empty group matches the empty string.
+        assert!(glob_match("{single}.cs", "single.cs"));
+        assert!(!glob_match("{single}.cs", "{single}.cs"));
+        assert!(glob_match("*.{received,verified}.{cs}", "a/X.verified.cs"));
+        assert!(glob_match("*.c{}s", "a.cs"));
+        assert!(glob_match("*.{c}s", "a.cs"));
+        assert!(glob_match("*.{{cs}}", "a.cs"));
+        assert!(glob_match("*.{c{s}}", "a.cs"));
 
         // Unclosed brace is literal
         assert!(glob_match("{a,b.cs", "{a,b.cs"));
@@ -835,17 +895,25 @@ mod tests {
         opts.indent_size = 2;
         assert_eq!(opts.indent_unit(), "  ");
 
+        // Tab style: `indent_size` columns rendered with `tab_width`-wide tabs.
         opts.indent_style = IndentStyle::Tab;
+        opts.indent_size = 4;
         assert_eq!(opts.indent_unit(), "\t");
+        opts.tab_width = 2;
+        assert_eq!(opts.indent_unit(), "\t\t");
+        opts.indent_size = 2;
+        opts.tab_width = 4;
+        assert_eq!(opts.indent_unit(), "  ");
     }
 
     #[test]
-    fn indent_size_tab_uses_tab_width() {
+    fn indent_size_tab_matches_roslyn_default() {
+        // Roslyn cannot parse `indent_size = tab` and falls back to 4 columns.
         let mut opts = FormatOptions::default();
         opts.apply_property("tab_width", "2");
         opts.apply_property("indent_size", "tab");
-        assert_eq!(opts.indent_size, 2);
-        assert_eq!(opts.indent_unit(), "  ");
+        assert_eq!(opts.indent_size, ROSLYN_INDENT_SIZE_FOR_TAB);
+        assert_eq!(opts.indent_unit(), "    ");
     }
 
     #[test]
@@ -1084,7 +1152,7 @@ insert_final_newline = true
 indent_style = space
 indent_size = 4
 csharp_new_line_before_open_brace = methods, types
-csharp_space_after_cast = true:warning
+csharp_space_after_cast = true
 "#,
         );
         fs.insert(
@@ -1111,10 +1179,6 @@ csharp_space_after_cast = true:warning
         assert!(!opts.new_line_before_open_brace.control_blocks);
         assert!(!opts.new_line_before_else);
         assert!(opts.space_after_cast);
-        assert_eq!(
-            opts.severity_for("csharp_space_after_cast"),
-            Some(Severity::Warning)
-        );
     }
 
     #[test]
@@ -1211,6 +1275,38 @@ csharp_prefer_braces = false:none
     }
 
     #[test]
+    fn parser_strips_trailing_comments_and_accepts_colon_like_roslyn() {
+        // Roslyn's AnalyzerConfig grammar (checked with dotnet format): a value ends at the
+        // first `#` or `;`, `:` separates like `=`, a section header may be followed by a
+        // comment, and lines that match neither (a key with a space, a `#` in a pattern)
+        // are ignored.
+        let content = "[*.cs] # C# files\n\
+            csharp_new_line_before_members_in_object_initializers = false # does not work\n\
+            csharp_new_line_before_open_brace = types, methods;x\n\
+            indent_size: 2\n\
+            indent size = 8\n\
+            [*.c#]\n\
+            tab_width = 3\n\
+            [*.\\#x]  ; escaped\n";
+        let parsed = EditorConfig::parse(content);
+        assert_eq!(parsed.sections.len(), 2);
+        assert_eq!(parsed.sections[0].pattern, "*.cs");
+        assert_eq!(
+            parsed.sections[0].properties,
+            vec![
+                (
+                    "csharp_new_line_before_members_in_object_initializers".to_string(),
+                    "false".to_string()
+                ),
+                ("csharp_new_line_before_open_brace".to_string(), "types, methods".to_string()),
+                ("indent_size".to_string(), "2".to_string()),
+                ("tab_width".to_string(), "3".to_string()),
+            ]
+        );
+        assert_eq!(parsed.sections[1].pattern, "*.\\#x");
+    }
+
+    #[test]
     fn child_config_can_unset_parent_properties_and_reset_severity() {
         let mut fs = MemoryConfigFs::default();
         fs.insert(
@@ -1236,7 +1332,10 @@ csharp_style_namespace_declarations = unset
         );
 
         let opts = resolve_options(Path::new("/repo/sub/Test.cs"), &fs);
-        assert_eq!(opts.end_of_line, EndOfLine::Preserve);
+        // (`end_of_line = unset` is no reset for dotnet format: an unknown value, the
+        // platform newline.)
+        let platform = if cfg!(windows) { EndOfLine::CrLf } else { EndOfLine::Lf };
+        assert_eq!(opts.end_of_line, platform);
         assert_eq!(opts.max_line_length, None);
         assert_eq!(opts.prefer_braces, PreferBraces::WhenMultiline);
         assert_eq!(opts.severity_for("csharp_prefer_braces"), None);
@@ -1340,28 +1439,28 @@ csharp_space_between_method_call_name_and_opening_parenthesis = true
 
         let opts = resolve_options(Path::new("/repo/App.cs"), &fs);
         assert!(opts.trim_trailing_whitespace);
-        assert_eq!(opts.var_when_type_is_apparent, Some(true));
+        assert_eq!(opts.style_values.get("csharp_style_var_when_type_is_apparent").map(String::as_str), Some("true"));
         assert_eq!(
             opts.severity_for("csharp_style_var_when_type_is_apparent"),
             Some(Severity::Suggestion)
         );
-        assert_eq!(opts.var_for_built_in_types, Some(false));
+        assert_eq!(opts.style_values.get("csharp_style_var_for_built_in_types").map(String::as_str), Some("false"));
         assert_eq!(
             opts.severity_for("csharp_style_var_for_built_in_types"),
             Some(Severity::Warning)
         );
-        assert_eq!(opts.var_elsewhere, Some(true));
+        assert_eq!(opts.style_values.get("csharp_style_var_elsewhere").map(String::as_str), Some("true"));
         assert_eq!(
             opts.severity_for("csharp_style_var_elsewhere"),
             Some(Severity::None)
         );
-        assert_eq!(opts.inlined_variable_declaration, Some(true));
-        assert_eq!(opts.throw_expression, Some(true));
+        assert_eq!(opts.style_values.get("csharp_style_inlined_variable_declaration").map(String::as_str), Some("true"));
+        assert_eq!(opts.style_values.get("csharp_style_throw_expression").map(String::as_str), Some("true"));
         assert_eq!(
             opts.severity_for("csharp_style_throw_expression"),
             Some(Severity::Error)
         );
-        assert_eq!(opts.conditional_delegate_call, Some(false));
+        assert_eq!(opts.style_values.get("csharp_style_conditional_delegate_call").map(String::as_str), Some("false"));
         assert_eq!(
             opts.severity_for("csharp_style_conditional_delegate_call"),
             Some(Severity::Silent)
@@ -1385,7 +1484,7 @@ csharp_space_between_method_call_name_and_opening_parenthesis = true
         reset.apply_property("trim_trailing_whitespace", "unset");
         reset.apply_property("csharp_style_var_when_type_is_apparent", "unset");
         assert!(!reset.trim_trailing_whitespace);
-        assert_eq!(reset.var_when_type_is_apparent, None);
+        assert_eq!(reset.style_values.get("csharp_style_var_when_type_is_apparent").map(String::as_str), None);
         assert_eq!(
             reset.severity_for("csharp_style_var_when_type_is_apparent"),
             None
@@ -1664,7 +1763,7 @@ dotnet_diagnostic.IDE0055.severity = error
         );
         // `.editorconfig` overrode `.globalconfig` for IDE0055.
         assert_eq!(normal.options.ide0055_severity, Some(Severity::Error));
-        assert_eq!(normal.options.var_elsewhere, Some(true));
+        assert_eq!(normal.options.style_values.get("csharp_style_var_elsewhere").map(String::as_str), Some("true"));
 
         let special =
             resolve_options_with_globals(Path::new("/repo/src/Special.cs"), &globals, &fs);
@@ -1824,6 +1923,63 @@ EndProject
     }
 
     #[test]
+    fn no_warn_ids_are_read_per_build() {
+        // MimeKit's UnitTests.csproj has IDE0063 in `<NoWarn>`: the compilation suppresses
+        // it, so `dotnet format style` does not fix it even at `warning` in `.editorconfig`.
+        let tmp = TempDirGuard::new("no_warn");
+        tmp.write(
+            "Directory.Build.props",
+            "<Project><PropertyGroup><NoWarn>$(NoWarn);CS1591</NoWarn></PropertyGroup></Project>",
+        );
+        tmp.write("A.cs", "class A {}");
+        tmp.write(
+            "App.csproj",
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><NoWarn>$(NoWarn);1701;IDE0063,ide0011</NoWarn></PropertyGroup></Project>",
+        );
+        let discovery = WorkspaceTarget::discover(&tmp.0.join("App.csproj")).expect("discover");
+        let build = &discovery.projects[0].builds[0];
+        assert_eq!(build.no_warn, ["CS1591", "CS1701", "IDE0063", "IDE0011"]);
+    }
+
+    #[test]
+    fn imports_through_this_file_directory_resolve_for_relative_workspace_paths() {
+        // MiniProfiler: `samples/Directory.Build.props` imports
+        // `$(MSBuildThisFileDirectory)..\Directory.Build.props`, which sets `LangVersion`
+        // and `DefineConstants`. Given as a relative path (`csfmt style MiniProfiler.sln`),
+        // the import was joined to `samples/` twice and missed.
+        // A directory under the current one, so the path is relative without `..`.
+        let rel_root = PathBuf::from(format!("csfmt_config_test_{}_relative_imports", std::process::id()));
+        let _ = std::fs::remove_dir_all(&rel_root);
+        let tmp = TempDirGuard(std::env::current_dir().expect("cwd").join(&rel_root));
+        tmp.write(
+            "Directory.Build.props",
+            "<Project><PropertyGroup><LangVersion>latest</LangVersion><DefineConstants>$(DefineConstants);ROOT_PROPS</DefineConstants></PropertyGroup></Project>",
+        );
+        tmp.write(
+            "samples/Directory.Build.props",
+            "<Project><Import Project=\"$(MSBuildThisFileDirectory)..\\Directory.Build.props\" /></Project>",
+        );
+        tmp.write("samples/App/A.cs", "class A {}");
+        tmp.write(
+            "samples/App/App.csproj",
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net472</TargetFramework></PropertyGroup></Project>",
+        );
+        let abs = tmp.0.join("samples/App/App.csproj");
+        let relative = rel_root.join("samples/App/App.csproj");
+        for path in [abs.clone(), relative] {
+            let discovery = WorkspaceTarget::discover(&path).expect("discover");
+            let proj = &discovery.projects[0];
+            assert_eq!(proj.language_version, LATEST_LANGUAGE_VERSION, "{}", path.display());
+            assert!(
+                proj.preprocessor_symbols.iter().any(|s| s == "ROOT_PROPS"),
+                "{}: {:?}",
+                path.display(),
+                proj.preprocessor_symbols
+            );
+        }
+    }
+
+    #[test]
     fn discovers_sdk_csproj_with_compile_remove_excludes_globals_and_metadata() {
         let tmp = TempDirGuard::new("sdk_csproj");
         tmp.write("Shared/SharedUtil.cs", "class SharedUtil {}");
@@ -1877,6 +2033,162 @@ EndProject
                 tmp.0.join("Shared/SharedUtil.cs"),
             ]
         );
+    }
+
+    /// File names (relative to `root`) of a build's files.
+    fn build_files(root: &Path, files: &[PathBuf]) -> Vec<String> {
+        files
+            .iter()
+            .map(|f| f.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"))
+            .collect()
+    }
+
+    #[test]
+    fn compile_items_apply_in_order_per_target_framework() {
+        // Checked with dotnet format: items are evaluated in document order with each
+        // build's properties; an `Include` after a `Remove` brings the file back; a `Remove`
+        // in Directory.Build.props precedes the SDK's default glob and has no effect.
+        let tmp = TempDirGuard::new("ordered_items");
+        tmp.write("Directory.Build.props", r#"<Project>
+  <ItemGroup><Compile Remove="DbpRemoved.cs" /></ItemGroup>
+</Project>"#);
+        for f in ["Later", "RemovedFirst", "ReAdded", "ReRemoved", "DbpRemoved", "Plain"] {
+            tmp.write(&format!("A/{f}.cs"), "class C {}");
+        }
+        tmp.write("Shared/Linked.cs", "class L {}");
+        let csproj = tmp.write(
+            "A/A.csproj",
+            r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFrameworks>net8.0;net10.0</TargetFrameworks></PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="Later.cs" />
+    <Compile Include="Later.cs" Condition="$(TargetFramework.StartsWith('net10'))" />
+    <Compile Remove="RemovedFirst.cs" Condition="'$(TargetFramework)' == 'net8.0'" />
+    <Compile Remove="ReAdded.cs" />
+    <Compile Include="ReAdded.cs" />
+    <Compile Include="ReRemoved.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net8.0'">
+    <Compile Remove="ReRemoved.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../Shared/Linked.cs" />
+  </ItemGroup>
+</Project>"#,
+        );
+        let discovery = WorkspaceTarget::discover(&csproj).expect("discover");
+        let proj = &discovery.projects[0];
+        assert_eq!(proj.builds.len(), 2);
+        assert_eq!(proj.builds[0].target_framework.as_deref(), Some("net8.0"));
+        assert_eq!(
+            build_files(&tmp.0, &proj.builds[0].files),
+            ["A/DbpRemoved.cs", "A/Plain.cs", "A/ReAdded.cs", "Shared/Linked.cs"]
+        );
+        assert_eq!(
+            build_files(&tmp.0, &proj.builds[1].files),
+            [
+                "A/DbpRemoved.cs",
+                "A/Later.cs",
+                "A/Plain.cs",
+                "A/ReAdded.cs",
+                "A/ReRemoved.cs",
+                "A/RemovedFirst.cs",
+                "Shared/Linked.cs"
+            ]
+        );
+        assert!(proj.builds[0].preprocessor_symbols.iter().any(|s| s == "NET8_0"));
+        assert!(proj.builds[1].preprocessor_symbols.iter().any(|s| s == "NET10_0"));
+        assert_eq!(
+            build_files(&tmp.0, &discovery.files),
+            build_files(&tmp.0, &proj.builds[1].files)
+        );
+    }
+
+    #[test]
+    fn choose_otherwise_and_conditional_target_frameworks() {
+        // AutoFixture's Directory.Build.props: `<Choose>` on
+        // `$(TargetFramework.StartsWith('net4'))`; serilog's `<TargetFrameworks
+        // Condition="'$(OS)' == 'Windows_NT'">`.
+        let tmp = TempDirGuard::new("choose_otherwise");
+        tmp.write("Directory.Build.props", r#"<Project>
+  <Choose>
+    <When Condition="$(TargetFramework.StartsWith('net4')) == 'false'">
+      <PropertyGroup><DefineConstants>$(DefineConstants);MODERN</DefineConstants></PropertyGroup>
+    </When>
+    <Otherwise>
+      <PropertyGroup><DefineConstants>$(DefineConstants);SERIALIZABLE_MEMBERINFO</DefineConstants></PropertyGroup>
+    </Otherwise>
+  </Choose>
+</Project>"#);
+        tmp.write("A/A.cs", "class A {}");
+        let csproj = tmp.write(
+            "A/A.csproj",
+            r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks Condition=" '$(OS)' == 'NoSuchOS'">net48</TargetFrameworks>
+    <TargetFrameworks>$(TargetFrameworks);net462;net8.0</TargetFrameworks>
+  </PropertyGroup>
+</Project>"#,
+        );
+        let discovery = WorkspaceTarget::discover(&csproj).expect("discover");
+        let proj = &discovery.projects[0];
+        assert_eq!(proj.target_frameworks, ["net462", "net8.0"]);
+        let has = |i: usize, sym: &str| {
+            proj.builds[i].preprocessor_symbols.iter().any(|s| s == sym)
+        };
+        assert!(has(0, "SERIALIZABLE_MEMBERINFO") && !has(0, "MODERN") && has(0, "NET462"));
+        assert!(has(1, "MODERN") && !has(1, "SERIALIZABLE_MEMBERINFO") && has(1, "NET8_0"));
+        assert_eq!(proj.preprocessor_symbols, proj.builds[0].preprocessor_symbols);
+    }
+
+    #[test]
+    fn solution_skips_missing_and_malformed_projects_with_warnings() {
+        // dotnet format logs a warning for a solution project it cannot load and formats
+        // the others (MailKit's missing git submodule project); exit code unchanged.
+        let tmp = TempDirGuard::new("missing_projects");
+        tmp.write(
+            "A/A.csproj",
+            r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>
+</Project>"#,
+        );
+        tmp.write("A/A.cs", "class A {}");
+        // `<PropertyGroup>` not closed.
+        tmp.write(
+            "B/B.csproj",
+            r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net8.0</TargetFramework>
+</Project>"#,
+        );
+        tmp.write("B/B.cs", "class B {}");
+        tmp.write("C/C.csproj", "");
+        tmp.write("C/C.cs", "class C {}");
+        tmp.write("D/D.csproj", r#"<Project Sdk="Microsoft.NET.Sdk"><propertygroup /></Project>"#);
+        tmp.write("D/D.cs", "class D {}");
+        let mut sln = String::from("Microsoft Visual Studio Solution File, Format Version 12.00\n");
+        for (i, p) in ["M\\M", "A\\A", "B\\B", "C\\C", "D\\D"].iter().enumerate() {
+            sln.push_str(&format!(
+                "Project(\"{{9A19103F-16F7-4668-BE54-9A1E7A4F7556}}\") = \"P{i}\", \"{p}.csproj\", \
+                 \"{{00000000-0000-0000-0000-00000000000{i}}}\"\nEndProject\n"
+            ));
+        }
+        let sln_path = tmp.write("s.sln", &sln);
+        let discovery =
+            WorkspaceTarget::discover(&sln_path).expect("a missing project is not an error");
+        assert_eq!(build_files(&tmp.0, &discovery.files), ["A/A.cs"]);
+        assert_eq!(discovery.warnings.len(), 4, "{:?}", discovery.warnings);
+        assert!(discovery.warnings[0].starts_with("Project file not found: '"));
+        assert!(discovery.warnings[0].ends_with("M.csproj'"));
+        for w in &discovery.warnings[1..] {
+            assert!(w.starts_with("Msbuild failed when processing the file '"), "{w}");
+        }
+        assert!(discovery.warnings[2].contains("Root element is missing"));
+        assert!(discovery.warnings[3].contains("<propertygroup>"));
+
+        // The malformed project as the workspace itself: a warning, nothing to format.
+        let only_b = WorkspaceTarget::discover(&tmp.0.join("B/B.csproj")).expect("not an error");
+        assert!(only_b.files.is_empty() && only_b.projects.is_empty());
+        assert_eq!(only_b.warnings.len(), 1);
     }
 
     #[test]
@@ -1969,9 +2281,9 @@ EndProject
 
             let opts = cache.resolve_options(&repos_root.join("Dapper/Dapper/SqlMapper.cs"), &disk);
             assert!(!opts.trim_trailing_whitespace);
-            assert_eq!(opts.inlined_variable_declaration, Some(true));
-            assert_eq!(opts.throw_expression, Some(true));
-            assert_eq!(opts.conditional_delegate_call, Some(true));
+            assert_eq!(opts.style_values.get("csharp_style_inlined_variable_declaration").map(String::as_str), Some("true"));
+            assert_eq!(opts.style_values.get("csharp_style_throw_expression").map(String::as_str), Some("true"));
+            assert_eq!(opts.style_values.get("csharp_style_conditional_delegate_call").map(String::as_str), Some("true"));
             assert_eq!(
                 opts.expression_bodied_constructors,
                 ExpressionBodyPreference::True
@@ -2092,21 +2404,18 @@ EndProject
         let dapper_ec_target = repos_root.join("Dapper/Dapper/SqlMapper.cs");
         if dapper_ec_target.is_file() {
             let opts = cache.resolve_options(&dapper_ec_target, &disk);
-            assert_eq!(opts.qualification_for_field, Some(false));
-            assert_eq!(opts.qualification_for_property, Some(false));
-            assert_eq!(opts.qualification_for_method, Some(false));
-            assert_eq!(opts.qualification_for_event, Some(false));
-            assert_eq!(
-                opts.predefined_type_for_locals_parameters_members,
-                Some(true)
-            );
-            assert_eq!(opts.predefined_type_for_member_access, Some(true));
-            assert_eq!(opts.object_initializer, Some(true));
-            assert_eq!(opts.collection_initializer, Some(true));
-            assert_eq!(opts.coalesce_expression, Some(true));
-            assert_eq!(opts.null_propagation, Some(true));
-            assert_eq!(opts.pattern_matching_over_is_with_cast_check, Some(true));
-            assert_eq!(opts.pattern_matching_over_as_with_null_check, Some(true));
+            assert_eq!(opts.style_values.get("dotnet_style_qualification_for_field").map(String::as_str), Some("false"));
+            assert_eq!(opts.style_values.get("dotnet_style_qualification_for_property").map(String::as_str), Some("false"));
+            assert_eq!(opts.style_values.get("dotnet_style_qualification_for_method").map(String::as_str), Some("false"));
+            assert_eq!(opts.style_values.get("dotnet_style_qualification_for_event").map(String::as_str), Some("false"));
+            assert_eq!(opts.style_values.get("dotnet_style_predefined_type_for_locals_parameters_members").map(String::as_str), Some("true"));
+            assert_eq!(opts.style_values.get("dotnet_style_predefined_type_for_member_access").map(String::as_str), Some("true"));
+            assert_eq!(opts.style_values.get("dotnet_style_object_initializer").map(String::as_str), Some("true"));
+            assert_eq!(opts.style_values.get("dotnet_style_collection_initializer").map(String::as_str), Some("true"));
+            assert_eq!(opts.style_values.get("dotnet_style_coalesce_expression").map(String::as_str), Some("true"));
+            assert_eq!(opts.style_values.get("dotnet_style_null_propagation").map(String::as_str), Some("true"));
+            assert_eq!(opts.style_values.get("csharp_style_pattern_matching_over_is_with_cast_check").map(String::as_str), Some("true"));
+            assert_eq!(opts.style_values.get("csharp_style_pattern_matching_over_as_with_null_check").map(String::as_str), Some("true"));
             assert!(opts.is_rule_disabled(
                 "IDE0022",
                 Some("csharp_style_expression_bodied_methods")
@@ -2115,7 +2424,14 @@ EndProject
                 "IDE0021",
                 Some("csharp_style_expression_bodied_constructors")
             ));
-            assert!(!opts.is_rule_disabled(
+            // `true:suggestion` is below `dotnet format`'s default `warn` threshold.
+            assert!(opts.is_rule_disabled(
+                "IDE0017",
+                Some("dotnet_style_object_initializer")
+            ));
+            let mut info = opts.clone();
+            info.style_fix_threshold = Severity::Suggestion;
+            assert!(!info.is_rule_disabled(
                 "IDE0017",
                 Some("dotnet_style_object_initializer")
             ));
@@ -2128,28 +2444,24 @@ EndProject
             let opts = cache.resolve_options(&fv_file, &disk);
             assert_eq!(opts.indent_style, IndentStyle::Tab);
             assert_eq!(opts.tab_width, 2);
-            assert_eq!(opts.indent_size, 2);
-            assert_eq!(opts.indent_unit(), "\t");
+            assert_eq!(opts.indent_size, ROSLYN_INDENT_SIZE_FOR_TAB);
             assert_eq!(opts.end_of_line, EndOfLine::CrLf);
-            assert_eq!(opts.var_elsewhere, Some(true));
+            assert_eq!(opts.style_values.get("csharp_style_var_elsewhere").map(String::as_str), Some("true"));
             assert_eq!(
                 opts.severity_for("csharp_style_var_elsewhere"),
                 Some(Severity::Suggestion)
             );
-            assert_eq!(
-                opts.predefined_type_for_locals_parameters_members,
-                Some(true)
-            );
+            assert_eq!(opts.style_values.get("dotnet_style_predefined_type_for_locals_parameters_members").map(String::as_str), Some("true"));
             assert_eq!(
                 opts.severity_for("dotnet_style_predefined_type_for_locals_parameters_members"),
                 Some(Severity::Suggestion)
             );
-            assert_eq!(opts.predefined_type_for_member_access, Some(true));
+            assert_eq!(opts.style_values.get("dotnet_style_predefined_type_for_member_access").map(String::as_str), Some("true"));
             assert_eq!(
                 opts.severity_for("dotnet_style_predefined_type_for_member_access"),
                 Some(Severity::Suggestion)
             );
-            assert_eq!(opts.qualification_for_field, Some(false));
+            assert_eq!(opts.style_values.get("dotnet_style_qualification_for_field").map(String::as_str), Some("false"));
             assert_eq!(
                 opts.severity_for("dotnet_style_qualification_for_field"),
                 Some(Severity::Warning)
@@ -2169,21 +2481,21 @@ EndProject
     #[test]
     fn parses_all_15_new_style_options_hint_severity_and_unset() {
         let defaults = FormatOptions::default();
-        assert_eq!(defaults.predefined_type_for_locals_parameters_members, None);
-        assert_eq!(defaults.predefined_type_for_member_access, None);
-        assert_eq!(defaults.coalesce_expression, None);
-        assert_eq!(defaults.null_propagation, None);
-        assert_eq!(defaults.object_initializer, None);
-        assert_eq!(defaults.collection_initializer, None);
-        assert_eq!(defaults.pattern_matching_over_is_with_cast_check, None);
-        assert_eq!(defaults.pattern_matching_over_as_with_null_check, None);
-        assert_eq!(defaults.prefer_index_operator, None);
-        assert_eq!(defaults.prefer_range_operator, None);
-        assert_eq!(defaults.prefer_not_pattern, None);
-        assert_eq!(defaults.qualification_for_field, None);
-        assert_eq!(defaults.qualification_for_property, None);
-        assert_eq!(defaults.qualification_for_method, None);
-        assert_eq!(defaults.qualification_for_event, None);
+        assert_eq!(defaults.style_values.get("dotnet_style_predefined_type_for_locals_parameters_members").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("dotnet_style_predefined_type_for_member_access").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("dotnet_style_coalesce_expression").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("dotnet_style_null_propagation").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("dotnet_style_object_initializer").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("dotnet_style_collection_initializer").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("csharp_style_pattern_matching_over_is_with_cast_check").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("csharp_style_pattern_matching_over_as_with_null_check").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("csharp_style_prefer_index_operator").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("csharp_style_prefer_range_operator").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("csharp_style_prefer_not_pattern").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("dotnet_style_qualification_for_field").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("dotnet_style_qualification_for_property").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("dotnet_style_qualification_for_method").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("dotnet_style_qualification_for_event").map(String::as_str), None);
 
         assert_eq!(Severity::parse("hint"), Some(Severity::Suggestion));
         assert_eq!(Severity::parse("HINT"), Some(Severity::Suggestion));
@@ -2218,45 +2530,45 @@ dotnet_style_qualification_for_event = false:suggestion
         );
 
         let opts = resolve_options(Path::new("/repo/App.cs"), &fs);
-        assert_eq!(opts.predefined_type_for_locals_parameters_members, Some(true));
+        assert_eq!(opts.style_values.get("dotnet_style_predefined_type_for_locals_parameters_members").map(String::as_str), Some("true"));
         assert_eq!(
             opts.severity_for("dotnet_style_predefined_type_for_locals_parameters_members"),
             Some(Severity::Suggestion)
         );
-        assert_eq!(opts.predefined_type_for_member_access, Some(true));
-        assert_eq!(opts.coalesce_expression, Some(true));
+        assert_eq!(opts.style_values.get("dotnet_style_predefined_type_for_member_access").map(String::as_str), Some("true"));
+        assert_eq!(opts.style_values.get("dotnet_style_coalesce_expression").map(String::as_str), Some("true"));
         assert_eq!(
             opts.severity_for("dotnet_style_coalesce_expression"),
             Some(Severity::Warning)
         );
-        assert_eq!(opts.null_propagation, Some(true));
+        assert_eq!(opts.style_values.get("dotnet_style_null_propagation").map(String::as_str), Some("true"));
         assert_eq!(
             opts.severity_for("dotnet_style_null_propagation"),
             Some(Severity::Error)
         );
-        assert_eq!(opts.object_initializer, Some(false));
+        assert_eq!(opts.style_values.get("dotnet_style_object_initializer").map(String::as_str), Some("false"));
         assert_eq!(
             opts.severity_for("dotnet_style_object_initializer"),
             Some(Severity::None)
         );
-        assert_eq!(opts.collection_initializer, Some(true));
+        assert_eq!(opts.style_values.get("dotnet_style_collection_initializer").map(String::as_str), Some("true"));
         assert_eq!(
             opts.severity_for("dotnet_style_collection_initializer"),
             Some(Severity::Silent)
         );
-        assert_eq!(opts.pattern_matching_over_is_with_cast_check, Some(true));
-        assert_eq!(opts.pattern_matching_over_as_with_null_check, Some(false));
+        assert_eq!(opts.style_values.get("csharp_style_pattern_matching_over_is_with_cast_check").map(String::as_str), Some("true"));
+        assert_eq!(opts.style_values.get("csharp_style_pattern_matching_over_as_with_null_check").map(String::as_str), Some("false"));
         assert_eq!(
             opts.severity_for("csharp_style_pattern_matching_over_as_with_null_check"),
             Some(Severity::Suggestion)
         );
-        assert_eq!(opts.prefer_index_operator, Some(true));
-        assert_eq!(opts.prefer_range_operator, Some(true));
-        assert_eq!(opts.prefer_not_pattern, Some(true));
-        assert_eq!(opts.qualification_for_field, Some(false));
-        assert_eq!(opts.qualification_for_property, Some(false));
-        assert_eq!(opts.qualification_for_method, Some(true));
-        assert_eq!(opts.qualification_for_event, Some(false));
+        assert_eq!(opts.style_values.get("csharp_style_prefer_index_operator").map(String::as_str), Some("true"));
+        assert_eq!(opts.style_values.get("csharp_style_prefer_range_operator").map(String::as_str), Some("true"));
+        assert_eq!(opts.style_values.get("csharp_style_prefer_not_pattern").map(String::as_str), Some("true"));
+        assert_eq!(opts.style_values.get("dotnet_style_qualification_for_field").map(String::as_str), Some("false"));
+        assert_eq!(opts.style_values.get("dotnet_style_qualification_for_property").map(String::as_str), Some("false"));
+        assert_eq!(opts.style_values.get("dotnet_style_qualification_for_method").map(String::as_str), Some("true"));
+        assert_eq!(opts.style_values.get("dotnet_style_qualification_for_event").map(String::as_str), Some("false"));
 
         // Verify `unset` resets every option and clears severity.
         let mut reset = opts;
@@ -2280,21 +2592,21 @@ dotnet_style_qualification_for_event = false:suggestion
             reset.apply_property(key, "unset");
             assert_eq!(reset.severity_for(key), None);
         }
-        assert_eq!(reset.predefined_type_for_locals_parameters_members, None);
-        assert_eq!(reset.predefined_type_for_member_access, None);
-        assert_eq!(reset.coalesce_expression, None);
-        assert_eq!(reset.null_propagation, None);
-        assert_eq!(reset.object_initializer, None);
-        assert_eq!(reset.collection_initializer, None);
-        assert_eq!(reset.pattern_matching_over_is_with_cast_check, None);
-        assert_eq!(reset.pattern_matching_over_as_with_null_check, None);
-        assert_eq!(reset.prefer_index_operator, None);
-        assert_eq!(reset.prefer_range_operator, None);
-        assert_eq!(reset.prefer_not_pattern, None);
-        assert_eq!(reset.qualification_for_field, None);
-        assert_eq!(reset.qualification_for_property, None);
-        assert_eq!(reset.qualification_for_method, None);
-        assert_eq!(reset.qualification_for_event, None);
+        assert_eq!(reset.style_values.get("dotnet_style_predefined_type_for_locals_parameters_members").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("dotnet_style_predefined_type_for_member_access").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("dotnet_style_coalesce_expression").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("dotnet_style_null_propagation").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("dotnet_style_object_initializer").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("dotnet_style_collection_initializer").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("csharp_style_pattern_matching_over_is_with_cast_check").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("csharp_style_pattern_matching_over_as_with_null_check").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("csharp_style_prefer_index_operator").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("csharp_style_prefer_range_operator").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("csharp_style_prefer_not_pattern").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("dotnet_style_qualification_for_field").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("dotnet_style_qualification_for_property").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("dotnet_style_qualification_for_method").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("dotnet_style_qualification_for_event").map(String::as_str), None);
     }
 
     #[test]
@@ -2321,20 +2633,107 @@ csharp_style_prefer_index_operator = true:hint
             "IDE0022",
             Some("csharp_style_expression_bodied_methods")
         ));
-        // Without option key, IDE0022 diagnostic itself wasn't set to none
-        assert!(!opts.is_rule_disabled("IDE0022", None));
+        // Without option key, IDE0022 falls back to its `silent` default: below `warn`.
+        assert!(opts.is_rule_disabled("IDE0022", None));
 
         // Disabled via `dotnet_diagnostic.IDE0017.severity = none`
         assert!(opts.is_rule_disabled("IDE0017", None));
         assert!(opts.is_rule_disabled("ide0017", Some("dotnet_style_object_initializer")));
 
-        // Active rules are not disabled
+        // `dotnet_diagnostic.IDE0056.severity = warning` wins over the `:hint` suffix.
         assert!(!opts.is_rule_disabled("IDE0056", Some("csharp_style_prefer_index_operator")));
-        assert!(!opts.is_rule_disabled("IDE0099", None));
+        assert_eq!(
+            opts.effective_rule_severity("IDE0056", Some("csharp_style_prefer_index_operator")),
+            Severity::Warning
+        );
+        // Unknown rules default to `silent`.
+        assert!(opts.is_rule_disabled("IDE0099", None));
+
+        // `--severity info` lowers the threshold; explicit `none` stays disabled.
+        let mut info = opts.clone();
+        info.style_fix_threshold = Severity::Suggestion;
+        assert!(info.is_rule_disabled("IDE0017", Some("dotnet_style_object_initializer")));
+        assert!(!info.is_rule_disabled("IDE0019", None));
+
     }
 
     #[test]
-    fn indent_size_tab_respects_tab_width_regardless_of_property_order() {
+    fn unapplied_enabled_diagnostics_follow_roslyn_severities_and_preferences() {
+        let opts = |lines: &[(&str, &str)]| {
+            let mut o = FormatOptions::default();
+            for (k, v) in lines {
+                o.apply_property(k, v);
+            }
+            o
+        };
+        let applied = ["IDE0011", "IDE0040"];
+        // Defaults: nothing reaches `warning`.
+        assert!(opts(&[]).unapplied_enabled_diagnostics(&applied, true).is_empty());
+        // The option's `:severity`, a `dotnet_diagnostic` entry, and the preference's value.
+        let o = opts(&[
+            ("dotnet_style_coalesce_expression", "true:warning"),
+            ("dotnet_style_null_propagation", "false:warning"),
+            ("csharp_style_var_for_built_in_types", "true:error"),
+            ("dotnet_diagnostic.IDE0090.severity", "warning"),
+            ("csharp_prefer_braces", "true:warning"),
+            ("dotnet_diagnostic.CA1822.severity", "warning"),
+            ("dotnet_diagnostic.CA2000.severity", "suggestion"),
+        ]);
+        assert_eq!(
+            o.unapplied_enabled_diagnostics(&applied, false),
+            ["IDE0007", "IDE0029", "IDE0030", "IDE0090", "IDE0270"]
+        );
+        assert_eq!(
+            o.unapplied_enabled_diagnostics(&applied, true),
+            ["CA1822", "IDE0007", "IDE0029", "IDE0030", "IDE0090", "IDE0270"]
+        );
+        // `--severity info` also reaches the rules whose default is `suggestion` (IDE0034);
+        // `--exclude-diagnostics` and `--diagnostics` filter.
+        let mut info = o.clone();
+        info.style_fix_threshold = Severity::Suggestion;
+        info.fix_excluded_diagnostics = vec!["IDE0270".to_string(), "CA1822".to_string()];
+        let ids = info.unapplied_enabled_diagnostics(&applied, true);
+        assert!(["CA2000", "IDE0007", "IDE0034", "IDE0090"].iter().all(|id| ids.contains(&id.to_string())));
+        assert!(!ids.contains(&"IDE0270".to_string()) && !ids.contains(&"CA1822".to_string()));
+        assert!(!ids.contains(&"IDE0031".to_string()), "dotnet_style_null_propagation = false");
+        info.fix_only_diagnostics = vec!["IDE0090".to_string()];
+        assert_eq!(info.unapplied_enabled_diagnostics(&applied, true), ["IDE0090"]);
+        // A category setting enables every rule of the category at its default preference.
+        let bulk = opts(&[("dotnet_analyzer_diagnostic.category-Style.severity", "warning")]);
+        let ids = bulk.unapplied_enabled_diagnostics(&applied, false);
+        assert!(ids.contains(&"IDE0003".to_string()) && !ids.contains(&"IDE0009".to_string()));
+        assert!(ids.contains(&"IDE0008".to_string()) && !ids.contains(&"IDE0007".to_string()));
+        assert!(!ids.contains(&"IDE0011".to_string()) && !ids.contains(&"IDE0073".to_string()));
+        assert!(!ids.contains(&"IDE0064".to_string()), "IDE0064 is CodeQuality");
+        assert!(!ids.contains(&"IDE2000".to_string()));
+    }
+
+    #[test]
+    fn analyzer_category_and_global_severities_apply_after_rule_settings() {
+        let mut fs = MemoryConfigFs::default();
+        fs.insert(
+            "/repo/.editorconfig",
+            r#"
+root = true
+
+[*.cs]
+dotnet_analyzer_diagnostic.severity = suggestion
+dotnet_analyzer_diagnostic.category-Style.severity = warning
+csharp_prefer_braces = true:silent
+dotnet_sort_system_directives_first = true
+"#,
+        );
+        let opts = resolve_options(Path::new("/repo/Program.cs"), &fs);
+        assert!(opts.import_ordering_configured);
+        // Option suffix wins over the category severity.
+        assert!(opts.is_rule_disabled("IDE0011", Some("csharp_prefer_braces")));
+        // Category severity wins over the global severity and the rule default.
+        assert_eq!(opts.effective_rule_severity("IDE0019", None), Severity::Warning);
+        assert!(!opts.is_rule_disabled("IDE0019", None));
+    }
+
+    #[test]
+    fn indent_size_tab_is_order_independent() {
         // Order 1: FluentValidation style (`tab_width` before `indent_size = tab`)
         let mut fs = MemoryConfigFs::default();
         fs.insert(
@@ -2355,8 +2754,9 @@ indent_size = tab
         let opts1 = resolve_options(Path::new("/repo/Validator.cs"), &fs);
         assert_eq!(opts1.indent_style, IndentStyle::Tab);
         assert_eq!(opts1.tab_width, 2);
-        assert_eq!(opts1.indent_size, 2);
-        assert_eq!(opts1.indent_unit(), "\t");
+        // Matches `dotnet format`: two 2-column tabs per indentation level.
+        assert_eq!(opts1.indent_size, ROSLYN_INDENT_SIZE_FOR_TAB);
+        assert_eq!(opts1.indent_unit(), "\t\t");
 
         // Order 2: `indent_size = tab` before `tab_width = 2`
         let mut fs2 = MemoryConfigFs::default();
@@ -2374,8 +2774,8 @@ tab_width = 2
         let opts2 = resolve_options(Path::new("/repo/Validator.cs"), &fs2);
         assert_eq!(opts2.indent_style, IndentStyle::Tab);
         assert_eq!(opts2.tab_width, 2);
-        assert_eq!(opts2.indent_size, 2);
-        assert_eq!(opts2.indent_unit(), "\t");
+        assert_eq!(opts2.indent_size, ROSLYN_INDENT_SIZE_FOR_TAB);
+        assert_eq!(opts2.indent_unit(), "\t\t");
 
         // Order 3: child overrides `indent_size` back to explicit integer
         fs2.insert("/repo/sub/.editorconfig", "[*.cs]\nindent_size = 6\n");
@@ -2997,9 +3397,9 @@ tab_width = 2
     fn parses_4_new_roslyn_style_options_with_severities_and_unset() {
         let defaults = FormatOptions::default();
         assert_eq!(defaults.prefer_compound_assignment, None);
-        assert_eq!(defaults.prefer_switch_expression, None);
-        assert_eq!(defaults.readonly_field, None);
-        assert_eq!(defaults.explicit_tuple_names, None);
+        assert_eq!(defaults.style_values.get("csharp_style_prefer_switch_expression").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("dotnet_style_readonly_field").map(String::as_str), None);
+        assert_eq!(defaults.style_values.get("dotnet_style_explicit_tuple_names").map(String::as_str), None);
 
         let mut fs = MemoryConfigFs::default();
         fs.insert(
@@ -3008,7 +3408,7 @@ tab_width = 2
 root = true
 
 [*.cs]
-csharp_style_prefer_compound_assignment = true:suggestion
+dotnet_style_prefer_compound_assignment = true:suggestion
 csharp_style_prefer_switch_expression = true:warning
 dotnet_style_readonly_field = true:error
 dotnet_style_explicit_tuple_names = false:none
@@ -3018,20 +3418,20 @@ dotnet_style_explicit_tuple_names = false:none
         let opts = resolve_options(Path::new("/repo/Program.cs"), &fs);
         assert_eq!(opts.prefer_compound_assignment, Some(true));
         assert_eq!(
-            opts.severity_for("csharp_style_prefer_compound_assignment"),
+            opts.severity_for("dotnet_style_prefer_compound_assignment"),
             Some(Severity::Suggestion)
         );
-        assert_eq!(opts.prefer_switch_expression, Some(true));
+        assert_eq!(opts.style_values.get("csharp_style_prefer_switch_expression").map(String::as_str), Some("true"));
         assert_eq!(
             opts.severity_for("csharp_style_prefer_switch_expression"),
             Some(Severity::Warning)
         );
-        assert_eq!(opts.readonly_field, Some(true));
+        assert_eq!(opts.style_values.get("dotnet_style_readonly_field").map(String::as_str), Some("true"));
         assert_eq!(
             opts.severity_for("dotnet_style_readonly_field"),
             Some(Severity::Error)
         );
-        assert_eq!(opts.explicit_tuple_names, Some(false));
+        assert_eq!(opts.style_values.get("dotnet_style_explicit_tuple_names").map(String::as_str), Some("false"));
         assert_eq!(
             opts.severity_for("dotnet_style_explicit_tuple_names"),
             Some(Severity::None)
@@ -3045,7 +3445,7 @@ dotnet_style_explicit_tuple_names = false:none
         // Verify `unset` resets each option to `None` and clears its severity.
         let mut reset = opts;
         for key in [
-            "csharp_style_prefer_compound_assignment",
+            "dotnet_style_prefer_compound_assignment",
             "csharp_style_prefer_switch_expression",
             "dotnet_style_readonly_field",
             "dotnet_style_explicit_tuple_names",
@@ -3054,9 +3454,9 @@ dotnet_style_explicit_tuple_names = false:none
             assert_eq!(reset.severity_for(key), None);
         }
         assert_eq!(reset.prefer_compound_assignment, None);
-        assert_eq!(reset.prefer_switch_expression, None);
-        assert_eq!(reset.readonly_field, None);
-        assert_eq!(reset.explicit_tuple_names, None);
+        assert_eq!(reset.style_values.get("csharp_style_prefer_switch_expression").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("dotnet_style_readonly_field").map(String::as_str), None);
+        assert_eq!(reset.style_values.get("dotnet_style_explicit_tuple_names").map(String::as_str), None);
     }
 
     // =========================================================================
@@ -3190,9 +3590,293 @@ dotnet_style_explicit_tuple_names = false:none
                 &hum_root.join("src/Humanizer/StringHumanizeExtensions.cs"),
                 &DiskConfigFs,
             );
-            assert_eq!(opts.explicit_tuple_names, Some(true));
-            assert_eq!(opts.readonly_field, Some(true));
-            assert_eq!(opts.prefer_switch_expression, Some(true));
+            assert_eq!(opts.style_values.get("dotnet_style_explicit_tuple_names").map(String::as_str), Some("true"));
+            assert_eq!(opts.style_values.get("dotnet_style_readonly_field").map(String::as_str), Some("true"));
+            assert_eq!(opts.style_values.get("csharp_style_prefer_switch_expression").map(String::as_str), Some("true"));
         }
+    }
+
+    // =========================================================================
+    // Formatting option values, parsed like Roslyn (checked with probe.sh)
+    // =========================================================================
+
+    fn with(key: &str, value: &str) -> FormatOptions {
+        let mut opts = FormatOptions::default();
+        opts.apply_property(key, value);
+        opts
+    }
+
+    #[test]
+    fn formatting_bools_take_no_severity_suffix() {
+        // `bool.TryParse` of the whole value: case-insensitive, but `false:none` (the
+        // rabbitmq-dotnet-client setting) does not parse and gives the default.
+        for (key, default) in [
+            ("csharp_preserve_single_line_statements", true),
+            ("csharp_new_line_before_else", true),
+            ("csharp_indent_switch_labels", true),
+            ("csharp_space_after_comma", true),
+            ("csharp_space_after_cast", false),
+            ("csharp_indent_braces", false),
+            ("csharp_space_before_dot", false),
+        ] {
+            let field = |o: &FormatOptions| match key {
+                "csharp_preserve_single_line_statements" => o.preserve_single_line_statements,
+                "csharp_new_line_before_else" => o.new_line_before_else,
+                "csharp_indent_switch_labels" => o.indent_switch_labels,
+                "csharp_space_after_comma" => o.space_after_comma,
+                "csharp_space_after_cast" => o.space_after_cast,
+                "csharp_indent_braces" => o.indent_braces,
+                _ => o.space_before_dot,
+            };
+            let other = if default { "false" } else { "true" };
+            assert_eq!(field(&with(key, other)), !default, "{key} = {other}");
+            for upper in [other.to_ascii_uppercase(), format!("{}{}", other[..1].to_ascii_uppercase(), &other[1..])] {
+                assert_eq!(field(&with(key, &upper)), !default, "{key} = {upper}");
+            }
+            for bad in [":none", ":warning", " : none", ":"] {
+                let value = format!("{other}{bad}");
+                assert_eq!(field(&with(key, &value)), default, "{key} = {value}");
+            }
+            for bad in ["bogus", "unset", "", "\"false\"", "0", "yes"] {
+                assert_eq!(field(&with(key, bad)), default, "{key} = {bad}");
+            }
+        }
+        // No severity is recorded for a formatting option.
+        assert_eq!(with("csharp_space_after_cast", "true:warning").severity_for("csharp_space_after_cast"), None);
+    }
+
+    #[test]
+    fn unparsable_formatting_value_overrides_an_earlier_valid_one() {
+        // Roslyn merges the raw strings (last wins) before parsing: a later `bogus`,
+        // `unset`, empty or `value:severity` value means the default, whether it comes from
+        // a later section, a duplicate key or a nested .editorconfig.
+        for bad in ["bogus", "unset", "", "false:none"] {
+            let mut fs = MemoryConfigFs::default();
+            fs.insert(
+                "/r/.editorconfig",
+                "root = true\n[*.cs]\ncsharp_new_line_before_else = false\nindent_size = 2\ncsharp_indent_labels = flush_left\n",
+            );
+            fs.insert(
+                "/r/sub/.editorconfig",
+                format!("[*.cs]\ncsharp_new_line_before_else = {bad}\nindent_size = {bad}\ncsharp_indent_labels = {bad}\n"),
+            );
+            let opts = resolve_options(Path::new("/r/sub/A.cs"), &fs);
+            assert!(opts.new_line_before_else, "{bad}");
+            assert_eq!(opts.indent_size, 4, "{bad}");
+            assert_eq!(opts.indent_labels, LabelIndentation::NoChange, "{bad}");
+
+            let mut fs = MemoryConfigFs::default();
+            fs.insert(
+                "/r/.editorconfig",
+                format!("root = true\n[*.cs]\ncsharp_space_after_cast = true\n[*.cs]\ncsharp_space_after_cast = {bad}\n"),
+            );
+            assert!(!resolve_options(Path::new("/r/A.cs"), &fs).space_after_cast, "{bad}");
+        }
+    }
+
+    #[test]
+    fn core_editorconfig_values_take_no_severity_suffix() {
+        assert_eq!(with("indent_style", "tab").indent_style, IndentStyle::Tab);
+        assert_eq!(with("indent_style", "TAB").indent_style, IndentStyle::Tab);
+        for bad in ["tab:none", "tabs", "bogus", ""] {
+            let mut opts = with("indent_style", "tab");
+            opts.apply_property("indent_style", bad);
+            assert_eq!(opts.indent_style, IndentStyle::Space, "{bad}");
+        }
+        for (value, size) in [("2", 2), ("+2", 2), ("02", 2), ("1000", 1000), ("2:none", 4), ("2.0", 4), ("tab", 4), ("bogus", 4)] {
+            let mut opts = with("indent_size", "8");
+            opts.apply_property("indent_size", value);
+            assert_eq!(opts.indent_size, size, "indent_size = {value}");
+            let mut opts = with("tab_width", "8");
+            opts.apply_property("tab_width", value);
+            assert_eq!(opts.tab_width, size, "tab_width = {value}");
+        }
+        // `crlf:none` is no line ending dotnet format knows: `Environment.NewLine`.
+        let native = if cfg!(windows) { EndOfLine::CrLf } else { EndOfLine::Lf };
+        assert_eq!(with("end_of_line", "crlf:none").end_of_line, native);
+        assert_eq!(with("end_of_line", "CRLF").end_of_line, EndOfLine::CrLf);
+        // An unknown charset is UTF-8 without BOM (orleans' `charset = "utf-8-bom"`), `unset`
+        // leaves the file alone; an unknown final-newline value changes nothing.
+        assert_eq!(with("charset", "utf-8-bom").charset, Charset::Utf8Bom);
+        for value in ["utf-8-bom:none", "\"utf-8-bom\"", "bogus", ""] {
+            let mut opts = with("charset", "utf-8-bom");
+            opts.apply_property("charset", value);
+            assert_eq!(opts.charset, Charset::Utf8, "{value}");
+        }
+        let mut opts = with("charset", "utf-8-bom");
+        opts.apply_property("charset", "unset");
+        assert_eq!(opts.charset, Charset::Preserve);
+        let mut opts = with("insert_final_newline", "true");
+        opts.apply_property("insert_final_newline", "true:none");
+        assert_eq!(opts.insert_final_newline, None);
+    }
+
+    #[test]
+    fn open_brace_list_is_parsed_like_roslyn() {
+        let parse = NewLineBeforeOpenBrace::parse;
+        let mut methods = NewLineBeforeOpenBrace::none();
+        methods.methods = true;
+        let mut types = NewLineBeforeOpenBrace::none();
+        types.types = true;
+        let mut both = methods;
+        both.types = true;
+        // Parts are trimmed and case-sensitive; unknown ones (`kind:severity`, `ALL`,
+        // typos) are ignored, so a value with no known part means `none`.
+        assert_eq!(parse("methods, types:none"), methods);
+        assert_eq!(parse("methods:none, types"), types);
+        assert_eq!(parse(" methods ,types "), both);
+        assert_eq!(parse("methods,,types"), both);
+        assert_eq!(parse("methods, bogus"), methods);
+        assert_eq!(parse("methods , ALL"), methods);
+        for none in ["all:none", "ALL", "Methods", "bogus", "unset", "", "true", "false", "methods types", "control_blocks:warning"] {
+            assert_eq!(parse(none), NewLineBeforeOpenBrace::none(), "{none}");
+        }
+        // `all` wins over everything, then `none`.
+        for all in ["all", "all, none", "none, all", "bogus, all", "methods,all"] {
+            assert_eq!(parse(all), NewLineBeforeOpenBrace::all(), "{all}");
+        }
+        assert_eq!(parse("none, methods"), NewLineBeforeOpenBrace::none());
+        assert_eq!(parse("methods, none"), NewLineBeforeOpenBrace::none());
+        // Through apply_property, `methods, types:none` keeps `methods` only.
+        assert_eq!(with("csharp_new_line_before_open_brace", "methods, types:none").new_line_before_open_brace, methods);
+    }
+
+    #[test]
+    fn parentheses_spacing_list_is_parsed_like_roslyn() {
+        let parse = ParenthesesSpacing::parse;
+        let expressions = ParenthesesSpacing { expressions: true, ..Default::default() };
+        let control = ParenthesesSpacing { control_flow_statements: true, ..Default::default() };
+        assert_eq!(parse("expressions:none"), ParenthesesSpacing::default());
+        assert_eq!(parse("control_flow_statements, expressions:none"), control);
+        assert_eq!(parse("control_flow_statements:none, expressions"), expressions);
+        assert_eq!(parse("EXPRESSIONS"), ParenthesesSpacing::default());
+        assert_eq!(parse("TYPE_CASTS"), ParenthesesSpacing::default());
+        for v in ["expressions, bogus", "bogus, expressions", "expressions, false", "none, expressions", "expressions,", ",expressions"] {
+            assert_eq!(parse(v), expressions, "{v}");
+        }
+        assert_eq!(
+            parse("control_flow_statements ,  type_casts"),
+            ParenthesesSpacing { control_flow_statements: true, type_casts: true, ..Default::default() }
+        );
+    }
+
+    #[test]
+    fn formatting_enums_fall_back_like_roslyn_serializers() {
+        // csharp_indent_labels: case-sensitive map, `no_change` when it does not parse.
+        assert_eq!(with("csharp_indent_labels", "flush_left").indent_labels, LabelIndentation::FlushLeft);
+        for v in ["flush_left:none", "FLUSH_LEFT", "Flush_Left", "LEFTMOST", "bogus", "unset", ""] {
+            assert_eq!(with("csharp_indent_labels", v).indent_labels, LabelIndentation::NoChange, "{v}");
+        }
+        assert_eq!(FormatOptions::default().indent_labels, LabelIndentation::OneLessThanCurrent);
+        // csharp_space_around_binary_operators: case-sensitive, `before_and_after` otherwise.
+        assert_eq!(with("csharp_space_around_binary_operators", "ignore").space_around_binary_operators, BinaryOperatorSpacing::Ignore);
+        for v in ["none:none", "ignore:warning", "NONE", "Ignore", "bogus"] {
+            let mut opts = with("csharp_space_around_binary_operators", "none");
+            opts.apply_property("csharp_space_around_binary_operators", v);
+            assert_eq!(opts.space_around_binary_operators, BinaryOperatorSpacing::BeforeAndAfter, "{v}");
+        }
+        // csharp_space_around_declaration_statements: only `ignore`.
+        assert_eq!(with("csharp_space_around_declaration_statements", "ignore").space_around_declaration_statements, DeclarationStatementSpacing::Ignore);
+        for v in ["ignore:none", "IGNORE", "true", "bogus"] {
+            let mut opts = with("csharp_space_around_declaration_statements", "ignore");
+            opts.apply_property("csharp_space_around_declaration_statements", v);
+            assert_eq!(opts.space_around_declaration_statements, DeclarationStatementSpacing::False, "{v}");
+        }
+    }
+
+    #[test]
+    fn method_name_parenthesis_options_use_roslyn_key_names() {
+        // Roslyn names them `..._declaration_name_and_open_parenthesis` and
+        // `..._call_name_and_opening_parenthesis`; the swapped spellings are unknown keys.
+        assert!(with("csharp_space_between_method_declaration_name_and_open_parenthesis", "true").space_between_method_declaration_name_and_open_parenthesis);
+        assert!(!with("csharp_space_between_method_declaration_name_and_opening_parenthesis", "true").space_between_method_declaration_name_and_open_parenthesis);
+        assert!(with("csharp_space_between_method_call_name_and_opening_parenthesis", "true").space_between_method_call_name_and_open_parenthesis);
+        assert!(!with("csharp_space_between_method_call_name_and_open_parenthesis", "true").space_between_method_call_name_and_open_parenthesis);
+        // Keys are case-insensitive.
+        assert!(!with("CSharp_New_Line_Before_Else", "false").new_line_before_else);
+    }
+
+    #[test]
+    fn using_group_options_take_no_severity_suffix() {
+        // `GenerationOptions` bools, read by the whitespace formatter too (probe.sh).
+        for value in ["true:none", "true:warning", "true : none", "bogus"] {
+            let opts = with("dotnet_separate_import_directive_groups", value);
+            assert!(!opts.separate_import_directive_groups, "{value}");
+            let opts = with("dotnet_sort_system_directives_first", value.replace("true", "false").as_str());
+            assert!(opts.sort_system_directives_first, "{value}");
+        }
+        assert!(with("dotnet_separate_import_directive_groups", "TRUE").separate_import_directive_groups);
+        let mut opts = with("dotnet_separate_import_directive_groups", "true");
+        opts.apply_property("dotnet_separate_import_directive_groups", "bogus");
+        assert!(!opts.separate_import_directive_groups);
+    }
+
+    #[test]
+    fn section_double_star_slash_needs_a_directory_like_roslyn() {
+        // `AnalyzerConfig` turns `**` into `.*` and keeps the `/` (probe.sh, files at several
+        // depths below the .editorconfig).
+        let m = editorconfig_section_match;
+        for (pattern, path, expected) in [
+            ("**/*.cs", "A.cs", false),
+            ("**/*.cs", "sub/A.cs", true),
+            ("/**/*.cs", "A.cs", false),
+            ("**/*", "A.cs", false),
+            ("**/A.cs", "A.cs", false),
+            ("**/{A,B}.cs", "A.cs", false),
+            ("**/*.{cs,vb}", "A.cs", false),
+            ("**/**/*.cs", "sub/A.cs", false),
+            ("**/**/*.cs", "a/b/c/A.cs", true),
+            ("src/**/*.cs", "src/A.cs", false),
+            ("src/**/*.cs", "src/sub/A.cs", true),
+            ("src/**/A.cs", "src/A.cs", false),
+            ("**/src/*.cs", "src/A.cs", false),
+            ("**/src/*.cs", "sub/src/A.cs", true),
+            ("*/**/*.cs", "src/A.cs", false),
+            ("*/**/*.cs", "src/sub/A.cs", true),
+            ("**/sub/**/*.cs", "src/sub/A.cs", false),
+            ("**/sub/**/*.cs", "a/sub/b/A.cs", true),
+            // Without `/`, a section matches at any depth; `**` alone matches everything.
+            ("**.cs", "A.cs", true),
+            ("**.cs", "a/b/c/A.cs", true),
+            ("**", "A.cs", true),
+            ("*.cs", "src/sub/A.cs", true),
+            ("{A,B}.cs", "sub/A.cs", true),
+            ("src/**.cs", "src/A.cs", true),
+            ("src/**", "src/sub/A.cs", true),
+            ("src/*.cs", "src/A.cs", true),
+            ("/src/*.cs", "src/A.cs", true),
+            ("src/*.cs", "src/sub/A.cs", false),
+        ] {
+            assert_eq!(m(pattern, path), expected, "[{pattern}] {path}");
+        }
+        // MSBuild-style globs (`glob_match`) keep `**/` matching zero directories.
+        assert!(glob_match("**/*.cs", "A.cs"));
+
+        let mut fs = MemoryConfigFs::default();
+        fs.insert("/r/.editorconfig", "root = true\n[**/*.cs]\nindent_size = 2\n");
+        assert_eq!(resolve_options(Path::new("/r/A.cs"), &fs).indent_size, 4);
+        assert_eq!(resolve_options(Path::new("/r/sub/A.cs"), &fs).indent_size, 2);
+    }
+
+    #[test]
+    fn editorconfig_with_is_global_is_a_global_config() {
+        // Roslyn reads `is_global` from any analyzer config file: its preamble properties
+        // apply (below every regular .editorconfig) and the file is no regular one (probe.sh).
+        let mut fs = MemoryConfigFs::default();
+        fs.insert(
+            "/r/.editorconfig",
+            "is_global = true\ncsharp_new_line_before_else = false\nindent_size = 2\n",
+        );
+        fs.insert("/r/sub/.editorconfig", "[*.cs]\nindent_size = 8\n");
+        let opts = resolve_options(Path::new("/r/A.cs"), &fs);
+        assert!(!opts.new_line_before_else);
+        assert_eq!(opts.indent_size, 2);
+        let opts = resolve_options(Path::new("/r/sub/A.cs"), &fs);
+        assert!(!opts.new_line_before_else);
+        assert_eq!(opts.indent_size, 8);
+        let cache = EditorConfigCache::default();
+        let opts = cache.resolve_options(Path::new("/r/sub/A.cs"), &fs);
+        assert!(!opts.new_line_before_else);
+        assert_eq!(opts.indent_size, 8);
     }
 }

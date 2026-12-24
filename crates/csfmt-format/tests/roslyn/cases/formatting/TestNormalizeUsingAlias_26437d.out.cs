@@ -1,0 +1,1 @@
+using X = delegate*<int, int>;

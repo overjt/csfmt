@@ -71,9 +71,25 @@ pub fn glob_match(pattern: &str, rel_path: &str) -> bool {
     GlobPattern::compile(pattern).is_match(rel_path)
 }
 
+/// Matches a path relative to an `.editorconfig` against one of its section names the way
+/// Roslyn's `AnalyzerConfig` (and so `dotnet format`) does. It differs from [`glob_match`]
+/// in one point: `**` becomes `.*` and the `/` after it stays a literal one, so `**/`
+/// stands for at least one directory (`[**/*.cs]` does not match a file next to the
+/// `.editorconfig`, `[src/**/*.cs]` none directly in `src`). The implicit prefix of a
+/// section name without `/` still matches files at any depth.
+pub fn editorconfig_section_match(pattern: &str, rel_path: &str) -> bool {
+    GlobPattern::compile_with(pattern, false).is_match(rel_path)
+}
+
 impl GlobPattern {
     /// Compiles an EditorConfig section pattern into an NFA matcher.
     pub fn compile(pattern: &str) -> Self {
+        Self::compile_with(pattern, true)
+    }
+
+    /// `collapse_double_star_slash`: whether `**/` at a segment start also matches zero
+    /// directories (the EditorConfig spec, MSBuild); Roslyn's section names do not.
+    fn compile_with(pattern: &str, collapse_double_star_slash: bool) -> Self {
         let has_slash = pattern.contains('/');
         let normalized = if has_slash {
             pattern.strip_prefix('/').unwrap_or(pattern)
@@ -88,7 +104,7 @@ impl GlobPattern {
         if !has_slash {
             emit_double_star_slash(&mut states);
         }
-        compile_tokens(&tokens, true, &mut states);
+        compile_tokens(&tokens, true, collapse_double_star_slash, &mut states);
         states.push(State::Match);
 
         Self { states }
@@ -212,11 +228,18 @@ fn emit_double_star_slash(states: &mut Vec<State>) {
     states.push(State::ConsumeUntilSlash { next: next_idx });
 }
 
-fn compile_tokens(tokens: &[Token], mut at_segment_start: bool, states: &mut Vec<State>) {
+/// `collapse`: whether `**/` at a segment start matches zero or more directories.
+fn compile_tokens(
+    tokens: &[Token],
+    mut at_segment_start: bool,
+    collapse: bool,
+    states: &mut Vec<State>,
+) {
     let mut i = 0;
     while i < tokens.len() {
         // Collapse `**/` at a segment boundary into zero-or-more directory segments.
-        if at_segment_start
+        if collapse
+            && at_segment_start
             && tokens[i] == Token::DoubleStar
             && tokens.get(i + 1) == Some(&Token::Literal('/'))
         {
@@ -271,7 +294,7 @@ fn compile_tokens(tokens: &[Token], mut at_segment_start: bool, states: &mut Vec
 
                 for branch in branches {
                     branch_starts.push(states.len());
-                    compile_tokens(branch, at_segment_start, states);
+                    compile_tokens(branch, at_segment_start, collapse, states);
                     let jump_idx = states.len();
                     states.push(State::Jump(0));
                     branch_jumps.push(jump_idx);
@@ -463,8 +486,10 @@ fn parse_brace(chars: &[char], start: usize) -> Option<(Token, usize)> {
                         ));
                     }
 
-                    // Per EditorConfig spec, `{single}` without `,` or `..` is literal.
-                    return None;
+                    // Roslyn's section matcher (`TryCompileChoice`) reads any brace group as a
+                    // choice, so `{cs}` matches `cs` and `{}` the empty string, unlike the
+                    // EditorConfig spec, which keeps a group without `,` or `..` literal.
+                    return Some((Token::BraceAlt(vec![parse_tokens(inner)]), close + 1));
                 }
                 i += 1;
             }

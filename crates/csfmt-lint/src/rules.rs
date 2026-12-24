@@ -2,6 +2,8 @@ use csfmt_syntax::{
     LineIndex, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, parse,
 };
 
+use std::collections::HashSet;
+
 use crate::suppressions::SuppressionMap;
 use crate::{LintConfig, LintDiagnostic, LintFix, LintSeverity, RuleDescriptor};
 
@@ -158,6 +160,11 @@ pub(crate) fn run_rules(
         max_local_len: source.len(),
         hole_depth: 0,
         diagnostics: Vec::new(),
+        task_names: if enabled[RULE_CSL003] {
+            collect_task_names(root)
+        } else {
+            HashSet::new()
+        },
     };
 
     let init_state = VisitState::default();
@@ -251,6 +258,9 @@ struct RuleRunner<'a> {
     max_local_len: usize,
     hole_depth: usize,
     diagnostics: Vec<LintDiagnostic>,
+    /// Names declared in the file with a `Task`/`ValueTask` type or initialized from an
+    /// obviously asynchronous call (used by CSL003 without semantic information).
+    task_names: HashSet<String>,
 }
 
 impl<'a> RuleRunner<'a> {
@@ -615,7 +625,11 @@ impl<'a> RuleRunner<'a> {
         let Some((_, member_tok)) = split_member_access(member_access) else {
             return;
         };
-        if member_tok.text == "Result" {
+        // Only receivers that are known to be tasks: `.Result` is a common property name.
+        if member_tok.text == "Result"
+            && split_member_access(member_access)
+                .is_some_and(|(receiver, _)| looks_like_task(receiver, &self.task_names))
+        {
             self.emit(
                 RULE_CSL003,
                 "Blocking on `.Result` can cause deadlocks; use `await` instead.",
@@ -638,8 +652,10 @@ impl<'a> RuleRunner<'a> {
         };
 
         if member_tok.text == "Wait" {
-            // Exclude synchronous `Monitor.Wait(...)`
-            if is_type_receiver(receiver, "Monitor") {
+            // Only tasks: `Wait()` is also the normal API of `Monitor`, `SemaphoreSlim`,
+            // `ManualResetEventSlim`, `Barrier`, `Process`, ...
+            if is_type_receiver(receiver, "Monitor") || !looks_like_task(receiver, &self.task_names)
+            {
                 return;
             }
             self.emit(
@@ -1282,6 +1298,158 @@ fn split_member_access_with_op(
         _ => return None,
     };
     Some((receiver, op_tok, member_tok))
+}
+
+/// Names declared (fields, properties, parameters, locals) with a `Task`/`ValueTask` type,
+/// or as `var` initialized from a call that obviously returns a task.
+fn collect_task_names(root: &SyntaxNode) -> HashSet<String> {
+    let mut names = HashSet::new();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        if matches!(
+            node.kind(),
+            SyntaxKind::FieldDeclaration
+                | SyntaxKind::PropertyDeclaration
+                | SyntaxKind::Parameter
+                | SyntaxKind::LocalDeclarationStatement
+        ) {
+            collect_declared_task_names(node, &mut names);
+        }
+        for child in node.children() {
+            if let SyntaxElement::Node(n) = child {
+                stack.push(n);
+            }
+        }
+    }
+    names
+}
+
+fn collect_declared_task_names(decl: &SyntaxNode, names: &mut HashSet<String>) {
+    let children = decl.children();
+    // The type is the first element that is not an attribute or a modifier keyword.
+    let Some(type_idx) = children.iter().position(|c| match c {
+        SyntaxElement::Node(n) => n.kind() != SyntaxKind::AttributeList,
+        SyntaxElement::Token(t) => {
+            let modifier = (t.kind == SyntaxKind::Keyword && is_modifier_keyword(&t.text))
+                || matches!(t.text.as_str(), "async" | "required" | "scoped");
+            !modifier
+        }
+    }) else {
+        return;
+    };
+    let is_var = matches!(&children[type_idx], SyntaxElement::Token(t) if t.text == "var");
+    let type_is_task = is_task_type(&children[type_idx]);
+    let mut expect_name = true;
+    let mut i = type_idx + 1;
+    while i < children.len() {
+        match &children[i] {
+            SyntaxElement::Token(t) if expect_name && t.kind == SyntaxKind::Identifier => {
+                let initializer = match children.get(i + 1) {
+                    Some(SyntaxElement::Token(op)) if op.text == "=" => children.get(i + 2),
+                    _ => None,
+                };
+                let task_like = type_is_task
+                    || (is_var && initializer.is_some_and(is_obviously_async_call));
+                if task_like {
+                    names.insert(t.text.to_string());
+                }
+                expect_name = false;
+            }
+            SyntaxElement::Token(t) if t.kind == SyntaxKind::Comma => expect_name = true,
+            _ => {}
+        }
+        i += 1;
+    }
+}
+
+fn is_modifier_keyword(text: &str) -> bool {
+    matches!(
+        text,
+        "public" | "private" | "protected" | "internal" | "static" | "readonly" | "const"
+            | "volatile" | "new" | "unsafe" | "virtual" | "override" | "abstract" | "sealed"
+            | "extern" | "fixed" | "ref" | "out" | "in" | "params" | "this"
+    )
+}
+
+/// Whether a type syntax names `Task`, `ValueTask` or a generic version of them.
+fn is_task_type(element: &SyntaxElement) -> bool {
+    let last = match element {
+        SyntaxElement::Token(t) => Some(t.text.as_str()),
+        SyntaxElement::Node(n) => match n.kind() {
+            SyntaxKind::GenericName => n
+                .children()
+                .first()
+                .and_then(SyntaxElement::as_token)
+                .map(|t| t.text.as_str()),
+            SyntaxKind::QualifiedName => {
+                return n.children().last().is_some_and(is_task_type);
+            }
+            _ => None,
+        },
+    };
+    matches!(last, Some("Task" | "ValueTask"))
+}
+
+/// The name a call expression invokes (`Foo` in `a.b.Foo<T>(...)`).
+fn invoked_name(invocation: &SyntaxNode) -> Option<&str> {
+    let callee = invocation.children().first()?;
+    match callee {
+        SyntaxElement::Token(t) => Some(t.text.as_str()),
+        SyntaxElement::Node(n) => match n.kind() {
+            SyntaxKind::MemberAccessExpression => split_member_access(n).map(|(_, m)| m.text.as_str()),
+            SyntaxKind::GenericName => n
+                .children()
+                .first()
+                .and_then(SyntaxElement::as_token)
+                .map(|t| t.text.as_str()),
+            _ => None,
+        },
+    }
+}
+
+/// Calls that return a task by convention: `*Async(...)`, `Task.Run`, `WhenAll`, ...
+fn is_obviously_async_call(element: &SyntaxElement) -> bool {
+    let SyntaxElement::Node(n) = element else {
+        return false;
+    };
+    match n.kind() {
+        SyntaxKind::InvocationExpression => invoked_name(n).is_some_and(|name| {
+            name.ends_with("Async")
+                || matches!(
+                    name,
+                    "Run" | "StartNew" | "WhenAll" | "WhenAny" | "ContinueWith" | "FromResult"
+                        | "Delay" | "ConfigureAwait" | "AsTask" | "Unwrap"
+                )
+        }),
+        SyntaxKind::ParenthesizedExpression => n
+            .children()
+            .iter()
+            .any(|c| matches!(c, SyntaxElement::Node(_)) && is_obviously_async_call(c)),
+        _ => false,
+    }
+}
+
+/// Whether the receiver of `.Result` / `.Wait()` is (very likely) a task: a name declared
+/// with a task type, a name that says so (`task`, `_loadTask`, `tcs.Task`), or a call that
+/// returns one by convention.
+fn looks_like_task(receiver: &SyntaxElement, task_names: &HashSet<String>) -> bool {
+    let name_says_task = |name: &str| task_names.contains(name) || name.to_ascii_lowercase().contains("task");
+    match receiver {
+        SyntaxElement::Token(t) => matches!(t.kind, SyntaxKind::Identifier) && name_says_task(&t.text),
+        SyntaxElement::Node(n) => match n.kind() {
+            SyntaxKind::MemberAccessExpression => {
+                split_member_access(n).is_some_and(|(_, member)| name_says_task(&member.text))
+            }
+            SyntaxKind::ElementAccessExpression => n
+                .children()
+                .first()
+                .is_some_and(|inner| looks_like_task(inner, task_names)),
+            SyntaxKind::InvocationExpression | SyntaxKind::ParenthesizedExpression => {
+                is_obviously_async_call(receiver)
+            }
+            _ => false,
+        },
+    }
 }
 
 /// Returns `true` if `receiver` is a type/namespace path ending in `type_name`

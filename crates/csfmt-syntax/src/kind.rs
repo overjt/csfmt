@@ -8,6 +8,9 @@ pub enum SyntaxKind {
     MultiLineComment,
     XmlDocComment,
     PreprocessorDirective,
+    /// Source lines inside an inactive `#if`/`#elif`/`#else` branch (only produced when
+    /// parsing with a known set of preprocessor symbols, like Roslyn's disabled text).
+    DisabledText,
 
     // --- Tokens: Literals & Identifiers ---
     Identifier,
@@ -39,6 +42,7 @@ pub enum SyntaxKind {
     // --- Composite Nodes: Compilation Unit, Namespaces & Attributes ---
     CompilationUnit,
     UsingDirective,
+    ExternAliasDirective,
     NamespaceDeclaration,
     FileScopedNamespaceDeclaration,
     AttributeList,
@@ -147,6 +151,8 @@ pub enum SyntaxKind {
 
     // --- Composite Nodes: Fallback / Recovery ---
     TokenTree,
+    /// A member that is only a type (and modifiers), like Roslyn's `IncompleteMemberSyntax`.
+    IncompleteMember,
     Error,
 }
 
@@ -161,6 +167,7 @@ impl SyntaxKind {
                 | Self::MultiLineComment
                 | Self::XmlDocComment
                 | Self::PreprocessorDirective
+                | Self::DisabledText
         )
     }
 

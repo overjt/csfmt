@@ -750,6 +750,142 @@ class Patterns
 }
 
 #[test]
+fn property_pattern_subpatterns_without_a_name_are_patterns() {
+    // Roslyn's `ParseSubpatternElement` parses a pattern whether or not a `name:` comes first
+    // (checked against Roslyn's tree: no missing token).
+    assert_clean_parse(
+        "class C { bool M(object o) => o is C { M(), (1, 2), > 0, [1], not null, var x, 1, \
+         A.B: 2, P: { } } && o is { M() } y && o is C { M } && o is { P: 1, Q.R.S: 2 }; }",
+    );
+
+    // `this is (1, 2)\n{\n    M();`: the `{` opens a property pattern whose subpattern is
+    // `M()`; its `}` is missing before `;`.
+    let src = "class C\n{\n    void M() {\n_ = this is (1, 2)\n{\n    M();\n}\n}\n}";
+    let parsed = parse(src);
+    assert_eq!(parsed.syntax().text(), src);
+    let first = &parsed.errors()[0];
+    assert_eq!(first.message, "expected '}' to close property pattern");
+    assert_eq!(first.recovery, csfmt_syntax::Recovery::MissingToken);
+    assert_eq!(first.range.start, src.find(';').unwrap());
+}
+
+#[test]
+fn incomplete_queries_end_with_missing_tokens_like_roslyn() {
+    // Checked against Roslyn's tree: a body without `select`/`group` gets a missing
+    // `select` clause, `into` without a name a missing identifier, and the query node ends
+    // with a missing token whenever one is reported where the query ends.
+    let query = |src: &str| -> (bool, Vec<String>) {
+        let parsed = parse(src);
+        assert_eq!(parsed.syntax().text(), src);
+        let q = parsed
+            .syntax()
+            .descendants()
+            .find(|n| n.kind() == SyntaxKind::QueryExpression)
+            .expect("query")
+            .ends_with_missing_token();
+        (q, parsed.errors().iter().map(|e| e.message.clone()).collect())
+    };
+    let (ends, errors) = query("class C { void M() { var q = from x in xs select x into\n} }");
+    assert!(ends);
+    assert_eq!(
+        errors,
+        [
+            "expected identifier after 'into'",
+            "expected 'select' or 'group' clause",
+            "expected ';' after local declaration"
+        ]
+    );
+    assert!(query("class C { void M() { var q = from x in xs where x > 0; } }").0);
+    assert!(query("class C { void M() { var q = from x in xs select F(x\n} }").0);
+    // (The missing name of `into` is inside the query.)
+    let (ends, errors) = query("class C { void M() { var q = from x in xs select x into select x; } }");
+    assert!(!ends);
+    assert_eq!(errors, ["expected identifier after 'into'"]);
+    assert!(!query("class C { void M() { var q = from x in xs select x\n} }").0);
+    assert!(!query("class C { void M() { F(from x in xs select x; } }").0);
+    let (ends, errors) = query("class C { object M() => from x in xs select x into y select y; }");
+    assert!(!ends);
+    assert!(errors.is_empty());
+}
+
+#[test]
+fn top_level_name_before_a_literal_is_a_declaration_with_a_missing_name() {
+    // Checked against Roslyn's tree: a `LocalDeclarationStatement` of type `Line` with a
+    // missing variable name, then the tokens up to `;`, `,`, `}`, the end of the file or a
+    // namespace member as skipped tokens.
+    let recoveries = |src: &str| -> Vec<(String, csfmt_syntax::Recovery)> {
+        let parsed = parse(src);
+        assert_eq!(parsed.syntax().text(), src);
+        parsed
+            .errors()
+            .iter()
+            .map(|e| (src[e.range.start..e.range.end].to_string(), e.recovery))
+            .collect()
+    };
+    use csfmt_syntax::Recovery::{MissingToken as M, SkippedToken as S};
+    let r = |pairs: &[(&str, csfmt_syntax::Recovery)]| -> Vec<(String, csfmt_syntax::Recovery)> {
+        pairs.iter().map(|&(t, r)| (t.to_string(), r)).collect()
+    };
+    assert_eq!(recoveries("Line 43 + 0x5;"), r(&[("43", M), ("43", S), ("+", S), ("0x5", S)]));
+    assert_eq!(recoveries("Line 43 , x;"), r(&[("43", M), ("43", S)]));
+    assert_eq!(
+        recoveries("Foo 1\nBar();\nclass D { }"),
+        r(&[("1", M), ("1", S), ("Bar", S), ("(", S), (")", S)])
+    );
+    assert_eq!(recoveries("Foo { x"), r(&[("{", M), ("{", S), ("x", S), ("", M)]));
+    // (`public` ends the declaration; what follows is not this recovery's.)
+    assert_eq!(
+        recoveries("Foo 1\npublic int x;")[..3],
+        r(&[("1", M), ("1", S), ("public", M)])
+    );
+    // Only at the top level: in a block, `Line` and `43` are two expression statements.
+    let parsed = parse("class C { void M() { Line 43; } }");
+    assert_eq!(count_descendants(parsed.syntax(), SyntaxKind::LocalDeclarationStatement), 0);
+}
+
+#[test]
+fn const_field_without_a_name_outside_a_type_is_a_field() {
+    // Checked against Roslyn's tree: a `FieldDeclaration` with a missing declarator and `;`,
+    // then a block `{0}` and an assignment with a missing left operand.
+    let src = "public const string {0} = \"{1}\";";
+    let parsed = parse(src);
+    assert_eq!(parsed.syntax().text(), src);
+    assert_eq!(count_descendants(parsed.syntax(), SyntaxKind::FieldDeclaration), 1);
+    assert_eq!(count_descendants(parsed.syntax(), SyntaxKind::PropertyDeclaration), 0);
+    assert_eq!(count_descendants(parsed.syntax(), SyntaxKind::Block), 1);
+    // In a type, the declarators skip the tokens instead: not this recovery's.
+    let parsed = parse("namespace N { public const string {0} = \"{1}\"; }");
+    assert_eq!(count_descendants(parsed.syntax(), SyntaxKind::PropertyDeclaration), 0);
+}
+
+#[test]
+fn switch_expression_arms_recover_like_roslyn() {
+    // Checked against Roslyn's tree (`parseSwitchExpressionArms`).
+    let arms = |src: &str| -> (usize, Vec<(String, csfmt_syntax::Recovery)>) {
+        let parsed = parse(src);
+        assert_eq!(parsed.syntax().text(), src);
+        let errors = parsed
+            .errors()
+            .iter()
+            .map(|e| (src[e.range.start..e.range.end].to_string(), e.recovery))
+            .collect();
+        (count_descendants(parsed.syntax(), SyntaxKind::SwitchExpressionArm), errors)
+    };
+    use csfmt_syntax::Recovery::{MissingToken as M, SkippedToken as S};
+    // A statement after the last arm is one more arm; `;` is a missing `,` plus a skipped `;`.
+    let (n, errors) = arms("class C { void M() { var s = x switch { 1 => 2, F(); } }");
+    assert_eq!(n, 2);
+    assert_eq!(errors[..4], [(";".into(), M), (";".into(), M), (";".into(), M), (";".into(), S)]);
+    // Two arms without a `,` between them.
+    assert_eq!(arms("class C { object M() => x switch { 1 => 2 3 => 4 }; }"), (2, vec![("3".into(), M)]));
+    // An errant `case` is skipped and `:` is read as `=>`.
+    assert_eq!(
+        arms("class C { object M() => x switch { case 1: 2 }; }"),
+        (1, vec![("case".into(), S), (":".into(), M), (":".into(), S)])
+    );
+}
+
+#[test]
 fn parses_linq_query_expressions() {
     let src = r#"
 class Queries
@@ -1308,3 +1444,96 @@ class TupleNew
     assert_eq!(count_descendants(root, SyntaxKind::ConditionalExpression), 1);
 }
 
+
+#[test]
+fn interpolation_hole_expression_takes_the_commas_of_its_type_arguments() {
+    let text = r#"$"{f.M<A, B>()} {F<A, B>(),5:N2} {a < b,5}""#;
+    let holes: Vec<_> = csfmt_syntax::interpolation_holes(text)
+        .iter()
+        .map(|h| &text[h.start..h.expression_end])
+        .collect();
+    assert_eq!(holes, ["f.M<A, B>()", "F<A, B>()", "a < b"]);
+}
+
+#[test]
+fn contextual_keyword_after_a_parenthesized_type_is_a_cast_operand() {
+    // Roslyn's ScanCast reads contextual keywords as identifiers; only a query keyword inside
+    // a query (IsCurrentTokenQueryKeywordInQuery) stops the cast.
+    for src in [
+        "class C { void M() { var x = c ? (string) group : U; } }",
+        "class C { void M() { var x = c ? (string) group! : U; } }",
+        "class C { void M() { byte r = unchecked((byte)and); } }",
+        "class C { void M() { var x = (Foo)or.Bar(); } }",
+    ] {
+        let parsed = assert_clean_parse(src);
+        assert!(has_descendant(parsed.syntax(), SyntaxKind::CastExpression), "{src}");
+    }
+    for src in [
+        "class C { void M() { var q = from a in b where (a) select a; } }",
+        "class C { void M() { var q = from a in b orderby (a) descending select a; } }",
+    ] {
+        let parsed = assert_clean_parse(src);
+        assert!(!has_descendant(parsed.syntax(), SyntaxKind::CastExpression), "{src}");
+    }
+}
+
+#[test]
+fn branch_directives_follow_roslyns_directive_nesting() {
+    let source = "#if false\n#region T\n#endif\n#else\n#endif\n#if true\n#endif\n#region A\n#if X\n#endregion\n#endif\n#endregion\n#endif\n#if X\n#else\n#else\n#elif Y\n#endif\n";
+    let offset = |line: usize| {
+        source.split_inclusive('\n').take(line - 1).map(str::len).sum::<usize>()
+    };
+    let branches = csfmt_syntax::branch_directives(source, &[]);
+    // The `#region T` opened in `#if false` stays open: the `#endif`, `#else` and `#endif`
+    // of lines 3-5 and 13 are bad and the rest of the file is inactive (no branch taken).
+    // Line 10's `#endregion` is inside `#if X`; lines 16-17 follow an `#else`.
+    assert_eq!(
+        branches.bad,
+        vec![offset(3), offset(4), offset(5), offset(10), offset(13), offset(16), offset(17)]
+    );
+    assert!(branches.taken.is_empty());
+    let branches = csfmt_syntax::branch_directives(&source[offset(6)..], &[]);
+    assert_eq!(branches.taken, vec![0, offset(15) - offset(6)]);
+}
+
+#[test]
+fn a_cast_operand_can_be_a_whole_query() {
+    // Roslyn's `ParseSubExpressionCore` reads a query at any precedence (a precedence
+    // inversion is only a warning): the cast applies to the whole query, all its clauses.
+    for src in [
+        "class C { object M() => (T<U>)\n    from a in xs\n    from b in ys\n    select b; }",
+        "class C { void M() { var q = (int)from x in xs let y = x group y by x into g select g; } }",
+    ] {
+        let parsed = assert_clean_parse(src);
+        let cast = parsed
+            .syntax()
+            .descendants()
+            .find(|n| n.kind() == SyntaxKind::CastExpression)
+            .expect("cast");
+        let query = cast
+            .children_by_kind(SyntaxKind::QueryExpression)
+            .next()
+            .expect("query operand");
+        assert!(query.text().ends_with("select b") || query.text().ends_with("select g"));
+    }
+}
+
+#[test]
+fn an_operator_operand_can_be_a_whole_query() {
+    // Roslyn's `ParseSubExpressionCore` checks for a query before anything else at every
+    // precedence: the right operand of a binary operator, and the operand of a prefix operator
+    // or `await`, is the whole query.
+    for (src, kind) in [
+        ("class C { object M() => a ?? from x in xs from y in ys select y; }", SyntaxKind::BinaryExpression),
+        ("class C { object M() => a + from x in xs from y in ys select y; }", SyntaxKind::BinaryExpression),
+        ("class C { object M() => +from x in xs from y in ys select y; }", SyntaxKind::PrefixUnaryExpression),
+        ("class C { async void M() { var q = await from x in xs from y in ys select y; } }", SyntaxKind::AwaitExpression),
+    ] {
+        let parsed = assert_clean_parse(src);
+        let node = parsed.syntax().descendants().find(|n| n.kind() == kind).expect("operator");
+        let query = node.children_by_kind(SyntaxKind::QueryExpression).next().expect("query operand");
+        assert!(query.text().ends_with("select y"), "{src}");
+    }
+    // `from` without a query shape stays a name.
+    assert_clean_parse("class C { void M(int from) { var a = b + from; var c = (T)from; F(-from * 2); } }");
+}

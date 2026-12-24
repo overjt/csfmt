@@ -164,7 +164,10 @@ fn parse_csfmt_ignore(comment_text: &str) -> Option<SuppressionTarget> {
     let body = comment_text.strip_prefix("//")?.trim();
     // Case-insensitive match for `csfmt-ignore` prefix.
     let prefix = "csfmt-ignore";
-    if body.len() < prefix.len() || !body[..prefix.len()].eq_ignore_ascii_case(prefix) {
+    if !body
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+    {
         return None;
     }
     let rest = &body[prefix.len()..];
@@ -301,4 +304,20 @@ fn is_rule_identifier(s: &str) -> bool {
     s.contains('-')
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn csfmt_ignore_parsing_survives_multibyte_comments() {
+        // MimeKit: a comment whose 12th byte is inside a multi-byte character.
+        assert!(parse_csfmt_ignore("// EURO SIGN (€)").is_none());
+        assert!(parse_csfmt_ignore("// テスト用日本語").is_none());
+        assert!(matches!(
+            parse_csfmt_ignore("// csfmt-ignore"),
+            Some(SuppressionTarget::All)
+        ));
+    }
 }

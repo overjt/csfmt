@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <DotnetFormatDir Condition="'$(DotnetFormatDir)' == ''">$(HOME)/.dotnet/sdk/10.0.401/DotnetTools/dotnet-format</DotnetFormatDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="$(DotnetFormatDir)/Microsoft.CodeAnalysis.dll" />
+  </ItemGroup>
+</Project>

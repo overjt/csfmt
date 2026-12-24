@@ -1,0 +1,1 @@
+var f = (  [ Attribute ]int x=1)=>x;

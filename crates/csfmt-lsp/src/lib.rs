@@ -16,7 +16,7 @@ pub mod uri;
 
 pub use json::{JsonError, JsonValue, parse_json};
 pub use server::{LspServer, run_stdio, run_with_io};
-pub use transport::{read_message, write_message};
+pub use transport::{Incoming, read_incoming, read_message, write_message};
 pub use uri::{path_to_file_uri, uri_to_path};
 
 #[cfg(test)]
@@ -418,26 +418,9 @@ namespace App.Unused
             .get("result")
             .and_then(JsonValue::as_array)
             .expect("formatting edits");
-        assert_eq!(fmt_edits.len(), 1);
-        let edit = &fmt_edits[0];
-        assert_eq!(
-            edit.get("range")
-                .and_then(|r| r.get("start"))
-                .and_then(|s| s.get("line"))
-                .and_then(JsonValue::as_i64),
-            Some(0)
-        );
-        assert_eq!(
-            edit.get("range")
-                .and_then(|r| r.get("end"))
-                .and_then(|e| e.get("line"))
-                .and_then(JsonValue::as_i64),
-            Some(15)
-        );
-        let new_text = edit
-            .get("newText")
-            .and_then(JsonValue::as_str)
-            .expect("newText");
+        // Minimal edits: several small ones, none spanning the whole document.
+        assert!(fmt_edits.len() > 1, "{fmt_edits:#?}");
+        let new_text = apply_lsp_edits(program_src, fmt_edits);
         assert!(
             new_text.contains("    public class Program"),
             "expected indented class in formatted text:\n{new_text}"
@@ -638,11 +621,7 @@ namespace App.Unused
             .get("result")
             .and_then(JsonValue::as_array)
             .expect("formatting edits");
-        assert_eq!(edits.len(), 1);
-        let formatted = edits[0]
-            .get("newText")
-            .and_then(JsonValue::as_str)
-            .expect("newText");
+        let formatted = apply_lsp_edits(main_src, edits);
         assert!(
             formatted.contains("  public int Run()\n  {\n    var h = new Helper();"),
             "expected 2-space indent from .editorconfig:\n{formatted}"
@@ -776,6 +755,106 @@ namespace App.Unused
                 .any(|s| s.get("name").and_then(JsonValue::as_str) == Some("Seed")
                     && s.get("kind").and_then(JsonValue::as_i64) == Some(5))
         );
+    }
+
+    #[test]
+    fn malformed_json_gets_a_parse_error_and_the_session_continues() {
+        let init = request(1, "initialize", JsonValue::object::<&str, _>([]));
+        let mut wire = encode_messages(&[init]);
+        let garbage = "{\"jsonrpc\": \"2.0\", \"id\": 2,";
+        wire.extend_from_slice(format!("Content-Length: {}\r\n\r\n{garbage}", garbage.len()).as_bytes());
+        wire.extend(encode_messages(&[
+            request(3, "shutdown", JsonValue::Null),
+            notification("exit", JsonValue::Null),
+        ]));
+
+        let mut output = Vec::new();
+        run_with_io(Cursor::new(wire), &mut output).expect("run_with_io");
+        let responses = decode_all_messages(&output);
+        let parse_error = responses
+            .iter()
+            .find(|m| m.get("id").is_some_and(JsonValue::is_null))
+            .expect("parse error response");
+        assert_eq!(
+            parse_error
+                .get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(JsonValue::as_i64),
+            Some(-32700)
+        );
+        // The shutdown request after the bad message is still answered.
+        assert!(find_response_by_id(&responses, 3).get("result").is_some());
+    }
+
+    #[test]
+    fn formatting_returns_minimal_edits_and_range_formatting_only_touches_the_range() {
+        let temp_dir = unique_temp_dir("csfmt_lsp_minimal");
+        std::fs::write(
+            temp_dir.join(".editorconfig"),
+            "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\n",
+        )
+        .unwrap();
+        std::fs::write(
+            temp_dir.join("App.csproj"),
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>",
+        )
+        .unwrap();
+        let file = temp_dir.join("A.cs");
+        let source = "class C\n{\n    void A( ) {int x=1;}\n    void B( ) {int y=2;}\n#if NET5_0_OR_GREATER\n    int  p;\n#else\n    int  q;\n#endif\n}\n";
+        std::fs::write(&file, source).unwrap();
+        let uri = path_to_file_uri(&file);
+
+        let doc = || JsonValue::object([("uri", JsonValue::from(uri.as_str()))]);
+        let msgs = vec![
+            request(1, "initialize", JsonValue::object::<&str, _>([])),
+            notification(
+                "textDocument/didOpen",
+                JsonValue::object([(
+                    "textDocument",
+                    JsonValue::object([
+                        ("uri", JsonValue::from(uri.as_str())),
+                        ("languageId", JsonValue::from("csharp")),
+                        ("version", JsonValue::from(1)),
+                        ("text", JsonValue::from(source)),
+                    ]),
+                )]),
+            ),
+            request(2, "textDocument/formatting", JsonValue::object([("textDocument", doc())])),
+            request(
+                3,
+                "textDocument/rangeFormatting",
+                JsonValue::object([
+                    ("textDocument", doc()),
+                    ("range", lsp_range_of(source, "void B( ) {int y=2;}")),
+                ]),
+            ),
+            request(4, "shutdown", JsonValue::Null),
+            notification("exit", JsonValue::Null),
+        ];
+        let mut output = Vec::new();
+        run_with_io(Cursor::new(encode_messages(&msgs)), &mut output).expect("run_with_io");
+        let responses = decode_all_messages(&output);
+
+        let full = find_response_by_id(&responses, 2)
+            .get("result")
+            .and_then(JsonValue::as_array)
+            .expect("formatting edits");
+        assert!(full.len() > 2, "expected several small edits, got {full:#?}");
+        let formatted = apply_lsp_edits(source, full);
+        assert!(formatted.contains("    void A() { int x = 1; }\n"), "{formatted}");
+        // The project targets net8.0, so the `#else` branch is inactive and left alone.
+        assert!(formatted.contains("    int p;\n"), "{formatted}");
+        assert!(formatted.contains("    int  q;\n"), "{formatted}");
+
+        let ranged = find_response_by_id(&responses, 3)
+            .get("result")
+            .and_then(JsonValue::as_array)
+            .expect("range formatting edits");
+        let partly = apply_lsp_edits(source, ranged);
+        assert!(partly.contains("void A( ) {int x=1;}"), "{partly}");
+        assert!(partly.contains("    void B() { int y = 2; }\n"), "{partly}");
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     fn apply_lsp_edits(source: &str, edits: &[JsonValue]) -> String {
@@ -949,7 +1028,7 @@ public class Worker
             .find(|d| {
                 d.get("message")
                     .and_then(JsonValue::as_str)
-                    .is_some_and(|m| m.contains("UserService") && m.contains("IUserService"))
+                    .is_some_and(|m| m == "Naming rule violation: Missing prefix: 'I'")
             })
             .expect("expected IDE1006 for UserService");
         assert_eq!(
@@ -966,7 +1045,7 @@ public class Worker
             .find(|d| {
                 d.get("message")
                     .and_then(JsonValue::as_str)
-                    .is_some_and(|m| m.contains("count") && m.contains("_count"))
+                    .is_some_and(|m| m == "Naming rule violation: Missing prefix: '_'")
             })
             .expect("expected IDE1006 for count");
         assert_eq!(
@@ -1367,10 +1446,9 @@ dotnet_naming_rule.iface_rule.style = iface_style
         let fmt1 = find_response_by_id(&resp1, 2)
             .get("result")
             .and_then(JsonValue::as_array)
-            .expect("phase 1 formatting")[0]
-            .get("newText")
-            .and_then(JsonValue::as_str)
-            .expect("phase 1 newText");
+            .expect("phase 1 formatting");
+        let fmt1 = apply_lsp_edits(app_src, fmt1);
+        let fmt1 = fmt1.as_str();
         assert!(
             fmt1.contains("\n  public interface BadName\n  {\n    void Run();"),
             "expected 2-space indent in phase 1:\n{fmt1}"
@@ -1398,10 +1476,9 @@ dotnet_naming_rule.iface_rule.style = iface_style
         let fmt2 = find_response_by_id(&resp2, 3)
             .get("result")
             .and_then(JsonValue::as_array)
-            .expect("phase 2 formatting")[0]
-            .get("newText")
-            .and_then(JsonValue::as_str)
-            .expect("phase 2 newText");
+            .expect("phase 2 formatting");
+        let fmt2 = apply_lsp_edits(app_src, fmt2);
+        let fmt2 = fmt2.as_str();
         assert!(
             fmt2.contains("\n  public interface BadName\n  {\n    void Run();"),
             "expected cached 2-space indent before didSave:\n{fmt2}"
@@ -1471,10 +1548,9 @@ dotnet_naming_rule.iface_rule.style = iface_style
         let fmt3 = find_response_by_id(&resp3, 4)
             .get("result")
             .and_then(JsonValue::as_array)
-            .expect("phase 3 formatting")[0]
-            .get("newText")
-            .and_then(JsonValue::as_str)
-            .expect("phase 3 newText");
+            .expect("phase 3 formatting");
+        let fmt3 = apply_lsp_edits(app_src, fmt3);
+        let fmt3 = fmt3.as_str();
         assert!(
             fmt3.contains("\n    public interface BadName\n    {\n        void Run();"),
             "expected 4-space indent after .editorconfig didSave:\n{fmt3}"
@@ -1574,11 +1650,7 @@ dotnet_naming_rule.iface_rule.style = iface_style
             .get("result")
             .and_then(JsonValue::as_array)
             .expect("formatting edits");
-        assert_eq!(fmt_edits.len(), 1);
-        let formatted = fmt_edits[0]
-            .get("newText")
-            .and_then(JsonValue::as_str)
-            .expect("formatted text");
+        let formatted = apply_lsp_edits(app_src, fmt_edits);
         assert!(formatted.contains("    public class App"));
     }
 

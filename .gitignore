@@ -5,3 +5,5 @@
 *.vsix
 editors/vscode/node_modules/
 format-report.json
+Library/
+scripts/roslyn-rules/out.tsv

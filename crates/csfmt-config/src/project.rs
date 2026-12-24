@@ -6,6 +6,9 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 use crate::glob::GlobPattern;
+use crate::symbols::{
+    BuildInput, PropertyAssignment, evaluate_build, evaluate_conditions, negate_condition,
+};
 
 /// Visual Studio solution folder type GUID (excluded when enumerating `.csproj` entries).
 const SOLUTION_FOLDER_GUID: &str = "{2150E333-8FDC-42A3-9474-1A3956D46DE8}";
@@ -35,6 +38,42 @@ pub struct CompileItem {
     pub exclude: Option<String>,
 }
 
+/// What a `<Compile>` item element does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompileOperation {
+    Include(CompileItem),
+    Remove(String),
+}
+
+/// A `<Compile>` item element in evaluation order, with every condition that guards it
+/// (its own, its enclosing groups', `<Choose>` branches').
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompileStep {
+    pub operation: CompileOperation,
+    pub conditions: Vec<String>,
+    /// Directory of the file the item is in (for relative `Exists(...)` paths).
+    pub dir: PathBuf,
+}
+
+/// One build of a project as `dotnet format` opens it: one per target framework of a
+/// multi-targeted project (`<TargetFrameworks>`), else a single one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectBuild {
+    pub target_framework: Option<String>,
+    /// Preprocessor symbols of this build (see [`crate::symbols`]).
+    pub preprocessor_symbols: Vec<String>,
+    /// C# language version of this build (see [`crate::symbols::project_language_version`]):
+    /// `dotnet format style` gates code-style analyzers on it, per target framework.
+    pub language_version: crate::symbols::LanguageVersion,
+    /// The diagnostic ids of `<NoWarn>`: the compilation suppresses them, so `dotnet format
+    /// style` neither reports nor fixes them.
+    pub no_warn: Vec<String>,
+    /// The `.cs` files this build compiles (filled by [`resolve_project_files`]).
+    pub files: Vec<PathBuf>,
+    /// The build's properties, for item conditions.
+    props: BTreeMap<String, String>,
+}
+
 /// Parsed metadata and discovered C# source files for a single `.csproj`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectInfo {
@@ -47,12 +86,23 @@ pub struct ProjectInfo {
     pub nullable: Option<String>,
     pub implicit_usings: Option<String>,
     pub define_constants: Vec<String>,
+    /// Preprocessor symbols of the project's first build (see [`crate::symbols`]).
+    pub preprocessor_symbols: Vec<String>,
+    /// C# language version of the project's first build.
+    pub language_version: crate::symbols::LanguageVersion,
     pub default_item_excludes: Vec<String>,
     pub compile_includes: Vec<CompileItem>,
     pub compile_removes: Vec<String>,
     pub compile_updates: Vec<String>,
     pub global_analyzer_config_files: Vec<PathBuf>,
     pub props_files: Vec<PathBuf>,
+    /// `<Compile>` items in evaluation order (the SDK's default glob comes before
+    /// `compile_steps[default_items_at]`: after `Directory.Build.props`).
+    pub compile_steps: Vec<CompileStep>,
+    pub default_items_at: usize,
+    /// The builds `dotnet format` opens, in target framework order.
+    pub builds: Vec<ProjectBuild>,
+    /// Union of the builds' files.
     pub files: Vec<PathBuf>,
 }
 
@@ -64,6 +114,9 @@ pub struct WorkspaceDiscovery {
     pub projects: Vec<ProjectInfo>,
     pub files: Vec<PathBuf>,
     pub global_configs: Vec<PathBuf>,
+    /// Problems met while loading the workspace that `dotnet format` reports as warnings
+    /// and goes on (a solution's project that is missing or cannot be loaded is skipped).
+    pub warnings: Vec<String>,
 }
 
 /// Errors returned during workspace / project discovery and parsing.
@@ -149,6 +202,7 @@ impl WorkspaceTarget {
         match ext.as_deref() {
             Some("sln") => discover_sln(path),
             Some("slnx") => discover_slnx(path),
+            Some("slnf") => discover_slnf(path),
             Some("csproj") => discover_single_csproj(path),
             _ => Err(ProjectError::UnsupportedTarget(path.to_path_buf())),
         }
@@ -177,6 +231,7 @@ impl WorkspaceTarget {
             projects: Vec::new(),
             files,
             global_configs: Vec::new(),
+            warnings: Vec::new(),
         })
     }
 }
@@ -291,10 +346,18 @@ struct ProjectEvaluator {
     nullable: Option<String>,
     implicit_usings: Option<String>,
     define_constants: Vec<String>,
+    property_assignments: Vec<PropertyAssignment>,
+    /// Index in `property_assignments` where the SDK targets phase starts.
+    targets_at: Option<usize>,
+    /// `<TargetFrameworks>` / `<TargetFramework>` were assigned.
+    saw_target_frameworks: bool,
+    saw_target_framework: bool,
     default_item_excludes: Vec<String>,
     compile_includes: Vec<CompileItem>,
     compile_removes: Vec<String>,
     compile_updates: Vec<String>,
+    compile_steps: Vec<CompileStep>,
+    default_items_at: usize,
     global_analyzer_config_files: Vec<PathBuf>,
     props_files: Vec<PathBuf>,
     props: BTreeMap<String, String>,
@@ -334,10 +397,16 @@ impl ProjectEvaluator {
             nullable: None,
             implicit_usings: None,
             define_constants: Vec::new(),
+            property_assignments: Vec::new(),
+            targets_at: None,
+            saw_target_frameworks: false,
+            saw_target_framework: false,
             default_item_excludes: Vec::new(),
             compile_includes: Vec::new(),
             compile_removes: Vec::new(),
             compile_updates: Vec::new(),
+            compile_steps: Vec::new(),
+            default_items_at: 0,
             global_analyzer_config_files: Vec::new(),
             props_files: Vec::new(),
             props,
@@ -364,7 +433,15 @@ impl ProjectEvaluator {
         is_main_project: bool,
         follow_imports: bool,
     ) -> Result<(), ProjectError> {
-        let events = match parse_xml(content) {
+        // MSBuild rejects a malformed project file (the project is then not loaded); an
+        // imported file that is malformed is ignored, like a missing one.
+        let parsed = parse_xml(content).and_then(|events| {
+            if is_main_project {
+                check_project_xml(&events)?;
+            }
+            Ok(events)
+        });
+        let events = match parsed {
             Ok(events) => events,
             Err(message) => {
                 if is_main_project {
@@ -384,6 +461,12 @@ impl ProjectEvaluator {
             .unwrap_or_else(|| PathBuf::from("."));
 
         let mut tag_stack: Vec<String> = Vec::new();
+        // Conditions each open element adds, parallel to `tag_stack`: its `Condition`
+        // attribute and, for a `<When>` / `<Otherwise>`, the negated conditions of the
+        // `<Choose>` branches before it.
+        let mut cond_stack: Vec<Vec<String>> = Vec::new();
+        // Open `<Choose>` elements: their depth in `tag_stack` and their `<When>` conditions.
+        let mut choose_frames: Vec<(usize, Vec<String>)> = Vec::new();
         let mut text_buf = String::new();
 
         for event in events {
@@ -413,10 +496,34 @@ impl ProjectEvaluator {
                                 self.evaluate_imported_file(&imported);
                             }
                         } else {
-                            self.handle_item_tag(&tag, &attrs, &file_dir);
+                            let outer: Vec<String> = cond_stack.iter().flatten().cloned().collect();
+                            self.handle_item_tag(&tag, &attrs, &file_dir, &outer);
                         }
                     }
 
+                    let own = find_attr(&attrs, "Condition")
+                        .filter(|c| !c.trim().is_empty())
+                        .map(str::to_string);
+                    let is_when = tag.eq_ignore_ascii_case("When");
+                    let conds = match choose_frames
+                        .last_mut()
+                        .filter(|(depth, _)| depth + 1 == tag_stack.len())
+                    {
+                        Some((_, whens)) if is_when || tag.eq_ignore_ascii_case("Otherwise") => {
+                            let mut conds: Vec<String> =
+                                whens.iter().map(|w| negate_condition(w)).collect();
+                            if is_when && let Some(own) = own {
+                                whens.push(own.clone());
+                                conds.push(own);
+                            }
+                            conds
+                        }
+                        _ => own.into_iter().collect(),
+                    };
+                    if tag.eq_ignore_ascii_case("Choose") {
+                        choose_frames.push((tag_stack.len(), Vec::new()));
+                    }
+                    cond_stack.push(conds);
                     tag_stack.push(tag);
                     text_buf.clear();
                 }
@@ -445,7 +552,8 @@ impl ProjectEvaluator {
                                 self.evaluate_imported_file(&imported);
                             }
                         } else {
-                            self.handle_item_tag(&tag, &attrs, &file_dir);
+                            let outer: Vec<String> = cond_stack.iter().flatten().cloned().collect();
+                            self.handle_item_tag(&tag, &attrs, &file_dir, &outer);
                         }
                     }
                 }
@@ -465,6 +573,12 @@ impl ProjectEvaluator {
                             .is_some_and(|parent| parent.eq_ignore_ascii_case("PropertyGroup"));
 
                     if in_property_group && !value.is_empty() {
+                        self.property_assignments.push(PropertyAssignment {
+                            name: tag.to_ascii_lowercase(),
+                            raw: value.to_string(),
+                            conditions: cond_stack.iter().flatten().cloned().collect(),
+                            dir: file_dir.clone(),
+                        });
                         self.apply_property_tag(&tag, value, &file_dir);
                     }
 
@@ -474,6 +588,8 @@ impl ProjectEvaluator {
                         .rposition(|open| open.eq_ignore_ascii_case(&tag))
                     {
                         tag_stack.truncate(pos);
+                        cond_stack.truncate(pos);
+                        choose_frames.retain(|(depth, _)| *depth < pos);
                     }
                     text_buf.clear();
                 }
@@ -504,6 +620,11 @@ impl ProjectEvaluator {
                 let expanded = expand_known_props(raw_value, &self.props);
                 let parsed = split_msbuild_list(&expanded);
                 if !parsed.is_empty() {
+                    if lower_tag == "targetframeworks" {
+                        self.saw_target_frameworks = true;
+                    } else {
+                        self.saw_target_framework = true;
+                    }
                     if references_prev {
                         for item in parsed {
                             if !self.target_frameworks.contains(&item) {
@@ -572,20 +693,41 @@ impl ProjectEvaluator {
         }
     }
 
-    fn handle_item_tag(&mut self, tag: &str, attrs: &[(String, String)], file_dir: &Path) {
+    fn handle_item_tag(
+        &mut self,
+        tag: &str,
+        attrs: &[(String, String)],
+        file_dir: &Path,
+        outer_conditions: &[String],
+    ) {
         if tag.eq_ignore_ascii_case("Compile") {
+            let mut conditions = outer_conditions.to_vec();
+            if let Some(own) = find_attr(attrs, "Condition").filter(|c| !c.trim().is_empty()) {
+                conditions.push(own.to_string());
+            }
             if let Some(include) = find_attr(attrs, "Include") {
                 let expanded_include =
                     expand_item_pattern(include, file_dir, &self.dir, &self.props);
                 let exclude = find_attr(attrs, "Exclude")
                     .map(|ex| expand_item_pattern(ex, file_dir, &self.dir, &self.props));
-                self.compile_includes.push(CompileItem {
+                let item = CompileItem {
                     include: expanded_include,
                     exclude,
+                };
+                self.compile_steps.push(CompileStep {
+                    operation: CompileOperation::Include(item.clone()),
+                    conditions: conditions.clone(),
+                    dir: file_dir.to_path_buf(),
                 });
+                self.compile_includes.push(item);
             }
             if let Some(remove) = find_attr(attrs, "Remove") {
                 let expanded_remove = expand_item_pattern(remove, file_dir, &self.dir, &self.props);
+                self.compile_steps.push(CompileStep {
+                    operation: CompileOperation::Remove(expanded_remove.clone()),
+                    conditions,
+                    dir: file_dir.to_path_buf(),
+                });
                 self.compile_removes.push(expanded_remove);
             }
             if let Some(update) = find_attr(attrs, "Update") {
@@ -641,7 +783,99 @@ impl ProjectEvaluator {
     fn finish(mut self) -> ProjectInfo {
         self.global_analyzer_config_files.sort();
         self.global_analyzer_config_files.dedup();
+        // A project with `<TargetFrameworks>` (and no `<TargetFramework>`) is opened once
+        // per framework, with `TargetFramework` as a global property.
+        let mut global_tfm = self.saw_target_frameworks && !self.saw_target_framework;
+        let targets_at = self.targets_at.unwrap_or(self.property_assignments.len());
+        // Target frameworks assigned under conditions (`'$(OS)' == 'Windows_NT'`, ...): the
+        // outer build decides which hold.
+        if self.property_assignments.iter().any(|a| {
+            (a.name == "targetframework" || a.name == "targetframeworks")
+                && !a.conditions.is_empty()
+        }) {
+            let outer = evaluate_build(&BuildInput {
+                sdk_style: self.sdk_style,
+                tfm: None,
+                global_tfm: false,
+                assignments: &self.property_assignments,
+                project_dir: &self.dir,
+                targets_at,
+                flat_props: &self.props,
+            });
+            let list = |name: &str| -> Vec<String> {
+                let mut out: Vec<String> = Vec::new();
+                for item in split_msbuild_list(outer.props.get(name).map_or("", String::as_str)) {
+                    if !out.contains(&item) {
+                        out.push(item);
+                    }
+                }
+                out
+            };
+            // (The flat evaluation stores the merged list under both names.)
+            let single = if self.saw_target_framework {
+                list("targetframework")
+            } else {
+                Vec::new()
+            };
+            let multi = if self.saw_target_frameworks {
+                list("targetframeworks")
+            } else {
+                Vec::new()
+            };
+            if single.len() == 1 {
+                global_tfm = false;
+                self.target_frameworks = single;
+            } else if single.is_empty() && !multi.is_empty() {
+                global_tfm = true;
+                self.target_frameworks = multi;
+            }
+        }
+        let tfms: Vec<Option<String>> = if global_tfm && !self.target_frameworks.is_empty() {
+            self.target_frameworks.iter().cloned().map(Some).collect()
+        } else {
+            vec![self.target_frameworks.first().cloned()]
+        };
+        let builds: Vec<ProjectBuild> = tfms
+            .into_iter()
+            .map(|tfm| {
+                let eval = evaluate_build(&BuildInput {
+                    sdk_style: self.sdk_style,
+                    tfm: tfm.as_deref(),
+                    global_tfm,
+                    assignments: &self.property_assignments,
+                    project_dir: &self.dir,
+                    targets_at,
+                    flat_props: &self.props,
+                });
+                let language_version = crate::symbols::project_language_version(
+                    eval.props.get("langversion").or(self.props.get("langversion")).map(String::as_str),
+                    tfm.as_deref(),
+                );
+                let no_warn = eval
+                    .props
+                    .get("nowarn")
+                    .or(self.props.get("nowarn"))
+                    .map(|raw| parse_no_warn(raw))
+                    .unwrap_or_default();
+                ProjectBuild {
+                    target_framework: tfm,
+                    preprocessor_symbols: eval.symbols,
+                    language_version,
+                    no_warn,
+                    files: Vec::new(),
+                    props: eval.props,
+                }
+            })
+            .collect();
+        let preprocessor_symbols = builds
+            .first()
+            .map(|b| b.preprocessor_symbols.clone())
+            .unwrap_or_default();
 
+        let language_version = builds.first().map_or_else(
+            || crate::symbols::project_language_version(self.props.get("langversion").map(String::as_str), None),
+            |b| b.language_version,
+        );
         ProjectInfo {
             name: self.name,
             path: self.path,
@@ -654,95 +888,138 @@ impl ProjectEvaluator {
             nullable: self.nullable,
             implicit_usings: self.implicit_usings,
             define_constants: self.define_constants,
+            preprocessor_symbols,
+            language_version,
             default_item_excludes: self.default_item_excludes,
             compile_includes: self.compile_includes,
             compile_removes: self.compile_removes,
             compile_updates: self.compile_updates,
             global_analyzer_config_files: self.global_analyzer_config_files,
             props_files: self.props_files,
+            compile_steps: self.compile_steps,
+            default_items_at: self.default_items_at,
+            builds,
             files: Vec::new(),
         }
     }
 }
 
-/// Resolves the actual `.cs` files on disk for a parsed [`ProjectInfo`],
-/// applying `enable_default_compile_items`, `default_item_excludes`,
-/// `<Compile Include>` / `Exclude`, and `<Compile Remove>`.
+/// Resolves the actual `.cs` files on disk for a parsed [`ProjectInfo`], per build:
+/// the SDK's default glob (`enable_default_compile_items`, minus `default_item_excludes`)
+/// and the `<Compile Include/Exclude/Remove>` items, applied in evaluation order with the
+/// conditions that hold for the build (an `Include` after a `Remove` adds the file back; a
+/// `Remove` in `Directory.Build.props` precedes the default glob and does not affect it).
 pub fn resolve_project_files(project: &mut ProjectInfo) -> Result<(), ProjectError> {
-    let mut files = BTreeSet::new();
-
-    let default_exclude_matchers: Vec<PathMatcher> = project
-        .default_item_excludes
-        .iter()
-        .filter_map(|pat| PathMatcher::from_msbuild_pattern(&project.dir, pat))
-        .collect();
-
+    let mut default_files = Vec::new();
     if project.enable_default_compile_items && project.dir.is_dir() {
+        let default_exclude_matchers: Vec<PathMatcher> = project
+            .default_item_excludes
+            .iter()
+            .filter_map(|pat| PathMatcher::from_msbuild_pattern(&project.dir, pat))
+            .collect();
         let mut discovered = Vec::new();
         collect_cs_files_recursive(&project.dir, true, &mut discovered)?;
         for file in discovered {
             let norm = normalize_path(&file);
             if !default_exclude_matchers.iter().any(|m| m.matches(&norm)) {
-                files.insert(norm);
+                default_files.push(norm);
             }
         }
     }
 
-    for item in &project.compile_includes {
-        let exclude_matchers: Vec<PathMatcher> = item
-            .exclude
-            .as_deref()
-            .into_iter()
-            .flat_map(split_msbuild_list_raw)
-            .filter_map(|pat| PathMatcher::from_msbuild_pattern(&project.dir, &pat))
-            .collect();
+    enum Resolved {
+        Include(Vec<PathBuf>),
+        Remove(Vec<PathMatcher>),
+    }
+    let mut resolved = Vec::with_capacity(project.compile_steps.len());
+    for step in &project.compile_steps {
+        resolved.push(match &step.operation {
+            CompileOperation::Include(item) => {
+                Resolved::Include(resolve_compile_include(&project.dir, item)?)
+            }
+            CompileOperation::Remove(pattern) => Resolved::Remove(
+                split_msbuild_list_raw(pattern)
+                    .iter()
+                    .filter_map(|pat| PathMatcher::from_msbuild_pattern(&project.dir, pat))
+                    .collect(),
+            ),
+        });
+    }
 
-        for raw_pat in split_msbuild_list_raw(&item.include) {
-            let expanded = expand_msbuild_dir_vars(&raw_pat).replace('\\', "/");
-            if expanded.is_empty() || contains_msbuild_var(&expanded) {
+    let mut all_files = BTreeSet::new();
+    for build in &mut project.builds {
+        let mut files = BTreeSet::new();
+        for (i, (step, res)) in project.compile_steps.iter().zip(&resolved).enumerate() {
+            if i == project.default_items_at {
+                files.extend(default_files.iter().cloned());
+            }
+            // Conditions this evaluator does not understand count as true (the items are
+            // kept, as without conditions).
+            if evaluate_conditions(&step.conditions, &build.props, &step.dir) == Some(false) {
                 continue;
             }
-            if has_glob_meta(&expanded) {
-                if let Some((base_dir, glob)) = split_base_and_glob(&project.dir, &expanded)
-                    && base_dir.is_dir()
-                {
-                    let mut candidates = Vec::new();
-                    collect_files_for_glob(&base_dir, &mut candidates)?;
-                    for cand in candidates {
-                        let norm = normalize_path(&cand);
-                        let Some(rel) = norm.strip_prefix(&base_dir).ok() else {
-                            continue;
-                        };
-                        let rel_str = rel.to_string_lossy().replace('\\', "/");
-                        if glob.is_match(&rel_str)
-                            && !exclude_matchers.iter().any(|m| m.matches(&norm))
-                        {
-                            files.insert(norm);
-                        }
+            match res {
+                Resolved::Include(found) => files.extend(found.iter().cloned()),
+                Resolved::Remove(matchers) => {
+                    if !matchers.is_empty() {
+                        files.retain(|f| !matchers.iter().any(|m| m.matches(f)));
                     }
-                }
-            } else {
-                let candidate = join_normalized(&project.dir, &expanded);
-                if candidate.is_file() && !exclude_matchers.iter().any(|m| m.matches(&candidate)) {
-                    files.insert(candidate);
                 }
             }
         }
+        if project.default_items_at >= project.compile_steps.len() {
+            files.extend(default_files.iter().cloned());
+        }
+        all_files.extend(files.iter().cloned());
+        build.files = files.into_iter().collect();
     }
 
-    let remove_matchers: Vec<PathMatcher> = project
-        .compile_removes
-        .iter()
-        .flat_map(|r| split_msbuild_list_raw(r))
-        .filter_map(|pat| PathMatcher::from_msbuild_pattern(&project.dir, &pat))
+    project.files = all_files.into_iter().collect();
+    Ok(())
+}
+
+/// The files a `<Compile Include="..." Exclude="..." />` item matches.
+fn resolve_compile_include(dir: &Path, item: &CompileItem) -> Result<Vec<PathBuf>, ProjectError> {
+    let mut files = Vec::new();
+    let exclude_matchers: Vec<PathMatcher> = item
+        .exclude
+        .as_deref()
+        .into_iter()
+        .flat_map(split_msbuild_list_raw)
+        .filter_map(|pat| PathMatcher::from_msbuild_pattern(dir, &pat))
         .collect();
 
-    if !remove_matchers.is_empty() {
-        files.retain(|f| !remove_matchers.iter().any(|m| m.matches(f)));
+    for raw_pat in split_msbuild_list_raw(&item.include) {
+        let expanded = expand_msbuild_dir_vars(&raw_pat).replace('\\', "/");
+        if expanded.is_empty() || contains_msbuild_var(&expanded) {
+            continue;
+        }
+        if has_glob_meta(&expanded) {
+            if let Some((base_dir, glob)) = split_base_and_glob(dir, &expanded)
+                && base_dir.is_dir()
+            {
+                let mut candidates = Vec::new();
+                collect_files_for_glob(&base_dir, &mut candidates)?;
+                for cand in candidates {
+                    let norm = normalize_path(&cand);
+                    let Some(rel) = norm.strip_prefix(&base_dir).ok() else {
+                        continue;
+                    };
+                    let rel_str = rel.to_string_lossy().replace('\\', "/");
+                    if glob.is_match(&rel_str) && !exclude_matchers.iter().any(|m| m.matches(&norm))
+                    {
+                        files.push(norm);
+                    }
+                }
+            }
+        } else {
+            let candidate = join_normalized(dir, &expanded);
+            if candidate.is_file() && !exclude_matchers.iter().any(|m| m.matches(&candidate)) {
+                files.push(candidate);
+            }
+        }
     }
-
-    project.files = files.into_iter().collect();
-    Ok(())
+    Ok(files)
 }
 
 fn discover_directory(dir: &Path) -> Result<WorkspaceDiscovery, ProjectError> {
@@ -851,6 +1128,130 @@ fn discover_slnx(slnx_path: &Path) -> Result<WorkspaceDiscovery, ProjectError> {
     assemble_solution(WorkspaceKind::SolutionXml, root, project_paths)
 }
 
+/// A solution filter (`.slnf`): the projects of `solution.path` (relative to the filter)
+/// listed in `solution.projects` (relative to the solution), in solution order.
+fn discover_slnf(slnf_path: &Path) -> Result<WorkspaceDiscovery, ProjectError> {
+    let content = std::fs::read_to_string(slnf_path).map_err(|e| ProjectError::Io {
+        path: slnf_path.to_path_buf(),
+        message: e.to_string(),
+    })?;
+    let root = normalize_path(slnf_path);
+    let parse_error = |message: &str| ProjectError::ParseError {
+        path: root.clone(),
+        message: message.to_string(),
+    };
+    let (solution, filter) = parse_slnf(&content).ok_or_else(|| parse_error("invalid solution filter"))?;
+    let filter_dir = root
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let solution_path = join_normalized(&filter_dir, &normalize_relative_path_str(&solution));
+    let solution_projects = solution_project_paths(&solution_path)?;
+    let solution_dir = solution_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let wanted: Vec<String> = filter
+        .iter()
+        .map(|p| {
+            join_normalized(&solution_dir, &normalize_relative_path_str(p))
+                .to_string_lossy()
+                .to_ascii_lowercase()
+        })
+        .collect();
+    let project_paths: Vec<PathBuf> = solution_projects
+        .into_iter()
+        .filter(|p| wanted.contains(&p.to_string_lossy().to_ascii_lowercase()))
+        .collect();
+    assemble_solution(WorkspaceKind::Solution, root, project_paths)
+}
+
+/// The project paths of a `.sln` or `.slnx`, in solution order (not loaded).
+fn solution_project_paths(path: &Path) -> Result<Vec<PathBuf>, ProjectError> {
+    let content = std::fs::read_to_string(path).map_err(|e| ProjectError::Io {
+        path: path.to_path_buf(),
+        message: e.to_string(),
+    })?;
+    let root = normalize_path(path);
+    let base_dir = root
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let is_slnx = root
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("slnx"));
+    let rel_paths: Vec<String> = if is_slnx {
+        parse_slnx(&content).map_err(|message| ProjectError::ParseError {
+            path: root.clone(),
+            message,
+        })?
+    } else {
+        parse_sln(&content).into_iter().map(|e| e.relative_path).collect()
+    };
+    Ok(rel_paths.iter().map(|rel| join_normalized(&base_dir, rel)).collect())
+}
+
+/// `{"solution": {"path": "...", "projects": ["...", ...]}}`: the solution path and the
+/// project paths of a solution filter.
+fn parse_slnf(content: &str) -> Option<(String, Vec<String>)> {
+    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
+    let path_at = find_json_key(content, "path")?;
+    let (solution, _) = parse_json_string(&content[path_at..])?;
+    let projects_at = find_json_key(content, "projects")?;
+    let rest = content[projects_at..].trim_start().strip_prefix('[')?;
+    let mut projects = Vec::new();
+    let mut rest = rest.trim_start();
+    while !rest.starts_with(']') {
+        let (value, after) = parse_json_string(rest)?;
+        projects.push(value);
+        rest = after.trim_start();
+        rest = rest.strip_prefix(',').unwrap_or(rest).trim_start();
+    }
+    Some((solution, projects))
+}
+
+/// The position after `"key":` in a JSON text.
+fn find_json_key(content: &str, key: &str) -> Option<usize> {
+    let quoted = format!("\"{key}\"");
+    let mut from = 0;
+    while let Some(at) = content[from..].find(&quoted) {
+        let after = from + at + quoted.len();
+        let rest = content[after..].trim_start();
+        if let Some(value) = rest.strip_prefix(':') {
+            return Some(content.len() - value.len());
+        }
+        from = after;
+    }
+    None
+}
+
+/// Parses the JSON string at the start of `text` (after whitespace); returns it and the rest.
+fn parse_json_string(text: &str) -> Option<(String, &str)> {
+    let text = text.trim_start().strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = text.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '"' => return Some((out, &text[i + 1..])),
+            '\\' => match chars.next()?.1 {
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                'r' => out.push('\r'),
+                'b' => out.push('\u{8}'),
+                'f' => out.push('\u{c}'),
+                'u' => {
+                    let hex: String = (0..4).filter_map(|_| chars.next().map(|(_, c)| c)).collect();
+                    out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+                }
+                other => out.push(other),
+            },
+            c => out.push(c),
+        }
+    }
+    None
+}
+
 fn assemble_solution(
     kind: WorkspaceKind,
     root: PathBuf,
@@ -859,9 +1260,16 @@ fn assemble_solution(
     let mut projects = Vec::with_capacity(project_paths.len());
     let mut all_files = BTreeSet::new();
     let mut all_globals = BTreeSet::new();
+    let mut warnings = Vec::new();
 
     for proj_path in project_paths {
-        let mut info = load_csproj(&proj_path)?;
+        let mut info = match load_csproj(&proj_path) {
+            Ok(info) => info,
+            Err(err) => {
+                warnings.push(project_load_warning(&proj_path, &err));
+                continue;
+            }
+        };
         resolve_project_files(&mut info)?;
         for f in &info.files {
             all_files.insert(f.clone());
@@ -878,11 +1286,45 @@ fn assemble_solution(
         projects,
         files: all_files.into_iter().collect(),
         global_configs: all_globals.into_iter().collect(),
+        warnings,
     })
 }
 
+/// The warning `dotnet format` (MSBuildWorkspace) logs for a project it cannot load: it
+/// skips the project and formats the rest of the solution.
+fn project_load_warning(path: &Path, err: &ProjectError) -> String {
+    let path = normalize_path(path);
+    if !path.exists() {
+        return format!("Project file not found: '{}'", path.display());
+    }
+    let message = match err {
+        ProjectError::ParseError { message, .. } | ProjectError::Io { message, .. } => {
+            message.clone()
+        }
+        other => other.to_string(),
+    };
+    format!(
+        "Msbuild failed when processing the file '{}' with message: {message}",
+        path.display()
+    )
+}
+
 fn discover_single_csproj(csproj_path: &Path) -> Result<WorkspaceDiscovery, ProjectError> {
-    let mut info = load_csproj(csproj_path)?;
+    let mut info = match load_csproj(csproj_path) {
+        Ok(info) => info,
+        // An existing project that cannot be loaded: a warning, nothing to format.
+        Err(err @ ProjectError::ParseError { .. }) => {
+            return Ok(WorkspaceDiscovery {
+                kind: WorkspaceKind::Project,
+                root: normalize_path(csproj_path),
+                projects: Vec::new(),
+                files: Vec::new(),
+                global_configs: Vec::new(),
+                warnings: vec![project_load_warning(csproj_path, &err)],
+            });
+        }
+        Err(err) => return Err(err),
+    };
     resolve_project_files(&mut info)?;
     let root = info.path.clone();
     let files = info.files.clone();
@@ -894,6 +1336,7 @@ fn discover_single_csproj(csproj_path: &Path) -> Result<WorkspaceDiscovery, Proj
         projects: vec![info],
         files,
         global_configs,
+        warnings: Vec::new(),
     })
 }
 
@@ -912,12 +1355,16 @@ fn load_csproj(path: &Path) -> Result<ProjectInfo, ProjectError> {
     if let Some(props_path) = find_nearest_file_above(&project_dir, "Directory.Build.props") {
         eval.evaluate_imported_file(&props_path);
     }
+    // The SDK's default `Compile` glob comes next (`Microsoft.NET.Sdk.DefaultItems.props`).
+    eval.default_items_at = eval.compile_steps.len();
 
     // 2. The .csproj itself (including any local <Import> files)
     eval.visited_imports.insert(csproj_path.clone());
     eval.evaluate_xml_str(&csproj_path, &content, true, true)?;
 
-    // 3. Directory.Build.targets (nearest ancestor + recursive <Import> chain)
+    // 3. Directory.Build.targets (nearest ancestor + recursive <Import> chain), after the
+    //    SDK has inferred `TargetFrameworkIdentifier` / `TargetFrameworkVersion`.
+    eval.targets_at = Some(eval.property_assignments.len());
     if let Some(targets_path) = find_nearest_file_above(&project_dir, "Directory.Build.targets") {
         eval.evaluate_imported_file(&targets_path);
     }
@@ -1300,9 +1747,21 @@ fn expand_msbuild_vars_for_path(
     project_dir: &Path,
     props: &BTreeMap<String, String>,
 ) -> String {
-    let file_dir_slash = dir_with_trailing_slash(file_dir);
+    // MSBuild's directory properties are absolute. Expanding them to a relative directory
+    // (a workspace given as a relative path) would make callers join the importing file's
+    // directory twice (`samples/samples/../Directory.Build.props`).
+    let absolute = |dir: &Path| {
+        if is_absolute_or_drive_path(dir) {
+            dir.to_path_buf()
+        } else {
+            std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf())
+        }
+    };
+    let file_dir = absolute(file_dir);
+    let project_dir = absolute(project_dir);
+    let file_dir_slash = dir_with_trailing_slash(&file_dir);
     let project_dir_str = project_dir.to_string_lossy().replace('\\', "/");
-    let project_dir_slash = dir_with_trailing_slash(project_dir);
+    let project_dir_slash = dir_with_trailing_slash(&project_dir);
 
     let mut s = raw.trim().to_string();
     for needle in [
@@ -1587,6 +2046,22 @@ fn replace_ascii_case_insensitive(haystack: &str, needle: &str, replacement: &st
     out
 }
 
+/// The diagnostic ids of a `<NoWarn>` value (`;` or `,` separated; a bare number is a
+/// compiler warning, `CS` + number).
+fn parse_no_warn(raw: &str) -> Vec<String> {
+    raw.split([';', ','])
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !contains_msbuild_var(s))
+        .map(|s| {
+            if s.bytes().all(|b| b.is_ascii_digit()) {
+                format!("CS{s:0>4}")
+            } else {
+                s.to_ascii_uppercase()
+            }
+        })
+        .collect()
+}
+
 fn split_msbuild_list(raw: &str) -> Vec<String> {
     raw.split(';')
         .map(str::trim)
@@ -1733,6 +2208,76 @@ fn find_attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case(name))
         .map(|(_, v)| v.as_str())
+}
+
+/// Checks what MSBuild requires of a project file before evaluating it: well-formed XML
+/// with a single `<Project>` root whose children are MSBuild elements (names are
+/// case-sensitive).
+fn check_project_xml(events: &[XmlEvent]) -> Result<(), String> {
+    const PROJECT_CHILDREN: &[&str] = &[
+        "PropertyGroup",
+        "ItemGroup",
+        "Import",
+        "ImportGroup",
+        "Target",
+        "Choose",
+        "UsingTask",
+        "ProjectExtensions",
+        "ItemDefinitionGroup",
+        "Sdk",
+    ];
+    let mut stack: Vec<&str> = Vec::new();
+    let mut roots = 0;
+    let mut check_element = |name: &str, stack: &[&str]| -> Result<(), String> {
+        match stack {
+            [] => {
+                roots += 1;
+                if roots > 1 {
+                    return Err("The project file could not be loaded. \
+                                There are multiple root elements."
+                        .into());
+                }
+                if name != "Project" {
+                    return Err(format!(
+                        "The element <{name}> is unrecognized, or not supported in this context."
+                    ));
+                }
+            }
+            [parent] if !PROJECT_CHILDREN.contains(&name) => {
+                return Err(format!(
+                    "The element <{name}> beneath element <{parent}> is unrecognized."
+                ));
+            }
+            _ => {}
+        }
+        Ok(())
+    };
+    for event in events {
+        match event {
+            XmlEvent::Start { name, .. } => {
+                check_element(name, &stack)?;
+                stack.push(name);
+            }
+            XmlEvent::Empty { name, .. } => check_element(name, &stack)?,
+            XmlEvent::End(name) => {
+                if stack.pop() != Some(name.as_str()) {
+                    return Err(format!(
+                        "The project file could not be loaded. Unexpected end tag '{name}'."
+                    ));
+                }
+            }
+            XmlEvent::Text(_) => {}
+        }
+    }
+    if let Some(open) = stack.last() {
+        return Err(format!(
+            "The project file could not be loaded. The '{open}' start tag is not closed."
+        ));
+    }
+    if roots == 0 {
+        return Err("The project file could not be loaded. Root element is missing.".into());
+    }
+    Ok(())
 }
 
 fn parse_xml(input: &str) -> Result<Vec<XmlEvent>, String> {
@@ -1954,4 +2499,54 @@ fn unescape_xml(raw: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+#[cfg(test)]
+mod slnf_tests {
+    use super::*;
+
+    #[test]
+    fn solution_filters_keep_their_projects_in_solution_order() {
+        // `dotnet format whitespace S.slnf` formats only the filter's projects (paths
+        // relative to the solution, which is relative to the filter).
+        let dir = std::env::temp_dir().join(format!("csfmt-slnf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let csproj = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>\n";
+        for p in ["a/A.csproj", "b/B.csproj"] {
+            let path = dir.join(p);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, csproj).unwrap();
+        }
+        let entry = |name: &str, rel: &str, n: u32| {
+            format!(
+                "Project(\"{{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}}\") = \"{name}\", \"{rel}\", \"{{00000000-0000-0000-0000-00000000000{n}}}\"\nEndProject\n"
+            )
+        };
+        let sln = format!(
+            "Microsoft Visual Studio Solution File, Format Version 12.00\n{}{}",
+            entry("A", "a\\A.csproj", 1),
+            entry("B", "b\\B.csproj", 2)
+        );
+        std::fs::write(dir.join("S.sln"), sln).unwrap();
+        std::fs::create_dir_all(dir.join("f")).unwrap();
+        let filter = dir.join("f/F.slnf");
+        std::fs::write(
+            &filter,
+            "\u{feff}{\n  \"solution\": {\n    \"path\": \"..\\\\S.sln\",\n    \"projects\": [\n      \"b\\\\B.csproj\"\n    ]\n  }\n}\n",
+        )
+        .unwrap();
+        let discovery = WorkspaceTarget::discover(&filter).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(discovery.kind, WorkspaceKind::Solution);
+        let names: Vec<&str> = discovery.projects.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, vec!["B"]);
+    }
+
+    #[test]
+    fn parse_slnf_reads_path_and_projects() {
+        let (solution, projects) =
+            parse_slnf("{\"solution\":{\"path\":\"S.sln\",\"projects\":[\"a\\\\A.csproj\", \"b/B.csproj\"]}}").unwrap();
+        assert_eq!(solution, "S.sln");
+        assert_eq!(projects, vec!["a\\A.csproj", "b/B.csproj"]);
+    }
 }

@@ -10,7 +10,172 @@ const MAX_INTERPOLATION_DEPTH: usize = 32;
 /// - Everything on subsequent lines before the next token attaches as `leading_trivia`
 ///   of the next token (or the terminal `Eof` token).
 pub fn tokenize(source: &str) -> Vec<SyntaxToken> {
+    tokenize_with_symbols(source, None)
+}
+
+/// A top-level interpolation hole of an interpolated string token (`$"..{x,5:N2}.."`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InterpolationHole {
+    /// Offset just after the opening brace(s).
+    pub start: usize,
+    /// Offset where the expression ends: the alignment `,`, the format `:` or the closing
+    /// brace(s).
+    pub expression_end: usize,
+    /// Offset of the closing brace(s).
+    pub close: usize,
+}
+
+/// The top-level interpolation holes of the text of an interpolated string token, with
+/// offsets into `text`. Returns nothing for other tokens.
+pub fn interpolation_holes(text: &str) -> Vec<InterpolationHole> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    let mut dollars = 0;
+    let mut verbatim = false;
+    loop {
+        match bytes.get(i) {
+            Some(b'$') => dollars += 1,
+            Some(b'@') => verbatim = true,
+            _ => break,
+        }
+        i += 1;
+    }
+    let mut holes = Vec::new();
+    if dollars == 0 {
+        return holes;
+    }
+    let quotes = bytes[i..].iter().take_while(|&&b| b == b'"').count();
+    let mut lexer = Lexer::new(text);
+    if quotes >= 3 && !verbatim {
+        lexer.pos = i + quotes;
+        while !lexer.is_eof() {
+            if lexer.peek() == Some(b'{') {
+                let run_start = lexer.pos;
+                while lexer.peek() == Some(b'{') {
+                    lexer.pos += 1;
+                }
+                if lexer.pos - run_start >= dollars {
+                    let start = lexer.pos;
+                    let (expression_end, close) = lexer.lex_raw_interpolation_hole(dollars, 1);
+                    let expression_end = alignment_comma(text, start, expression_end, close);
+                    holes.push(InterpolationHole { start, expression_end, close });
+                }
+                continue;
+            }
+            if lexer.peek() == Some(b'"') {
+                let run_start = lexer.pos;
+                while lexer.peek() == Some(b'"') {
+                    lexer.pos += 1;
+                }
+                if lexer.pos - run_start >= quotes {
+                    break;
+                }
+            } else {
+                lexer.advance_char();
+            }
+        }
+        return holes;
+    }
+    if dollars != 1 || quotes == 0 {
+        return holes;
+    }
+    lexer.pos = i + 1;
+    while let Some(b) = lexer.peek() {
+        if b == b'{' {
+            if lexer.peek_n(1) == Some(b'{') {
+                lexer.pos += 2;
+            } else {
+                lexer.pos += 1;
+                let start = lexer.pos;
+                let (expression_end, close) = lexer.lex_interpolated_hole(verbatim, 1);
+                let expression_end = alignment_comma(text, start, expression_end, close);
+                holes.push(InterpolationHole { start, expression_end, close });
+            }
+        } else if b == b'}' {
+            lexer.pos += if lexer.peek_n(1) == Some(b'}') { 2 } else { 1 };
+        } else if verbatim {
+            if b == b'"' {
+                lexer.pos += 1;
+                if lexer.peek() == Some(b'"') {
+                    lexer.pos += 1;
+                } else {
+                    break;
+                }
+            } else {
+                lexer.advance_char();
+            }
+        } else if b == b'\\' {
+            lexer.pos += 1;
+            if lexer.peek().is_some_and(|n| n != b'\r' && n != b'\n') {
+                lexer.advance_char();
+            }
+        } else if b == b'"' || b == b'\r' || b == b'\n' {
+            break;
+        } else {
+            lexer.advance_char();
+        }
+    }
+    holes
+}
+
+/// The end of a hole's expression when the lexer stopped it at a top-level `,`. Roslyn's lexer
+/// only finds the hole's format `:` and closing brace; its parser reads the expression and
+/// takes a `,` after it as the alignment. A comma between type arguments
+/// (`{F<A, B>()}`) is part of the expression, so the hole is read again with the parser
+/// when the text before the comma has a `<`.
+fn alignment_comma(text: &str, start: usize, expression_end: usize, close: usize) -> usize {
+    if text.as_bytes().get(expression_end) != Some(&b',')
+        || !text[start..expression_end].contains('<')
+    {
+        return expression_end;
+    }
+    match crate::parser::interpolation_expression_end(&text[start..close]) {
+        Some(end) if start + end > expression_end => start + end,
+        _ => expression_end,
+    }
+}
+
+/// Tokenizes C# source like [`tokenize`], optionally evaluating preprocessor
+/// conditionals against a set of defined symbols.
+///
+/// With `Some(symbols)`, `#if`/`#elif`/`#else`/`#endif` are evaluated exactly like the C#
+/// compiler (honoring `#define`/`#undef`), and every line of an inactive branch is
+/// emitted as [`SyntaxKind::DisabledText`] trivia instead of tokens. With `None`, all
+/// branches are tokenized (the historical behavior used for whole-file analysis).
+pub fn tokenize_with_symbols(source: &str, symbols: Option<&[String]>) -> Vec<SyntaxToken> {
     let mut lexer = Lexer::new(source);
+    lexer.pp = symbols.map(|s| Preprocessor::new(s.iter().cloned().collect()));
+    lex_all(&mut lexer)
+}
+
+/// What Roslyn's directive parser makes of the branching and region directives of a source.
+#[derive(Debug, Clone, Default)]
+pub struct BranchDirectives {
+    /// Start offsets of the `#if`, `#elif` and `#else` directives whose branch is taken
+    /// (Roslyn's `BranchingDirectiveTriviaSyntax.BranchTaken`), in order.
+    pub taken: Vec<usize>,
+    /// Start offsets of the `#elif`, `#else`, `#endif` and `#endregion` directives that are
+    /// bad directives (`BadDirectiveTrivia`) because they do not close the innermost open
+    /// `#if` group or `#region` (see `Preprocessor::process`), in order.
+    pub bad: Vec<usize>,
+}
+
+/// The [`BranchDirectives`] of `source` for `symbols`.
+pub fn branch_directives(source: &str, symbols: &[String]) -> BranchDirectives {
+    let mut lexer = Lexer::new(source);
+    lexer.pp = Some(Preprocessor::new(symbols.iter().cloned().collect()));
+    lex_all(&mut lexer);
+    lexer
+        .pp
+        .map(|pp| BranchDirectives {
+            taken: pp.taken_branches,
+            bad: pp.bad_directives,
+        })
+        .unwrap_or_default()
+}
+
+fn lex_all(lexer: &mut Lexer<'_>) -> Vec<SyntaxToken> {
+    let source = lexer.src;
     let mut tokens = Vec::new();
 
     loop {
@@ -51,6 +216,238 @@ struct Lexer<'a> {
     bytes: &'a [u8],
     pos: usize,
     at_line_start: bool,
+    pp: Option<Preprocessor>,
+}
+
+/// One open `#if` group or `#region`.
+#[derive(Debug, Clone, Copy)]
+struct ConditionalFrame {
+    /// A `#region` (it does not change which code is active).
+    region: bool,
+    /// Whether the enclosing region is active.
+    parent_active: bool,
+    /// Whether some branch of this group has already been taken.
+    taken: bool,
+    /// Whether the current branch is active.
+    active: bool,
+    /// Whether the group's `#else` was seen.
+    in_else: bool,
+}
+
+/// Evaluates preprocessor conditionals the way the C# compiler does.
+#[derive(Debug, Clone)]
+struct Preprocessor {
+    symbols: std::collections::HashSet<String>,
+    /// Open `#if` groups and `#region`s (active or not), innermost last: Roslyn's
+    /// `DirectiveStack`.
+    stack: Vec<ConditionalFrame>,
+    /// Start offsets of the branching directives whose branch was taken.
+    taken_branches: Vec<usize>,
+    /// Start offsets of the bad `#elif`, `#else`, `#endif` and `#endregion` directives.
+    bad_directives: Vec<usize>,
+}
+
+impl Preprocessor {
+    fn new(symbols: std::collections::HashSet<String>) -> Self {
+        Self {
+            symbols,
+            stack: Vec::new(),
+            taken_branches: Vec::new(),
+            bad_directives: Vec::new(),
+        }
+    }
+
+    fn active(&self) -> bool {
+        self.stack.last().is_none_or(|f| f.active)
+    }
+
+    /// Updates the conditional state for one directive line (text starting at `#`, at
+    /// offset `start`). Like Roslyn's `DirectiveParser`, `#if` groups and regions must
+    /// nest: `#elif`, `#else` and `#endif` only apply when the innermost open directive is
+    /// an `#if` group (`#elif`/`#else` not after its `#else`), `#endregion` when it is a
+    /// `#region`; otherwise they are bad directives and change nothing, so an `#endif`
+    /// after a `#region` opened in an inactive branch leaves the rest of the file inactive.
+    fn process(&mut self, start: usize, directive: &str) {
+        let body = directive.trim_start_matches('#').trim_start();
+        let keyword_end = body
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(body.len());
+        let keyword = &body[..keyword_end];
+        let rest = strip_directive_comment(&body[keyword_end..]);
+        let top = self.stack.last().copied();
+        let open_branch = top.is_some_and(|f| !f.region && !f.in_else);
+        let mut valid = true;
+        match keyword {
+            "if" => {
+                let parent_active = self.active();
+                let value = parent_active && self.eval(rest);
+                self.stack.push(ConditionalFrame {
+                    region: false,
+                    parent_active,
+                    taken: value,
+                    active: value,
+                    in_else: false,
+                });
+            }
+            "elif" if open_branch => {
+                let value_needed = top.is_some_and(|f| f.parent_active && !f.taken);
+                let value = value_needed && self.eval(rest);
+                if let Some(frame) = self.stack.last_mut() {
+                    frame.active = value;
+                    frame.taken |= value;
+                }
+            }
+            "else" if open_branch => {
+                if let Some(frame) = self.stack.last_mut() {
+                    frame.active = frame.parent_active && !frame.taken;
+                    frame.taken = true;
+                    frame.in_else = true;
+                }
+            }
+            "endif" if top.is_some_and(|f| !f.region) => {
+                self.stack.pop();
+            }
+            "region" => {
+                let active = self.active();
+                self.stack.push(ConditionalFrame {
+                    region: true,
+                    parent_active: active,
+                    taken: active,
+                    active,
+                    in_else: false,
+                });
+            }
+            "endregion" if top.is_some_and(|f| f.region) => {
+                self.stack.pop();
+            }
+            "elif" | "else" | "endif" | "endregion" => {
+                valid = false;
+                self.bad_directives.push(start);
+            }
+            _ => {}
+        }
+        if valid
+            && matches!(keyword, "if" | "elif" | "else")
+            && self.stack.last().is_some_and(|f| f.active)
+        {
+            self.taken_branches.push(start);
+        }
+        match keyword {
+            "define" if self.active() => {
+                if let Some(name) = rest.split_whitespace().next() {
+                    self.symbols.insert(name.to_string());
+                }
+            }
+            "undef" if self.active() => {
+                if let Some(name) = rest.split_whitespace().next() {
+                    self.symbols.remove(name);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn eval(&self, expr: &str) -> bool {
+        let tokens = tokenize_pp_expression(expr);
+        let mut pos = 0;
+        let value = self.eval_or(&tokens, &mut pos);
+        value.unwrap_or(false)
+    }
+
+    fn eval_or(&self, t: &[String], pos: &mut usize) -> Option<bool> {
+        let mut value = self.eval_and(t, pos)?;
+        while t.get(*pos).is_some_and(|s| s == "||") {
+            *pos += 1;
+            let rhs = self.eval_and(t, pos)?;
+            value = value || rhs;
+        }
+        Some(value)
+    }
+
+    fn eval_and(&self, t: &[String], pos: &mut usize) -> Option<bool> {
+        let mut value = self.eval_equality(t, pos)?;
+        while t.get(*pos).is_some_and(|s| s == "&&") {
+            *pos += 1;
+            let rhs = self.eval_equality(t, pos)?;
+            value = value && rhs;
+        }
+        Some(value)
+    }
+
+    fn eval_equality(&self, t: &[String], pos: &mut usize) -> Option<bool> {
+        let mut value = self.eval_unary(t, pos)?;
+        while let Some(op) = t.get(*pos).filter(|s| *s == "==" || *s == "!=") {
+            let is_eq = op == "==";
+            *pos += 1;
+            let rhs = self.eval_unary(t, pos)?;
+            value = if is_eq { value == rhs } else { value != rhs };
+        }
+        Some(value)
+    }
+
+    fn eval_unary(&self, t: &[String], pos: &mut usize) -> Option<bool> {
+        let tok = t.get(*pos)?;
+        *pos += 1;
+        match tok.as_str() {
+            "!" => self.eval_unary(t, pos).map(|v| !v),
+            "(" => {
+                let value = self.eval_or(t, pos)?;
+                if t.get(*pos).is_some_and(|s| s == ")") {
+                    *pos += 1;
+                }
+                Some(value)
+            }
+            "true" => Some(true),
+            "false" => Some(false),
+            name => Some(self.symbols.contains(name)),
+        }
+    }
+}
+
+/// Removes a trailing `// comment` from a directive's argument text.
+fn strip_directive_comment(text: &str) -> &str {
+    match text.find("//") {
+        Some(idx) => text[..idx].trim(),
+        None => text.trim(),
+    }
+}
+
+fn tokenize_pp_expression(expr: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let chars: Vec<char> = expr.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_whitespace() {
+            i += 1;
+        } else if c == '(' || c == ')' {
+            out.push(c.to_string());
+            i += 1;
+        } else if (c == '&' || c == '|' || c == '=') && chars.get(i + 1) == Some(&c) {
+            out.push(format!("{c}{c}"));
+            i += 2;
+        } else if c == '!' && chars.get(i + 1) == Some(&'=') {
+            out.push("!=".to_string());
+            i += 2;
+        } else if c == '!' {
+            out.push("!".to_string());
+            i += 1;
+        } else {
+            let start = i;
+            while i < chars.len()
+                && !chars[i].is_whitespace()
+                && !matches!(chars[i], '(' | ')' | '!' | '&' | '|' | '=')
+            {
+                i += 1;
+            }
+            if i == start {
+                i += 1;
+                continue;
+            }
+            out.push(chars[start..i].iter().collect());
+        }
+    }
+    out
 }
 
 impl<'a> Lexer<'a> {
@@ -60,6 +457,7 @@ impl<'a> Lexer<'a> {
             bytes: src.as_bytes(),
             pos: 0,
             at_line_start: true,
+            pp: None,
         }
     }
 
@@ -120,10 +518,14 @@ impl<'a> Lexer<'a> {
         let start = self.pos;
         let b = self.peek()?;
 
-        // UTF-8 BOM (\u{FEFF}) at start of file (or anywhere as invisible whitespace)
-        if b == 0xEF && self.peek_n(1) == Some(0xBB) && self.peek_n(2) == Some(0xBF) {
-            self.pos += 3;
-            return Some(self.make_trivia(SyntaxKind::Whitespace, start));
+        // Inactive preprocessor branch: every line up to the next directive is disabled text.
+        if allow_preprocessor
+            && self.at_line_start
+            && self.pp.as_ref().is_some_and(|pp| !pp.active())
+            && !self.line_starts_with_directive()
+        {
+            self.skip_disabled_lines();
+            return Some(self.make_trivia(SyntaxKind::DisabledText, start));
         }
 
         // Horizontal whitespace (spaces, tabs, form feed, vertical tab, Unicode Zs)
@@ -179,10 +581,52 @@ impl<'a> Lexer<'a> {
         if allow_preprocessor && self.at_line_start && b == b'#' {
             self.skip_to_eol();
             self.at_line_start = false;
+            if let Some(pp) = self.pp.as_mut() {
+                pp.process(start, &self.src[start..self.pos]);
+            }
+            return Some(self.make_trivia(SyntaxKind::PreprocessorDirective, start));
+        }
+
+        // A `#` after other text on its line (`F(a #, b);`): Roslyn's lexer still reads a
+        // directive there (`LexDirectiveAndExcludedTrivia` with `isAfterNonWhitespaceOnLine`),
+        // a bad directive that takes the rest of the line, in leading or trailing trivia.
+        if b == b'#' && !self.at_line_start {
+            self.skip_to_eol();
             return Some(self.make_trivia(SyntaxKind::PreprocessorDirective, start));
         }
 
         None
+    }
+
+    /// Returns `true` when the current line is a preprocessor directive. Like Roslyn's
+    /// lexer (`LexDisabledText`), an inactive branch ends at every line whose first
+    /// non-whitespace character is `#`: `#region`, `#pragma` and even a lone `#` inside it
+    /// are directives (parsed but not applied), not disabled text.
+    fn line_starts_with_directive(&self) -> bool {
+        self.rest()
+            .trim_start_matches(|c: char| is_horizontal_whitespace(c) || c == '\u{feff}')
+            .starts_with('#')
+    }
+
+    /// Consumes whole lines (including their line breaks) until the next line that starts
+    /// with a preprocessor directive, or the end of input.
+    fn skip_disabled_lines(&mut self) {
+        loop {
+            self.skip_to_eol();
+            if self.is_eof() {
+                break;
+            }
+            // Consume the line break.
+            if self.peek() == Some(b'\r') && self.peek_n(1) == Some(b'\n') {
+                self.pos += 2;
+            } else {
+                self.advance_char();
+            }
+            self.at_line_start = true;
+            if self.is_eof() || self.line_starts_with_directive() {
+                break;
+            }
+        }
     }
 
     fn skip_to_eol(&mut self) {
@@ -564,10 +1008,14 @@ impl<'a> Lexer<'a> {
         true
     }
 
-    fn lex_raw_interpolation_hole(&mut self, dollar_count: usize, depth: usize) {
+    /// Scans a raw interpolation hole after its opening braces. Returns the offset where the
+    /// expression ends (alignment `,`, format `:` or closing braces) and the offset of the
+    /// closing braces.
+    fn lex_raw_interpolation_hole(&mut self, dollar_count: usize, depth: usize) -> (usize, usize) {
         let mut brace_depth: usize = 0;
         let mut paren_depth: usize = 0;
         let mut bracket_depth: usize = 0;
+        let mut expr_end: Option<usize> = None;
 
         while !self.is_eof() {
             if depth < MAX_INTERPOLATION_DEPTH
@@ -599,6 +1047,10 @@ impl<'a> Lexer<'a> {
                     brace_depth += 1;
                     self.pos += 1;
                 }
+                Some(b',') if brace_depth == 0 && paren_depth == 0 && bracket_depth == 0 => {
+                    expr_end.get_or_insert(self.pos);
+                    self.pos += 1;
+                }
                 Some(b':')
                     if brace_depth == 0
                         && paren_depth == 0
@@ -606,6 +1058,7 @@ impl<'a> Lexer<'a> {
                         && self.peek_n(1) != Some(b':') =>
                 {
                     // Format specifier inside raw interpolated string: scan until closing `}` run
+                    let expr_end = *expr_end.get_or_insert(self.pos);
                     self.pos += 1;
                     while !self.is_eof() {
                         if self.peek() == Some(b'}') {
@@ -614,13 +1067,13 @@ impl<'a> Lexer<'a> {
                                 self.pos += 1;
                             }
                             if self.pos - run_start == dollar_count {
-                                return;
+                                return (expr_end, run_start);
                             }
                         } else {
                             self.advance_char();
                         }
                     }
-                    return;
+                    return (expr_end, self.pos);
                 }
                 Some(b'}') => {
                     if brace_depth > 0 {
@@ -632,8 +1085,9 @@ impl<'a> Lexer<'a> {
                             count += 1;
                         }
                         if count == dollar_count {
+                            let close = self.pos;
                             self.pos += dollar_count;
-                            return;
+                            return (expr_end.unwrap_or(close), close);
                         }
                         self.pos += 1;
                     } else {
@@ -645,6 +1099,7 @@ impl<'a> Lexer<'a> {
                 }
             }
         }
+        (expr_end.unwrap_or(self.pos), self.pos)
     }
 
     fn try_lex_string(&mut self, depth: usize) -> bool {
@@ -753,10 +1208,13 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn lex_interpolated_hole(&mut self, is_verbatim: bool, depth: usize) {
+    /// Scans an interpolation hole after its `{`. Returns the offset where the expression
+    /// ends (alignment `,`, format `:` or `}`) and the offset of the closing `}`.
+    fn lex_interpolated_hole(&mut self, is_verbatim: bool, depth: usize) -> (usize, usize) {
         let mut brace_depth: usize = 1;
         let mut paren_depth: usize = 0;
         let mut bracket_depth: usize = 0;
+        let mut expr_end: Option<usize> = None;
 
         while !self.is_eof() {
             if depth < MAX_INTERPOLATION_DEPTH
@@ -788,11 +1246,16 @@ impl<'a> Lexer<'a> {
                     brace_depth += 1;
                     self.pos += 1;
                 }
+                Some(b',') if brace_depth == 1 && paren_depth == 0 && bracket_depth == 0 => {
+                    expr_end.get_or_insert(self.pos);
+                    self.pos += 1;
+                }
                 Some(b'}') => {
+                    let close = self.pos;
                     self.pos += 1;
                     brace_depth -= 1;
                     if brace_depth == 0 {
-                        return;
+                        return (expr_end.unwrap_or(close), close);
                     }
                 }
                 Some(b':')
@@ -802,18 +1265,20 @@ impl<'a> Lexer<'a> {
                         && self.peek_n(1) != Some(b':') =>
                 {
                     // Format specifier clause `:...}`
+                    let expr_end = *expr_end.get_or_insert(self.pos);
                     self.pos += 1;
                     while let Some(fb) = self.peek() {
                         if fb == b'}' {
+                            let close = self.pos;
                             self.pos += 1;
-                            return;
+                            return (expr_end, close);
                         } else if is_verbatim {
                             if fb == b'"' {
                                 if self.peek_n(1) == Some(b'"') {
                                     self.pos += 2;
                                 } else {
                                     // Unclosed format clause hitting closing quote
-                                    return;
+                                    return (expr_end, self.pos);
                                 }
                             } else {
                                 self.advance_char();
@@ -827,18 +1292,19 @@ impl<'a> Lexer<'a> {
                                 self.advance_char();
                             }
                         } else if fb == b'"' || fb == b'\r' || fb == b'\n' {
-                            return;
+                            return (expr_end, self.pos);
                         } else {
                             self.advance_char();
                         }
                     }
-                    return;
+                    return (expr_end, self.pos);
                 }
                 _ => {
                     self.advance_char();
                 }
             }
         }
+        (expr_end.unwrap_or(self.pos), self.pos)
     }
 
     fn try_consume_utf8_suffix(&mut self) {
@@ -855,8 +1321,11 @@ impl<'a> Lexer<'a> {
     }
 }
 
-fn is_horizontal_whitespace(ch: char) -> bool {
-    matches!(ch, ' ' | '\t' | '\x0B' | '\x0C' | '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}')
+/// Whether `ch` is C# horizontal whitespace (space, tab, vertical tab, form feed or a
+/// Unicode `Zs` character such as U+00A0). Like Roslyn's `SyntaxFacts.IsWhitespace`, a byte
+/// order mark (U+FEFF) and ^Z (U+001A) count too.
+pub fn is_horizontal_whitespace(ch: char) -> bool {
+    matches!(ch, ' ' | '\t' | '\x0B' | '\x0C' | '\u{1A}' | '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}')
 }
 
 fn is_horizontal_whitespace_start(rest: &str) -> bool {

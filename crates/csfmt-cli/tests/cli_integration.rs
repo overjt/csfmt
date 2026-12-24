@@ -83,7 +83,8 @@ fn help_and_version_flags_work() {
     let help = run_csfmt(&["--help"]);
     assert_eq!(help.status.code(), Some(0));
     let stdout = String::from_utf8_lossy(&help.stdout);
-    assert!(stdout.contains("whitespace, format"));
+    assert!(stdout.contains("whitespace"));
+    assert!(stdout.contains("analyzers"));
     assert!(stdout.contains("style"));
     assert!(stdout.contains("lint"));
     assert!(stdout.contains("parse-check"));
@@ -222,11 +223,11 @@ fn whitespace_verify_no_changes_and_diff_do_not_modify_disk() {
 }
 
 #[test]
-fn whitespace_include_exclude_and_style_flags() {
+fn format_include_and_exclude_filters() {
     let dir = TempDir::new("filters");
     dir.write(
         ".editorconfig",
-        "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\ncsharp_style_namespace_declarations = file_scoped\n",
+        "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\ncsharp_style_namespace_declarations = file_scoped:warning\n",
     );
     let keep = dir.write(
         "src/Keep.cs",
@@ -234,22 +235,56 @@ fn whitespace_include_exclude_and_style_flags() {
     );
     let skip = dir.write("src/Skip.g.cs", "class Skip{int x=1;}\n");
 
+    // Like `dotnet format`, `--include` / `--exclude` take multiple values, so the
+    // workspace path goes first.
     let out = run_csfmt(&[
         "format",
-        "--style",
+        dir.path().to_str().unwrap(),
         "--include",
         "**/*.cs",
         "--exclude",
         "**/*.g.cs",
-        dir.path().to_str().unwrap(),
     ]);
     assert_eq!(out.status.code(), Some(0));
     let keep_after = fs::read_to_string(&keep).unwrap();
     assert!(
         keep_after.contains("namespace Demo;"),
-        "expected file-scoped namespace with --style:\n{keep_after}"
+        "expected file-scoped namespace (code style runs in `csfmt format`):\n{keep_after}"
     );
     assert_eq!(fs::read_to_string(&skip).unwrap(), "class Skip{int x=1;}\n");
+}
+
+#[test]
+fn format_names_the_enabled_diagnostics_it_does_not_fix() {
+    let dir = TempDir::new("unfixed");
+    dir.write(
+        "A.csproj",
+        "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <TargetFramework>net10.0</TargetFramework>\n  </PropertyGroup>\n</Project>\n",
+    );
+    dir.write(
+        ".editorconfig",
+        "root = true\n[*.cs]\ncsharp_prefer_braces = true:warning\n\
+         csharp_style_implicit_object_creation_when_type_is_apparent = true:warning\n\
+         dotnet_diagnostic.CA1822.severity = warning\n",
+    );
+    dir.write("A.cs", "class C\n{\n    int M(bool b)\n    {\n        if (b) return 1;\n        return 0;\n    }\n}\n");
+    let project = dir.path().join("A.csproj");
+    let out = run_csfmt(&[project.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("csfmt does not fix IDE0090, CA1822, which the configuration enables at --severity warn"),
+        "{stderr}"
+    );
+    // `dotnet format style` runs no analyzers: only IDE0090 is left.
+    let out = run_csfmt(&["style", project.to_str().unwrap()]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("csfmt does not fix IDE0090, which"), "{stderr}");
+    // `--exclude-diagnostics` and `-v q` silence it.
+    let out = run_csfmt(&[project.to_str().unwrap(), "--exclude-diagnostics", "IDE0090", "CA1822"]);
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("does not fix"));
+    let out = run_csfmt(&[project.to_str().unwrap(), "-v", "q"]);
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("does not fix"));
 }
 
 #[test]
@@ -314,11 +349,12 @@ fn lint_list_rules_json_filtering_and_fix() {
     ]);
     assert_eq!(only_check.status.code(), Some(2));
 
-    // `--fix` repairs CSL004, CSL006, and CSL009 cleanly and exits 0.
+    // `--fix` repairs CSL004 and CSL009 cleanly and exits 0; CSL006 (local time -> UTC)
+    // changes behavior, so it is only offered as an editor code action.
     let fixed = run_csfmt(&["lint", "--fix", dir.path().to_str().unwrap()]);
     assert_eq!(fixed.status.code(), Some(0));
     let fixed_src = fs::read_to_string(&sample).unwrap();
-    assert!(fixed_src.contains("DateTime.UtcNow"), "got:\n{fixed_src}");
+    assert!(fixed_src.contains("DateTime.Now"), "got:\n{fixed_src}");
     assert!(fixed_src.contains("throw;"), "got:\n{fixed_src}");
     assert!(!fixed_src.contains("throw ex;"), "got:\n{fixed_src}");
     assert_eq!(fixed_src.matches("using System;").count(), 1);
@@ -492,8 +528,13 @@ fn whitespace_csproj_no_restore_globalconfig_and_json_report() {
         report_text.contains("\"CharNumber\":"),
         "got:\n{report_text}"
     );
+    // Whitespace fixes use the `dotnet format` id and message shape.
     assert!(
-        report_text.contains("\"DiagnosticId\": \"IDE0055\""),
+        report_text.contains("\"DiagnosticId\": \"WHITESPACE\""),
+        "got:\n{report_text}"
+    );
+    assert!(
+        report_text.contains("\"FormatDescription\": \"Fix whitespace formatting."),
         "got:\n{report_text}"
     );
     assert!(
@@ -538,7 +579,7 @@ fn whitespace_csproj_no_restore_globalconfig_and_json_report() {
 }
 
 #[test]
-fn style_subcommand_applies_expression_bodied_var_usings_and_braces() {
+fn style_subcommand_applies_expression_bodied_usings_and_braces_but_not_var() {
     let dir = TempDir::new("style_sub");
     dir.write(
         ".editorconfig",
@@ -549,9 +590,9 @@ indent_size = 4
 end_of_line = lf
 insert_final_newline = true
 dotnet_sort_system_directives_first = true
-csharp_style_var_when_type_is_apparent = true
-csharp_style_expression_bodied_methods = true
-csharp_prefer_braces = true
+csharp_style_var_when_type_is_apparent = true:warning
+csharp_style_expression_bodied_methods = true:warning
+csharp_prefer_braces = true:warning
 "#,
     );
     let file = dir.write(
@@ -601,10 +642,11 @@ public class Sample
         after.contains("public int Double(int x) => x * 2;"),
         "expected expression-bodied method:\n{after}"
     );
-    // `var` when type is apparent.
+    // `var` preferences need semantic analysis: `csfmt style` leaves them (`dotnet format
+    // style` binds the types).
     assert!(
-        after.contains("var item = new Sample();"),
-        "expected var for apparent type:\n{after}"
+        after.contains("Sample item = new Sample();"),
+        "expected the explicit type to stay:\n{after}"
     );
     // `prefer_braces` wraps single-line `if` body in braces.
     assert!(
@@ -710,7 +752,7 @@ dotnet_naming_style.begins_with_i.capitalization = pascal_case
     assert_eq!(out.status.code(), Some(2));
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("[IDE1006]") && stdout.contains("BadService"),
+        stdout.contains("[IDE1006]") && stdout.contains("Naming rule violation: Missing prefix: 'I'"),
         "expected IDE1006 diagnostic for BadService:\n{stdout}"
     );
 
@@ -754,7 +796,7 @@ dotnet_naming_style.begins_with_i.capitalization = pascal_case
     ]);
     assert_eq!(style_warn.status.code(), Some(2));
     assert!(
-        String::from_utf8_lossy(&style_warn.stderr).contains("[IDE1006]"),
+        String::from_utf8_lossy(&style_warn.stderr).contains("warning IDE1006: "),
         "stderr: {}",
         String::from_utf8_lossy(&style_warn.stderr)
     );
@@ -775,13 +817,13 @@ fn verbosity_aliases_and_folder_flag_handle_ambiguous_workspaces() {
     dir.write("target/Ignored.cs", "class Ignored{int x=1;}\n");
     dir.write("node_modules/Ignored2.cs", "class Ignored2{int x=1;}\n");
 
-    // 1. Without `--folder`, multiple `.csproj` files in the directory trigger AmbiguousWorkspace.
+    // 1. Without `--folder`, multiple `.csproj` files in the directory are dotnet's error.
     let ambig = run_csfmt(&["whitespace", "--verify-no-changes", dir.path().to_str().unwrap()]);
     assert_eq!(ambig.status.code(), Some(1));
     let ambig_err = String::from_utf8_lossy(&ambig.stderr);
     assert!(
-        ambig_err.contains("multiple workspace files") && ambig_err.contains("--folder"),
-        "expected actionable ambiguous workspace error:\n{ambig_err}"
+        ambig_err.contains("Multiple MSBuild project files found in"),
+        "expected dotnet's ambiguous workspace error:\n{ambig_err}"
     );
 
     // 2. With `--folder`, every `dotnet format` verbosity alias works and skips target/ & node_modules/.
@@ -1285,4 +1327,490 @@ fn lsp_accepts_stdio_flag_and_answers_initialize_handshake() {
         stdout.contains("documentFormattingProvider") && stdout.contains("Content-Length:"),
         "expected LSP initialize response on stdout:\n{stdout}"
     );
+}
+
+// =============================================================================
+// `dotnet format` parity: severity gating, generated code, syntax errors, options
+// =============================================================================
+
+const BRACELESS_SRC: &str = "class C\n{\n    void M(bool b)\n    {\n        if (b) System.Console.WriteLine();\n    }\n}\n";
+
+#[test]
+fn style_only_fixes_rules_at_or_above_severity_threshold() {
+    let dir = TempDir::new("sev_gate");
+    dir.write(
+        ".editorconfig",
+        "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\nend_of_line = lf\ncsharp_prefer_braces = true:suggestion\n",
+    );
+    let file = dir.write("A.cs", BRACELESS_SRC);
+
+    // `:suggestion` is below the default `warn` threshold: nothing changes.
+    let out = run_csfmt(&["style", dir.path().to_str().unwrap(), "--folder"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(fs::read_to_string(&file).unwrap(), BRACELESS_SRC);
+
+    // `--severity error` keeps it unchanged too.
+    let out = run_csfmt(&["style", dir.path().to_str().unwrap(), "--folder", "--severity", "error"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(fs::read_to_string(&file).unwrap(), BRACELESS_SRC);
+
+    // `--severity info` applies it.
+    let out = run_csfmt(&["style", dir.path().to_str().unwrap(), "--folder", "--severity", "info"]);
+    assert_eq!(out.status.code(), Some(0));
+    let after = fs::read_to_string(&file).unwrap();
+    assert!(after.contains("if (b)\n        {"), "got:\n{after}");
+}
+
+#[test]
+fn diagnostics_and_exclude_diagnostics_filter_fixes() {
+    let dir = TempDir::new("diag_filter");
+    dir.write(
+        ".editorconfig",
+        "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\ncsharp_prefer_braces = true:warning\n",
+    );
+    let file = dir.write("A.cs", BRACELESS_SRC);
+
+    let out = run_csfmt(&["style", dir.path().to_str().unwrap(), "--folder", "--exclude-diagnostics", "IDE0011"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(fs::read_to_string(&file).unwrap(), BRACELESS_SRC);
+
+    let out = run_csfmt(&["style", dir.path().to_str().unwrap(), "--folder", "--diagnostics", "IDE0040"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(fs::read_to_string(&file).unwrap(), BRACELESS_SRC);
+
+    let out = run_csfmt(&["style", dir.path().to_str().unwrap(), "--folder", "--diagnostics", "IDE0011"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_ne!(fs::read_to_string(&file).unwrap(), BRACELESS_SRC);
+}
+
+#[test]
+fn files_with_syntax_errors_are_formatted_around_them_unless_skipped() {
+    let dir = TempDir::new("syntax_skip");
+    dir.write(".editorconfig", "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\n");
+    let broken = "class C\n{\n      void M( {\n  int x =   1;\n   }\n}\n";
+    let file = dir.write("Broken.cs", broken);
+
+    let out = run_csfmt(&["whitespace", dir.path().to_str().unwrap(), "--folder", "--skip-syntax-errors"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(fs::read_to_string(&file).unwrap(), broken);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("not formatted"), "stderr: {stderr}");
+
+    // Like `dotnet format`, the default formats what it can (never changing a token).
+    // (dotnet says nothing about them; csfmt notes them at `-v detailed`.)
+    let out = run_csfmt(&["whitespace", dir.path().to_str().unwrap(), "--folder", "-v", "d"]);
+    assert_eq!(out.status.code(), Some(0));
+    let formatted = fs::read_to_string(&file).unwrap();
+    assert_ne!(formatted, broken);
+    assert_eq!(
+        formatted.split_whitespace().collect::<String>(),
+        broken.split_whitespace().collect::<String>()
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("formatted around them"), "stderr: {stderr}");
+
+    // `--allow-syntax-errors` is still accepted.
+    let out = run_csfmt(&["whitespace", dir.path().to_str().unwrap(), "--folder", "--allow-syntax-errors"]);
+    assert_eq!(out.status.code(), Some(0));
+}
+
+#[test]
+fn generated_file_names_are_skipped_unless_include_generated() {
+    let dir = TempDir::new("generated_names");
+    dir.write(".editorconfig", "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\n");
+    let messy = "class C{int x=1;}\n";
+    let names = ["Form1.Designer.cs", "Model.g.cs", "Api.generated.cs", "View.g.i.cs", "TemporaryGeneratedFile_1.cs"];
+    for name in names {
+        dir.write(name, messy);
+    }
+    let normal = dir.write("Normal.cs", messy);
+
+    let out = run_csfmt(&["whitespace", dir.path().to_str().unwrap(), "--folder"]);
+    assert_eq!(out.status.code(), Some(0));
+    for name in names {
+        assert_eq!(fs::read_to_string(dir.path().join(name)).unwrap(), messy, "{name} must be skipped");
+    }
+    assert_ne!(fs::read_to_string(&normal).unwrap(), messy);
+
+    let out = run_csfmt(&["whitespace", dir.path().to_str().unwrap(), "--folder", "--include-generated"]);
+    assert_eq!(out.status.code(), Some(0));
+    for name in names {
+        assert_ne!(fs::read_to_string(dir.path().join(name)).unwrap(), messy, "{name} must be formatted");
+    }
+}
+
+#[test]
+fn editorconfig_generated_code_overrides_heuristics() {
+    let dir = TempDir::new("generated_cfg");
+    dir.write(
+        ".editorconfig",
+        "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\n[Legacy.cs]\ngenerated_code = true\n[*.g.cs]\ngenerated_code = false\n",
+    );
+    let messy = "class C{int x=1;}\n";
+    let legacy = dir.write("Legacy.cs", messy);
+    let gen_file = dir.write("Model.g.cs", messy);
+
+    let out = run_csfmt(&["whitespace", dir.path().to_str().unwrap(), "--folder"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(fs::read_to_string(&legacy).unwrap(), messy);
+    assert_ne!(fs::read_to_string(&gen_file).unwrap(), messy);
+}
+
+#[test]
+fn implicit_workspace_requires_solution_or_project_like_dotnet_format() {
+    let dir = TempDir::new("implicit_ws");
+    let messy = "class C{int x=1;}\n";
+    let file = dir.write("A.cs", messy);
+
+    let out = csfmt_cmd()
+        .current_dir(dir.path())
+        .output()
+        .expect("run csfmt");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains(
+        "Unhandled exception: System.IO.FileNotFoundException: Could not find a MSBuild project file or solution file in"
+    ));
+    assert_eq!(fs::read_to_string(&file).unwrap(), messy);
+
+    // `--folder` opts into formatting the directory.
+    let out = csfmt_cmd()
+        .current_dir(dir.path())
+        .args(["--folder"])
+        .output()
+        .expect("run csfmt");
+    assert_eq!(out.status.code(), Some(0));
+    assert_ne!(fs::read_to_string(&file).unwrap(), messy);
+}
+
+#[test]
+fn analyzers_subcommand_fails_with_explanation() {
+    let out = run_csfmt(&["analyzers"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("does not run third-party analyzers"));
+}
+
+#[test]
+fn style_ide0005_removes_unused_usings_when_enabled_by_severity() {
+    let dir = TempDir::new("ide0005_sev");
+    dir.write(
+        ".editorconfig",
+        "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\ndotnet_diagnostic.IDE0005.severity = warning\n",
+    );
+    let file = dir.write(
+        "A.cs",
+        "using System;\nusing System.Text;\n\nclass C\n{\n    void M() => Console.WriteLine();\n}\n",
+    );
+    let out = run_csfmt(&["style", dir.path().to_str().unwrap(), "--folder"]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let after = fs::read_to_string(&file).unwrap();
+    assert!(!after.contains("System.Text"), "got:\n{after}");
+    assert!(after.contains("using System;"), "got:\n{after}");
+}
+
+#[test]
+fn only_active_preprocessor_branches_are_formatted_like_dotnet_format() {
+    // Expected outputs captured from `dotnet format whitespace` (SDK 10.0.401): `--folder`
+    // has no symbols; a project uses its first target framework in Debug plus
+    // `DefineConstants`. Inactive branches (including their `#region`s) are untouched.
+    let source = r#"namespace N
+{
+    class C
+    {
+#if NET8_0
+          void A( ) { }
+#elif NETSTANDARD2_0
+          void B( ) { }
+#else
+          void Z( ) { }
+#endif
+#if DEBUG
+          void D( ) { }
+#endif
+#if MYSYM
+          void M( ) { }
+#endif
+#if NET6_0_OR_GREATER
+          void G( ) { }
+#endif
+#if NET8_0_OR_GREATER
+#region R
+          void H( ) { }
+#endregion
+#endif
+          void Always( ) { }
+    }
+}
+"#;
+    let folder_expected = r#"namespace N
+{
+    class C
+    {
+#if NET8_0
+          void A( ) { }
+#elif NETSTANDARD2_0
+          void B( ) { }
+#else
+        void Z() { }
+#endif
+#if DEBUG
+          void D( ) { }
+#endif
+#if MYSYM
+          void M( ) { }
+#endif
+#if NET6_0_OR_GREATER
+          void G( ) { }
+#endif
+#if NET8_0_OR_GREATER
+#region R
+          void H( ) { }
+#endregion
+#endif
+        void Always() { }
+    }
+}
+"#;
+    let project_expected = r#"namespace N
+{
+    class C
+    {
+#if NET8_0
+          void A( ) { }
+#elif NETSTANDARD2_0
+        void B() { }
+#else
+          void Z( ) { }
+#endif
+#if DEBUG
+        void D() { }
+#endif
+#if MYSYM
+        void M() { }
+#endif
+#if NET6_0_OR_GREATER
+          void G( ) { }
+#endif
+#if NET8_0_OR_GREATER
+#region R
+          void H( ) { }
+#endregion
+#endif
+        void Always() { }
+    }
+}
+"#;
+    let csproj = r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>netstandard2.0;net8.0</TargetFrameworks>
+    <DefineConstants>$(DefineConstants);MYSYM</DefineConstants>
+  </PropertyGroup>
+</Project>
+"#;
+    let editorconfig = "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\nend_of_line = lf\n";
+
+    let folder = TempDir::new("pp_folder");
+    folder.write(".editorconfig", editorconfig);
+    let file = folder.write("A.cs", source);
+    let out = run_csfmt(&["whitespace", folder.path().to_str().unwrap(), "--folder"]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(fs::read_to_string(&file).unwrap(), folder_expected);
+
+    let project = TempDir::new("pp_project");
+    project.write(".editorconfig", editorconfig);
+    let file = project.write("A.cs", source);
+    let csproj_path = project.write("P.csproj", csproj);
+    let out = run_csfmt(&["whitespace", csproj_path.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(fs::read_to_string(&file).unwrap(), project_expected);
+
+    // `--define` adds symbols (here on top of the empty folder set).
+    let defined = TempDir::new("pp_define");
+    defined.write(".editorconfig", editorconfig);
+    let file = defined.write("A.cs", "class C\n{\n#if FOO\n      int a;\n#endif\n}\n");
+    let out = run_csfmt(&["whitespace", defined.path().to_str().unwrap(), "--folder", "--define", "FOO"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "class C\n{\n#if FOO\n    int a;\n#endif\n}\n");
+}
+
+#[test]
+fn style_gives_partial_types_the_accessibility_of_their_other_parts() {
+    // `dotnet format style P.csproj` (SDK 10.0.401) output: IDE0040's fix gives a part
+    // without accessibility the merged symbol's, which another file of the project states
+    // (`X`, `S`, `Z<T>.N2`), else the default (`Y`, `W`, `Z`, `Z<T>.N3`).
+    let cases = [
+        ("A.cs", "namespace P.Q\n{\n    public partial class X { }\n    partial class Y { }\n    public partial class Z<T>\n    {\n        protected internal partial class N2 { }\n        partial class N3 { }\n    }\n    partial struct S { }\n    sealed partial class W { }\n}\n", "namespace P.Q\n{\n    public partial class X { }\n    internal partial class Y { }\n    public partial class Z<T>\n    {\n        protected internal partial class N2 { }\n        private partial class N3 { }\n    }\n    public partial struct S { }\n    internal sealed partial class W { }\n}\n"),
+        ("B.cs", "namespace P.Q;\n\npartial class X { }\npartial class Z<T>\n{\n    partial class N2 { }\n    partial class N3 { }\n}\npublic partial struct S { }\npartial class Z { }\n", "namespace P.Q;\n\npublic partial class X { }\npublic partial class Z<T>\n{\n    protected internal partial class N2 { }\n    private partial class N3 { }\n}\npublic partial struct S { }\ninternal partial class Z { }\n"),
+        ("C.cs", "namespace P\n{\n    namespace Q\n    {\n        static partial class W { }\n    }\n}\n", "namespace P\n{\n    namespace Q\n    {\n        internal static partial class W { }\n    }\n}\n"),
+    ];
+    let project = TempDir::new("partial_accessibility");
+    project.write(
+        ".editorconfig",
+        "root = true\n[*.cs]\nend_of_line = lf\ndotnet_style_require_accessibility_modifiers = always:warning\ndotnet_diagnostic.IDE0040.severity = warning\n",
+    );
+    project.write(
+        "P.csproj",
+        "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>\n</Project>\n",
+    );
+    let paths: Vec<_> = cases.iter().map(|(name, input, _)| project.write(name, input)).collect();
+    let out = run_csfmt(&["style", project.path().join("P.csproj").to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    for (path, (_, _, expected)) in paths.iter().zip(&cases) {
+        assert_eq!(&fs::read_to_string(path).unwrap(), expected, "{}", path.display());
+    }
+}
+
+#[test]
+fn solution_documents_use_the_first_build_that_compiles_them() {
+    // Checked with `dotnet format whitespace` (SDK 10.0.401): a document is formatted once,
+    // with the symbols of the first build that compiles it, in solution order then target
+    // framework order. A missing project is skipped with a warning (exit code unchanged).
+    const SYMS: [&str; 4] = ["IN_A", "IN_B", "NET8_0", "NET10_0"];
+    let source: String = SYMS
+        .iter()
+        .map(|s| format!("#if {s}\nclass  {s} {{ }}\n#endif\n"))
+        .chain(["class  Always { }\n".to_string()])
+        .collect();
+    let expected = |active: &[&str]| -> String {
+        SYMS.iter()
+            .map(|s| {
+                let space = if active.contains(s) { " " } else { "  " };
+                format!("#if {s}\nclass{space}{s} {{ }}\n#endif\n")
+            })
+            .chain(["class Always { }\n".to_string()])
+            .collect()
+    };
+    let a_csproj = r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;net10.0</TargetFrameworks>
+    <DefineConstants>$(DefineConstants);IN_A</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="Later.cs" />
+    <Compile Include="Later.cs" Condition="$(TargetFramework.StartsWith('net10'))" />
+    <Compile Include="../Shared/Linked.cs" />
+  </ItemGroup>
+</Project>
+"#;
+    let b_csproj = r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <DefineConstants>$(DefineConstants);IN_B</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup><Compile Include="../Shared/Linked.cs" /></ItemGroup>
+</Project>
+"#;
+    let entry = |name: &str, path: &str, n: u32| {
+        format!(
+            "Project(\"{{9A19103F-16F7-4668-BE54-9A1E7A4F7556}}\") = \"{name}\", \"{path}\", \
+             \"{{00000000-0000-0000-0000-00000000000{n}}}\"\nEndProject\n"
+        )
+    };
+    for (order, linked_by) in [(["A", "B"], ["IN_A", "NET8_0"]), (["B", "A"], ["IN_B", "NET8_0"])] {
+        let dir = TempDir::new("first_build");
+        dir.write(".editorconfig", "root = true\n[*.cs]\nend_of_line = lf\n");
+        dir.write("A/A.csproj", a_csproj);
+        dir.write("B/B.csproj", b_csproj);
+        let plain = dir.write("A/Plain.cs", &source);
+        let later = dir.write("A/Later.cs", &source);
+        let linked = dir.write("Shared/Linked.cs", &source);
+        let mut sln = String::from("Microsoft Visual Studio Solution File, Format Version 12.00\n");
+        sln.push_str(&entry("Missing", "Missing\\Missing.csproj", 0));
+        for (i, p) in order.iter().enumerate() {
+            sln.push_str(&entry(p, &format!("{p}\\{p}.csproj"), i as u32 + 1));
+        }
+        let sln_path = dir.write("s.sln", &sln);
+        let sln_arg = sln_path.to_str().unwrap();
+
+        let out = run_csfmt(&["whitespace", sln_arg, "--verify-no-changes"]);
+        assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
+        let out = run_csfmt(&["whitespace", sln_arg, "-v", "diag"]);
+        assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("Project file not found:"));
+        assert_eq!(fs::read_to_string(&plain).unwrap(), expected(&["IN_A", "NET8_0"]));
+        assert_eq!(fs::read_to_string(&later).unwrap(), expected(&["IN_A", "NET10_0"]));
+        assert_eq!(fs::read_to_string(&linked).unwrap(), expected(&linked_by));
+    }
+}
+
+#[test]
+fn utf16_and_legacy_encoded_files_are_formatted_and_keep_their_encoding() {
+    let dir = TempDir::new("encodings");
+    // `end_of_line` pins the line breaks of rewritten whitespace (the platform newline
+    // otherwise, like `dotnet format`).
+    dir.write(
+        ".editorconfig",
+        "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\nend_of_line = lf\n",
+    );
+    let messy = "class C{\n// caf\u{e9} \u{20ac}\nint x=1;}\n";
+    let expected = "class C\n{\n    // caf\u{e9} \u{20ac}\n    int x = 1;\n}\n";
+
+    let utf16: Vec<u8> = [0xFF, 0xFE]
+        .into_iter()
+        .chain(messy.encode_utf16().flat_map(u16::to_le_bytes))
+        .collect();
+    let utf16_path = dir.path().join("Utf16.cs");
+    fs::write(&utf16_path, &utf16).unwrap();
+    // `é` and `€` in Windows-1252 (not valid UTF-8).
+    let legacy = messy.replace('\u{e9}', "\u{1}").replace('\u{20ac}', "\u{2}");
+    let legacy: Vec<u8> = legacy
+        .bytes()
+        .map(|b| match b {
+            1 => 0xE9,
+            2 => 0x80,
+            b => b,
+        })
+        .collect();
+    let legacy_path = dir.path().join("Legacy.cs");
+    fs::write(&legacy_path, &legacy).unwrap();
+
+    let out = run_csfmt(&["whitespace", dir.path().to_str().unwrap(), "--folder"]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let utf16_out = fs::read(&utf16_path).unwrap();
+    assert_eq!(&utf16_out[..2], &[0xFF, 0xFE]);
+    let units: Vec<u16> = utf16_out[2..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&pair| u16::from_le_bytes(pair))
+        .collect();
+    assert_eq!(String::from_utf16(&units).unwrap(), expected);
+
+    // Roslyn decodes invalid UTF-8 with the ANSI code page: Windows-1252 on Windows (written
+    // back byte for byte), UTF-8 elsewhere, whose invalid bytes become U+FFFD.
+    let legacy_out = fs::read(&legacy_path).unwrap();
+    if cfg!(windows) {
+        assert!(legacy_out.contains(&0xE9) && legacy_out.contains(&0x80));
+        assert!(String::from_utf8_lossy(&legacy_out).starts_with("class C\n{\n    // caf"));
+    } else {
+        assert_eq!(
+            String::from_utf8(legacy_out).unwrap(),
+            expected.replace(['\u{e9}', '\u{20ac}'], "\u{FFFD}")
+        );
+    }
+
+    // No temporary files are left behind by the atomic writes.
+    let names: Vec<String> = fs::read_dir(dir.path())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(names.iter().all(|n| !n.contains("csfmt-tmp")), "{names:?}");
+}
+
+#[test]
+fn rewritten_whitespace_uses_the_platform_newline_without_end_of_line() {
+    // Like `dotnet format` (Roslyn writes `Environment.NewLine`): in a CRLF file formatted
+    // on macOS/Linux, only the reformatted spans get LF; on Windows nothing changes.
+    let dir = TempDir::new("platform_newline");
+    dir.write(".editorconfig", "root = true\n[*.cs]\nindent_style = space\nindent_size = 4\n");
+    let file = dir.write("A.cs", "class C\r\n{\r\n    int a;\r\n      int b;\r\n    int c;\r\n}\r\n");
+    let out = run_csfmt(&["whitespace", dir.path().to_str().unwrap(), "--folder"]);
+    assert_eq!(out.status.code(), Some(0));
+    let expected = if cfg!(windows) {
+        "class C\r\n{\r\n    int a;\r\n    int b;\r\n    int c;\r\n}\r\n"
+    } else {
+        "class C\r\n{\r\n    int a;\n    int b;\r\n    int c;\r\n}\r\n"
+    };
+    assert_eq!(fs::read_to_string(&file).unwrap(), expected);
 }

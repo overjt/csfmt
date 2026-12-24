@@ -5,7 +5,7 @@ use csfmt_syntax::TextRange;
 use crate::TextEdit;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DiffOp {
+pub(crate) enum DiffOp {
     Equal(usize, usize),
     Delete(usize),
     Insert(usize),
@@ -13,7 +13,7 @@ enum DiffOp {
 
 /// Splits `text` into line slices including each line's trailing EOL sequence,
 /// along with the byte start offset of each line.
-fn split_lines_with_offsets(text: &str) -> Vec<(usize, &str)> {
+pub(crate) fn split_lines_with_offsets(text: &str) -> Vec<(usize, &str)> {
     let mut lines = Vec::new();
     let bytes = text.as_bytes();
     let mut start = 0;
@@ -43,7 +43,7 @@ fn split_lines_with_offsets(text: &str) -> Vec<(usize, &str)> {
 
 /// Computes a line-level edit script between `old` and `new` using prefix/suffix trimming
 /// plus Myers O(ND) diff (falling back to a single replacement hunk for huge diffs).
-fn diff_lines(old: &[&str], new: &[&str]) -> Vec<DiffOp> {
+pub(crate) fn diff_lines(old: &[&str], new: &[&str]) -> Vec<DiffOp> {
     let mut prefix = 0;
     while prefix < old.len() && prefix < new.len() && old[prefix] == new[prefix] {
         prefix += 1;
@@ -252,7 +252,7 @@ pub(crate) fn compute_edits(original: &str, formatted: &str) -> Vec<TextEdit> {
     edits
 }
 
-fn trim_common_edges(a: &str, b: &str) -> (usize, usize, usize) {
+pub(crate) fn trim_common_edges(a: &str, b: &str) -> (usize, usize, usize) {
     let mut prefix = 0;
     for (ca, cb) in a.chars().zip(b.chars()) {
         if ca == cb {

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use csfmt_config::{
     DiskConfigFs, EditorConfigCache, FormatOptions, WorkspaceTarget, discover_workspace_references,
-    is_managed_dll,
+    is_managed_dll, parse_csproj,
 };
 use csfmt_format::format_str;
 use csfmt_lint::{LintConfig, LintDiagnostic, LintSeverity, lint_str_with_options};
@@ -15,10 +15,11 @@ use csfmt_sema::{Location, SymbolKind, UnusedUsing, WorkspaceIndex};
 use csfmt_syntax::{LineIndex, TextRange, parse};
 
 use crate::json::JsonValue;
-use crate::transport::{read_message, write_message};
+use crate::transport::{Incoming, read_incoming, write_message};
 use crate::uri::{path_to_file_uri, uri_to_path};
 
 // Standard JSON-RPC 2.0 / LSP error codes.
+const ERR_PARSE_ERROR: i32 = -32700;
 const ERR_INVALID_REQUEST: i32 = -32600;
 const ERR_METHOD_NOT_FOUND: i32 = -32601;
 const ERR_INVALID_PARAMS: i32 = -32602;
@@ -106,7 +107,16 @@ impl LspServer {
 
     /// Runs the JSON-RPC 2.0 message loop on `self` until an `exit` notification or clean EOF.
     pub fn run<R: BufRead, W: Write>(&mut self, mut reader: R, mut writer: W) -> io::Result<()> {
-        while let Some(message) = read_message(&mut reader)? {
+        while let Some(incoming) = read_incoming(&mut reader)? {
+            let message = match incoming {
+                Incoming::Message(message) => message,
+                Incoming::Malformed(err) => {
+                    // JSON-RPC 2.0: a body that cannot be parsed gets a ParseError with a
+                    // null id; the session continues.
+                    send_error(&mut writer, &JsonValue::Null, ERR_PARSE_ERROR, &err)?;
+                    continue;
+                }
+            };
             let should_exit = self.handle_message(&message, &mut writer)?;
             if should_exit {
                 break;
@@ -183,7 +193,11 @@ impl LspServer {
                 self.shutdown_requested = true;
                 Ok(JsonValue::Null)
             }
-            "textDocument/formatting" => self.on_formatting(params),
+            "textDocument/formatting" => self.on_formatting(params, None),
+            "textDocument/rangeFormatting" => match extract_text_document_range(params) {
+                Ok((_, range)) => self.on_formatting(params, Some(range)),
+                Err(err) => Err(err),
+            },
             "textDocument/codeAction" => self.on_code_action(params),
             "textDocument/definition" => self.on_definition(params),
             "textDocument/references" => self.on_references(params),
@@ -257,6 +271,7 @@ impl LspServer {
                 JsonValue::object([
                     ("textDocumentSync", JsonValue::from(TEXT_DOCUMENT_SYNC_FULL)),
                     ("documentFormattingProvider", JsonValue::from(true)),
+                    ("documentRangeFormattingProvider", JsonValue::from(true)),
                     ("codeActionProvider", JsonValue::from(true)),
                     ("definitionProvider", JsonValue::from(true)),
                     ("referencesProvider", JsonValue::from(true)),
@@ -482,8 +497,17 @@ impl LspServer {
 
     fn resolve_options_for_uri(&self, uri: &str) -> FormatOptions {
         match uri_to_path(uri) {
-            Some(path) => self.config_cache.resolve_options(&path, &DiskConfigFs),
-            None => FormatOptions::default(),
+            Some(path) => {
+                let mut options = self.config_cache.resolve_options(&path, &DiskConfigFs);
+                // Only the branches of `#if` that are active in the owning project's default
+                // configuration are formatted, like `dotnet format` and the IDE.
+                options.preprocessor_symbols = Some(project_preprocessor_symbols(&path));
+                options
+            }
+            None => FormatOptions {
+                preprocessor_symbols: Some(Vec::new()),
+                ..FormatOptions::default()
+            },
         }
     }
 
@@ -546,7 +570,17 @@ impl LspServer {
     // Formatting & IDE intelligence handlers
     // =========================================================================
 
-    fn on_formatting(&self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
+    /// `textDocument/formatting` and, with `range`, `textDocument/rangeFormatting`.
+    ///
+    /// Returns minimal edits (one per changed whitespace run where possible) so the editor
+    /// keeps cursors, selections, folds and breakpoints. For a range, the whole document is
+    /// formatted (so indentation is computed with full context) and only the edits that
+    /// touch the range are returned.
+    fn on_formatting(
+        &self,
+        params: &JsonValue,
+        range: Option<LspRange>,
+    ) -> Result<JsonValue, (i32, String)> {
         let uri = extract_text_document_uri(params)?;
 
         let owned_fallback;
@@ -573,20 +607,45 @@ impl LspServer {
             .line_index(uri)
             .cloned()
             .unwrap_or_else(|| LineIndex::new(source));
-        let (end_line, end_char) = byte_offset_to_lsp_position(source, &line_index, source.len());
 
-        let edit = JsonValue::object([
-            (
-                "range",
+        let selected = range.map(|r| {
+            let start = lsp_position_to_byte_offset_clamped(
+                source,
+                &line_index,
+                r.start.line,
+                r.start.character,
+            );
+            let end =
+                lsp_position_to_byte_offset_clamped(source, &line_index, r.end.line, r.end.character);
+            (start.min(end), start.max(end))
+        });
+
+        let edits = result
+            .edits
+            .iter()
+            .filter(|edit| match selected {
+                Some((start, end)) => edit.range.start <= end && edit.range.end >= start,
+                None => true,
+            })
+            .map(|edit| {
+                let (start_line, start_char) =
+                    byte_offset_to_lsp_position(source, &line_index, edit.range.start);
+                let (end_line, end_char) =
+                    byte_offset_to_lsp_position(source, &line_index, edit.range.end);
                 JsonValue::object([
-                    ("start", lsp_position_json(0, 0)),
-                    ("end", lsp_position_json(end_line, end_char)),
-                ]),
-            ),
-            ("newText", JsonValue::from(result.formatted)),
-        ]);
+                    (
+                        "range",
+                        JsonValue::object([
+                            ("start", lsp_position_json(start_line, start_char)),
+                            ("end", lsp_position_json(end_line, end_char)),
+                        ]),
+                    ),
+                    ("newText", JsonValue::from(edit.replacement.as_str())),
+                ])
+            })
+            .collect();
 
-        Ok(JsonValue::Array(vec![edit]))
+        Ok(JsonValue::Array(edits))
     }
 
     fn on_code_action(&self, params: &JsonValue) -> Result<JsonValue, (i32, String)> {
@@ -900,6 +959,33 @@ fn send_result<W: Write>(writer: &mut W, id: &JsonValue, result: JsonValue) -> i
         ("result", result),
     ]);
     write_message(writer, &response)
+}
+
+/// Preprocessor symbols of the nearest `.csproj` above `path` (none outside a project).
+fn project_preprocessor_symbols(path: &Path) -> Vec<String> {
+    let mut dir = path.parent();
+    while let Some(current) = dir {
+        if let Ok(entries) = fs::read_dir(current) {
+            let mut projects: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("csproj"))
+                })
+                .collect();
+            projects.sort();
+            if let Some(project) = projects.first() {
+                return fs::read_to_string(project)
+                    .ok()
+                    .and_then(|content| parse_csproj(project, &content).ok())
+                    .map(|info| info.preprocessor_symbols)
+                    .unwrap_or_default();
+            }
+        }
+        dir = current.parent();
+    }
+    Vec::new()
 }
 
 fn send_error<W: Write>(

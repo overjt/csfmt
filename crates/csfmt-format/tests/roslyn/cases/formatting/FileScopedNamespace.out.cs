@@ -1,0 +1,4 @@
+
+namespace NS;
+
+class C { }

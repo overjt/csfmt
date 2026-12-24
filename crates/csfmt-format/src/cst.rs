@@ -29,6 +29,8 @@ pub(crate) struct IndexedNode<'a> {
     next_sibling_node: Option<usize>,
     first_direct_tok: Option<usize>,
     brace_pair: Option<(usize, usize)>,
+    /// The `{` of a brace pair whose `}` is missing (see [`CstIndex::unclosed_brace`]).
+    unclosed_brace: Option<usize>,
     paren_pair: Option<(usize, usize)>,
     bracket_pair: Option<(usize, usize)>,
     pub in_error: bool,
@@ -76,6 +78,35 @@ impl<'a> CstIndex<'a> {
 
         index.tok_nl_prefix = tok_nl_prefix;
         index.gap_nl_prefix = gap_nl_prefix;
+
+        // A flat pattern holder (`p is A { } or B { }`) can hold several separate brace
+        // pairs: its first `{` and last `}` are then not a pair.
+        for node_id in 0..index.nodes.len() {
+            if !is_flat_pattern_holder(index.nodes[node_id].kind) {
+                continue;
+            }
+            let Some((open, close)) = index.nodes[node_id].brace_pair else {
+                continue;
+            };
+            let mut depth = 0usize;
+            let mut matched_close = None;
+            for tok_idx in index.direct_child_tokens_iter(node_id) {
+                match index.tokens[tok_idx].token.kind {
+                    SyntaxKind::OpenBrace if tok_idx >= open => depth += 1,
+                    SyntaxKind::CloseBrace if depth > 0 => {
+                        depth -= 1;
+                        if depth == 0 {
+                            matched_close = Some(tok_idx);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if matched_close != Some(close) {
+                index.nodes[node_id].brace_pair = None;
+            }
+        }
         index
     }
 
@@ -103,6 +134,7 @@ impl<'a> CstIndex<'a> {
             next_sibling_node: None,
             first_direct_tok: None,
             brace_pair: None,
+            unclosed_brace: None,
             paren_pair: None,
             bracket_pair: None,
             in_error,
@@ -119,15 +151,23 @@ impl<'a> CstIndex<'a> {
         let mut open_bracket = None;
         let mut close_bracket = None;
         let mut has_error_desc = kind == SyntaxKind::Error;
+        // Whether a member follows the last `}`: in a type declaration, that `}` is skipped
+        // (the parser's recovery for a `}` typed before members) and the type's is missing.
+        let mut close_brace_before_node = false;
 
         for child in node.children() {
             match child {
                 SyntaxElement::Node(child_node) => {
-                    let child_id =
-                        self.visit(child_node, Some(node_id), in_error, in_preprocessor_token_tree);
+                    let child_id = self.visit(
+                        child_node,
+                        Some(node_id),
+                        in_error,
+                        in_preprocessor_token_tree,
+                    );
                     if self.nodes[child_id].has_error_descendant {
                         has_error_desc = true;
                     }
+                    close_brace_before_node = close_brace.is_some();
                     if let Some(prev) = last_child_node {
                         self.nodes[prev].next_sibling_node = Some(child_id);
                     } else {
@@ -156,7 +196,10 @@ impl<'a> CstIndex<'a> {
                             SyntaxKind::OpenBrace if open_brace.is_none() => {
                                 open_brace = Some(tok_idx);
                             }
-                            SyntaxKind::CloseBrace => close_brace = Some(tok_idx),
+                            SyntaxKind::CloseBrace => {
+                                close_brace = Some(tok_idx);
+                                close_brace_before_node = false;
+                            }
                             SyntaxKind::OpenParen if open_paren.is_none() => {
                                 open_paren = Some(tok_idx);
                             }
@@ -176,8 +219,21 @@ impl<'a> CstIndex<'a> {
         let slot = &mut self.nodes[node_id];
         slot.last_tok = last_tok;
         slot.has_error_descendant = has_error_desc;
-        if let (Some(o), Some(c)) = (open_brace, close_brace) {
-            slot.brace_pair = Some((o, c));
+        if close_brace_before_node
+            && matches!(
+                kind,
+                SyntaxKind::ClassDeclaration
+                    | SyntaxKind::StructDeclaration
+                    | SyntaxKind::RecordDeclaration
+                    | SyntaxKind::InterfaceDeclaration
+            )
+        {
+            close_brace = None;
+        }
+        match (open_brace, close_brace) {
+            (Some(o), Some(c)) => slot.brace_pair = Some((o, c)),
+            (Some(o), None) => slot.unclosed_brace = Some(o),
+            _ => {}
         }
         if let (Some(o), Some(c)) = (open_paren, close_paren) {
             slot.paren_pair = Some((o, c));
@@ -241,6 +297,26 @@ impl<'a> CstIndex<'a> {
             || self.gap_nl_prefix[end_tok] > self.gap_nl_prefix[start_tok]
     }
 
+    /// Whether the node ends with a missing token of Roslyn's tree
+    /// ([`SyntaxNode::ends_with_missing_token`]) that is on a later line than its last real
+    /// token: the missing token follows that token's trailing trivia, so it starts the line
+    /// of the next token and the node spans a line break.
+    pub fn ends_with_missing_token_on_a_later_line(&self, node_id: usize) -> bool {
+        let node = &self.nodes[node_id];
+        node.node.ends_with_missing_token()
+            && node.last_tok > node.first_tok
+            && self.has_line_break_between(node.last_tok - 1, node.last_tok)
+    }
+
+    /// Like [`Self::has_newline_within`], but ignores line breaks inside tokens (multi-line
+    /// string literals): only the trivia between `start_tok` and `end_tok` counts.
+    pub fn has_line_break_between(&self, start_tok: usize, end_tok: usize) -> bool {
+        if start_tok >= end_tok || end_tok >= self.tokens.len() {
+            return false;
+        }
+        self.gap_nl_prefix[end_tok] > self.gap_nl_prefix[start_tok]
+    }
+
     /// Returns `true` if token `tok_idx` is inside a `SyntaxKind::Error` node (O(1)).
     pub fn is_in_error_node(&self, tok_idx: usize) -> bool {
         self.nodes[self.tokens[tok_idx].parent].in_error
@@ -282,6 +358,14 @@ impl<'a> CstIndex<'a> {
     /// Finds the direct child `OpenBrace` and `CloseBrace` token indices of `node_id` (O(1)).
     pub fn brace_pair(&self, node_id: usize) -> Option<(usize, usize)> {
         self.nodes[node_id].brace_pair
+    }
+
+    /// The `{` of `node_id` when its `}` is missing: Roslyn's parser puts a zero-width
+    /// missing `}` at the end of the node, and its brace rules still apply
+    /// (`IsValidBracketOrBracePair` only needs a real `{`). The pair ends before the token
+    /// after the node (`nodes[node_id].last_tok`).
+    pub fn unclosed_brace(&self, node_id: usize) -> Option<usize> {
+        self.nodes[node_id].unclosed_brace
     }
 
     /// Finds the direct child delimiter pair of `node_id` (O(1) for `()`, `[]`, `{}`).
@@ -491,6 +575,149 @@ pub(crate) fn target_eol(source: &str, options: &FormatOptions) -> &'static str 
     }
 }
 
+/// Tokens that directly follow a zero-width missing token of Roslyn's tree (a token the
+/// parser expected and did not find: `Recovery::MissingToken`).
+///
+/// Roslyn's format engine applies no space or line operation to a token pair with a missing
+/// token (`ApplySpaceAndWrappingOperationsBody`: "in error case, we leave code as user
+/// wrote"). As a missing token has no trivia, the whole gap between the real tokens around it
+/// keeps its line breaks and the column of the next token.
+pub(crate) struct MissingTokens {
+    /// Indexed by token index in `CstIndex::tokens`, `tokens.len()` standing for end of file.
+    /// Empty when the tree has no missing token.
+    before: Vec<bool>,
+    /// Same indexing: the missing token is a `,` between two arguments or parameters
+    /// (`csfmt_syntax::MISSING_LIST_COMMA`), after which no formatting rule gives the next
+    /// token a line operation.
+    list_comma_before: Vec<bool>,
+}
+
+impl MissingTokens {
+    pub(crate) fn build(cst: &CstIndex<'_>, errors: &[csfmt_syntax::SyntaxError]) -> Self {
+        let mut before = Vec::new();
+        let mut list_comma_before = Vec::new();
+        for error in errors.iter().filter(|e| e.recovery == csfmt_syntax::Recovery::MissingToken) {
+            let offset = error.range.start;
+            let idx = cst.tokens.partition_point(|t| t.token.range.start < offset);
+            let found = if idx < cst.tokens.len() {
+                cst.tokens[idx].token.range.start == offset
+            } else {
+                cst.eof.is_some_and(|eof| eof.range.start == offset)
+            };
+            if found {
+                if before.is_empty() {
+                    before = vec![false; cst.tokens.len() + 1];
+                }
+                before[idx] = true;
+                if error.message == csfmt_syntax::MISSING_LIST_COMMA {
+                    if list_comma_before.is_empty() {
+                        list_comma_before = vec![false; cst.tokens.len() + 1];
+                    }
+                    list_comma_before[idx] = true;
+                }
+            }
+        }
+        Self { before, list_comma_before }
+    }
+
+    /// Whether the missing token before token `idx` is a `,` between two arguments or
+    /// parameters.
+    pub(crate) fn list_comma_before(&self, idx: usize) -> bool {
+        self.list_comma_before.get(idx).copied().unwrap_or(false)
+    }
+
+    /// Whether a missing token sits between token `idx - 1` and token `idx`.
+    pub(crate) fn before(&self, idx: usize) -> bool {
+        self.before.get(idx).copied().unwrap_or(false)
+    }
+}
+
+/// Tokens the parser stepped over (`Recovery::SkippedToken`), which Roslyn's tree holds as
+/// `SkippedTokensTrivia` of the next token.
+///
+/// The trivia between two real tokens that contains skipped tokens is left exactly as written
+/// (`ContainsSkippedTokensOrText` makes `ComplexTrivia` refuse every change): the gaps on both
+/// sides of a skipped token keep their text, trailing whitespace included, and so does the
+/// indentation of a line that starts with one or right after one.
+///
+/// A gap holding a directive after other text on its line (`F(a #, b);`, a bad directive
+/// that takes the rest of the line) is left as written the same way.
+pub(crate) struct SkippedTokens {
+    /// Indexed by token index in `CstIndex::tokens`; empty when no token was skipped.
+    skipped: Vec<bool>,
+    /// Indexed by the index of the token after the gap (`tokens.len()`: end of file); empty
+    /// when no gap holds a mid-line directive.
+    mid_line_directive: Vec<bool>,
+}
+
+impl SkippedTokens {
+    pub(crate) fn build(cst: &CstIndex<'_>, errors: &[csfmt_syntax::SyntaxError]) -> Self {
+        let mut mid_line_directive = Vec::new();
+        for idx in 0..=cst.tokens.len() {
+            let leading = match cst.tokens.get(idx) {
+                Some(entry) => &entry.token.leading_trivia,
+                None => match cst.eof {
+                    Some(eof) => &eof.leading_trivia,
+                    None => continue,
+                },
+            };
+            let trailing = idx.checked_sub(1).map(|i| &cst.tokens[i].token.trailing_trivia);
+            if gap_has_mid_line_directive(idx == 0, trailing.into_iter().flatten().chain(leading)) {
+                if mid_line_directive.is_empty() {
+                    mid_line_directive = vec![false; cst.tokens.len() + 1];
+                }
+                mid_line_directive[idx] = true;
+            }
+        }
+        let mut skipped = Vec::new();
+        for error in errors.iter().filter(|e| e.recovery == csfmt_syntax::Recovery::SkippedToken) {
+            let offset = error.range.start;
+            let idx = cst.tokens.partition_point(|t| t.token.range.start < offset);
+            if idx < cst.tokens.len() && cst.tokens[idx].token.range.start == offset {
+                if skipped.is_empty() {
+                    skipped = vec![false; cst.tokens.len()];
+                }
+                skipped[idx] = true;
+            }
+        }
+        Self {
+            skipped,
+            mid_line_directive,
+        }
+    }
+
+    pub(crate) fn is_skipped(&self, idx: usize) -> bool {
+        self.skipped.get(idx).copied().unwrap_or(false)
+    }
+
+    /// Whether the gap between token `idx - 1` and token `idx` is skipped-tokens trivia (or
+    /// holds a mid-line directive).
+    pub(crate) fn keeps_gap_before(&self, idx: usize) -> bool {
+        self.is_skipped(idx)
+            || (idx > 0 && self.is_skipped(idx - 1))
+            || self.mid_line_directive.get(idx).copied().unwrap_or(false)
+    }
+}
+
+/// Whether a gap's trivia holds a directive that does not start its line (only whitespace
+/// before it since the last line break, or the start of the file).
+fn gap_has_mid_line_directive<'t>(
+    at_file_start: bool,
+    trivia: impl Iterator<Item = &'t csfmt_syntax::SyntaxTrivia>,
+) -> bool {
+    let mut line_start = at_file_start;
+    for t in trivia {
+        match t.kind {
+            SyntaxKind::EndOfLine => line_start = true,
+            SyntaxKind::Whitespace => {}
+            SyntaxKind::DisabledText => line_start = t.text.ends_with(['\n', '\r']),
+            SyntaxKind::PreprocessorDirective if !line_start => return true,
+            _ => line_start = false,
+        }
+    }
+    false
+}
+
 /// Returns `true` if `range` overlaps any `SyntaxError` range.
 pub(crate) fn overlaps_any_error(range: TextRange, errors: &[csfmt_syntax::SyntaxError]) -> bool {
     errors.iter().any(|e| {
@@ -500,4 +727,355 @@ pub(crate) fn overlaps_any_error(range: TextRange, errors: &[csfmt_syntax::Synta
             range.start < e.range.end && e.range.start < range.end
         }
     })
+}
+
+/// Brace pairs of property patterns (`o is T { P: 1 }`, `case { P: { Q: 2 } }:`), which the
+/// parser keeps as flat tokens inside the enclosing expression, arm or label.
+pub(crate) struct PatternBraces {
+    /// `(open, close)` token indices, sorted by `open`.
+    pub(crate) pairs: Vec<(usize, usize)>,
+    /// `(open, after)` for a property pattern whose `}` is missing (Roslyn's parser puts a
+    /// missing `}` at the end of the pattern): `after` is the token right after the missing
+    /// `}`. Sorted by `open`.
+    pub(crate) unclosed: Vec<(usize, usize)>,
+}
+
+impl PatternBraces {
+    pub(crate) fn build(cst: &CstIndex<'_>, missing: &MissingTokens) -> Self {
+        let mut pairs = Vec::new();
+        let mut unclosed = Vec::new();
+        for node_id in 0..cst.nodes.len() {
+            if !is_flat_pattern_holder(cst.nodes[node_id].kind) {
+                continue;
+            }
+            let mut stack = Vec::new();
+            for tok_idx in cst.direct_child_tokens_iter(node_id) {
+                match cst.tokens[tok_idx].token.kind {
+                    SyntaxKind::OpenBrace => stack.push(tok_idx),
+                    SyntaxKind::CloseBrace => {
+                        if let Some(open) = stack.pop() {
+                            pairs.push((open, tok_idx));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            // The innermost unmatched `{` ends with its pattern, at a missing `}` (before the
+            // token after the holder, or before the `:` of a `case` label).
+            if let Some(&open) = stack.last()
+                && let Some(after) =
+                    (open + 1..=cst.nodes[node_id].last_tok).find(|&t| missing.before(t))
+            {
+                unclosed.push((open, after));
+            }
+        }
+        pairs.sort_unstable();
+        unclosed.sort_unstable();
+        Self { pairs, unclosed }
+    }
+
+    /// Whether the property pattern opened at `open_idx` ends in a missing `}`.
+    pub(crate) fn is_unclosed(&self, open_idx: usize) -> bool {
+        self.unclosed.binary_search_by_key(&open_idx, |&(open, _)| open).is_ok()
+    }
+
+    /// The innermost pair whose braces enclose `tok_idx` (or whose `{`/`}` is `tok_idx`). For
+    /// a pattern whose `}` is missing, the second index is the token after the missing `}`
+    /// (see [`PatternBraces::is_unclosed`]), which the pattern does not enclose.
+    pub(crate) fn innermost(&self, tok_idx: usize) -> Option<(usize, usize)> {
+        let closed = innermost_in(&self.pairs, tok_idx + 1, |_, close| tok_idx <= close);
+        let unclosed = innermost_in(&self.unclosed, tok_idx + 1, |_, after| tok_idx < after);
+        closed.into_iter().chain(unclosed).max_by_key(|&(open, _)| open)
+    }
+
+    /// The innermost pair strictly enclosing the pair opened at `open_idx`.
+    pub(crate) fn enclosing(&self, open_idx: usize) -> Option<(usize, usize)> {
+        let encloses = |_, close: usize| open_idx < close;
+        let closed = innermost_in(&self.pairs, open_idx, encloses);
+        let unclosed = innermost_in(&self.unclosed, open_idx, encloses);
+        closed.into_iter().chain(unclosed).max_by_key(|&(open, _)| open)
+    }
+}
+
+/// The pair of `pairs` (sorted by open) opened before `open_end` with the largest open index
+/// that satisfies `encloses`.
+fn innermost_in(
+    pairs: &[(usize, usize)],
+    open_end: usize,
+    encloses: impl Fn(usize, usize) -> bool,
+) -> Option<(usize, usize)> {
+    let end = pairs.partition_point(|&(open, _)| open < open_end);
+    pairs[..end].iter().rev().find(|&&(open, close)| encloses(open, close)).copied()
+}
+
+fn is_flat_pattern_holder(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        SyntaxKind::BinaryExpression | SyntaxKind::SwitchExpressionArm | SyntaxKind::SwitchLabel
+    )
+}
+
+/// Multi-line collection and array initializers (`new List<int> {\n 1,2\n}`,
+/// `int[] a = {\n...}`, `Items = {\n...}`) and collection expressions (`[\n a,  b\n]`).
+/// Roslyn applies no whitespace formatting inside them: indentation, spacing and line
+/// breaks between the delimiters (and the gap before the opening one) are left exactly
+/// as written. Nested object initializers (`Data = {\n...}`) too; other object
+/// initializers and anonymous types are formatted normally.
+pub(crate) struct FrozenInitializers {
+    /// Outermost `(open, close)` brace token indices, sorted by `open`.
+    ranges: Vec<(usize, usize)>,
+}
+
+impl FrozenInitializers {
+    pub(crate) fn build(cst: &CstIndex<'_>) -> Self {
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        for node_id in 0..cst.nodes.len() {
+            let pair = if cst.nodes[node_id].kind == SyntaxKind::CollectionExpression {
+                cst.delim_pair(node_id, SyntaxKind::OpenBracket, SyntaxKind::CloseBracket)
+            } else if is_collection_initializer(cst, node_id)
+                || (cst.nodes[node_id].kind == SyntaxKind::InitializerExpression
+                    && cst.parent_kind(node_id) == Some(SyntaxKind::AssignmentExpression))
+            {
+                // (A nested object initializer, `Items = {\n a = 1\n}`, is not formatted
+                // either.)
+                cst.brace_pair(node_id)
+            } else {
+                None
+            };
+            let Some((open, close)) = pair else {
+                continue;
+            };
+            // Roslyn's `SuppressFormattingRule` suppresses an initializer from the token
+            // before its `{` (`AddSuppressAllOperationIfOnMultipleLine`): a line break before
+            // `{` freezes it too. (A collection expression's starts at `[`.)
+            let first = if cst.nodes[node_id].kind == SyntaxKind::CollectionExpression {
+                open
+            } else {
+                open.saturating_sub(1)
+            };
+            if cst.has_line_break_between(first, close) {
+                ranges.push((open, close));
+            }
+        }
+        ranges.sort_unstable();
+        // Keep only outermost ranges (nested ones are covered).
+        let mut outer: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+        for r in ranges {
+            if outer.last().is_none_or(|&(_, close)| r.0 > close) {
+                outer.push(r);
+            }
+        }
+        Self { ranges: outer }
+    }
+
+    /// The outermost frozen `(open, close)` pairs, sorted by `open`.
+    pub(crate) fn outer_ranges(&self) -> &[(usize, usize)] {
+        &self.ranges
+    }
+
+    /// The outermost frozen `(open, close)` pair holding token `tok_idx`.
+    pub(crate) fn range_of(&self, tok_idx: usize) -> Option<(usize, usize)> {
+        let end = self.ranges.partition_point(|&(open, _)| open <= tok_idx);
+        end.checked_sub(1)
+            .map(|i| self.ranges[i])
+            .filter(|&(_, close)| tok_idx <= close)
+    }
+
+    /// `true` when the gap before token `next_idx` must not be touched.
+    pub(crate) fn freezes_gap_before(&self, next_idx: usize) -> bool {
+        self.range_of(next_idx).is_some()
+    }
+
+    /// `true` when token `tok_idx` lies after a frozen `{` (up to and including its `}`).
+    pub(crate) fn freezes_inside(&self, tok_idx: usize) -> bool {
+        self.range_of(tok_idx).is_some_and(|(open, _)| tok_idx > open)
+    }
+
+    /// `true` when a line starting with token `tok_idx` keeps its original indentation:
+    /// any token after `{` up to and including `}`, or the `{` itself.
+    pub(crate) fn freezes_line_starting_at(&self, tok_idx: usize) -> bool {
+        self.range_of(tok_idx).is_some()
+    }
+
+    /// `true` when token `tok_idx` is the `{` or `}` of an outermost frozen range.
+    pub(crate) fn is_outer_delimiter(&self, tok_idx: usize) -> bool {
+        self.range_of(tok_idx)
+            .is_some_and(|(open, close)| tok_idx == open || tok_idx == close)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.ranges.is_empty()
+    }
+
+    /// For a token starting a line inside an outermost multi-line collection expression:
+    /// whether it is the first token after `[` or the `]`. Roslyn's suppress operation
+    /// spans `[`..`]` and its spacing suppression is looked up edge-exclusively
+    /// (`FormattingContext.IsSpacingSuppressed`), so those two token pairs are not
+    /// suppressed: with no line operation, they move with their anchor.
+    /// (A `]` after a trailing `,` has a line operation, `TokenBasedFormattingRule`'s
+    /// `IsCommaInCollectionExpression`: it stays.)
+    pub(crate) fn is_collection_expression_edge(&self, cst: &CstIndex<'_>, tok_idx: usize) -> bool {
+        self.range_of(tok_idx).is_some_and(|(open, close)| {
+            cst.tokens[open].token.kind == SyntaxKind::OpenBracket
+                && (tok_idx == open + 1
+                    || (tok_idx == close
+                        && close > open + 1
+                        && cst.tokens[close - 1].token.kind != SyntaxKind::Comma))
+        })
+    }
+
+    /// Whether token `tok_idx` is the `[` of an outermost frozen collection expression:
+    /// Roslyn's suppress operation starts at it, so the line it starts is formatted as usual.
+    pub(crate) fn is_collection_expression_open(&self, cst: &CstIndex<'_>, tok_idx: usize) -> bool {
+        self.range_of(tok_idx).is_some_and(|(open, _)| {
+            open == tok_idx && cst.tokens[open].token.kind == SyntaxKind::OpenBracket
+        })
+    }
+}
+
+/// Parameters with attributes that span several lines (`[Foo(1)]\n int x`):
+/// `SuppressFormattingRule` adds `AddSuppressAllOperationIfOnMultipleLine` from the first
+/// attribute's `[` to the parameter's last token, so neither spacing nor line operations touch
+/// the gaps inside (`FormattingContext.IsSpacingSuppressed` / `IsWrappingSuppressed` on the
+/// span between two tokens, edge-exclusive: the gap before `[` is formatted). Anchor and base
+/// token deltas look at the token pair instead (`IsSpacingSuppressed(pairIndex)`), which is
+/// not suppressed for the pair after `[` nor the one before the last token: such a line still
+/// moves with its anchor.
+#[derive(Default)]
+pub(crate) struct SuppressedParameters {
+    /// `(open bracket, last token)` index pairs, sorted, outermost only.
+    ranges: Vec<(usize, usize)>,
+}
+
+impl SuppressedParameters {
+    /// `symbols_known`: the parse evaluated the conditional directives with the project's
+    /// symbols, as Roslyn does (otherwise every `#if` branch was read as code).
+    pub(crate) fn build(cst: &CstIndex<'_>, symbols_known: bool) -> Self {
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        for (id, node) in cst.nodes.iter().enumerate() {
+            if node.kind != SyntaxKind::Parameter || node.in_error || node.last_tok <= node.first_tok {
+                continue;
+            }
+            let Some(attributes) = cst
+                .direct_child_nodes_iter(id)
+                .find(|&c| cst.nodes[c].kind == SyntaxKind::AttributeList)
+            else {
+                continue;
+            };
+            let open = cst.nodes[attributes].first_tok;
+            let last = node.last_tok - 1;
+            // (Without the project's symbols, not when the `[` is inside a conditional branch
+            // that ends within the parameter: the attributes may be in a branch Roslyn reads
+            // as disabled text. Only line breaks between tokens count,
+            // `TwoTokensOriginallyOnSameLine`: not those inside a multi-line raw string.)
+            if cst.tokens[open].token.kind == SyntaxKind::OpenBracket
+                && cst.has_line_break_between(open, last)
+                && (symbols_known || !leaves_conditional_branch(cst, open, last))
+            {
+                ranges.push((open, last));
+            }
+        }
+        ranges.sort_unstable();
+        let mut outer: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+        for r in ranges {
+            if outer.last().is_none_or(|&(_, last)| r.0 > last) {
+                outer.push(r);
+            }
+        }
+        Self { ranges: outer }
+    }
+
+    fn range_of(&self, tok_idx: usize) -> Option<(usize, usize)> {
+        let end = self.ranges.partition_point(|&(open, _)| open <= tok_idx);
+        end.checked_sub(1)
+            .map(|i| self.ranges[i])
+            .filter(|&(_, last)| tok_idx <= last)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.ranges.is_empty()
+    }
+
+    /// Whether the gap before token `next_idx` is suppressed (spacing and line operations).
+    pub(crate) fn suppresses_gap_before(&self, next_idx: usize) -> bool {
+        self.range_of(next_idx).is_some_and(|(open, _)| next_idx > open)
+    }
+
+    /// Whether the token pair ending at `next_idx` is suppressed for anchors and deltas.
+    pub(crate) fn suppresses_pair_before(&self, next_idx: usize) -> bool {
+        self.range_of(next_idx)
+            .is_some_and(|(open, last)| next_idx > open + 1 && next_idx < last)
+    }
+}
+
+/// Whether a conditional directive between tokens `open` and `last` closes or switches a
+/// branch opened before `open` (`#endif`, `#else` or `#elif` without its `#if` in between).
+fn leaves_conditional_branch(cst: &CstIndex<'_>, open: usize, last: usize) -> bool {
+    let mut depth = 0usize;
+    for entry in &cst.tokens[open + 1..=last] {
+        for trivia in &entry.token.leading_trivia {
+            if trivia.kind != SyntaxKind::PreprocessorDirective {
+                continue;
+            }
+            let body = trivia.text.trim_start().trim_start_matches('#').trim_start();
+            let keyword = &body[..body.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(body.len())];
+            match keyword {
+                "if" => depth += 1,
+                "endif" if depth > 0 => depth -= 1,
+                "endif" | "else" | "elif" if depth == 0 => return true,
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+/// `true` for an `InitializerExpression` that Roslyn classifies as a collection, array or
+/// complex-element initializer (not an object initializer or anonymous type).
+pub(crate) fn is_collection_initializer(cst: &CstIndex<'_>, node_id: usize) -> bool {
+    if cst.nodes[node_id].kind != SyntaxKind::InitializerExpression {
+        return false;
+    }
+    let parent = cst.parent_kind(node_id);
+    if matches!(
+        parent,
+        Some(SyntaxKind::AnonymousObjectCreationExpression | SyntaxKind::WithExpression)
+    ) {
+        return false;
+    }
+    // An array creation's initializer (`new[] { a = x }`, `stackalloc`) or a declaration's
+    // (`int[] a = { b = 1 };`) is an array initializer even when its elements are
+    // assignments: the parser decides by the parent, not by the elements.
+    if matches!(
+        parent,
+        Some(
+            SyntaxKind::ArrayCreationExpression
+                | SyntaxKind::LocalDeclarationStatement
+                | SyntaxKind::FieldDeclaration
+                | SyntaxKind::PropertyDeclaration
+        )
+    ) {
+        return true;
+    }
+    let mut has_children = cst.direct_child_tokens_iter(node_id).any(|t| {
+        !matches!(
+            cst.tokens[t].token.kind,
+            SyntaxKind::OpenBrace | SyntaxKind::CloseBrace
+        )
+    });
+    // Roslyn's parser makes an object initializer of `{ A = 1 }` only after `new T` / `new()`
+    // or `A =` (a nested one); elsewhere (`new[] { a = 1 }`, `int[] x = { a = 1 }`) it is an
+    // array initializer holding assignments.
+    let may_be_object = matches!(
+        parent,
+        Some(SyntaxKind::ObjectCreationExpression | SyntaxKind::AssignmentExpression)
+    );
+    for child in cst.direct_child_nodes_iter(node_id) {
+        has_children = true;
+        if may_be_object && cst.nodes[child].kind == SyntaxKind::AssignmentExpression {
+            return false;
+        }
+    }
+    // `new T { }` is an (empty) object initializer.
+    has_children || parent != Some(SyntaxKind::ObjectCreationExpression)
 }

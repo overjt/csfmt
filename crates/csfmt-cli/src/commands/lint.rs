@@ -1,7 +1,6 @@
 //! `csfmt lint` subcommand implementation (CSL001–CSL015 + `.editorconfig` `IDE1006`).
 
 use std::collections::HashSet;
-use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -14,7 +13,8 @@ use csfmt_lint::{
 };
 
 use crate::args::{LintArgs, LintOutputFormat};
-use crate::parallel::{effective_jobs, parallel_map};
+use crate::parallel::{catch_panic, effective_jobs, parallel_map};
+use crate::source_io::{encode, read_source, write_atomic};
 use crate::util::{absolutize_for_config, json_escape};
 use crate::walker::{DiscoveredFile, discover_workspace_files};
 
@@ -62,7 +62,13 @@ pub fn run(args: LintArgs) -> ExitCode {
 
     let outcomes = parallel_map(&scan.files, jobs, |file| {
         let cache_ref = Arc::clone(&config_cache);
-        lint_file(file, &config, &cache_ref, apply_fix, fix_naming, no_naming)
+        catch_panic(|| lint_file(file, &config, &cache_ref, apply_fix, fix_naming, no_naming))
+            .unwrap_or_else(|panic| FileLintOutcome {
+                path: file.path.clone(),
+                diagnostics: Vec::new(),
+                applied_fixes: 0,
+                error: Some(format!("internal error while linting (file left unchanged): {panic}")),
+            })
     });
 
     let mut io_errors = 0usize;
@@ -163,14 +169,14 @@ fn lint_file(
     fix_naming: bool,
     no_naming: bool,
 ) -> FileLintOutcome {
-    let source = match fs::read_to_string(&file.path) {
-        Ok(s) => s,
+    let (source, encoding) = match read_source(&file.path) {
+        Ok(s) => (s.text, s.encoding),
         Err(err) => {
             return FileLintOutcome {
                 path: file.path.clone(),
                 diagnostics: Vec::new(),
                 applied_fixes: 0,
-                error: Some(format!("failed to read: {err}")),
+                error: Some(err),
             };
         }
     };
@@ -190,7 +196,7 @@ fn lint_file(
         if result.applied_fixes > 0
             && let Some(fixed) = result.fixed_source
         {
-            if let Err(err) = fs::write(&file.path, &fixed) {
+            if let Err(err) = write_atomic(&file.path, &encode(&fixed, encoding)) {
                 return FileLintOutcome {
                     path: file.path.clone(),
                     diagnostics: result.diagnostics,

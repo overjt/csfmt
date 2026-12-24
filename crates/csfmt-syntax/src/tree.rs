@@ -30,6 +30,27 @@ impl TextRange {
 pub struct SyntaxError {
     pub message: String,
     pub range: TextRange,
+    /// What the parser did to recover, as Roslyn's parser would.
+    pub recovery: Recovery,
+}
+
+/// How the parser recovered from a [`SyntaxError`], in terms of Roslyn's tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Recovery {
+    /// Nothing that maps to a token of Roslyn's tree.
+    #[default]
+    None,
+    /// The parser expected a token here and went on as if it were present: Roslyn puts a
+    /// zero-width *missing* token right before `range.start` (`EatToken` with the wrong kind).
+    MissingToken,
+    /// The parser could not use the token at `range` and stepped over it: Roslyn makes such a
+    /// token `SkippedTokensTrivia` of the next token.
+    SkippedToken,
+    /// The token at `range` is kept in Roslyn's tree, with a diagnostic: a `;` that stands
+    /// for the `,` between the members of an initializer or an enum
+    /// (`EatTokenEvenWithIncorrectKind`), or a `;` after the block body of a member
+    /// (`EatTokenWithPrejudice`). The formatter treats it as the token it is.
+    KeptToken,
 }
 
 /// Leading or trailing trivia attached to a `SyntaxToken` (Roslyn model).
@@ -154,6 +175,8 @@ pub struct SyntaxNode {
     kind: SyntaxKind,
     range: TextRange,
     children: Vec<SyntaxElement>,
+    /// Roslyn's node ends with a missing token (see [`SyntaxNode::ends_with_missing_token`]).
+    missing_end: bool,
 }
 
 impl SyntaxNode {
@@ -167,7 +190,33 @@ impl SyntaxNode {
             kind,
             range: TextRange::new(start, end),
             children,
+            missing_end: false,
         }
+    }
+
+    /// The same node with another kind.
+    pub(crate) fn with_kind(mut self, kind: SyntaxKind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    /// The node's children, to rebuild it with other children.
+    pub(crate) fn into_children(self) -> Vec<SyntaxElement> {
+        self.children
+    }
+
+    /// Marks this node as ending with a missing token in Roslyn's tree.
+    pub(crate) fn with_missing_end(mut self) -> Self {
+        self.missing_end = true;
+        self
+    }
+
+    /// Whether Roslyn's node ends with a zero-width *missing* token that csfmt's tree does
+    /// not hold (`GetLastToken(includeZeroWidth: true)` is missing). Such a token sits after
+    /// the trailing trivia of the node's last real token, so a node followed by a line break
+    /// spans that line break. Only set where the formatter needs it (query expressions).
+    pub fn ends_with_missing_token(&self) -> bool {
+        self.missing_end
     }
 
     pub fn kind(&self) -> SyntaxKind {

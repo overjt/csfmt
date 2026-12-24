@@ -37,6 +37,7 @@ pub fn format_razor_str(
             skipped_auto_generated: false,
             syntax_errors: Vec::new(),
             edits: Vec::new(),
+            changes: Vec::new(),
         };
     }
 
@@ -80,6 +81,7 @@ pub fn format_razor_str(
                 all_errors.push(SyntaxError {
                     message: err.message,
                     range: TextRange::new(mapped_start, mapped_end),
+                    recovery: err.recovery,
                 });
             }
         }
@@ -103,6 +105,7 @@ pub fn format_razor_str(
             skipped_auto_generated: false,
             syntax_errors: all_errors,
             edits: Vec::new(),
+            changes: Vec::new(),
         };
     }
 
@@ -119,12 +122,21 @@ pub fn format_razor_str(
         Vec::new()
     };
 
+    let changes = if changed {
+        let mut tracker = crate::changes::ChangeTracker::default();
+        tracker.record_whitespace(source, &formatted);
+        tracker.into_changes()
+    } else {
+        Vec::new()
+    };
+
     FormatResult {
         formatted,
         changed,
         skipped_auto_generated: false,
         syntax_errors: all_errors,
         edits,
+        changes,
     }
 }
 

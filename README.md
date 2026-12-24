@@ -6,28 +6,33 @@
 
 A zero-dependency, 100% pure-Rust C# 1–14 & Razor formatter, linter, `.dll` ECMA-335 metadata reader, semantic analyzer, and LSP 3.17 server designed as a drop-in replacement for `dotnet format` (`.editorconfig`, `.globalconfig`, `.sln`, `.slnx`, `.csproj`, `Directory.Build.props`, `Directory.Build.targets`).
 
-- **~24x faster than `dotnet format whitespace`** across **3,698 real-world C# files** (24.45 MB) from **Polly, Humanizer, Newtonsoft.Json, Serilog, Dapper, and FluentValidation** — **622 ms vs 15,103 ms**.
-- **2.3 MiB single binary**, `unsafe_code = "forbid"`, **0 external Rust crates** (`std` only), no `.NET SDK` or MSBuild required for formatting or linting.
-- **100% lossless C# 1–14 CST parser** (including C# 14 `extension(...)` blocks): **3,698 / 3,698 real files** parsed with **0 syntax errors**, plus lossless Razor (`.razor` / `.cshtml`) `@code`/`@functions` formatting.
-- **Zero-config reference discovery**: automatically reads `obj/project.assets.json` + installed `.NET` SDK reference packs in both **CLI** and **LSP** to power safe unused `using` removal (`IDE0005`, extension-method aware) and BCL hover.
+- **~21x faster than `dotnet format whitespace`** on **12,335 real-world C# files** from 10 open-source repositories (Polly, Humanizer, Newtonsoft.Json, Serilog, Dapper, FluentValidation, MediatR, AutoMapper, ILSpy, EF Core): **1.95 s vs 40.1 s**, with 5–10x less memory.
+- **99.99% of files byte-identical to `dotnet format whitespace`** on those repositories, idempotent on all of them (see [the methodology and known differences](https://github.com/overjt/csfmt/blob/main/docs/BENCHMARKS.md)).
+- **Single binary**, `unsafe_code = "forbid"`, **0 external Rust crates** (`std` only), no .NET SDK or MSBuild required for formatting or linting.
+- **Lossless C# 1–14 parser** (including C# 14 `extension(...)` blocks) with `#if` evaluation, plus Razor (`.razor` / `.cshtml`) `@code`/`@functions` formatting.
+- **Zero-config reference discovery**: reads `obj/project.assets.json` and the installed .NET reference packs (CLI and LSP) for safe unused `using` removal (`IDE0005`, extension-method aware) and BCL hover.
 
 ---
 
 ## Benchmarks on Real Open-Source C# Repositories
 
-Measured on Apple Silicon (`osx-arm64`), `rustc 1.95.0 --release` vs `.NET SDK 10.0.401` (`dotnet format whitespace --folder`, Microsoft's fastest mode without MSBuild):
+Measured on Apple Silicon (`osx-arm64`), `rustc 1.95.0 --release` vs `.NET SDK 10.0.401` (`dotnet format whitespace --folder`, its fastest mode, without MSBuild). Each repository is formatted by both tools from the same original sources and the outputs are compared byte for byte:
 
-| Repository | Files (Size) | Clean Parse | Byte-for-Byte Parity | Line Parity | `csfmt` | `dotnet format` | Speedup | Idempotent |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Polly** | 803 (4.5 MB) | 100% (0 err) | **798/803 (99.4%)** | **99.99%** | **87.4 ms** | 2,376.8 ms | **27.2x** | Yes |
-| **Humanizer** *(C# 14)* | 737 (7.1 MB) | 100% (0 err) | **727/737 (98.6%)** | **99.78%** | **183.4 ms** | 4,264.8 ms | **23.2x** | Yes |
-| **Newtonsoft.Json** | 951 (7.3 MB) | 100% (0 err) | **925/951 (97.3%)** | **99.82%** | **163.4 ms** | 2,962.9 ms | **18.1x** | Yes |
-| **Serilog** | 823 (3.1 MB) | 100% (0 err) | **794/823 (96.5%)** | **99.74%** | **85.1 ms** | 2,226.9 ms | **26.2x** | Yes |
-| **Dapper** | 165 (1.3 MB) | 100% (0 err) | **137/165 (83.0%)** | **99.30%** | **67.1 ms** | 1,772.5 ms | **26.4x** | Yes |
-| **FluentValidation*** | 219 (1.1 MB) | 100% (0 err) | *1-tab intact* | — | **35.8 ms** | 1,499.0 ms | **41.9x** | Yes |
-| **TOTAL** | **3,698 (24.5 MB)** | **100% (0 err)** | **97.2%** *(5 space repos)* | **99.81%** | **622.2 ms** | **15,102.9 ms** | **24.3x** | **100%** |
+| Repository | Files | Byte-identical | `csfmt` | `dotnet format` | Speedup | Idempotent |
+| :--- | ---: | ---: | ---: | ---: | ---: | :---: |
+| Polly | 803 | 100.0% | 105 ms | 2,631 ms | 25x | yes |
+| Humanizer *(C# 14)* | 737 | 100.0% | 152 ms | 4,205 ms | 28x | yes |
+| Newtonsoft.Json | 951 | 100.0% | 129 ms | 2,867 ms | 22x | yes |
+| Serilog | 823 | 100.0% | 69 ms | 1,936 ms | 28x | yes |
+| Dapper | 165 | 100.0% | 59 ms | 1,420 ms | 24x | yes |
+| FluentValidation | 219 | 99.5% | 38 ms | 1,331 ms | 35x | yes |
+| MediatR | 160 | 100.0% | 34 ms | 1,102 ms | 32x | yes |
+| AutoMapper | 520 | 100.0% | 71 ms | 2,081 ms | 29x | yes |
+| ILSpy | 1,961 | 100.0% | 244 ms | 7,111 ms | 29x | yes |
+| EF Core | 5,996 | 100.0% | 1,048 ms | 15,435 ms | 15x | yes |
+| **Total** | **12,335** | **99.99%** | **1.95 s** | **40.1 s** | **21x** | **yes** |
 
-*\*FluentValidation uses `indent_style = tab`, `tab_width = 2`, `indent_size = tab`; `csfmt` preserves single tabs matching the repository while `dotnet format` on macOS doubles tabs due to an upstream Roslyn bug. Full details in [docs/BENCHMARKS.md](https://github.com/overjt/csfmt/blob/main/docs/BENCHMARKS.md).*
+These repositories were used during development, so the numbers are in-sample. Details in [docs/BENCHMARKS.md](https://github.com/overjt/csfmt/blob/main/docs/BENCHMARKS.md).
 
 ---
 
@@ -35,16 +40,27 @@ Measured on Apple Silicon (`osx-arm64`), `rustc 1.95.0 --release` vs `.NET SDK 1
 
 | Capability | `csfmt` | Notes |
 | :--- | :---: | :--- |
-| **`whitespace` (IDE0055 + `.editorconfig`)** | Full | All indentation, brace newlines (12 contexts), spacing, wrapping, EOL, BOM, `<auto-generated>` |
+| **`whitespace` (IDE0055 + `.editorconfig`)** | 99.99% byte parity | Indentation, brace newlines, spacing, single-line preservation, EOL, BOM/charset, final newline; generated code skipped like `dotnet format` |
+| **Preprocessor (`#if`)** | Same as `dotnet format` | Only active branches are formatted: no symbols in folder mode; first target framework + `DefineConstants` + SDK symbols for projects; `--define` adds symbols |
 | **`.sln` / `.slnx` / `.csproj` / `.globalconfig`** | Full | SDK-style & legacy projects, `Directory.Build.props` / `Directory.Build.targets` inheritance, `<Compile Include/Remove>`, `<GlobalAnalyzerConfigFiles>` |
 | **Razor (`.razor` / `.cshtml`)** | Full | Lossless formatting of `@code { ... }` and `@functions { ... }` blocks while preserving HTML/Razor markup byte-for-byte (`--include-razor` for workspace/folder scans, automatic for explicit files & `--stdin --assume-filename`) |
-| **`style` rules (27 Roslyn IDE rules)** | Broad | `IDE0003`, `IDE0007`/`0008`, `IDE0011`, `IDE0016`–`0028`, `IDE0029`–`0031`, `IDE0033`, `IDE0036`, `IDE0040`, `IDE0044`, `IDE0049`, `IDE0054`/`0074`, `IDE0056`/`0057`, `IDE0065`, `IDE0066`, `IDE0083`, `IDE0160`/`0161`, `IDE1005` — honors `:none` & `dotnet_diagnostic.<RULE>.severity = none` |
+| **`style`: syntactic code-style rules** | Partial | `IDE0011`, `IDE0021`–`0027`, `IDE0036`, `IDE0040`, `IDE0054`/`0074`, `IDE0061`, `IDE0063`, `IDE0065`, `IDE0160`/`0161`, import ordering — applied only at or above `--severity` (default `warn`), with Roslyn's severity precedence; `--diagnostics` / `--exclude-diagnostics` |
+| **`style`: other Roslyn rules** | Via `dotnet format` | The rules that need semantic analysis (`var`, `this.`, `readonly`, pattern matching, ...) and the ones not implemented yet are not applied. csfmt names the ones the configuration enables; `--dotnet-fallback` runs `dotnet format style` on them |
 | **Naming rules (`dotnet_naming_rule.*` / `IDE1006`)** | Full | Specificity-ordered Roslyn evaluation, suggestions, and safe intra-file auto-rename (`--fix-naming` in `lint` and `style`) |
 | **Unused `using` removal (`IDE0005`)** | Full (safe) | Extension-method & XML `cref` aware via auto-discovered SDK + `project.assets.json` `.dll`s in CLI and LSP |
-| **CI drop-in flags** | Full | `--verify-no-changes`, `--diff`, `--report <json>`, `--no-restore`, `--folder`, `--include-razor`, `--fix-naming`, `--severity`, `-v q\|m\|n\|d\|diag`, `--include`/`--exclude`, `--stdin` |
+| **CI drop-in flags** | Full | `--verify-no-changes` (MSBuild-style `file(line,col): error WHITESPACE: ...` output), `--report <json>` with `dotnet format` diagnostic ids, `--diff`, `--no-restore`, `--folder`, `--severity`, `--diagnostics`, `--exclude-diagnostics`, `--include`/`--exclude`, `--include-generated`, `--binarylog`, `-v q\|m\|n\|d\|diag`, `--stdin` |
+| **Encodings** | Full | UTF-8 (with or without BOM), UTF-16 LE/BE and Windows-1252 files are read and written back in their encoding; `charset` converts |
 | **Fast syntactic linter (`CSL001`–`CSL015`)** | Extra | `async void`, empty `catch`, `.Result`/`.Wait()`, `throw ex;`, `Thread.Sleep` in async, `using new HttpClient()`, etc., with `--fix` & `--fix-naming` |
-| **LSP 3.17 server (`csfmt lsp`)** | Extra | Auto-discovered `.dll` refs, diagnostics (`syntax` + `CSL` + `IDE1006` + `CS8019`), formatting, definition, references, hover, documentSymbol, `codeAction` |
-| **3rd-party `.dll` Roslyn analyzers / VB** | Out of scope | By design; pair `csfmt` in pre-commit/CI with `dotnet build` for third-party NuGet analyzers |
+| **LSP 3.17 server (`csfmt lsp`)** | Extra | Auto-discovered `.dll` refs, diagnostics (`syntax` + `CSL` + `IDE1006` + `CS8019`), minimal-edit document and range formatting, definition, references, hover, documentSymbol, `codeAction` |
+| **Analyzers (`dotnet format analyzers`)** | Via `dotnet format` | csfmt runs no analyzer assemblies. It names the analyzer diagnostics the configuration enables; `--dotnet-fallback` (and `csfmt analyzers --dotnet-fallback`) runs `dotnet format analyzers` on them |
+| **Visual Basic** | Out of scope | |
+
+### Differences from `dotnet format` worth knowing
+
+- csfmt applies the syntactic code-style rules only. When the configuration enables, at the `--severity` level, a rule that needs semantic analysis, a rule csfmt does not implement, or (without a subcommand) an analyzer's diagnostic, csfmt prints a warning naming them. `--dotnet-fallback` then runs `dotnet format style` / `dotnet format analyzers` on those diagnostics, so the result is `dotnet format`'s. Visual Basic is out of scope.
+- Like `dotnet format`, files with syntax errors are formatted around the errors (only whitespace, never a token; style fixes are not applied to them), with a warning. `--skip-syntax-errors` leaves them untouched.
+- Like `dotnet format`, without `end_of_line` the whitespace `csfmt` rewrites gets the platform newline, so a CRLF file formatted on macOS/Linux can end up with mixed line endings. Set `end_of_line` for identical results on every platform.
+- `#pragma warning disable format` (or `IDE0055`) regions are left alone, as in Roslyn.
 
 ---
 
@@ -102,6 +118,10 @@ csfmt style MySolution.slnx --remove-unused-usings --fix-naming --severity warn
 # Fast syntactic linter + IDE1006 naming rules (with safe auto-fixes & intra-file naming renames)
 csfmt lint ./src
 csfmt lint --fix --fix-naming ./src
+
+# Format the FEATURE_X side of #if FEATURE_X; leave files with syntax errors untouched
+csfmt whitespace MyApp.csproj --define FEATURE_X
+csfmt whitespace --folder ./src --skip-syntax-errors
 
 # Inspect parser coverage & throughput on a codebase
 csfmt parse-check ./src
