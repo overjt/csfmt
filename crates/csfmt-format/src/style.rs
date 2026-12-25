@@ -384,6 +384,8 @@ struct StringLiteralSpan {
     start: usize,
     end: usize,
     raw: bool,
+    /// `false` for a raw string with errors ([`raw_string_lines_are_valid`]).
+    valid: bool,
     /// The interpolation holes, `{` to `}`.
     holes: Vec<(usize, usize)>,
 }
@@ -398,12 +400,13 @@ impl StringLiterals {
                 // `@"""x"" "` is a verbatim string starting with an escaped quote: a raw
                 // string has no `@`.
                 let raw = !t.text[..t.text.len() - after_prefix.len()].contains('@') && after_prefix.starts_with("\"\"\"");
+                let valid = !raw || raw_string_lines_are_valid(&t.text);
                 let holes = if !raw && t.text.starts_with(['$', '@']) && t.text.contains('$') {
                     interpolation_holes(&t.text, t.range.start)
                 } else {
                     Vec::new()
                 };
-                StringLiteralSpan { start: t.range.start, end: t.range.end, raw, holes }
+                StringLiteralSpan { start: t.range.start, end: t.range.end, raw, valid, holes }
             })
             .collect();
         Self { spans }
@@ -412,11 +415,23 @@ impl StringLiterals {
     /// The literal `pos` is strictly inside, outside its interpolation holes: its end and
     /// whether it is a raw string.
     fn containing(&self, pos: usize) -> Option<(usize, bool)> {
+        self.literal_at(pos).map(|l| (l.end, l.raw))
+    }
+
+    fn literal_at(&self, pos: usize) -> Option<&StringLiteralSpan> {
         self.spans
             .iter()
             .find(|l| l.start < pos && pos < l.end && !l.holes.iter().any(|&(hs, he)| hs <= pos && pos < he))
-            .map(|l| (l.end, l.raw))
     }
+}
+
+/// `ContainsDiagnostics` of a multi-line raw string, for the line rule (CS9003): every
+/// content line that is not blank starts with the whitespace before the closing `"""`.
+fn raw_string_lines_are_valid(text: &str) -> bool {
+    let lines: Vec<&str> = text.split(['\n', '\r']).collect();
+    let [_, content @ .., closing] = &lines[..] else { return true };
+    let indentation = &closing[..closing.len() - closing.trim_start_matches([' ', '\t']).len()];
+    content.iter().all(|line| line.trim().is_empty() || line.starts_with(indentation))
 }
 
 /// The interpolation holes of a non-raw interpolated string token (`$"..."`, `$@"..."`):
@@ -482,10 +497,11 @@ fn dedent_after(text: &str, semicolon: usize, indentation: &str, options: &Forma
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
     for &start in starts.iter().skip(first) {
-        if let Some((end, raw)) = strings.containing(start) {
-            // Only a multi-line raw string whose closing line can be dedented that much.
-            let closing_line = starts.iter().rev().find(|&&s| s <= end).copied().unwrap_or(0);
-            if !raw || common(closing_line) != indentation.len() {
+        if let Some(literal) = strings.literal_at(start) {
+            // Only a multi-line raw string without errors whose closing line can be dedented
+            // that much.
+            let closing_line = starts.iter().rev().find(|&&s| s <= literal.end).copied().unwrap_or(0);
+            if !literal.raw || !literal.valid || common(closing_line) != indentation.len() {
                 continue;
             }
         }
