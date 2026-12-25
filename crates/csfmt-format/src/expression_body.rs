@@ -907,8 +907,10 @@ fn to_block(
     let arrow_starts_line = parts.before_arrow.trailing_trivia.iter().any(|t| t.kind == SyntaxKind::EndOfLine);
     let body_shift = if arrow_starts_line { indent } else { signature_shift };
 
-    let (mut text, close_column) =
-        block_body_text(cx, node, target, &parts, create_return, indent, signature_shift, body_shift);
+    let (mut text, close_column) = match top_level_one_line_block(cx, node, parents, &parts, create_return) {
+        Some(text) => (text, indent),
+        None => block_body_text(cx, node, target, &parts, create_return, indent, signature_shift, body_shift),
+    };
     blocks.push(BlockInfo {
         last_token_start: parts.semicolon.range.start,
         close_column,
@@ -936,6 +938,48 @@ fn to_block(
         pinned,
         pinned_original: Vec::new(),
     })
+}
+
+/// A local function that is a top-level statement written on one line, with no line break
+/// after its `;`: its `GlobalStatement` is a member `SuppressFormattingRule` keeps on one
+/// line, so the new block stays there (`int F(int x) { return x; }`). With a line break
+/// after the `;` (which moves to the new `}`), the block is laid out on lines. `None` for
+/// any other declaration, or with comments. Verified with `dotnet format style`.
+fn top_level_one_line_block(
+    cx: &Cx<'_>,
+    decl: &SyntaxNode,
+    parents: &[&SyntaxNode],
+    parts: &ArrowParts<'_>,
+    create_return: bool,
+) -> Option<String> {
+    if decl.kind() != SyntaxKind::LocalFunctionStatement
+        || parents.last().map(|p| p.kind()) != Some(SyntaxKind::CompilationUnit)
+    {
+        return None;
+    }
+    let start = decl.first_token()?.range.start;
+    let end = parts.semicolon.range.start;
+    let (Some(i), Some(j)) = (cx.index_of(decl.first_token()?), cx.index_of(parts.semicolon)) else {
+        return None;
+    };
+    let inner = cx.tokens[i..=j].iter().enumerate().any(|(k, t)| {
+        let leading = if k == 0 { &[][..] } else { &t.leading_trivia[..] };
+        let trailing = if k + i == j { &[][..] } else { &t.trailing_trivia[..] };
+        leading.iter().chain(trailing).any(|tr| !is_ws_or_eol(tr) || tr.text.contains(['\n', '\r']))
+    });
+    if inner
+        || cx.src[start..end].contains(['\n', '\r'])
+        || parts.semicolon.trailing_trivia.iter().any(|t| !is_ws_or_eol(t) || t.kind == SyntaxKind::EndOfLine)
+    {
+        return None;
+    }
+    let ret = if create_return && !parts.is_throw { "return " } else { "" };
+    Some(format!(
+        "{} {{ {ret}{}; }}{}",
+        &cx.src[start..parts.before_arrow.range.end],
+        &cx.src[parts.first.range.start..parts.last.range.end],
+        trivia_text(&parts.semicolon.trailing_trivia),
+    ))
 }
 
 /// The declaration with a block body in place of its expression body (`Update` without

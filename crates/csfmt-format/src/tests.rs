@@ -16553,3 +16553,18 @@ fn code_style_adds_braces_to_the_last_statement_of_the_file() {
     );
     assert_code_style("var x = 1;\nif (x > 0)\n    return;\n", "var x = 1;\nif (x > 0)\n{\n    return;\n}", editorconfig);
 }
+
+/// IDE0061 to a block body on a top-level local function: one line when nothing (no line
+/// break) follows its `;`, else on lines. Verified with `dotnet format style`.
+#[test]
+fn code_style_block_body_for_top_level_local_function() {
+    let editorconfig = "csharp_style_expression_bodied_local_functions = false:warning";
+    assert_code_style("int Bar(int x) => x;", "int Bar(int x) { return x; }", editorconfig);
+    assert_code_style("var y = 1;\nint Bar(int x) => x;", "var y = 1;\nint Bar(int x) { return x; }", editorconfig);
+    assert_code_style("int Bar(int x) => x;\n", "int Bar(int x)\n{\n    return x;\n}", editorconfig);
+    assert_code_style(
+        "int Bar(int x) => x;\nvar y = 1;\n",
+        "int Bar(int x)\n{\n    return x;\n}\n\nvar y = 1;\n",
+        editorconfig,
+    );
+}
