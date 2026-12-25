@@ -1912,6 +1912,17 @@ fn unit_literal_sign(element: &csfmt_syntax::SyntaxElement) -> Option<i8> {
                     };
                     unit_literal_sign(&children[1]).map(|s| s * sign)
                 }
+                // `(long)1`: a constant of a numeric type (`TryGetIncrementOrDecrement` takes
+                // -1 of signed types only).
+                SyntaxKind::CastExpression if children.len() == 4 => {
+                    let ty = children[1].as_token().map(|t| t.text.as_str())?;
+                    let unsigned = matches!(ty, "byte" | "ushort" | "uint" | "ulong");
+                    let signed = matches!(ty, "sbyte" | "short" | "int" | "long" | "float" | "double" | "decimal");
+                    if !unsigned && !signed {
+                        return None;
+                    }
+                    unit_literal_sign(&children[3]).filter(|&s| s > 0 || signed)
+                }
                 _ if children.len() == 1 => unit_literal_sign(&children[0]),
                 _ => None,
             }
