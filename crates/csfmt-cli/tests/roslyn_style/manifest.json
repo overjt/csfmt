@@ -2597,6 +2597,349 @@
    "helper": "TestInRegularAndScriptAsync",
    "source": "src/Analyzers/CSharp/Tests/OrderModifiers/OrderModifiersTests.cs::OrderModifiersTests.TestTrivia3"
   },
+  "organize_usings/AliasesAtBottom": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.AliasesAtBottom"
+  },
+  "organize_usings/AllOnOneLine": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.AllOnOneLine"
+  },
+  "organize_usings/CaseSensitivity1": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.CaseSensitivity1"
+  },
+  "organize_usings/CaseSensitivity2_1": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.CaseSensitivity2"
+  },
+  "organize_usings/CaseSensitivity2_2": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.CaseSensitivity2"
+  },
+  "organize_usings/CommentsNotAtTheStartOfTheFile1": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.CommentsNotAtTheStartOfTheFile1"
+  },
+  "organize_usings/CommentsNotAtTheStartOfTheFile2": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.CommentsNotAtTheStartOfTheFile2"
+  },
+  "organize_usings/DoNotSortIfEndIfBlocks": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.DoNotSortIfEndIfBlocks"
+  },
+  "organize_usings/DoNotSpecialCaseSystem": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.DoNotSpecialCaseSystem"
+  },
+  "organize_usings/DoNotSpecialCaseSystem1": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.DoNotSpecialCaseSystem1"
+  },
+  "organize_usings/DoNotSpecialCaseSystem2": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.DoNotSpecialCaseSystem2"
+  },
+  "organize_usings/DoNotSpecialCaseSystemWithUsingStatics": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.DoNotSpecialCaseSystemWithUsingStatics"
+  },
+  "organize_usings/DoNotTouchCommentsAtBeginningOfFile1": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.DoNotTouchCommentsAtBeginningOfFile1"
+  },
+  "organize_usings/DoNotTouchCommentsAtBeginningOfFile2": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.DoNotTouchCommentsAtBeginningOfFile2"
+  },
+  "organize_usings/DoNotTouchCommentsAtBeginningOfFile3": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.DoNotTouchCommentsAtBeginningOfFile3"
+  },
+  "organize_usings/DoNotTouchCommentsAtBeginningOfFile4": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.DoNotTouchCommentsAtBeginningOfFile4"
+  },
+  "organize_usings/DoNotTouchCommentsAtBeginningOfFile5": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.DoNotTouchCommentsAtBeginningOfFile5"
+  },
+  "organize_usings/DoTouchCommentsAtBeginningOfFile1": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.DoTouchCommentsAtBeginningOfFile1"
+  },
+  "organize_usings/DoTouchCommentsAtBeginningOfFile2": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.DoTouchCommentsAtBeginningOfFile2"
+  },
+  "organize_usings/DoTouchCommentsAtBeginningOfFile3": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.DoTouchCommentsAtBeginningOfFile3"
+  },
+  "organize_usings/DuplicateUsings": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.DuplicateUsings"
+  },
+  "organize_usings/EmptyFile": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.EmptyFile"
+  },
+  "organize_usings/ExternAliases": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.ExternAliases"
+  },
+  "organize_usings/FileScopedNamespace": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.FileScopedNamespace"
+  },
+  "organize_usings/GlobalNonNamedAliases1": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.GlobalNonNamedAliases1"
+  },
+  "organize_usings/GlobalNonNamedAliases2": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.GlobalNonNamedAliases2"
+  },
+  "organize_usings/GlobalsBeforeNonGlobals": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.GlobalsBeforeNonGlobals"
+  },
+  "organize_usings/IfEndIfBlockAbove": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.IfEndIfBlockAbove"
+  },
+  "organize_usings/IfEndIfBlockBelow": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.IfEndIfBlockBelow"
+  },
+  "organize_usings/IfEndIfBlockMiddle": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.IfEndIfBlockMiddle"
+  },
+  "organize_usings/IndentationAfterSorting": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.IndentationAfterSorting"
+  },
+  "organize_usings/InlineComments": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.InlineComments"
+  },
+  "organize_usings/InsideIfEndIfBlock": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.InsideIfEndIfBlock"
+  },
+  "organize_usings/InsideRegionBlock": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.InsideRegionBlock"
+  },
+  "organize_usings/InterleavedNewlines": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.InterleavedNewlines"
+  },
+  "organize_usings/Korean": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.Korean"
+  },
+  "organize_usings/MultipleRegionBlocks": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.MultipleRegionBlocks"
+  },
+  "organize_usings/NestedRegionBlock": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.NestedRegionBlock"
+  },
+  "organize_usings/NestedStatements": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.NestedStatements"
+  },
+  "organize_usings/PreserveExistingEndOfLine_crlf": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.PreserveExistingEndOfLine"
+  },
+  "organize_usings/PreserveExistingEndOfLine_lf": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.PreserveExistingEndOfLine"
+  },
+  "organize_usings/SingleUsingStatement": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.SingleUsingStatement"
+  },
+  "organize_usings/SpecialCaseSystem": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.SpecialCaseSystem"
+  },
+  "organize_usings/SpecialCaseSystemWithUsingStatic": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.SpecialCaseSystemWithUsingStatic"
+  },
+  "organize_usings/TestGrouping": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.TestGrouping"
+  },
+  "organize_usings/TestGrouping2": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.TestGrouping2"
+  },
+  "organize_usings/TestGrouping3_1_lf": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.TestGrouping3"
+  },
+  "organize_usings/TestGrouping3_2_crlf": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.TestGrouping3"
+  },
+  "organize_usings/UsingStaticsBetweenUsingsAndAliases": {
+   "diagnostics": [
+    "IDE0011"
+   ],
+   "helper": "CheckAsync",
+   "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.UsingStaticsBetweenUsingsAndAliases"
+  },
   "use_compound_assignment/TestAddExpression": {
    "diagnostics": [
     "IDE0054"

@@ -1,5 +1,5 @@
-# Roslyn code-style test cases csfmt does not pass yet (category/name), one per line.
 # Regenerate with CSFMT_ROSLYN_BLESS=1 cargo test -p csfmt-cli --test roslyn_style
+# Roslyn code-style test cases csfmt does not pass yet (category/name), one per line.
 add_accessibility_modifiers/TestOverriddenMethod
 add_braces/FireForStandaloneElseWithoutBraces_20508a
 convert_namespace/TestConvertToBlockScopedWithMissingCloseBrace
@@ -9,6 +9,10 @@ misplaced_using_directives/WhenOutsidePreferred_SimplifiedUsingInNamespace_Using
 misplaced_using_directives/WhenOutsidePreferred_UsingsInMultipleNamespaces_UsingsMovedAndDeduplicated
 misplaced_using_directives/WhenOutsidePreferred_UsingsInMultipleNamespaces_UsingsMovedAndExpanded
 misplaced_using_directives/WhenOutsidePreferred_UsingsInNestedNamespaces_UsingsMovedAndExpanded
+organize_usings/CaseSensitivity1
+organize_usings/CaseSensitivity2_1
+organize_usings/CaseSensitivity2_2
+organize_usings/DoNotTouchCommentsAtBeginningOfFile4
 use_compound_assignment/TestCastIfWouldAffectSemantics
 use_compound_assignment/TestDoNotCastIfNotNecessary
 use_compound_assignment/TestNotOnUnboundSymbol
