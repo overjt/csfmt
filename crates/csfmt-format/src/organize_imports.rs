@@ -588,19 +588,21 @@ fn match_blank_lines(kinds: &[SyntaxKind], start: usize, one_or_more: bool) -> O
     if one_or_more && count == 0 { None } else { Some(i) }
 }
 
-/// `(whitespace* comment whitespace* newline)+`.
+/// `(whitespace* comment whitespace* newline)+`, a comment being a single-line, multi-line or
+/// documentation comment (`AbstractFileBannerFacts`). Roslyn's `///` trivia ends with its line
+/// break: the line break after one is part of it, so the `newline` is the next one.
 fn match_comment_lines(kinds: &[SyntaxKind], start: usize) -> Option<usize> {
     let mut i = start;
     let mut count = 0;
     loop {
         let j = skip_whitespace(kinds, i);
-        if !matches!(
-            kinds.get(j),
-            Some(SyntaxKind::SingleLineComment | SyntaxKind::MultiLineComment)
-        ) {
-            break;
-        }
-        let k = skip_whitespace(kinds, j + 1);
+        let comment_end = match kinds.get(j) {
+            Some(SyntaxKind::SingleLineComment | SyntaxKind::MultiLineComment) => j + 1,
+            Some(SyntaxKind::XmlDocComment) if kinds.get(j + 1) == Some(&SyntaxKind::EndOfLine) => j + 2,
+            Some(SyntaxKind::XmlDocComment) => j + 1,
+            _ => break,
+        };
+        let k = skip_whitespace(kinds, comment_end);
         if kinds.get(k) != Some(&SyntaxKind::EndOfLine) {
             break;
         }
