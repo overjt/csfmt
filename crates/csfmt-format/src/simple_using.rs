@@ -25,11 +25,12 @@ use std::collections::HashSet;
 use csfmt_config::FormatOptions;
 use csfmt_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, SyntaxTrivia};
 
+use crate::code_style::new_token;
 use crate::parse_source;
 
-/// Applies IDE0063 to `source`. Returns the new text and the byte ranges of the new text
-/// that the fix annotates with `Formatter.Annotation` (each extended to the first token
-/// after the last statement, whose leading gap the formatter formats too).
+/// Applies IDE0063 to `source`. Returns the new text, with the elastic marks of the new `;`
+/// ([`crate::code_style::format_fix`]), and the byte ranges of that text that the fix
+/// annotates with `Formatter.Annotation`.
 pub(crate) fn apply_simple_using_statement(
     source: &str,
     options: &FormatOptions,
@@ -56,19 +57,6 @@ pub(crate) fn apply_simple_using_statement(
     let mut out = String::with_capacity(source.len());
     let mut ranges = Vec::new();
     ctx.render(0, source.len(), &mut out, Some(&mut ranges));
-    // Extend each range to the token after it: `Formatter.Annotation` formats from the
-    // token before the first annotated token to the token after the last one.
-    let new_parse = parse_source(&out, options);
-    let starts: Vec<usize> = new_parse
-        .syntax()
-        .tokens()
-        .filter(|t| t.kind != SyntaxKind::Eof && t.range.start < t.range.end)
-        .map(|t| t.range.start)
-        .collect();
-    for range in &mut ranges {
-        let next = starts.partition_point(|&s| s < range.1);
-        range.1 = starts.get(next).map_or(out.len() + 1, |&s| s + 1);
-    }
     (out, ranges)
 }
 
@@ -756,7 +744,7 @@ impl Ctx<'_> {
         let decl_start = ch[parts.open + 1].range().start;
         let decl_end = ch[parts.close - 1].range().end;
         out.push_str(&src[decl_start..decl_end]);
-        out.push(';');
+        out.push_str(&new_token(";"));
         out.push_str(&trivia_text(src, &close.trailing_trivia));
         let close_has_eol = close.has_trailing_newline();
         let body = parts.body;

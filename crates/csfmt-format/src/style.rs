@@ -100,7 +100,7 @@ pub(crate) fn apply_style_rules(
     //    `Formatter.Annotation`: they are formatted in full.
     let (next, expanded) = crate::simple_using::apply_simple_using_statement(&current, options);
     if next != current {
-        let next = crate::code_style::format_around_edits_with(&current, &next, options, &expanded);
+        let next = crate::code_style::format_fix(&next, options, &expanded, &[]);
         record(&mut current, next, "IDE0063", "Use simple 'using' statement.", &mut tracker);
     }
 

@@ -329,8 +329,10 @@ pub(crate) fn has_elastic_marks(text: &str) -> bool {
 
 /// The cleanup of a Roslyn code fix (`CodeAction.CleanupDocumentAsync`) on `marked`, the
 /// fix's text with its elastic marks: it formats the nodes annotated with
-/// `Formatter.Annotation` (`formatted_nodes`, byte ranges of `marked`) and the tokens with
-/// elastic trivia (`SyntaxAnnotation.ElasticAnnotation`). Formatting a token formats the
+/// `Formatter.Annotation` (`formatted_nodes`, byte ranges of `marked`: the gap before each
+/// token that starts in one, and the gap before the first token after it, as the formatter
+/// formats from the token before a span to the token after it) and the tokens with elastic
+/// trivia (`SyntaxAnnotation.ElasticAnnotation`). Formatting a token formats the
 /// gaps on both of its sides (the span from the previous token to the next one); a gap
 /// with elastic trivia takes the formatter's whitespace, and any other formatted gap keeps
 /// its text unless formatting changes it. Every other gap keeps its text.
@@ -392,10 +394,10 @@ pub(crate) fn format_fix(
             trailing[k] = true;
         }
     }
-    for (k, &(start, _)) in tokens.ranges.iter().enumerate() {
-        if formatted_nodes.iter().any(|&(s, e)| s <= start && start < e) {
-            touched[k] = true;
-        }
+    for &(s, e) in &formatted_nodes {
+        let first = tokens.ranges.partition_point(|r| r.0 < s);
+        let after_last = tokens.ranges.partition_point(|r| r.0 < e);
+        touched[first..=after_last].fill(true);
     }
     if !touched.iter().any(|&t| t) {
         return after;
