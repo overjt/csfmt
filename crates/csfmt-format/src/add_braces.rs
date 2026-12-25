@@ -19,20 +19,21 @@ use csfmt_config::{FormatOptions, PreferBraces};
 use csfmt_syntax::{SyntaxKind, SyntaxToken, TextRange};
 
 use crate::TextEdit;
-use crate::cst::{CstIndex, overlaps_any_error, target_eol};
+use crate::code_style::new_token;
+use crate::cst::{CstIndex, apply_edits, overlaps_any_error, target_eol};
 
-/// Adds the braces IDE0011 asks for. Returns the new text and the byte ranges of the new
-/// text whose whitespace is final (gaps where Roslyn suppresses wrapping): the cleanup must
-/// not reformat them.
+/// Adds the braces IDE0011 asks for. Returns the new text with elastic marks around the new
+/// braces ([`crate::code_style::format_fix`]), but in the gaps where Roslyn suppresses
+/// wrapping: their whitespace is final.
 ///
 /// The new `{` goes before the embedded statement's leading trivia, as `Block(statement)`
 /// does, so a comment line before the statement moves into the block, and wrapping
 /// suppression applies.
-pub(crate) fn add_braces(source: &str, options: &FormatOptions) -> (String, Vec<(usize, usize)>) {
+pub(crate) fn add_braces(source: &str, options: &FormatOptions) -> String {
     if options.prefer_braces == PreferBraces::False
         || options.is_rule_disabled("IDE0011", Some("csharp_prefer_braces"))
     {
-        return (source.to_string(), Vec::new());
+        return source.to_string();
     }
 
     let parse = crate::parse_source(source, options);
@@ -83,7 +84,7 @@ pub(crate) fn add_braces(source: &str, options: &FormatOptions) -> (String, Vec<
         targets.push(body_id);
     }
     if targets.is_empty() {
-        return (source.to_string(), Vec::new());
+        return source.to_string();
     }
 
     // Gaps (by the index of the token after them) that get new braces.
@@ -101,11 +102,11 @@ pub(crate) fn add_braces(source: &str, options: &FormatOptions) -> (String, Vec<
         |gap: usize| wrapping_suppressed(&cst, options, gap, &elastic, &ends_at_new_brace);
 
     let eol = target_eol(source, options);
+    let close = format!("{eol}{}", new_token("}"));
     let mut gaps: Vec<usize> = opens.iter().chain(&closes).copied().collect();
     gaps.sort_unstable();
     gaps.dedup();
-    // Each edit, and whether its replacement is final.
-    let mut edits: Vec<(TextEdit, bool)> = Vec::new();
+    let mut edits: Vec<TextEdit> = Vec::new();
     for gap in gaps {
         let n_open = opens.iter().filter(|&&g| g == gap).count();
         let n_close = closes.iter().filter(|&&g| g == gap).count();
@@ -116,7 +117,7 @@ pub(crate) fn add_braces(source: &str, options: &FormatOptions) -> (String, Vec<
         let Some(next) = cst.tokens.get(gap).map(|t| t.token) else {
             let pos = prev.full_range().end;
             let ends_line = prev.trailing_trivia.last().is_some_and(|t| t.kind == SyntaxKind::EndOfLine);
-            let mut replacement = format!("{eol}}}").repeat(n_close);
+            let mut replacement = close.repeat(n_close);
             if ends_line {
                 replacement.drain(..eol.len());
             }
@@ -128,43 +129,24 @@ pub(crate) fn add_braces(source: &str, options: &FormatOptions) -> (String, Vec<
                 replacement.push_str(eol);
                 pos
             };
-            edits.push((TextEdit { range: TextRange::new(pos, end), replacement }, false));
+            edits.push(TextEdit { range: TextRange::new(pos, end), replacement });
             continue;
         };
         if suppressed(gap) && let Some(text) = one_line_gap(prev, next, n_open, n_close) {
             let range = TextRange::new(prev.range.end, next.range.start);
-            edits.push((TextEdit { range, replacement: text }, true));
+            edits.push(TextEdit { range, replacement: text });
             continue;
         }
         if n_close > 0 {
             let pos = trailing_inline_end(prev);
-            let replacement = format!("{eol}}}").repeat(n_close);
-            edits.push((TextEdit { range: TextRange::new(pos, pos), replacement }, false));
+            edits.push(TextEdit { range: TextRange::new(pos, pos), replacement: close.repeat(n_close) });
         }
         if n_open > 0 {
-            edits.push((open_brace_edit(&cst, options, gap, eol), false));
+            edits.push(open_brace_edit(&cst, options, gap, eol));
         }
     }
 
-    // Apply, tracking where the final replacements land.
-    edits.sort_by_key(|(e, _)| (e.range.start, e.range.end));
-    let mut out = String::with_capacity(source.len() + edits.len() * 8);
-    let mut kept = Vec::new();
-    let mut cursor = 0usize;
-    for (edit, keep) in &edits {
-        if edit.range.start < cursor || edit.range.end > source.len() {
-            continue;
-        }
-        out.push_str(&source[cursor..edit.range.start]);
-        let start = out.len();
-        out.push_str(&edit.replacement);
-        if *keep {
-            kept.push((start, out.len()));
-        }
-        cursor = edit.range.end;
-    }
-    out.push_str(&source[cursor..]);
-    (out, kept)
+    apply_edits(source, edits)
 }
 
 /// The text of a gap where wrapping is suppressed: its comments and the new braces, separated
@@ -217,12 +199,13 @@ fn open_brace_edit(
     let brace_on_own_line = options.new_line_before_open_brace.control_blocks
         || prev_tok.trailing_trivia.iter().any(|t| t.kind == SyntaxKind::SingleLineComment)
         || (empty_for && !same_line);
+    let open = new_token("{");
     if same_line {
         let (start, text) = match (comment_between, brace_on_own_line) {
-            (true, true) => (open_pos, format!("{eol}{{{eol}")),
-            (true, false) => (open_pos, format!("{{{eol}")),
-            (false, true) => (prev_tok.range.end, format!("{eol}{{{eol}")),
-            (false, false) => (prev_tok.range.end, format!(" {{{eol}")),
+            (true, true) => (open_pos, format!("{eol}{open}{eol}")),
+            (true, false) => (open_pos, format!("{open}{eol}")),
+            (false, true) => (prev_tok.range.end, format!("{eol}{open}{eol}")),
+            (false, false) => (prev_tok.range.end, format!(" {open}{eol}")),
         };
         return TextEdit { range: TextRange::new(start, open_pos), replacement: text };
     }
@@ -242,7 +225,7 @@ fn open_brace_edit(
         Some(ws) if ws.kind == SyntaxKind::Whitespace => ws.range.start,
         _ => lead.get(j).map_or(open_pos, |t| t.range.start),
     };
-    let text = if brace_on_own_line { format!("{{{eol}") } else { format!(" {{{eol}") };
+    let text = if brace_on_own_line { format!("{open}{eol}") } else { format!(" {open}{eol}") };
     TextEdit { range: TextRange::new(start, line_start), replacement: text }
 }
 

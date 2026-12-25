@@ -43,7 +43,7 @@ pub(crate) fn apply_compound_coalesce_if(source: &str, options: &FormatOptions) 
     if ranges.is_empty() {
         return annotated;
     }
-    crate::code_style::format_around_edits_with(&plain, &annotated, options, &ranges)
+    crate::code_style::format_fix(&annotated, options, &ranges, &[])
 }
 
 /// IDE0074's coalesce form: `x ?? (x = y)` -> `x ??= y`

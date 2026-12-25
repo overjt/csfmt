@@ -18,11 +18,9 @@ use csfmt_config::{AccessibilityModifierPreference, FormatOptions, NamespaceDecl
 use csfmt_syntax::{SyntaxElement, SyntaxError, SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
 
 use crate::changes::ChangeTracker;
+use crate::code_style::{ELASTIC_LEADING, ELASTIC_TRAILING};
 use crate::TextEdit;
 use crate::cst::{CstIndex, apply_edits, overlaps_any_error};
-
-/// Formats the whitespace a code fix touched: `after_fix(before, after)`.
-pub(crate) type AfterFix<'a> = dyn Fn(&str, &str) -> String + 'a;
 
 /// The code-style diagnostics `csfmt style` fixes, as `dotnet format style` does. Rules that
 /// need semantic analysis (binding, types, data flow) are not among them.
@@ -32,14 +30,13 @@ pub const APPLIED_CODE_STYLE_RULES: &[&str] = &[
     "IDE0161",
 ];
 
-/// Applies the code-style fixes of `dotnet format style`, in its order. Every rule's output
-/// goes through `after_fix(before, after)`, which formats the whitespace around the fix,
-/// unless the fix lays out its own whitespace.
+/// Applies the code-style fixes of `dotnet format style`, in its order. A rule's output goes
+/// through the fix cleanup ([`crate::code_style::format_fix`]), which formats the whitespace
+/// around the tokens the fix created, unless the fix lays out its own whitespace.
 pub(crate) fn apply_style_rules(
     source: &str,
     options: &FormatOptions,
     mut tracker: Option<&mut ChangeTracker>,
-    after_fix: &AfterFix<'_>,
 ) -> String {
     let resolved = options.with_roslyn_style_defaults();
     let options = &resolved;
@@ -70,7 +67,7 @@ pub(crate) fn apply_style_rules(
     }
 
     // 3. Accessibility modifiers (IDE0040). The fix formats only around the keywords it adds.
-    let next = apply_require_accessibility_modifiers(&current, options, Some(after_fix));
+    let next = apply_require_accessibility_modifiers(&current, options);
     record(&mut current, next, "IDE0040", "Add accessibility modifiers.", &mut tracker);
 
     // 4. Preferred modifier order (IDE0036). The fix moves keywords between the original
@@ -93,9 +90,9 @@ pub(crate) fn apply_style_rules(
     current = crate::expression_body::apply_expression_body_rules(&current, options, tracker.as_deref_mut());
 
     // 8. Braces on control-flow statements (IDE0011).
-    let (next, kept) = crate::add_braces::add_braces(&current, options);
+    let next = crate::add_braces::add_braces(&current, options);
     if next != current {
-        let next = crate::code_style::format_around_edits_keeping(&current, &next, options, &kept);
+        let next = crate::code_style::format_fix(&next, options, &[], &[]);
         record(&mut current, next, "IDE0011", "Add braces.", &mut tracker);
     }
 
@@ -103,7 +100,7 @@ pub(crate) fn apply_style_rules(
     //    `Formatter.Annotation`: they are formatted in full.
     let (next, expanded) = crate::simple_using::apply_simple_using_statement(&current, options);
     if next != current {
-        let next = crate::code_style::format_around_edits_with(&current, &next, options, &expanded);
+        let next = crate::code_style::format_fix(&next, options, &expanded, &[]);
         record(&mut current, next, "IDE0063", "Use simple 'using' statement.", &mut tracker);
     }
 
@@ -699,12 +696,8 @@ enum AccessibilityFix {
 /// reorders the other modifiers. `PreserveTrivia` moves the declaration's leading trivia to
 /// its new first token. A removed modifier takes its trivia with it (a comment after
 /// `private` too) and nothing is formatted; only an added keyword carries elastic trivia,
-/// so `after_fix` (the fix cleanup) formats only around it.
-fn apply_require_accessibility_modifiers(
-    source: &str,
-    options: &FormatOptions,
-    after_fix: Option<&AfterFix<'_>>,
-) -> String {
+/// so the fix cleanup formats only around it.
+fn apply_require_accessibility_modifiers(source: &str, options: &FormatOptions) -> String {
     if options.is_rule_disabled(
         "IDE0040",
         Some("dotnet_style_require_accessibility_modifiers"),
@@ -719,10 +712,7 @@ fn apply_require_accessibility_modifiers(
     let rewritten = rewrite_accessibility_modifier_lists(source, options);
     // 2. The accessibility the fix adds, first in the list (new tokens: formatted).
     let added = insert_accessibility_modifiers(&rewritten, options);
-    match after_fix {
-        Some(f) if added != rewritten => f(&rewritten, &added),
-        _ => added,
-    }
+    crate::code_style::format_fix(&added, options, &[], &[])
 }
 
 /// The declarations IDE0040 reports and what its fix does to each
@@ -1043,10 +1033,18 @@ fn insert_accessibility_modifiers(source: &str, options: &FormatOptions) -> Stri
             continue;
         };
         let insert_pos = cst.tokens[tok_idx].token.range.start;
-        edits.push(TextEdit {
-            range: TextRange::new(insert_pos, insert_pos),
-            replacement: format!("{access} "),
-        });
+        // New keywords with elastic trivia, but the first one takes the declaration's
+        // leading trivia (`PreserveTrivia`).
+        let mut replacement = String::new();
+        for (i, keyword) in access.split(' ').enumerate() {
+            if i > 0 {
+                replacement.push(ELASTIC_LEADING);
+            }
+            replacement.push_str(keyword);
+            replacement.push(ELASTIC_TRAILING);
+            replacement.push(' ');
+        }
+        edits.push(TextEdit { range: TextRange::new(insert_pos, insert_pos), replacement });
     }
     apply_edits(source, edits)
 }
