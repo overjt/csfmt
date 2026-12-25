@@ -1158,18 +1158,43 @@ fn accessor_list_fix(
         || accessors.iter().any(|&a| !generated(a) && fixes_error(cx, a, Target::Accessor))
     {
         let indent = decl_indentation(cx, owner, &parents[..parents.len() - 1]);
-        let mut converted = Vec::new();
+        let mut converted: Vec<Option<String>> = Vec::new();
+        // The previous accessor got a new `}` and its `;` ended the line.
+        let mut after_new_close_line = false;
         for &accessor in &accessors {
-            if generated(accessor) {
-                converted.push(None);
-                continue;
-            }
-            let text = match (arrow_parts(cx, accessor), create_return(cx, accessor, Target::Accessor)) {
-                (Some(parts), Some(ret)) => {
-                    Some(block_body_text(cx, accessor, Target::Accessor, &parts, ret, indent + unit, 0, 0).0)
+            let parts = arrow_parts(cx, accessor);
+            let text = match (&parts, create_return(cx, accessor, Target::Accessor)) {
+                (Some(parts), Some(ret)) if !generated(accessor) => {
+                    // As for members (`to_block`): in the fixed tree an accessor that follows a
+                    // new `}` on its line hangs from that `}`, which the cleanup puts at the
+                    // accessors' indentation; its continuation lines move with it.
+                    let first = accessor.first_token()?;
+                    let signature_shift = if after_new_close_line
+                        && !first.leading_trivia.iter().any(|t| t.kind == SyntaxKind::EndOfLine)
+                    {
+                        indent + unit
+                    } else {
+                        0
+                    };
+                    let arrow_starts_line =
+                        parts.before_arrow.trailing_trivia.iter().any(|t| t.kind == SyntaxKind::EndOfLine);
+                    let body_shift = if arrow_starts_line { indent + unit } else { signature_shift };
+                    let ret = block_body_text(
+                        cx,
+                        accessor,
+                        Target::Accessor,
+                        parts,
+                        ret,
+                        indent + unit,
+                        signature_shift,
+                        body_shift,
+                    );
+                    Some(ret.0)
                 }
                 _ => None,
             };
+            after_new_close_line = text.is_some()
+                && parts.is_some_and(|p| p.semicolon.trailing_trivia.iter().any(|t| t.kind == SyntaxKind::EndOfLine));
             converted.push(text);
         }
         if converted.iter().all(Option::is_none) {
