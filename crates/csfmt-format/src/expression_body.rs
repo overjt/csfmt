@@ -1032,7 +1032,17 @@ fn block_body_text(
     let body_indent = if property { indent + 2 * unit } else { indent + unit };
 
     let mut text = String::new();
-    push_shifted(cx, &mut text, &cx.src[start..parts.before_arrow.range.end], signature_shift);
+    // The attribute lines and the line of the first token after them keep their place: only
+    // the continuation lines of the signature hang from the new `}` before it.
+    let header = decl
+        .child_nodes()
+        .filter(|n| n.kind() == SyntaxKind::AttributeList)
+        .last()
+        .and_then(|list| cx.next(list.last_token()?))
+        .map_or(start, |t| t.range.start)
+        .clamp(start, parts.before_arrow.range.end);
+    text.push_str(&cx.src[start..header]);
+    push_shifted(cx, &mut text, &cx.src[header..parts.before_arrow.range.end], signature_shift);
     // The comments after the signature stay there.
     let after_signature = &parts.before_arrow.trailing_trivia;
     let line_comment_after = after_signature.iter().any(|t| t.kind == SyntaxKind::SingleLineComment);
@@ -1471,19 +1481,23 @@ fn push_shifted(cx: &Cx<'_>, out: &mut String, text: &str, shift: usize) {
         out.push_str(text);
         return;
     }
+    // A shifted line's gap is rebuilt by the cleanup: its line breaks (blank lines
+    // included) take the configured newline.
     let mut rest = text;
     while let Some(p) = rest.find(['\n', '\r']) {
-        let brk = if rest[p..].starts_with("\r\n") { 2 } else { 1 };
-        out.push_str(&rest[..p + brk]);
-        rest = &rest[p + brk..];
-        let ws_len = rest.len() - rest.trim_start_matches([' ', '\t']).len();
-        let ws = &rest[..ws_len];
-        if rest[ws_len..].starts_with(['\n', '\r']) || rest[ws_len..].is_empty() {
-            out.push_str(ws);
+        out.push_str(&rest[..p]);
+        rest = &rest[p..];
+        let gap_len = rest.len() - rest.trim_start_matches([' ', '\t', '\n', '\r']).len();
+        let gap = &rest[..gap_len];
+        rest = &rest[gap_len..];
+        let last_break = gap.rfind(['\n', '\r']).map_or(0, |q| q + 1);
+        let ws = &gap[last_break..];
+        if rest.is_empty() {
+            out.push_str(gap);
         } else {
+            out.push_str(&crate::code_style::normalize_line_endings(&gap[..last_break], cx.newline));
             out.push_str(&cx.indentation(cx.columns(ws) + shift));
         }
-        rest = &rest[ws_len..];
     }
     out.push_str(rest);
 }

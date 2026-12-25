@@ -16744,3 +16744,16 @@ fn code_style_expression_bodied_property_rebuilds_the_gap_after_its_semicolon() 
         "end_of_line = crlf\ncsharp_style_expression_bodied_methods = true:warning\ncsharp_style_expression_bodied_properties = true:warning",
     );
 }
+
+#[test]
+fn code_style_expression_bodied_to_block_after_a_new_close_brace_keeps_attribute_lines() {
+    // A member after the new `}` of the member before it (on that `}`'s line in the fixed
+    // tree): only the continuation lines of its signature move with the `}`, and their gaps,
+    // rebuilt, take end_of_line. Its attribute lines and the line after them keep their
+    // place and their line breaks. Verified with `dotnet format style` (SDK 10.0.401).
+    assert_code_style(
+        "class C\n{\n\tpublic void A() => B(1);\n\t[Fact]\n\tpublic void D() => B(2);\n\tpublic void E() => B(3);\n\tpublic void F(\n\t\tint x) => B(4);\n\tpublic void G() => B(5);\n\t[Fact]\n\tpublic void H(\n\t\tint x) => B(6);\n\tpublic void I() => B(5);\n\t[Fact] public void J(\n\t\tint x) => B(6);\n\tpublic void K() => B(5);\n\t[Fact]\n\t[Theory]\n\tpublic void L(\n\t\tint x) => B(6);\n\tvoid B(int i) { }\n}\n",
+        "class C\n{\n\tpublic void A()\r\n\t{\r\n\t\tB(1);\r\n\t}\r\n\r\n\t[Fact]\n\tpublic void D()\r\n\t{\r\n\t\tB(2);\r\n\t}\r\n\r\n\tpublic void E()\r\n\t{\r\n\t\tB(3);\r\n\t}\r\n\r\n\tpublic void F(\r\n\t\t\tint x)\r\n\t{\r\n\t\tB(4);\r\n\t}\r\n\r\n\tpublic void G()\r\n\t{\r\n\t\tB(5);\r\n\t}\r\n\r\n\t[Fact]\n\tpublic void H(\r\n\t\t\tint x)\r\n\t{\r\n\t\tB(6);\r\n\t}\r\n\r\n\tpublic void I()\r\n\t{\r\n\t\tB(5);\r\n\t}\r\n\r\n\t[Fact]\r\n\tpublic void J(\r\n\t\t\tint x)\r\n\t{\r\n\t\tB(6);\r\n\t}\r\n\r\n\tpublic void K()\r\n\t{\r\n\t\tB(5);\r\n\t}\r\n\r\n\t[Fact]\n\t[Theory]\n\tpublic void L(\r\n\t\t\tint x)\r\n\t{\r\n\t\tB(6);\r\n\t}\r\n\r\n\tvoid B(int i) { }\n}\n",
+        "indent_style = tab\nend_of_line = crlf\ncsharp_style_expression_bodied_methods = false:warning",
+    );
+}
