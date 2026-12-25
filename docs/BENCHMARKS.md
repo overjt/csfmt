@@ -69,9 +69,10 @@ platform newline, so results on a CRLF file depend on the operating system for b
 
 ### 92 more repositories (138,581 files)
 
-Five more groups of repositories were added one after the other. Each was measured before any of
-its files was looked at (**first run**, the out-of-sample number); the differences found were
-then fixed, so the **current** column is in-sample too.
+Five more groups of repositories were added one after the other. **First run** is the result of the
+`csfmt` version of that day (December 21 to 23, 2026), before any fix for that group: the
+out-of-sample number. The differences found were then fixed, so **Current** (commit `33fd45c`) is
+in-sample too.
 
 | Group | Repositories | Files | First run | Current |
 | :--- | ---: | ---: | ---: | ---: |
