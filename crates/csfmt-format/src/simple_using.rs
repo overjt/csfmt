@@ -386,6 +386,9 @@ fn causes_variable_collision(statements: &[&SyntaxNode], chain: &[&SyntaxNode], 
         for statement in block_statements(innermost_body) {
             block_scope_locals(statement, &mut locals);
         }
+    } else {
+        // An embedded statement's expression variables (`Goo(out var x);`) move too.
+        block_scope_locals(innermost_body, &mut locals);
     }
     if locals.is_empty() {
         return false;
