@@ -1,0 +1,12 @@
+using あ;
+using ア;
+using ｱ;
+using ああ;
+using あア;
+using あｱ;
+using アあ;
+using アア;
+using アｱ;
+using ｱあ;
+using ｱア;
+using ｱｱ;
