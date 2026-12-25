@@ -1189,6 +1189,14 @@ fn type_identity(cst: &CstIndex<'_>, node_id: usize) -> String {
 
 fn is_explicit_interface_member(cst: &CstIndex<'_>, node_id: usize) -> bool {
     let kind = cst.nodes[node_id].kind;
+    if kind == SyntaxKind::OperatorDeclaration {
+        // `static int I<C>.operator +(C x)`: the specifier ends with a `.` before `operator`.
+        let tokens: Vec<&SyntaxToken> = cst.nodes[node_id].node.tokens().collect();
+        return tokens
+            .iter()
+            .position(|t| t.is_keyword("operator"))
+            .is_some_and(|i| i > 0 && tokens[i - 1].text == ".");
+    }
     if !matches!(
         kind,
         SyntaxKind::MethodDeclaration
