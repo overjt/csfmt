@@ -16824,3 +16824,15 @@ fn code_style_pinned_gaps_the_formatter_reindents_take_end_of_line() {
         "indent_style = tab\nend_of_line = crlf\ncsharp_style_expression_bodied_accessors = true:warning",
     );
 }
+
+#[test]
+fn code_style_rebuilt_gaps_keep_the_line_breaks_of_directives() {
+    // A rebuilt gap takes end_of_line, but its directive lines, like its documentation
+    // comment lines, are structured trivia and keep their own line breaks. Verified with
+    // `dotnet format style` (SDK 10.0.401).
+    assert_code_style(
+        "class C\n{\n\tint A()\n\t{\n\t\treturn 1;\n\t}\n\n#if true\n\t// c\n\tint B() => 2;\n#endif\n\n#region R\n\t/// <summary>D</summary>\n\tint E() => 3;\n#endregion\n}\n",
+        "class C\n{\n\tint A()\n\t{\n\t\treturn 1;\n\t}\r\n\r\n#if true\n\t// c\r\n\tint B()\r\n\t{\r\n\t\treturn 2;\r\n\t}\r\n#endif\n\r\n\t#region R\n\t/// <summary>D</summary>\n\tint E()\r\n\t{\r\n\t\treturn 3;\r\n\t}\r\n\t#endregion\n}\n",
+        "indent_style = tab\nend_of_line = crlf\ncsharp_style_expression_bodied_methods = false:warning",
+    );
+}

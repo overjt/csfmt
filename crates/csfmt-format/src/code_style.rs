@@ -481,32 +481,28 @@ fn closes_do_body(tokens: &TokensAndGaps, index: usize) -> bool {
 }
 
 /// Writes every line break of `gap` outside comments with `newline`, but those of the
-/// documentation comment lines, which keep their `original` line breaks.
+/// documentation comment and directive lines, which keep their `original` line breaks.
 fn rewrite_newlines(gap: &str, newline: &str, original: &str) -> String {
-    // The line breaks of the documentation comment lines of the unformatted gap, in order.
-    let mut doc_breaks = original
-        .match_indices("///")
-        .filter(|&(p, _)| is_doc_comment_line(&original[p..]) && !original[..p].ends_with('/'))
-        .map(|(p, _)| {
-            let end = original[p..].find(['\r', '\n']).map_or(original.len(), |q| p + q);
-            &original[end..end + line_break_len(&original[end..])]
-        });
+    // The line breaks of the structured lines of the unformatted gap, in order.
+    let mut kept_breaks = structured_line_ends(original).into_iter().map(|(_, brk)| brk);
     let mut out = String::with_capacity(gap.len() + 4);
     let bytes = gap.as_bytes();
     let mut i = 0;
     while i < gap.len() {
+        let at_line_start = gap[..i].trim_end_matches([' ', '\t']).is_empty()
+            || gap[..i].trim_end_matches([' ', '\t']).ends_with(['\n', '\r']);
         if gap[i..].starts_with("/*") {
             let end = gap[i + 2..].find("*/").map_or(gap.len(), |p| i + 2 + p + 2);
             out.push_str(&gap[i..end]);
             i = end;
-        } else if gap[i..].starts_with("//") {
+        } else if gap[i..].starts_with("//") || at_line_start && gap[i..].starts_with('#') {
             let mut end = gap[i..].find(['\r', '\n']).map_or(gap.len(), |p| i + p);
             out.push_str(&gap[i..end]);
-            if is_doc_comment_line(&gap[i..]) {
-                // A documentation comment is structured trivia that the formatter does not
-                // rewrite: its lines keep their line breaks.
+            if is_doc_comment_line(&gap[i..]) || gap[i..].starts_with('#') {
+                // Documentation comments and directives are structured trivia that the
+                // formatter does not rewrite: their lines keep their line breaks.
                 let len = line_break_len(&gap[end..]);
-                out.push_str(doc_breaks.next().unwrap_or(&gap[end..end + len]));
+                out.push_str(kept_breaks.next().unwrap_or(&gap[end..end + len]));
                 end += len;
             }
             i = end;
@@ -523,6 +519,33 @@ fn rewrite_newlines(gap: &str, newline: &str, original: &str) -> String {
         }
     }
     out
+}
+
+/// The documentation comment and directive lines of a gap (their start), with their line
+/// breaks, in order.
+fn structured_line_ends(gap: &str) -> Vec<(usize, &str)> {
+    let mut found = Vec::new();
+    let mut line_start = 0;
+    while line_start < gap.len() {
+        let line_end = gap[line_start..].find(['\r', '\n']).map_or(gap.len(), |q| line_start + q);
+        let content = line_start + (gap[line_start..line_end].len() - gap[line_start..line_end].trim_start_matches([' ', '\t']).len());
+        let rest = &gap[content..line_end];
+        let structured = if rest.starts_with('#') {
+            Some(content)
+        } else {
+            // A documentation comment may follow a block comment on its line: `/* */ ///`.
+            gap[content..line_end]
+                .match_indices("///")
+                .find(|&(p, _)| is_doc_comment_line(&gap[content + p..]) && !gap[..content + p].ends_with('/'))
+                .map(|(p, _)| content + p)
+        };
+        let brk = &gap[line_end..line_end + line_break_len(&gap[line_end..])];
+        if let Some(at) = structured {
+            found.push((at, brk));
+        }
+        line_start = line_end + brk.len().max(usize::from(line_end == gap.len()));
+    }
+    found
 }
 
 /// A gap without a line break (and without comments) becomes a line break followed by
