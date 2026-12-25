@@ -1,4 +1,4 @@
-//! Roslyn's C# code-style rules as `dotnet format` (SDK 10.0.401) runs them: every `IDExxxx`
+//! Roslyn's C# code-style rules as `dotnet format` (SDK 11.0.101) runs them: every `IDExxxx`
 //! diagnostic of the C# IDE analyzers (but the compiler's), the `.editorconfig` options mapped to it
 //! (`IDEDiagnosticIdToOptionMappingHelper`), its default severity and whether a code fix
 //! exists.
