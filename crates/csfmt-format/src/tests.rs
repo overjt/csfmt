@@ -16812,3 +16812,15 @@ fn code_style_expression_bodied_accessor_after_a_block_accessor_gets_a_blank_lin
         "csharp_style_expression_bodied_accessors = true:warning",
     );
 }
+
+#[test]
+fn code_style_pinned_gaps_the_formatter_reindents_take_end_of_line() {
+    // A gap the fix lays out keeps its line breaks only while the cleanup leaves it alone:
+    // reindented (spaces to tabs here), it is rebuilt with end_of_line. Verified with
+    // `dotnet format style` (SDK 10.0.401).
+    assert_code_style(
+        "class C\n{\n    int p;\n    public int A\n    {\n        set\n        {\n            p = value;\n            p++;\n        }\n        get\n        {\n            return p;\n        }\n    }\n    public int D\n    {\n        set\n        {\n            p = value;\n            p++;\n        }\n        // c\n        get\n        {\n            return p;\n        }\n    }\n    public int E\n    {\n        set\n        {\n            p = value;\n            p++;\n        }\n\n        get\n        {\n            return p;\n        }\n    }\n    public int F\n    {\n        set { p = value; p++; } get\n        {\n            return p;\n        }\n    }\n}\n",
+        "class C\n{\n    int p;\n    public int A\r\n\t{\r\n\t\tset\r\n\t\t{\r\n\t\t\tp = value;\r\n\t\t\tp++;\r\n\t\t}\r\n\r\n\t\tget => p;\r\n\t}\r\n\tpublic int D\r\n\t{\r\n\t\tset\r\n\t\t{\r\n\t\t\tp = value;\r\n\t\t\tp++;\r\n\t\t}\r\n\t\t// c\r\n\t\tget\r\n\t\t// c\r\n\t\t=> p;\r\n\t}\r\n\tpublic int E\r\n\t{\r\n\t\tset\r\n\t\t{\r\n\t\t\tp = value;\r\n\t\t\tp++;\r\n\t\t}\r\n\r\n\t\tget => p;\r\n\t}\r\n\tpublic int F\r\n\t{\r\n\t\tset { p = value; p++; }\r\n\r\n\t\tget => p;\r\n\t}\n}\n",
+        "indent_style = tab\nend_of_line = crlf\ncsharp_style_expression_bodied_accessors = true:warning",
+    );
+}

@@ -274,7 +274,8 @@ fn write_formatted_gaps(
             if g.outdented {
                 gap = outdent_lines(&gap, options.indent_size.saturating_sub(options.tab_width), options);
             }
-            if rebuilds_complex_gap(options, a_text) {
+            // A gap the formatter changes is rebuilt: its line breaks take the newline.
+            if gap != a_text || rebuilds_complex_gap(options, a_text) {
                 out.push_str(&rewrite_newlines(&gap, newline, a_text));
             } else {
                 out.push_str(&gap);
