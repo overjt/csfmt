@@ -72,7 +72,7 @@ pub(crate) fn add_braces(source: &str, options: &FormatOptions) -> (String, Vec<
             || body.node.descendants().any(|d| d.kind() == SyntaxKind::Error)
             || body.first_tok == 0
             || body.first_tok >= body.last_tok
-            || body.last_tok >= cst.tokens.len()
+            || body.last_tok > cst.tokens.len()
         {
             continue;
         }
@@ -110,7 +110,27 @@ pub(crate) fn add_braces(source: &str, options: &FormatOptions) -> (String, Vec<
         let n_open = opens.iter().filter(|&&g| g == gap).count();
         let n_close = closes.iter().filter(|&&g| g == gap).count();
         let prev = cst.tokens[gap - 1].token;
-        let next = cst.tokens[gap].token;
+        // The statement ends the file (a top-level statement): the new `}` goes after the
+        // trailing trivia of its last token, so its line break comes before the `}` and the
+        // file ends with it, but for comments after it.
+        let Some(next) = cst.tokens.get(gap).map(|t| t.token) else {
+            let pos = prev.full_range().end;
+            let ends_line = prev.trailing_trivia.last().is_some_and(|t| t.kind == SyntaxKind::EndOfLine);
+            let mut replacement = format!("{eol}}}").repeat(n_close);
+            if ends_line {
+                replacement.drain(..eol.len());
+            }
+            // A comment or directive after it starts the next line (the new `}` carries an
+            // elastic line break); blank lines after it go.
+            let end = if source[pos..].trim().is_empty() {
+                source.len()
+            } else {
+                replacement.push_str(eol);
+                pos
+            };
+            edits.push((TextEdit { range: TextRange::new(pos, end), replacement }, false));
+            continue;
+        };
         if suppressed(gap) && let Some(text) = one_line_gap(prev, next, n_open, n_close) {
             let range = TextRange::new(prev.range.end, next.range.start);
             edits.push((TextEdit { range, replacement: text }, true));
