@@ -8,8 +8,13 @@
 //! diagnostic id at a time (a fix-all over the document, then the code-action cleanup), so
 //! each id is one pass over the current text, in id order.
 //!
-//! The lambda rule (IDE0053) is not applied: both directions need the semantic model
-//! (the lambda's delegate type, `SpeculationAnalyzer`).
+//! IDE0053 (lambdas, `UseExpressionBodyForLambda*`) is applied where syntax decides it: a
+//! block of one `return expr;` or `throw expr;` becomes an expression body, and `=> throw
+//! expr` becomes a block. The other conversions need the semantic model: a block of one
+//! expression statement may change overload resolution (`SpeculationAnalyzer`), and an
+//! expression body becomes `return expr;` or `expr;` by the delegate's return type, and is
+//! not converted at all for an expression tree. Those are left, and IDE0053 stays among the
+//! diagnostics csfmt names as not fixed (`--dotnet-fallback` hands them to dotnet).
 
 use csfmt_config::{ExpressionBodyPreference, FormatOptions, IndentStyle, Severity};
 use csfmt_syntax::{SyntaxKind, SyntaxNode, SyntaxToken, SyntaxTrivia};
@@ -28,6 +33,7 @@ enum Target {
     Property,
     Indexer,
     Accessor,
+    Lambda,
     LocalFunction,
 }
 
@@ -82,6 +88,12 @@ const PASSES: &[Pass] = &[
         description: "Use preferred body for accessors.",
     },
     Pass {
+        id: "IDE0053",
+        option: "csharp_style_expression_bodied_lambdas",
+        target: Target::Lambda,
+        description: "Use preferred body for lambda expressions.",
+    },
+    Pass {
         id: "IDE0061",
         option: "csharp_style_expression_bodied_local_functions",
         target: Target::LocalFunction,
@@ -97,6 +109,7 @@ fn preference(options: &FormatOptions, target: Target) -> ExpressionBodyPreferen
         Target::Property => options.expression_bodied_properties,
         Target::Indexer => options.expression_bodied_indexers,
         Target::Accessor => options.expression_bodied_accessors,
+        Target::Lambda => options.expression_bodied_lambdas,
         Target::LocalFunction => options.expression_bodied_local_functions,
     }
 }
@@ -117,7 +130,12 @@ pub(crate) fn apply_expression_body_rules(
         if pref == ExpressionBodyPreference::Preserve {
             continue;
         }
-        let Some(next) = run_pass(&current, options, pass.target, pref) else {
+        let next = if pass.target == Target::Lambda {
+            run_lambda_pass(&current, options, pref)
+        } else {
+            run_pass(&current, options, pass.target, pref)
+        };
+        let Some(next) = next else {
             continue;
         };
         if next != current {
@@ -1521,4 +1539,200 @@ fn alias_is_generic(cx: &Cx<'_>, name: &str) -> bool {
         }
     }
     false
+}
+
+// =============================================================================
+// Lambdas (IDE0053)
+// =============================================================================
+
+/// One replacement of the source in the lambda pass: `[start, end)` becomes `text`.
+struct LambdaEdit {
+    start: usize,
+    end: usize,
+    text: String,
+    /// Offsets in `text` of the tokens whose gap before them the cleanup keeps as written.
+    kept: Vec<usize>,
+}
+
+/// IDE0053 over the document: `UseExpressionBodyForLambdaCodeFixProvider` replaces each
+/// reported lambda with `UseExpressionBodyForLambdaCodeActionHelpers.Update`, annotated with
+/// `Formatter.Annotation`: the cleanup formats the whole lambda. Nested lambdas are fixed
+/// too (the fix-all forks the document per lambda), so a lambda's edits leave its body's
+/// tokens alone and the edits of the lambdas inside it fall between them.
+fn run_lambda_pass(source: &str, options: &FormatOptions, pref: ExpressionBodyPreference) -> Option<String> {
+    let parse = parse_source(source, options);
+    if !parse.errors().is_empty() {
+        return None;
+    }
+    let root = parse.syntax();
+    let cx = Cx::new(source, root, options);
+    let cst = crate::cst::CstIndex::build(root);
+    let ids: std::collections::HashMap<*const SyntaxNode, usize> =
+        cst.nodes.iter().enumerate().map(|(i, n)| (std::ptr::from_ref(n.node), i)).collect();
+    let mut edits: Vec<LambdaEdit> = Vec::new();
+    // The lambdas, from their first token to the end of their last token's trailing trivia.
+    let mut formatted: Vec<(usize, usize)> = Vec::new();
+    let mut parents: Vec<&SyntaxNode> = Vec::new();
+    visit(root, &mut parents, &mut |node, _| {
+        if node.kind() != SyntaxKind::LambdaExpression {
+            return;
+        }
+        if ids
+            .get(&std::ptr::from_ref(node))
+            .is_some_and(|&id| crate::style::in_generated_code_declaration(&cst, id))
+        {
+            return;
+        }
+        let fix = if pref == ExpressionBodyPreference::False {
+            lambda_to_block(&cx, node)
+        } else {
+            lambda_to_expression(&cx, node, pref)
+        };
+        let Some(fix) = fix else { return };
+        let (Some(first), Some(last)) = (node.first_token(), node.last_token()) else { return };
+        formatted.push((first.range.start, last.full_range().end));
+        edits.extend(fix);
+    });
+    if edits.is_empty() {
+        return Some(source.to_string());
+    }
+    edits.sort_by_key(|e| e.start);
+    if edits.windows(2).any(|w| w[0].end > w[1].start) {
+        return None;
+    }
+
+    let mut after = String::with_capacity(source.len() + 256);
+    let mut pos = 0;
+    let mut map: Vec<(usize, isize)> = Vec::new();
+    let mut delta: isize = 0;
+    let mut kept = Vec::new();
+    for e in &edits {
+        after.push_str(&source[pos..e.start]);
+        kept.extend(e.kept.iter().map(|&k| after.len() + k));
+        after.push_str(&e.text);
+        pos = e.end;
+        delta += e.text.len() as isize - (e.end - e.start) as isize;
+        map.push((e.end, delta));
+    }
+    after.push_str(&source[pos..]);
+    let to_after = |p: usize| -> usize {
+        let d = map.iter().take_while(|&&(end, _)| end <= p).last().map_or(0, |&(_, d)| d);
+        (p as isize + d) as usize
+    };
+    let ranges: Vec<(usize, usize)> = formatted.iter().map(|&(s, e)| (to_after(s), to_after(e))).collect();
+    Some(crate::code_style::format_fix_keeping(&after, options, &ranges, &[], &kept))
+}
+
+/// The `=>` of a lambda (anonymous methods have none) and its body.
+fn lambda_parts(node: &SyntaxNode) -> Option<(&SyntaxToken, &csfmt_syntax::SyntaxElement)> {
+    let children = node.children();
+    let arrow = children.iter().position(|c| c.as_token().is_some_and(|t| t.text == "=>"))?;
+    let body = children.get(arrow + 1)?;
+    (arrow + 2 == children.len()).then_some((children[arrow].as_token()?, body))
+}
+
+/// `WithExpressionBody`: a block of one `return expr;` or `throw expr;` becomes `expr`
+/// (`TryConvertToExpressionBody`). The `;`, the braces and their trivia go; the `=>` gets
+/// `ElasticSpace` as its trailing trivia when it and the expression's leading trivia are only
+/// whitespace.
+///
+/// A block lambda always targets a delegate, and its inferred return type is the
+/// expression's, so `SpeculationAnalyzer` never objects to these. A block of one expression
+/// statement is left: whether `X(() => { F(); })` may become `X(() => F())` is
+/// `SpeculationAnalyzer`'s call (an overload taking a value-returning delegate would be
+/// picked), which needs the semantic model.
+fn lambda_to_expression(cx: &Cx<'_>, node: &SyntaxNode, pref: ExpressionBodyPreference) -> Option<Vec<LambdaEdit>> {
+    let (arrow, body) = lambda_parts(node)?;
+    let block = body.as_node().filter(|n| n.kind() == SyntaxKind::Block)?;
+    let be = body_expression(cx, block)?;
+    if be.statement.kind() == SyntaxKind::ExpressionStatement {
+        return None;
+    }
+    let close = block.last_token()?;
+    if pref == ExpressionBodyPreference::WhenOnSingleLine && !on_single_line(cx, be.first, be.last) {
+        return None;
+    }
+    // `HasAcceptableDirectiveShape` and the lambda helper's check of the `;` (which takes
+    // the `}`'s directives): any `#if` chain ends before the `}`, so a lambda with
+    // directives around its statement is not converted. (`#pragma` / `#region` before a
+    // `return` would move to the expression: left, as rare.)
+    let statement_leading = &be.statement.first_token()?.leading_trivia;
+    if statement_leading.iter().any(is_directive) || close.leading_trivia.iter().any(is_directive) {
+        return None;
+    }
+    let leading = be.leading();
+    let gap = if arrow.trailing_trivia.iter().all(is_ws_or_eol) && leading.iter().all(is_ws_or_eol) {
+        format!("{} ", crate::code_style::ELASTIC_TRAILING)
+    } else {
+        let mut gap = trivia_text(&arrow.trailing_trivia);
+        gap.push_str(&trivia_text(leading));
+        gap
+    };
+    Some(vec![
+        LambdaEdit { start: arrow.range.end, end: be.first.range.start, text: gap, kept: Vec::new() },
+        LambdaEdit { start: be.last.full_range().end, end: close.full_range().end, text: String::new(), kept: Vec::new() },
+    ])
+}
+
+/// `WithBlockBody` for `=> throw expr`: `Block(OpenBraceToken` + `ElasticCarriageReturnLineFeed,
+/// throw expr;, CloseBraceToken)`. Only throw expressions are converted: any other body
+/// becomes `return expr;` or `expr;` by the delegate's return type, and an expression tree's
+/// lambda is not reported at all.
+///
+/// The cleanup lays the new braces out from the rules alone: they align with the first token
+/// on the line where the lambda starts (`AddAlignmentBlockOperationRelativeToFirstTokenOnBaseTokenLine`),
+/// the `{` on its own line when `csharp_new_line_before_open_brace` covers lambdas, the
+/// statement one level deeper. csfmt's formatter lays out the whole document instead (an
+/// object initializer the lambda is in would move to its own lines), so the fix writes these
+/// gaps and the cleanup keeps them.
+fn lambda_to_block(cx: &Cx<'_>, node: &SyntaxNode) -> Option<Vec<LambdaEdit>> {
+    if !cx.options.language_at_least(70) {
+        return None;
+    }
+    let (arrow, body) = lambda_parts(node)?;
+    let throw = body.as_node().filter(|n| n.kind() == SyntaxKind::ThrowExpression)?;
+    let first = throw.first_token()?;
+    let last = throw.last_token()?;
+    // `TryConvertToStatement`: not with directives before the expression. Comments before
+    // the `throw` would be laid out by the formatter: left (rare).
+    if !first.leading_trivia.iter().all(is_ws_or_eol) {
+        return None;
+    }
+    let base = cx.columns(cx.line_indentation(node.first_token()?.range.start));
+    let indent = cx.indentation(base);
+    let inner = cx.indentation(base + cx.unit());
+    let nl = cx.newline;
+    let mut text = String::new();
+    let mut kept = Vec::new();
+    // The `=>`'s comments stay; its whitespace is formatted away.
+    if let Some(last_comment) = arrow.trailing_trivia.iter().rposition(is_comment) {
+        text.push_str(&trivia_text(&arrow.trailing_trivia[..=last_comment]));
+    }
+    if cx.options.new_line_before_open_brace.lambdas {
+        text.push_str(nl);
+        text.push_str(&indent);
+    } else {
+        text.push(' ');
+    }
+    kept.push(text.len());
+    text.push('{');
+    // `{` + `ElasticCarriageReturnLineFeed`, then the `throw`'s own leading trivia: when that
+    // is the right indentation, the formatter leaves the gap as it is, with its hard `\r\n`.
+    let leading = trivia_text(&first.leading_trivia);
+    if !leading.is_empty() && leading == inner {
+        text.push_str("\r\n");
+    } else {
+        text.push_str(nl);
+    }
+    text.push_str(&inner);
+    kept.push(text.len());
+    text.push_str(&cx.src[first.range.start..last.range.end]);
+    text.push_str(&trivia_text(&last.trailing_trivia));
+    text.push_str(&new_token(";"));
+    text.push_str(nl);
+    text.push_str(&indent);
+    kept.push(text.len());
+    text.push_str(&new_token("}"));
+    // The marks sit before the tokens: the kept offsets point at the marks' tokens.
+    Some(vec![LambdaEdit { start: arrow.range.end, end: last.full_range().end, text, kept }])
 }

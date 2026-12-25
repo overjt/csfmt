@@ -416,6 +416,8 @@ pub struct FormatOptions {
     pub expression_bodied_accessors: ExpressionBodyPreference,
     /// `csharp_style_expression_bodied_local_functions` (IDE0061).
     pub expression_bodied_local_functions: ExpressionBodyPreference,
+    /// `csharp_style_expression_bodied_lambdas` (IDE0053).
+    pub expression_bodied_lambdas: ExpressionBodyPreference,
 
     // --- Naming Rules (`dotnet_naming_*`) ---
     pub naming: NamingConfig,
@@ -548,6 +550,7 @@ impl Default for FormatOptions {
             expression_bodied_indexers: ExpressionBodyPreference::Preserve,
             expression_bodied_accessors: ExpressionBodyPreference::Preserve,
             expression_bodied_local_functions: ExpressionBodyPreference::Preserve,
+            expression_bodied_lambdas: ExpressionBodyPreference::Preserve,
 
             naming: NamingConfig::default(),
 
@@ -799,6 +802,7 @@ impl FormatOptions {
             (&mut o.expression_bodied_indexers, ExpressionBodyPreference::True),
             (&mut o.expression_bodied_accessors, ExpressionBodyPreference::True),
             (&mut o.expression_bodied_local_functions, ExpressionBodyPreference::False),
+            (&mut o.expression_bodied_lambdas, ExpressionBodyPreference::True),
         ] {
             if *slot == ExpressionBodyPreference::Preserve {
                 *slot = default;
@@ -1008,6 +1012,13 @@ impl FormatOptions {
             "csharp_style_expression_bodied_local_functions" => {
                 if let Some(pref) = ExpressionBodyPreference::parse(val) {
                     self.expression_bodied_local_functions = pref;
+                } else {
+                    matched = false;
+                }
+            }
+            "csharp_style_expression_bodied_lambdas" => {
+                if let Some(pref) = ExpressionBodyPreference::parse(val) {
+                    self.expression_bodied_lambdas = pref;
                 } else {
                     matched = false;
                 }

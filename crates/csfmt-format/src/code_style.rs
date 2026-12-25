@@ -142,6 +142,19 @@ pub(crate) fn format_fix(
     formatted_nodes: &[(usize, usize)],
     pinned: &[usize],
 ) -> String {
+    format_fix_keeping(marked, options, formatted_nodes, pinned, &[])
+}
+
+/// [`format_fix`], where the gap before the first token at or after each `kept` offset (of
+/// `marked`) keeps the text the fix wrote: the fix lays it out as the cleanup does, where
+/// csfmt's formatter, which lays out the whole document, would not.
+pub(crate) fn format_fix_keeping(
+    marked: &str,
+    options: &FormatOptions,
+    formatted_nodes: &[(usize, usize)],
+    pinned: &[usize],
+    kept: &[usize],
+) -> String {
     // The text without its marks, the marks (offset in that text, leading?) and the offsets
     // of `marked` mapped to it.
     let mut after = String::with_capacity(marked.len());
@@ -159,6 +172,7 @@ pub(crate) fn format_fix(
     let formatted_nodes: Vec<(usize, usize)> =
         formatted_nodes.iter().map(|&(s, e)| (unmark(s), unmark(e))).collect();
     let pinned: Vec<usize> = pinned.iter().map(|&p| unmark(p)).collect();
+    let kept: Vec<usize> = kept.iter().map(|&p| unmark(p)).collect();
     if marks.is_empty() && formatted_nodes.is_empty() {
         return after;
     }
@@ -196,6 +210,9 @@ pub(crate) fn format_fix(
     let mut pinned_gaps = vec![false; n + 1];
     for &p in &pinned {
         pinned_gaps[tokens.ranges.partition_point(|r| r.0 < p)] = true;
+    }
+    for &p in &kept {
+        touched[tokens.ranges.partition_point(|r| r.0 < p)] = false;
     }
     write_formatted_gaps(&after, &tokens, options, &touched, &elastic, &trailing, &pinned_gaps)
 }

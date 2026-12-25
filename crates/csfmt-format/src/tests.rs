@@ -16582,3 +16582,152 @@ fn code_style_block_body_for_top_level_local_function() {
         editorconfig,
     );
 }
+
+#[test]
+fn code_style_lambda_blocks_of_one_return_or_throw_become_expressions() {
+    // IDE0053 `true`: `TryConvertToExpressionBody`, then the whole lambda is formatted
+    // (`Formatter.Annotation`). The `;`'s trailing comment goes with it.
+    assert_code_style(
+        r#"using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+
+public class C
+{
+    int field;
+    public void M(List<int> xs)
+    {
+        var a = xs.Where(x => { return x > 1; });
+        var b = xs.Select(x =>
+        {
+            return x * 2;
+        });
+        Func<int> f = () => { throw new InvalidOperationException(); };
+        Func<int, int> g = x =>
+        {
+            // a comment
+            return x + 1;
+        };
+        Func<int, int> h = x =>
+        {
+            return x + 1; // trailing
+        };
+        var c = xs.Select(x => { return xs.Select(y => { return y + x; }).Sum(); });
+        var e = new { P = (Func<int>)(() =>
+            {
+                return 1;
+            }) };
+        Task.Run(async () =>
+        {
+            return await Task.FromResult(1);
+        });
+        var k = xs.Select(x =>
+        {
+            return x
+                + 1;
+        });
+        var m = xs.Select(x => {
+            return ((object) x).ToString();
+        }
+        );
+    }
+}
+"#,
+        r#"using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+
+public class C
+{
+    int field;
+    public void M(List<int> xs)
+    {
+        var a = xs.Where(x => x > 1);
+        var b = xs.Select(x => x * 2);
+        Func<int> f = () => throw new InvalidOperationException();
+        Func<int, int> g = x =>
+            // a comment
+            x + 1;
+        Func<int, int> h = x => x + 1;
+        var c = xs.Select(x => xs.Select(y => y + x).Sum());
+        var e = new { P = (Func<int>)(() => 1) };
+        Task.Run(async () => await Task.FromResult(1));
+        var k = xs.Select(x => x
+                + 1);
+        var m = xs.Select(x => ((object)x).ToString());
+    }
+}
+"#,
+        "csharp_style_expression_bodied_lambdas = true:warning\ndotnet_diagnostic.IDE0053.severity = warning",
+    );
+}
+
+#[test]
+fn code_style_lambda_blocks_of_one_expression_statement_are_left() {
+    // dotnet converts `() => { F(); }` unless `SpeculationAnalyzer` finds that an overload
+    // taking a value-returning delegate would be picked: semantic, so csfmt leaves it.
+    let input = "using System;\nclass C\n{\n    void M()\n    {\n        Action d = () => { Console.WriteLine(); };\n    }\n}\n";
+    assert_code_style(input, input, "csharp_style_expression_bodied_lambdas = true:warning");
+}
+
+#[test]
+fn code_style_lambda_throw_expressions_become_blocks() {
+    // IDE0053 `false` on `=> throw`: the braces align with the first token on the lambda's
+    // line, also inside a one-line object initializer (only the lambda is formatted). The
+    // `{`'s `ElasticCarriageReturnLineFeed` stays a hard `\r\n` when the `throw`'s own
+    // indentation is already right. Other expression bodies need the delegate type and are
+    // left.
+    assert_code_style(
+        r#"using System;
+using System.Collections.Generic;
+using System.Linq;
+
+public class Opts { public Func<int, bool>? Q { get; set; } public int Mode { get; set; } }
+
+public class C
+{
+    public void M(List<int> xs)
+    {
+        Func<int> f = () => throw new InvalidOperationException();
+        var o = new Opts { Mode = 1, Q = _ => throw new InvalidOperationException("called") };
+        var o2 = new Opts
+        {
+            Q = _ => throw new InvalidOperationException("called"),
+            Mode = 2,
+        };
+        Run(x => throw new Exception());
+        Run(
+            x => throw new Exception(),
+            1);
+        Run(x =>
+            throw new Exception());
+        Func<int, int> g = x => /* c */ throw new Exception();
+        if (xs.Any(x => throw new Exception())) { }
+    }
+
+    void Run(Func<int, int> f, int a = 0) { }
+}
+"#,
+        "using System;\nusing System.Collections.Generic;\nusing System.Linq;\n\npublic class Opts { public Func<int, bool>? Q { get; set; } public int Mode { get; set; } }\n\npublic class C\n{\n    public void M(List<int> xs)\n    {\n        Func<int> f = () =>\n        {\n            throw new InvalidOperationException();\n        };\n        var o = new Opts { Mode = 1, Q = _ =>\n        {\n            throw new InvalidOperationException(\"called\");\n        }\n        };\n        var o2 = new Opts\n        {\n            Q = _ =>\n            {\n                throw new InvalidOperationException(\"called\");\n            },\n            Mode = 2,\n        };\n        Run(x =>\n        {\n            throw new Exception();\n        });\n        Run(\n            x =>\n            {\n                throw new Exception();\n            },\n            1);\n        Run(x =>\n        {\r\n            throw new Exception();\n        });\n        Func<int, int> g = x => /* c */\n        {\n            throw new Exception();\n        };\n        if (xs.Any(x =>\n        {\n            throw new Exception();\n        })) { }\n    }\n\n    void Run(Func<int, int> f, int a = 0) { }\n}\n",
+        "csharp_style_expression_bodied_lambdas = false:warning\ndotnet_diagnostic.IDE0053.severity = warning",
+    );
+    let input = "using System;\nclass C\n{\n    Func<int, int> h = x => x + 1;\n}\n";
+    assert_code_style(input, input, "csharp_style_expression_bodied_lambdas = false:warning");
+}
+
+#[test]
+fn code_style_lambda_expression_bodies_keep_comments_and_layout() {
+    // Comments before the `return` go with the expression; a comment after `{` or `return`
+    // stays; the `;`'s and `}`'s comments go. Multi-line expressions are formatted with the
+    // lambda; `#pragma` lines leave the lambda alone. Expected: dotnet format style.
+    let input = "using System;\nusing System.Collections.Generic;\nusing System.Linq;\nusing System.Threading.Tasks;\n\npublic class P { public int A { get; set; } public int B { get; set; } }\n\npublic class C\n{\n    public void M(List<int> xs)\n    {\n        var a1 = xs.Select(x => { /* c1 */ return x; });\n        var a2 = xs.Select(x =>\n        {\n            return x; // t2\n        });\n        var a3 = xs.Select(x =>\n        {\n            /* c3 */ return x;\n        });\n        var a4 = xs.Select(x =>\n        {\n            return /* c4 */ x;\n        });\n        var a5 = xs.Select(x =>\n        {\n            return x;\n            // after\n        });\n        var a6 = xs.Select(static x => { return x; });\n        var a7 = xs.Select(int (x) => { return x; });\n        var a8 = xs.Select(x => {\n            return new P\n            {\n                A = x,\n                B = 2,\n            };\n        });\n        var a9 = xs.Select(x =>\n        {\n            return x switch\n            {\n                1 => \"one\",\n                _ => \"other\",\n            };\n        });\n        var a10 = xs.Where(x => { return x > 1; }).Select(x =>\n                {\n                    return x;\n                })\n            .ToList();\n        var a11 = xs.Select(x =>\n        {\n#pragma warning disable CS0168\n            return x;\n#pragma warning restore CS0168\n        });\n        var a12 = xs.Select(x =>\n        {\n            return x;\n        }\n        ).Select(y => { return y; } );\n        Func<Task<int>> f = async () => { return await Task.FromResult(1); };\n        var a13 = xs.Select(x =>\n                            {\n                                return x\n                                    + 1;\n                            });\n        Func<int, Func<int, int>> curry = x => { return y => { return x + y; }; };\n    }\n}\n";
+    let on = "csharp_style_expression_bodied_lambdas = true:warning\ndotnet_diagnostic.IDE0053.severity = warning";
+    assert_code_style(input, "using System;\nusing System.Collections.Generic;\nusing System.Linq;\nusing System.Threading.Tasks;\n\npublic class P { public int A { get; set; } public int B { get; set; } }\n\npublic class C\n{\n    public void M(List<int> xs)\n    {\n        var a1 = xs.Select(x => x);\n        var a2 = xs.Select(x => x);\n        var a3 = xs.Select(x =>\n            /* c3 */ x);\n        var a4 = xs.Select(x => x);\n        var a5 = xs.Select(x => x);\n        var a6 = xs.Select(static x => x);\n        var a7 = xs.Select(int (x) => x);\n        var a8 = xs.Select(x => new P\n        {\n            A = x,\n            B = 2,\n        });\n        var a9 = xs.Select(x => x switch\n            {\n                1 => \"one\",\n                _ => \"other\",\n            });\n        var a10 = xs.Where(x => x > 1).Select(x => x)\n            .ToList();\n        var a11 = xs.Select(x =>\n        {\n#pragma warning disable CS0168\n            return x;\n#pragma warning restore CS0168\n        });\n        var a12 = xs.Select(x => x).Select(y => y);\n        Func<Task<int>> f = async () => await Task.FromResult(1);\n        var a13 = xs.Select(x => x\n                                    + 1);\n        Func<int, Func<int, int>> curry = x => y => x + y;\n    }\n}\n", on);
+    let single = "csharp_style_expression_bodied_lambdas = when_on_single_line:warning\ndotnet_diagnostic.IDE0053.severity = warning";
+    assert_code_style(input, "using System;\nusing System.Collections.Generic;\nusing System.Linq;\nusing System.Threading.Tasks;\n\npublic class P { public int A { get; set; } public int B { get; set; } }\n\npublic class C\n{\n    public void M(List<int> xs)\n    {\n        var a1 = xs.Select(x => x);\n        var a2 = xs.Select(x => x);\n        var a3 = xs.Select(x =>\n            /* c3 */ x);\n        var a4 = xs.Select(x => x);\n        var a5 = xs.Select(x => x);\n        var a6 = xs.Select(static x => x);\n        var a7 = xs.Select(int (x) => x);\n        var a8 = xs.Select(x => {\n            return new P\n            {\n                A = x,\n                B = 2,\n            };\n        });\n        var a9 = xs.Select(x =>\n        {\n            return x switch\n            {\n                1 => \"one\",\n                _ => \"other\",\n            };\n        });\n        var a10 = xs.Where(x => x > 1).Select(x => x)\n            .ToList();\n        var a11 = xs.Select(x =>\n        {\n#pragma warning disable CS0168\n            return x;\n#pragma warning restore CS0168\n        });\n        var a12 = xs.Select(x => x).Select(y => y);\n        Func<Task<int>> f = async () => await Task.FromResult(1);\n        var a13 = xs.Select(x =>\n                            {\n                                return x\n                                    + 1;\n                            });\n        Func<int, Func<int, int>> curry = x => y => x + y;\n    }\n}\n", single);
+    // K&R braces and tabs: the next statement keeps its own indentation.
+    let knr = "csharp_style_expression_bodied_lambdas = true:warning\ndotnet_diagnostic.IDE0053.severity = warning\ncsharp_new_line_before_open_brace = none\nindent_style = tab";
+    assert_code_style(input, "using System;\nusing System.Collections.Generic;\nusing System.Linq;\nusing System.Threading.Tasks;\n\npublic class P { public int A { get; set; } public int B { get; set; } }\n\npublic class C\n{\n    public void M(List<int> xs)\n    {\n        var a1 = xs.Select(x => x);\n        var a2 = xs.Select(x => x);\n        var a3 = xs.Select(x =>\n\t\t\t/* c3 */ x);\n        var a4 = xs.Select(x => x);\n        var a5 = xs.Select(x => x);\n        var a6 = xs.Select(static x => x);\n        var a7 = xs.Select(int (x) => x);\n        var a8 = xs.Select(x => new P {\n\t\t\tA = x,\n\t\t\tB = 2,\n\t\t});\n        var a9 = xs.Select(x => x switch {\n\t\t\t1 => \"one\",\n\t\t\t_ => \"other\",\n\t\t});\n        var a10 = xs.Where(x => x > 1).Select(x => x)\n            .ToList();\n        var a11 = xs.Select(x =>\n        {\n#pragma warning disable CS0168\n            return x;\n#pragma warning restore CS0168\n        });\n        var a12 = xs.Select(x => x).Select(y => y);\n        Func<Task<int>> f = async () => await Task.FromResult(1);\n        var a13 = xs.Select(x => x\n\t\t\t\t\t\t\t\t\t+ 1);\n        Func<int, Func<int, int>> curry = x => y => x + y;\n    }\n}\n", knr);
+}
