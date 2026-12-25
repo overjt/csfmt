@@ -972,6 +972,10 @@ impl<'c, 'a> Binder<'c, 'a> {
                 }
                 self.resolve_expression(element, use_id).is_some_and(|r| bad(&r))
             }
+            SyntaxElement::Node(n) if n.kind() == SyntaxKind::ParenthesizedExpression => {
+                let c = n.children();
+                c.len() == 3 && self.rejects_side_effect_free(&c[1], use_id, top_level)
+            }
             _ => false,
         }
     }
