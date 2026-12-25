@@ -91,9 +91,9 @@ struct Tfm {
 /// C# language version, as `major * 10 + minor` (`73` = C# 7.3, `100` = C# 10).
 pub type LanguageVersion = u16;
 
-/// The latest C# version the SDK 10.0.401 compiler supports (`latest`, `default`,
-/// `latestMajor`): C# 14.
-pub const LATEST_LANGUAGE_VERSION: LanguageVersion = 140;
+/// The latest C# version the SDK 11.0.101 compiler supports (`latest`, `default`,
+/// `latestMajor`, `_MaxAvailableLangVersion`): C# 15.
+pub const LATEST_LANGUAGE_VERSION: LanguageVersion = 150;
 
 /// `<LangVersion>preview</LangVersion>`: above every released version.
 pub const PREVIEW_LANGUAGE_VERSION: LanguageVersion = u16::MAX;
@@ -102,7 +102,7 @@ pub const PREVIEW_LANGUAGE_VERSION: LanguageVersion = u16::MAX;
 /// `<LangVersion>`, else `_MaxSupportedLangVersion` of the target framework
 /// (`Microsoft.CSharp.Core.targets`: 7.3 for .NET Framework, .NET Standard < 2.1,
 /// .NET Core < 3.0 and any other framework; 8.0 for .NET Core 3.x and .NET Standard 2.1;
-/// `9 + (major - 5)` for .NET 5+, capped at 14.0).
+/// `9 + (major - 5)` for .NET 5+, capped at 15.0).
 pub fn project_language_version(
     lang_version: Option<&str>,
     target_framework: Option<&str>,
@@ -117,7 +117,7 @@ pub fn project_language_version(
     let minor = tfm.version.get(1).copied().unwrap_or(0);
     match tfm.identifier {
         ".NETCoreApp" if major >= 5 => {
-            let v = (9 + (major - 5)).min(14);
+            let v = (9 + (major - 5)).min(15);
             (v * 10) as LanguageVersion
         }
         ".NETCoreApp" if major >= 3 => 80,
@@ -1092,7 +1092,9 @@ mod tests {
 
     #[test]
     fn language_version_follows_langversion_then_the_sdk_defaults_per_framework() {
-        // `Microsoft.CSharp.Core.targets` of SDK 10.0.401 (`_MaxSupportedLangVersion`).
+        // `Microsoft.CSharp.Core.targets` of SDK 11.0.101 (`_MaxSupportedLangVersion`).
+        assert_eq!(project_language_version(None, Some("net12.0")), 150);
+        assert_eq!(project_language_version(None, Some("net11.0")), 150);
         assert_eq!(project_language_version(None, Some("net10.0")), 140);
         assert_eq!(project_language_version(None, Some("net8.0-windows")), 120);
         assert_eq!(project_language_version(None, Some("net6.0")), 100);

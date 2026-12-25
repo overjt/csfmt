@@ -20,6 +20,7 @@ pub const DEFAULT_MODIFIER_ORDER: &[&str] = &[
     "new",
     "virtual",
     "abstract",
+    "closed",
     "sealed",
     "override",
     "readonly",
@@ -147,6 +148,9 @@ impl NamespaceDeclarationPreference {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UsingDirectivePlacement {
     OutsideNamespace,
+    /// `outside_namespace_ignoring_aliases`: like `outside_namespace`, but using aliases may
+    /// stay in a namespace (they are not reported or moved).
+    OutsideNamespaceIgnoringAliases,
     InsideNamespace,
     Preserve,
 }
@@ -156,6 +160,7 @@ impl UsingDirectivePlacement {
         let (val, _) = split_value_and_severity(value);
         match val.to_ascii_lowercase().as_str() {
             "outside_namespace" => Some(Self::OutsideNamespace),
+            "outside_namespace_ignoring_aliases" => Some(Self::OutsideNamespaceIgnoringAliases),
             "inside_namespace" => Some(Self::InsideNamespace),
             "preserve" | "unset" => Some(Self::Preserve),
             _ => None,

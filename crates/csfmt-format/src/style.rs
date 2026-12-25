@@ -384,6 +384,8 @@ struct StringLiteralSpan {
     start: usize,
     end: usize,
     raw: bool,
+    /// `false` for a raw string with errors ([`raw_string_lines_are_valid`]).
+    valid: bool,
     /// The interpolation holes, `{` to `}`.
     holes: Vec<(usize, usize)>,
 }
@@ -398,12 +400,13 @@ impl StringLiterals {
                 // `@"""x"" "` is a verbatim string starting with an escaped quote: a raw
                 // string has no `@`.
                 let raw = !t.text[..t.text.len() - after_prefix.len()].contains('@') && after_prefix.starts_with("\"\"\"");
+                let valid = !raw || raw_string_lines_are_valid(&t.text);
                 let holes = if !raw && t.text.starts_with(['$', '@']) && t.text.contains('$') {
                     interpolation_holes(&t.text, t.range.start)
                 } else {
                     Vec::new()
                 };
-                StringLiteralSpan { start: t.range.start, end: t.range.end, raw, holes }
+                StringLiteralSpan { start: t.range.start, end: t.range.end, raw, valid, holes }
             })
             .collect();
         Self { spans }
@@ -412,11 +415,23 @@ impl StringLiterals {
     /// The literal `pos` is strictly inside, outside its interpolation holes: its end and
     /// whether it is a raw string.
     fn containing(&self, pos: usize) -> Option<(usize, bool)> {
+        self.literal_at(pos).map(|l| (l.end, l.raw))
+    }
+
+    fn literal_at(&self, pos: usize) -> Option<&StringLiteralSpan> {
         self.spans
             .iter()
             .find(|l| l.start < pos && pos < l.end && !l.holes.iter().any(|&(hs, he)| hs <= pos && pos < he))
-            .map(|l| (l.end, l.raw))
     }
+}
+
+/// `ContainsDiagnostics` of a multi-line raw string, for the line rule (CS9003): every
+/// content line that is not blank starts with the whitespace before the closing `"""`.
+fn raw_string_lines_are_valid(text: &str) -> bool {
+    let lines: Vec<&str> = text.split(['\n', '\r']).collect();
+    let [_, content @ .., closing] = &lines[..] else { return true };
+    let indentation = &closing[..closing.len() - closing.trim_start_matches([' ', '\t']).len()];
+    content.iter().all(|line| line.trim().is_empty() || line.starts_with(indentation))
 }
 
 /// The interpolation holes of a non-raw interpolated string token (`$"..."`, `$@"..."`):
@@ -482,10 +497,11 @@ fn dedent_after(text: &str, semicolon: usize, indentation: &str, options: &Forma
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
     for &start in starts.iter().skip(first) {
-        if let Some((end, raw)) = strings.containing(start) {
-            // Only a multi-line raw string whose closing line can be dedented that much.
-            let closing_line = starts.iter().rev().find(|&&s| s <= end).copied().unwrap_or(0);
-            if !raw || common(closing_line) != indentation.len() {
+        if let Some(literal) = strings.literal_at(start) {
+            // Only a multi-line raw string without errors whose closing line can be dedented
+            // that much.
+            let closing_line = starts.iter().rev().find(|&&s| s <= literal.end).copied().unwrap_or(0);
+            if !literal.raw || !literal.valid || common(closing_line) != indentation.len() {
                 continue;
             }
         }
@@ -517,7 +533,9 @@ fn convert_to_block_scoped_namespace_text(source: &str, options: &FormatOptions)
         return source.to_string();
     }
     let root = parsed.syntax();
-    let Some(fs_ns) = root.child_nodes().find(|c| c.kind() == SyntaxKind::FileScopedNamespaceDeclaration)
+    // A file-scoped namespace inside a block-scoped one (an error) is converted too: its body
+    // ends at the outer namespace's `}`.
+    let Some(fs_ns) = root.descendants().find(|c| c.kind() == SyntaxKind::FileScopedNamespaceDeclaration)
     else {
         return source.to_string();
     };
@@ -1046,7 +1064,10 @@ fn declaration_modifiers(cst: &CstIndex<'_>, node_id: usize) -> Vec<usize> {
     let mut idx = start;
     while idx < cst.nodes[node_id].last_tok && cst.tokens[idx].parent == node_id {
         let tok = cst.tokens[idx].token;
-        if !tok.kind.is_keyword() || !is_member_modifier(&tok.text) {
+        // C# 15's `closed` is an identifier token here (the parser reads it as a modifier
+        // before a type declaration, like Roslyn's contextual `ClosedKeyword`).
+        let closed = tok.kind == SyntaxKind::Identifier && tok.text == "closed" && kind.is_type_declaration();
+        if !closed && (!tok.kind.is_keyword() || !is_member_modifier(&tok.text)) {
             break;
         }
         if tok.text == "ref" && kind != SyntaxKind::StructDeclaration {
@@ -1168,6 +1189,14 @@ fn type_identity(cst: &CstIndex<'_>, node_id: usize) -> String {
 
 fn is_explicit_interface_member(cst: &CstIndex<'_>, node_id: usize) -> bool {
     let kind = cst.nodes[node_id].kind;
+    if kind == SyntaxKind::OperatorDeclaration {
+        // `static int I<C>.operator +(C x)`: the specifier ends with a `.` before `operator`.
+        let tokens: Vec<&SyntaxToken> = cst.nodes[node_id].node.tokens().collect();
+        return tokens
+            .iter()
+            .position(|t| t.is_keyword("operator"))
+            .is_some_and(|i| i > 0 && tokens[i - 1].text == ".");
+    }
     if !matches!(
         kind,
         SyntaxKind::MethodDeclaration
@@ -1262,7 +1291,7 @@ fn apply_preferred_modifier_order(source: &str, options: &FormatOptions) -> Stri
         || options.is_rule_disabled("IDE0036", Some("csharp_preferred_modifier_order"))
         || !order
             .iter()
-            .all(|m| SyntaxKind::is_reserved_keyword(m) || SyntaxKind::is_contextual_keyword(m))
+            .all(|m| SyntaxKind::is_reserved_keyword(m) || SyntaxKind::is_contextual_keyword(m) || m == "closed")
     {
         return source.to_string();
     }
@@ -1497,6 +1526,7 @@ fn apply_prefer_compound_assignment(source: &str, options: &FormatOptions) -> St
     let cst = CstIndex::build(root);
     let events = file_event_names(&cst);
     let unit_constants = file_unit_constants(&cst);
+    let operators = file_operators_without_step(&cst);
 
     let mut edits = Vec::new();
 
@@ -1594,10 +1624,18 @@ fn apply_prefer_compound_assignment(source: &str, options: &FormatOptions) -> St
         // built-in. Constants: literals (int, long, double, decimal, `(1)`, `0x1`, `1.0`;
         // checked for strings and enums too) and the numeric `const`s of the file in scope.
         // User-defined operators need binding: those stay `+=` / `-=`.
-        if matches!(bin_op.text.as_str(), "+" | "-")
-            && let Some(sign) = unit_literal_sign(&bin_ch[2]).or_else(|| unit_constants.sign_of(&cst, node_id, &bin_ch[2]))
-        {
-            let op = if (sign > 0) == (bin_op.text == "+") { "++" } else { "--" };
+        // A user-defined `+` / `-` gives `++` / `--` only if its type declares that operator
+        // too. Without binding, a type of the file that declares the binary operator but not
+        // the step one makes it `+=` / `-=`, which compiles either way.
+        let step = if matches!(bin_op.text.as_str(), "+" | "-") {
+            unit_literal_sign(&bin_ch[2])
+                .or_else(|| unit_constants.sign_of(&cst, node_id, &bin_ch[2]))
+                .map(|sign| if (sign > 0) == (bin_op.text == "+") { "++" } else { "--" })
+                .filter(|op| !operators.contains(&(bin_op.text.clone(), *op)))
+        } else {
+            None
+        };
+        if let Some(op) = step {
             // `PreferPostfix`: `x++` as a statement or a `for` incrementor, else `++x` (the
             // value may be read).
             let postfix = match cst.parent_kind(node_id) {
@@ -1757,6 +1795,37 @@ fn file_event_names(cst: &CstIndex<'_>) -> HashSet<String> {
     names
 }
 
+/// `(binary, step)` pairs (`("+", "++")`, `("-", "--")`, `("+", "--")`, `("-", "++")`) for
+/// which a type of the file declares `operator <binary>` but not `operator <step>`.
+fn file_operators_without_step(cst: &CstIndex<'_>) -> HashSet<(String, &'static str)> {
+    let mut out = HashSet::new();
+    for info in &cst.nodes {
+        if !info.kind.is_type_declaration() {
+            continue;
+        }
+        let declared: HashSet<&str> = info
+            .node
+            .child_nodes()
+            .filter(|n| n.kind() == SyntaxKind::OperatorDeclaration)
+            .filter_map(|n| {
+                let tokens: Vec<&SyntaxToken> = n.tokens().collect();
+                let i = tokens.iter().position(|t| t.is_keyword("operator"))?;
+                tokens.get(i + 1).map(|t| t.text.as_str())
+            })
+            .collect();
+        for binary in ["+", "-"] {
+            if declared.contains(binary) {
+                for step in ["++", "--"] {
+                    if !declared.contains(step) {
+                        out.insert((binary.to_string(), step));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The assignment `node_id` is one of the incrementors of its `for` statement (after the
 /// second `;`).
 fn is_for_incrementor(cst: &CstIndex<'_>, node_id: usize) -> bool {
@@ -1882,6 +1951,17 @@ fn unit_literal_sign(element: &csfmt_syntax::SyntaxElement) -> Option<i8> {
                         _ => return None,
                     };
                     unit_literal_sign(&children[1]).map(|s| s * sign)
+                }
+                // `(long)1`: a constant of a numeric type (`TryGetIncrementOrDecrement` takes
+                // -1 of signed types only).
+                SyntaxKind::CastExpression if children.len() == 4 => {
+                    let ty = children[1].as_token().map(|t| t.text.as_str())?;
+                    let unsigned = matches!(ty, "byte" | "ushort" | "uint" | "ulong");
+                    let signed = matches!(ty, "sbyte" | "short" | "int" | "long" | "float" | "double" | "decimal");
+                    if !unsigned && !signed {
+                        return None;
+                    }
+                    unit_literal_sign(&children[3]).filter(|&s| s > 0 || signed)
                 }
                 _ if children.len() == 1 => unit_literal_sign(&children[0]),
                 _ => None,

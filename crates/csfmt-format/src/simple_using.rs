@@ -386,6 +386,9 @@ fn causes_variable_collision(statements: &[&SyntaxNode], chain: &[&SyntaxNode], 
         for statement in block_statements(innermost_body) {
             block_scope_locals(statement, &mut locals);
         }
+    } else {
+        // An embedded statement's expression variables (`Goo(out var x);`) move too.
+        block_scope_locals(innermost_body, &mut locals);
     }
     if locals.is_empty() {
         return false;
@@ -745,6 +748,10 @@ impl Ctx<'_> {
         let close = ch[parts.close].as_token().expect("token");
         // `[await] using` with its trivia (the elastic marker after `using` is formatted).
         out.push_str(&src[using.range().start..open.full_range().start]);
+        // `using(var x = ...)`: the formatter separates the keyword from the declaration.
+        if !out.ends_with(char::is_whitespace) {
+            out.push(' ');
+        }
         // The declaration, without the parentheses and their trivia.
         let decl_start = ch[parts.open + 1].range().start;
         let decl_end = ch[parts.close - 1].range().end;

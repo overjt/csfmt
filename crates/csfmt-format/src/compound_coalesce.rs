@@ -503,6 +503,7 @@ impl<'c, 'a> Binder<'c, 'a> {
     fn resolve_expression(&self, element: &'a SyntaxElement, use_id: usize) -> Option<Resolved<'a>> {
         match element {
             SyntaxElement::Token(t) if t.kind == SyntaxKind::Identifier => self.resolve_name(&t.text, t.range.start, use_id),
+            SyntaxElement::Token(t) if t.text == "field" => self.backing_field(use_id),
             SyntaxElement::Node(n) if n.kind() == SyntaxKind::MemberAccessExpression => {
                 let c = n.children();
                 if c.len() != 3 || c[1].as_token().is_none_or(|d| d.kind != SyntaxKind::Dot) {
@@ -529,6 +530,19 @@ impl<'c, 'a> Binder<'c, 'a> {
             }
             _ => None,
         }
+    }
+
+    /// `field` in a property accessor (C# 14): the property's backing field, unless a member
+    /// of the enclosing types is named `field`.
+    fn backing_field(&self, use_id: usize) -> Option<Resolved<'a>> {
+        let property = self.top_member(use_id)?;
+        if self.cst.nodes[property].kind != SyntaxKind::PropertyDeclaration
+            || self.resolve_member_in_enclosing_types("field", use_id).is_some()
+        {
+            return None;
+        }
+        let ty = self.first_type_element(property)?;
+        Some(Resolved { kind: SymbolKind::Field, ty: Some(TypeRef::Syntax(ty, property)) })
     }
 
     /// The type declaration of the file that `ty` names (non-generic, by simple name).
@@ -957,6 +971,10 @@ impl<'c, 'a> Binder<'c, 'a> {
                     return true;
                 }
                 self.resolve_expression(element, use_id).is_some_and(|r| bad(&r))
+            }
+            SyntaxElement::Node(n) if n.kind() == SyntaxKind::ParenthesizedExpression => {
+                let c = n.children();
+                c.len() == 3 && self.rejects_side_effect_free(&c[1], use_id, top_level)
             }
             _ => false,
         }

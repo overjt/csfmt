@@ -16533,3 +16533,38 @@ fn code_style_file_scoped_namespace_keeps_verbatim_strings_starting_with_an_esca
         "csharp_style_namespace_declarations = file_scoped:warning\ndotnet_diagnostic.IDE0161.severity = warning",
     );
 }
+
+/// A braceless statement that ends the file (a top-level statement) has no token after it:
+/// the new `}` goes after the trailing trivia of its last token, so the file ends with the
+/// `}` (blank lines after it go, a comment stays). Verified with `dotnet format style`.
+#[test]
+fn code_style_adds_braces_to_the_last_statement_of_the_file() {
+    let editorconfig = "csharp_prefer_braces = true:warning";
+    assert_code_style("var x = 1;\nif (x > 0) return;\n", "var x = 1;\nif (x > 0)\n{\n    return;\n}", editorconfig);
+    assert_code_style(
+        "var x = 1;\nif (x > 0) return;\n// end\n",
+        "var x = 1;\nif (x > 0)\n{\n    return;\n}\n// end\n",
+        editorconfig,
+    );
+    assert_code_style(
+        "var x = 1;\nif (x > 0) return; // c\n\n\n",
+        "var x = 1;\nif (x > 0)\n{\n    return; // c\n}",
+        editorconfig,
+    );
+    assert_code_style("var x = 1;\nif (x > 0)\n    return;\n", "var x = 1;\nif (x > 0)\n{\n    return;\n}", editorconfig);
+}
+
+/// IDE0061 to a block body on a top-level local function: one line when nothing (no line
+/// break) follows its `;`, else on lines. Verified with `dotnet format style`.
+#[test]
+fn code_style_block_body_for_top_level_local_function() {
+    let editorconfig = "csharp_style_expression_bodied_local_functions = false:warning";
+    assert_code_style("int Bar(int x) => x;", "int Bar(int x) { return x; }", editorconfig);
+    assert_code_style("var y = 1;\nint Bar(int x) => x;", "var y = 1;\nint Bar(int x) { return x; }", editorconfig);
+    assert_code_style("int Bar(int x) => x;\n", "int Bar(int x)\n{\n    return x;\n}", editorconfig);
+    assert_code_style(
+        "int Bar(int x) => x;\nvar y = 1;\n",
+        "int Bar(int x)\n{\n    return x;\n}\n\nvar y = 1;\n",
+        editorconfig,
+    );
+}
