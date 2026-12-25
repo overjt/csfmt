@@ -20,7 +20,7 @@ use csfmt_config::{ExpressionBodyPreference, FormatOptions, IndentStyle, Severit
 use csfmt_syntax::{SyntaxKind, SyntaxNode, SyntaxToken, SyntaxTrivia};
 
 use crate::changes::ChangeTracker;
-use crate::code_style::{fallback_newline, format_fix, new_token};
+use crate::code_style::{fallback_newline, format_fix_keeping, new_token};
 use crate::parse_source;
 
 /// The declarations one diagnostic id covers.
@@ -163,6 +163,9 @@ struct Fix {
     pinned: Vec<usize>,
     /// Original offsets of tokens that keep the gap before them.
     pinned_original: Vec<usize>,
+    /// Offsets in `text` of pinned tokens whose gap the cleanup outdents with
+    /// `indent_size = tab` (see [`expression_body_text`]).
+    outdented: Vec<usize>,
 }
 
 fn run_pass(
@@ -237,8 +240,10 @@ fn run_pass(
     };
     let mut ranges = Vec::new();
     let mut pinned = Vec::new();
+    let mut outdented = Vec::new();
     for f in &fixes {
         let start = to_after(f.start);
+        outdented.extend(f.outdented.iter().map(|&p| start + p));
         ranges.push((start, to_after(f.format_end)));
         if let Some((s, e)) = f.extra_format {
             ranges.push((to_after(s), to_after(e)));
@@ -246,7 +251,7 @@ fn run_pass(
         pinned.extend(f.pinned.iter().map(|&p| start + p));
         pinned.extend(f.pinned_original.iter().map(|&p| to_after(p)));
     }
-    Some(format_fix(&after, options, &ranges, &pinned))
+    Some(format_fix_keeping(&after, options, &ranges, &pinned, &[], &outdented))
 }
 
 fn visit<'a>(
@@ -766,23 +771,39 @@ fn to_expression(
     };
     let start = node.first_token()?.range.start;
     let indent = cx.indentation(decl_indentation(cx, node, parents));
-    let text = expression_body_text(cx, node, &eb, &indent)?;
+    let mut outdented = Vec::new();
+    let text = expression_body_text(cx, node, &eb, &indent, &mut outdented)?;
     Some(Fix {
         start,
         end: eb.decl_last.full_range().end,
         text,
         format_end: cx.next(eb.decl_last).map_or(cx.src.len(), |t| t.range.start),
         extra_format: None,
-        pinned: Vec::new(),
+        pinned: outdented.clone(),
         pinned_original: Vec::new(),
+        outdented,
     })
 }
 
 /// The declaration with `=> expression;` in place of its body (`Update` with
 /// `useExpressionBody`), laid out as the cleanup formats it: from the start of its first
 /// token to the end of its trailing trivia.
-fn expression_body_text(cx: &Cx<'_>, decl: &SyntaxNode, eb: &ExprBody<'_>, indent: &str) -> Option<String> {
+///
+/// With `indent_size = tab`, Roslyn's formatter cannot parse the size and indents by 4
+/// columns (`ROSLYN_INDENT_SIZE_FOR_TAB`), but the cleanup puts the comment lines the fix
+/// writes after a new `=>` (and the line after them) `tab_width` columns past the
+/// formatted declaration (FluentValidation, `tab_width = 2`: three tabs, not four). Those
+/// gaps go to `outdented` (offsets in the text of the tokens after them), for the cleanup.
+fn expression_body_text(
+    cx: &Cx<'_>,
+    decl: &SyntaxNode,
+    eb: &ExprBody<'_>,
+    indent: &str,
+    outdented: &mut Vec<usize>,
+) -> Option<String> {
     let start = decl.first_token()?.range.start;
+    let o = cx.options;
+    let tab_sized = o.indent_size_is_tab && o.indent_size > o.tab_width;
     let inner = format!("{indent}{}", cx.indentation(cx.unit()));
     let nl = cx.newline;
 
@@ -822,6 +843,9 @@ fn expression_body_text(cx: &Cx<'_>, decl: &SyntaxNode, eb: &ExprBody<'_>, inden
             }
             text.push_str(nl);
             text.push_str(&inner);
+            if tab_sized {
+                outdented.push(text.len());
+            }
         }
         _ => text.push(' '),
     }
@@ -839,6 +863,9 @@ fn expression_body_text(cx: &Cx<'_>, decl: &SyntaxNode, eb: &ExprBody<'_>, inden
         }
         text.push_str(nl);
         text.push_str(&inner);
+        if tab_sized {
+            outdented.push(text.len());
+        }
     } else {
         text.push(' ');
     }
@@ -962,6 +989,7 @@ fn to_block(
         extra_format: None,
         pinned,
         pinned_original: Vec::new(),
+        outdented: Vec::new(),
     })
 }
 
@@ -1284,6 +1312,7 @@ fn accessor_list_fix(
             pinned,
             // The accessor list's `}` is the original one: no blank line after it.
             pinned_original: cx.next(close).map(|t| t.range.start).into_iter().collect(),
+            outdented: Vec::new(),
         });
     }
 
@@ -1296,7 +1325,7 @@ fn accessor_list_fix(
         }
         let text = block_expression_body(cx, accessor, Target::Accessor, pref).and_then(|eb| {
             let start = accessor.first_token()?.range.start;
-            expression_body_text(cx, accessor, &eb, cx.line_indentation(start))
+            expression_body_text(cx, accessor, &eb, cx.line_indentation(start), &mut Vec::new())
         });
         converted.push(text);
     }
@@ -1362,6 +1391,7 @@ fn accessor_list_fix(
         pinned,
         // Wrapping is suppressed in the property: the gap before its `{` stays.
         pinned_original: if all_bodiless { vec![open.range.start] } else { Vec::new() },
+        outdented: Vec::new(),
     })
 }
 
@@ -1688,7 +1718,7 @@ fn run_lambda_pass(source: &str, options: &FormatOptions, pref: ExpressionBodyPr
         (p as isize + d) as usize
     };
     let ranges: Vec<(usize, usize)> = formatted.iter().map(|&(s, e)| (to_after(s), to_after(e))).collect();
-    Some(crate::code_style::format_fix_keeping(&after, options, &ranges, &[], &kept))
+    Some(format_fix_keeping(&after, options, &ranges, &[], &kept, &[]))
 }
 
 /// The `=>` of a lambda (anonymous methods have none) and its body.

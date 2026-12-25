@@ -345,6 +345,10 @@ pub struct FormatOptions {
     // --- Core EditorConfig ---
     pub indent_style: IndentStyle,
     pub indent_size: usize,
+    /// `indent_size = tab`: Roslyn's formatter cannot parse it and indents by 4 columns
+    /// ([`crate::ROSLYN_INDENT_SIZE_FOR_TAB`]), but a code fix's cleanup indents the lines
+    /// after a new `=>` by `tab_width` columns.
+    pub indent_size_is_tab: bool,
     pub tab_width: usize,
     pub end_of_line: EndOfLine,
     pub charset: Charset,
@@ -486,6 +490,7 @@ impl Default for FormatOptions {
         Self {
             indent_style: IndentStyle::Space,
             indent_size: 4,
+            indent_size_is_tab: false,
             tab_width: 4,
             end_of_line: EndOfLine::Preserve,
             charset: Charset::Preserve,
@@ -1108,11 +1113,14 @@ impl FormatOptions {
             // `int.TryParse`; `tab` does not parse either (see `ROSLYN_INDENT_SIZE_FOR_TAB`).
             // Roslyn takes 0 and negative sizes too (and may then throw); csfmt keeps the
             // earlier value for those.
-            "indent_size" => match parse_int(raw) {
-                Some(n) if n > 0 => self.indent_size = n.unsigned_abs() as usize,
-                Some(_) => {}
-                None => self.indent_size = d.indent_size,
-            },
+            "indent_size" => {
+                match parse_int(raw) {
+                    Some(n) if n > 0 => self.indent_size = n.unsigned_abs() as usize,
+                    Some(_) => {}
+                    None => self.indent_size = d.indent_size,
+                }
+                self.indent_size_is_tab = raw.trim().eq_ignore_ascii_case("tab");
+            }
             "tab_width" => match parse_int(raw) {
                 Some(n) if n > 0 => self.tab_width = n.unsigned_abs() as usize,
                 Some(_) => {}

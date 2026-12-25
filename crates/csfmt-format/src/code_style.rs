@@ -142,18 +142,23 @@ pub(crate) fn format_fix(
     formatted_nodes: &[(usize, usize)],
     pinned: &[usize],
 ) -> String {
-    format_fix_keeping(marked, options, formatted_nodes, pinned, &[])
+    format_fix_keeping(marked, options, formatted_nodes, pinned, &[], &[])
 }
 
 /// [`format_fix`], where the gap before the first token at or after each `kept` offset (of
 /// `marked`) keeps the text the fix wrote: the fix lays it out as the cleanup does, where
 /// csfmt's formatter, which lays out the whole document, would not.
+///
+/// The `pinned` gaps before the tokens at the `outdented` offsets are `indent_size -
+/// tab_width` columns less deep with `indent_size = tab` (see
+/// `expression_body::expression_body_text`).
 pub(crate) fn format_fix_keeping(
     marked: &str,
     options: &FormatOptions,
     formatted_nodes: &[(usize, usize)],
     pinned: &[usize],
     kept: &[usize],
+    outdented: &[usize],
 ) -> String {
     // The text without its marks, the marks (offset in that text, leading?) and the offsets
     // of `marked` mapped to it.
@@ -173,6 +178,7 @@ pub(crate) fn format_fix_keeping(
         formatted_nodes.iter().map(|&(s, e)| (unmark(s), unmark(e))).collect();
     let pinned: Vec<usize> = pinned.iter().map(|&p| unmark(p)).collect();
     let kept: Vec<usize> = kept.iter().map(|&p| unmark(p)).collect();
+    let outdented: Vec<usize> = outdented.iter().map(|&p| unmark(p)).collect();
     if marks.is_empty() && formatted_nodes.is_empty() {
         return after;
     }
@@ -181,40 +187,58 @@ pub(crate) fn format_fix_keeping(
         return after;
     };
     let n = tokens.tokens.len();
-    // `touched[k]`: gap `k` (before token `k`; `n` = after the last token) is formatted;
-    // `elastic[k]`: it holds elastic trivia; `trailing[k]`: the previous token's.
-    let mut touched = vec![false; n + 1];
-    let mut elastic = vec![false; n + 1];
-    let mut trailing = vec![false; n + 1];
+    let mut gaps = vec![GapFlags::default(); n + 1];
     for &(pos, leading) in &marks {
         let k = tokens.ranges.partition_point(|r| r.1 <= pos);
-        elastic[k] = true;
+        gaps[k].elastic = true;
         // The token that carries the mark: its gaps on both sides are formatted.
         let token = if leading { k } else { k.wrapping_sub(1) };
         if token < n {
-            touched[token] = true;
-            touched[token + 1] = true;
+            gaps[token].touched = true;
+            gaps[token + 1].touched = true;
         }
         if !leading {
-            trailing[k] = true;
+            gaps[k].trailing = true;
         }
     }
     for &(s, e) in &formatted_nodes {
         let first = tokens.ranges.partition_point(|r| r.0 < s);
         let after_last = tokens.ranges.partition_point(|r| r.0 < e);
-        touched[first..=after_last].fill(true);
+        for g in &mut gaps[first..=after_last] {
+            g.touched = true;
+        }
     }
-    if !touched.iter().any(|&t| t) {
+    if !gaps.iter().any(|g| g.touched) {
         return after;
     }
-    let mut pinned_gaps = vec![false; n + 1];
+    let gap_of = |p: usize| tokens.ranges.partition_point(|r| r.0 < p);
     for &p in &pinned {
-        pinned_gaps[tokens.ranges.partition_point(|r| r.0 < p)] = true;
+        gaps[gap_of(p)].pinned = true;
     }
     for &p in &kept {
-        touched[tokens.ranges.partition_point(|r| r.0 < p)] = false;
+        gaps[gap_of(p)].touched = false;
     }
-    write_formatted_gaps(&after, &tokens, options, &touched, &elastic, &trailing, &pinned_gaps)
+    if options.indent_size_is_tab {
+        for &p in &outdented {
+            gaps[gap_of(p)].outdented = true;
+        }
+    }
+    write_formatted_gaps(&after, &tokens, options, &gaps)
+}
+
+/// What [`format_fix`] does with the gap before a token (or after the last one).
+#[derive(Clone, Copy, Default)]
+struct GapFlags {
+    /// Formatted.
+    touched: bool,
+    /// Holds elastic trivia.
+    elastic: bool,
+    /// The elastic trivia is the previous token's trailing trivia.
+    trailing: bool,
+    /// Keeps the line breaks and comments the fix wrote, with the formatter's indentation.
+    pinned: bool,
+    /// Pinned, and outdented with `indent_size = tab`.
+    outdented: bool,
 }
 
 /// `after` with the gaps `touched` formatted ([`format_fix`]).
@@ -222,10 +246,7 @@ fn write_formatted_gaps(
     after: &str,
     after_tokens: &TokensAndGaps,
     options: &FormatOptions,
-    touched: &[bool],
-    elastic: &[bool],
-    trailing: &[bool],
-    pinned: &[bool],
+    gaps: &[GapFlags],
 ) -> String {
     let n = after_tokens.tokens.len();
     let mut ws_options = options.clone();
@@ -244,20 +265,23 @@ fn write_formatted_gaps(
     let newline = fallback_newline(options);
 
     let mut out = String::with_capacity(after.len() + 64);
-    for k in 0..=n {
+    for (k, &g) in gaps.iter().enumerate() {
         let a_text = after_tokens.gap_text(after, k);
-        if pinned[k] {
+        if g.pinned {
             // The fix's lines, with the indentation the formatter gives the token and the
             // comments before it.
-            let gap = with_formatted_indentation(a_text, formatted_tokens.gap_text(&formatted, k));
+            let mut gap = with_formatted_indentation(a_text, formatted_tokens.gap_text(&formatted, k));
+            if g.outdented {
+                gap = outdent_lines(&gap, options.indent_size.saturating_sub(options.tab_width), options);
+            }
             if rebuilds_complex_gap(options, a_text) {
                 out.push_str(&rewrite_newlines(&gap, newline, a_text));
             } else {
                 out.push_str(&gap);
             }
-        } else if touched[k] {
+        } else if g.touched {
             let f_text = formatted_tokens.gap_text(&formatted, k);
-            let mut gap = if elastic[k]
+            let mut gap = if g.elastic
                 || rebuilds_complex_gap(options, a_text)
                 || normalize_line_endings(f_text, "\n") != normalize_line_endings(a_text, "\n")
             {
@@ -265,7 +289,7 @@ fn write_formatted_gaps(
             } else {
                 a_text.to_string()
             };
-            if k > 0 && trailing[k] && after_tokens.tokens[k - 1].1 == "}" {
+            if k > 0 && g.trailing && after_tokens.tokens[k - 1].1 == "}" {
                 let next = after_tokens.tokens.get(k).map(|t| t.1.as_str());
                 let next_is_do_while = next == Some("while") && closes_do_body(after_tokens, k - 1);
                 if next_is_do_while {
@@ -335,6 +359,24 @@ pub(crate) fn format_spans(text: &str, options: &FormatOptions, ranges: &[(usize
             let (s, e) = tokens.ranges[k];
             out.push_str(&text[s..e]);
         }
+    }
+    out
+}
+
+/// `gap` with every line after a line break `cols` columns less deep.
+fn outdent_lines(gap: &str, cols: usize, options: &FormatOptions) -> String {
+    let tab = options.tab_width.max(1);
+    let mut out = String::with_capacity(gap.len());
+    for (i, line) in gap.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let ws_len = if i == 0 { 0 } else { line.len() - line.trim_start_matches([' ', '\t']).len() };
+        let width = line[..ws_len].chars().fold(0, |c, ch| if ch == '\t' { c - c % tab + tab } else { c + 1 });
+        if ws_len > 0 {
+            out.push_str(&crate::indent::render_indent(width.saturating_sub(cols), options));
+        }
+        out.push_str(&line[ws_len..]);
     }
     out
 }

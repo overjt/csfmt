@@ -16788,3 +16788,15 @@ fn code_style_accessors_turned_into_blocks_shift_continuation_lines_from_a_new_l
         "csharp_style_expression_bodied_accessors = false:warning\ndotnet_diagnostic.IDE0027.severity = warning",
     );
 }
+
+#[test]
+fn code_style_expression_body_comment_lines_with_indent_size_tab() {
+    // `indent_size = tab`: the formatter indents by 4 columns (two tabs at tab_width 2),
+    // but the comment lines after a new `=>` and the expression after them are tab_width
+    // columns past the declaration. Verified with `dotnet format style` (SDK 10.0.401).
+    assert_code_style(
+        "class C\n{\n\tint A()\n\t{\n\t\t// one\n\t\treturn 1;\n\t}\n\n\t\tint B()\n\t\t{\n\t\t\t// two\n\t\t\treturn 2;\n\t\t}\n}\n",
+        "class C\n{\n\t\tint A() =>\n\t\t\t// one\n\t\t\t1;\n\n\t\tint B() =>\n\t\t\t// two\n\t\t\t2;\n}\n",
+        "indent_style = tab\ntab_width = 2\nindent_size = tab\ncsharp_style_expression_bodied_methods = true:warning",
+    );
+}

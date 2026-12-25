@@ -309,6 +309,7 @@ pub fn resolve_options_with_globals_and_sources(
 
     if indent_size_is_tab {
         options.indent_size = ROSLYN_INDENT_SIZE_FOR_TAB;
+        options.indent_size_is_tab = true;
     }
 
     ResolvedConfig { options, sources }
@@ -499,6 +500,7 @@ impl EditorConfigCache {
 
         if indent_size_is_tab {
             options.indent_size = ROSLYN_INDENT_SIZE_FOR_TAB;
+            options.indent_size_is_tab = true;
         }
 
         ResolvedConfig { options, sources }
@@ -913,6 +915,7 @@ mod tests {
         opts.apply_property("tab_width", "2");
         opts.apply_property("indent_size", "tab");
         assert_eq!(opts.indent_size, ROSLYN_INDENT_SIZE_FOR_TAB);
+        assert!(opts.indent_size_is_tab);
         assert_eq!(opts.indent_unit(), "    ");
     }
 
