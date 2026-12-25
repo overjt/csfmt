@@ -122,6 +122,8 @@ pub(crate) fn apply_expression_body_rules(
     mut tracker: Option<&mut ChangeTracker>,
 ) -> String {
     let mut current = source.to_string();
+    // The tree of `current`, parsed again only after a pass changed it.
+    let mut parse: Option<csfmt_syntax::Parse> = None;
     for pass in PASSES {
         if options.is_rule_disabled(pass.id, Some(pass.option)) {
             continue;
@@ -130,10 +132,14 @@ pub(crate) fn apply_expression_body_rules(
         if pref == ExpressionBodyPreference::Preserve {
             continue;
         }
+        let tree = parse.get_or_insert_with(|| parse_source(&current, options));
+        if !tree.errors().is_empty() {
+            return current;
+        }
         let next = if pass.target == Target::Lambda {
-            run_lambda_pass(&current, options, pref)
+            run_lambda_pass(&current, tree.syntax(), options, pref)
         } else {
-            run_pass(&current, options, pass.target, pref)
+            run_pass(&current, tree.syntax(), options, pass.target, pref)
         };
         let Some(next) = next else {
             continue;
@@ -143,6 +149,7 @@ pub(crate) fn apply_expression_body_rules(
                 t.record_rule(&current, &next, pass.id, pass.description);
             }
             current = next;
+            parse = None;
         }
     }
     current
@@ -170,40 +177,29 @@ struct Fix {
 
 fn run_pass(
     source: &str,
+    root: &SyntaxNode,
     options: &FormatOptions,
     target: Target,
     pref: ExpressionBodyPreference,
 ) -> Option<String> {
-    let parse = parse_source(source, options);
-    if !parse.errors().is_empty() {
-        return None;
-    }
-    let root = parse.syntax();
     let cx = Cx::new(source, root, options);
     let mut fixes: Vec<Fix> = Vec::new();
     // Declarations converted to a block body in this pass, by the start of their last token
     // (for the continuation lines of the next declaration).
     let mut blocks: Vec<BlockInfo> = Vec::new();
-    // The driver drops the diagnostics of declarations marked `[GeneratedCode]`.
-    let cst = crate::cst::CstIndex::build(root);
-    let ids: std::collections::HashMap<*const SyntaxNode, usize> =
-        cst.nodes.iter().enumerate().map(|(i, n)| (std::ptr::from_ref(n.node), i)).collect();
+    let generated = Generated::new(source, root);
     let mut parents: Vec<&SyntaxNode> = Vec::new();
     visit(root, &mut parents, &mut |node, parents| {
         if !matches_target(node, target) {
             return;
         }
-        if ids
-            .get(&std::ptr::from_ref(node))
-            .is_some_and(|&id| crate::style::in_generated_code_declaration(&cst, id))
-        {
+        if generated.as_ref().is_some_and(|g| g.covers(node)) {
             return;
         }
         let fix = if target == Target::Accessor {
             // An accessor marked `[GeneratedCode]` is not reported either.
             let generated = |accessor: &SyntaxNode| {
-                ids.get(&std::ptr::from_ref(accessor))
-                    .is_some_and(|&id| crate::style::has_generated_code_attribute(&cst, id))
+                generated.as_ref().is_some_and(|g| g.marks(accessor))
             };
             accessor_list_fix(&cx, node, parents, pref, &generated)
         } else if pref == ExpressionBodyPreference::False || fixes_error(&cx, node, target) {
@@ -252,6 +248,39 @@ fn run_pass(
         pinned.extend(f.pinned_original.iter().map(|&p| to_after(p)));
     }
     Some(format_fix_keeping(&after, options, &ranges, &pinned, &[], &outdented))
+}
+
+/// The driver drops the diagnostics of declarations marked `[GeneratedCode]`. The index of
+/// the tree that finds them is only built when the text names the attribute: a pass over a
+/// large multi-target project builds it for every file, target and diagnostic id.
+struct Generated<'a> {
+    cst: crate::cst::CstIndex<'a>,
+    ids: std::collections::HashMap<*const SyntaxNode, usize>,
+}
+
+impl<'a> Generated<'a> {
+    fn new(source: &str, root: &'a SyntaxNode) -> Option<Self> {
+        if !source.contains("GeneratedCode") {
+            return None;
+        }
+        let cst = crate::cst::CstIndex::build(root);
+        let ids = cst.nodes.iter().enumerate().map(|(i, n)| (std::ptr::from_ref(n.node), i)).collect();
+        Some(Generated { cst, ids })
+    }
+
+    /// `node` is, or is inside, a declaration marked `[GeneratedCode]`.
+    fn covers(&self, node: &SyntaxNode) -> bool {
+        self.ids
+            .get(&std::ptr::from_ref(node))
+            .is_some_and(|&id| crate::style::in_generated_code_declaration(&self.cst, id))
+    }
+
+    /// `node` itself is marked `[GeneratedCode]`.
+    fn marks(&self, node: &SyntaxNode) -> bool {
+        self.ids
+            .get(&std::ptr::from_ref(node))
+            .is_some_and(|&id| crate::style::has_generated_code_attribute(&self.cst, id))
+    }
 }
 
 fn visit<'a>(
@@ -1669,16 +1698,9 @@ struct LambdaEdit {
 /// `Formatter.Annotation`: the cleanup formats the whole lambda. Nested lambdas are fixed
 /// too (the fix-all forks the document per lambda), so a lambda's edits leave its body's
 /// tokens alone and the edits of the lambdas inside it fall between them.
-fn run_lambda_pass(source: &str, options: &FormatOptions, pref: ExpressionBodyPreference) -> Option<String> {
-    let parse = parse_source(source, options);
-    if !parse.errors().is_empty() {
-        return None;
-    }
-    let root = parse.syntax();
+fn run_lambda_pass(source: &str, root: &SyntaxNode, options: &FormatOptions, pref: ExpressionBodyPreference) -> Option<String> {
     let cx = Cx::new(source, root, options);
-    let cst = crate::cst::CstIndex::build(root);
-    let ids: std::collections::HashMap<*const SyntaxNode, usize> =
-        cst.nodes.iter().enumerate().map(|(i, n)| (std::ptr::from_ref(n.node), i)).collect();
+    let generated = Generated::new(source, root);
     let mut edits: Vec<LambdaEdit> = Vec::new();
     // The lambdas, from their first token to the end of their last token's trailing trivia.
     let mut formatted: Vec<(usize, usize)> = Vec::new();
@@ -1687,10 +1709,7 @@ fn run_lambda_pass(source: &str, options: &FormatOptions, pref: ExpressionBodyPr
         if node.kind() != SyntaxKind::LambdaExpression {
             return;
         }
-        if ids
-            .get(&std::ptr::from_ref(node))
-            .is_some_and(|&id| crate::style::in_generated_code_declaration(&cst, id))
-        {
+        if generated.as_ref().is_some_and(|g| g.covers(node)) {
             return;
         }
         let fix = if pref == ExpressionBodyPreference::False {
