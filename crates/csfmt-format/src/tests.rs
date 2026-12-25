@@ -16836,3 +16836,16 @@ fn code_style_rebuilt_gaps_keep_the_line_breaks_of_directives() {
         "indent_style = tab\nend_of_line = crlf\ncsharp_style_expression_bodied_methods = false:warning",
     );
 }
+
+#[test]
+fn code_style_expression_bodied_to_block_keeps_a_blank_line_already_after_it() {
+    // The `;`'s line break goes before the new `}`: when the next member's leading trivia
+    // is already one blank line, the gap is left as written (LF in a CRLF file); with no
+    // blank line or more than one, it is rebuilt with end_of_line. Verified with
+    // `dotnet format style` (SDK 10.0.401).
+    assert_code_style(
+        "class C\n{\n    int A() => 1;\n\n\n    int B() => 2;\n\n    int D() => 3;\n\n\n\n    int E() => 4;\n    int F;\n}\n",
+        "class C\n{\n    int A()\r\n    {\r\n        return 1;\r\n    }\n\n    int B()\r\n    {\r\n        return 2;\r\n    }\r\n\r\n    int D()\r\n    {\r\n        return 3;\r\n    }\r\n\r\n    int E()\r\n    {\r\n        return 4;\r\n    }\r\n\r\n    int F;\n}\n",
+        "end_of_line = crlf\ncsharp_style_expression_bodied_methods = false:warning",
+    );
+}

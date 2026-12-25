@@ -1558,6 +1558,15 @@ fn gap_after_member_close(cx: &Cx<'_>, next: &SyntaxToken, member_indent: usize)
         }
         // A directive keeps its lines: the `}` gets its own.
         Some(_) => Some(format!("{nl}{}", trivia_text(leading))),
+        // The `;`'s line break goes before the new `}`: a blank line already there, with
+        // nothing else, is left as written (an LF stays LF in a CRLF file).
+        None if matches!(
+            leading.iter().map(|t| t.kind).collect::<Vec<_>>()[..],
+            [SyntaxKind::EndOfLine, SyntaxKind::EndOfLine] | [SyntaxKind::EndOfLine, SyntaxKind::EndOfLine, SyntaxKind::Whitespace]
+        ) =>
+        {
+            Some(trivia_text(leading))
+        }
         None => Some(format!("{nl}{nl}{indentation}")),
     }
 }
