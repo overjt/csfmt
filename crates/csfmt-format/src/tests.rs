@@ -12817,6 +12817,20 @@ fn root_expression_bodied_methods_false() {
 }
 
 #[test]
+fn root_expression_bodied_to_block_rebuilds_comment_gaps_with_tabs() {
+    // With tabs, the formatted gap before a converted member that holds a comment is
+    // rebuilt (`ComplexTrivia.ShouldFormat`): its line breaks become end_of_line's. Verified
+    // with `dotnet format style` (SDK 10.0.401).
+    let input = "class C\n{\n\tint A()\n\t{\n\t\treturn 1;\n\t}\n\n\t/// <summary>Doc.</summary>\n\tint B() => 2;\n\n\t// comment\n\tint D() => 3;\n\t/// <summary>Doc.</summary>\n\tint E() => 4;\n}\n";
+    let expected = "class C\n{\n\tint A()\n\t{\n\t\treturn 1;\n\t}\r\n\r\n\t/// <summary>Doc.</summary>\n\tint B()\r\n\t{\r\n\t\treturn 2;\r\n\t}\r\n\r\n\t// comment\r\n\tint D()\r\n\t{\r\n\t\treturn 3;\r\n\t}\r\n\r\n\t/// <summary>Doc.</summary>\n\tint E()\r\n\t{\r\n\t\treturn 4;\r\n\t}\r\n}\n";
+    assert_code_style(
+        input,
+        expected,
+        "indent_style = tab\nend_of_line = crlf\ncsharp_style_expression_bodied_methods = false:warning",
+    );
+}
+
+#[test]
 fn root_expression_bodied_properties_indexers_and_accessors() {
     let input = r#"class Box
 {
@@ -16566,5 +16580,310 @@ fn code_style_block_body_for_top_level_local_function() {
         "int Bar(int x) => x;\nvar y = 1;\n",
         "int Bar(int x)\n{\n    return x;\n}\n\nvar y = 1;\n",
         editorconfig,
+    );
+}
+
+#[test]
+fn code_style_lambda_blocks_of_one_return_or_throw_become_expressions() {
+    // IDE0053 `true`: `TryConvertToExpressionBody`, then the whole lambda is formatted
+    // (`Formatter.Annotation`). The `;`'s trailing comment goes with it.
+    assert_code_style(
+        r#"using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+
+public class C
+{
+    int field;
+    public void M(List<int> xs)
+    {
+        var a = xs.Where(x => { return x > 1; });
+        var b = xs.Select(x =>
+        {
+            return x * 2;
+        });
+        Func<int> f = () => { throw new InvalidOperationException(); };
+        Func<int, int> g = x =>
+        {
+            // a comment
+            return x + 1;
+        };
+        Func<int, int> h = x =>
+        {
+            return x + 1; // trailing
+        };
+        var c = xs.Select(x => { return xs.Select(y => { return y + x; }).Sum(); });
+        var e = new { P = (Func<int>)(() =>
+            {
+                return 1;
+            }) };
+        Task.Run(async () =>
+        {
+            return await Task.FromResult(1);
+        });
+        var k = xs.Select(x =>
+        {
+            return x
+                + 1;
+        });
+        var m = xs.Select(x => {
+            return ((object) x).ToString();
+        }
+        );
+    }
+}
+"#,
+        r#"using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+
+public class C
+{
+    int field;
+    public void M(List<int> xs)
+    {
+        var a = xs.Where(x => x > 1);
+        var b = xs.Select(x => x * 2);
+        Func<int> f = () => throw new InvalidOperationException();
+        Func<int, int> g = x =>
+            // a comment
+            x + 1;
+        Func<int, int> h = x => x + 1;
+        var c = xs.Select(x => xs.Select(y => y + x).Sum());
+        var e = new { P = (Func<int>)(() => 1) };
+        Task.Run(async () => await Task.FromResult(1));
+        var k = xs.Select(x => x
+                + 1);
+        var m = xs.Select(x => ((object)x).ToString());
+    }
+}
+"#,
+        "csharp_style_expression_bodied_lambdas = true:warning\ndotnet_diagnostic.IDE0053.severity = warning",
+    );
+}
+
+#[test]
+fn code_style_lambda_blocks_of_one_expression_statement_are_left() {
+    // dotnet converts `() => { F(); }` unless `SpeculationAnalyzer` finds that an overload
+    // taking a value-returning delegate would be picked: semantic, so csfmt leaves it.
+    let input = "using System;\nclass C\n{\n    void M()\n    {\n        Action d = () => { Console.WriteLine(); };\n    }\n}\n";
+    assert_code_style(input, input, "csharp_style_expression_bodied_lambdas = true:warning");
+}
+
+#[test]
+fn code_style_lambda_throw_expressions_become_blocks() {
+    // IDE0053 `false` on `=> throw`: the braces align with the first token on the lambda's
+    // line, also inside a one-line object initializer (only the lambda is formatted). The
+    // `{`'s `ElasticCarriageReturnLineFeed` stays a hard `\r\n` when the `throw`'s own
+    // indentation is already right. Other expression bodies need the delegate type and are
+    // left.
+    assert_code_style(
+        r#"using System;
+using System.Collections.Generic;
+using System.Linq;
+
+public class Opts { public Func<int, bool>? Q { get; set; } public int Mode { get; set; } }
+
+public class C
+{
+    public void M(List<int> xs)
+    {
+        Func<int> f = () => throw new InvalidOperationException();
+        var o = new Opts { Mode = 1, Q = _ => throw new InvalidOperationException("called") };
+        var o2 = new Opts
+        {
+            Q = _ => throw new InvalidOperationException("called"),
+            Mode = 2,
+        };
+        Run(x => throw new Exception());
+        Run(
+            x => throw new Exception(),
+            1);
+        Run(x =>
+            throw new Exception());
+        Func<int, int> g = x => /* c */ throw new Exception();
+        if (xs.Any(x => throw new Exception())) { }
+    }
+
+    void Run(Func<int, int> f, int a = 0) { }
+}
+"#,
+        "using System;\nusing System.Collections.Generic;\nusing System.Linq;\n\npublic class Opts { public Func<int, bool>? Q { get; set; } public int Mode { get; set; } }\n\npublic class C\n{\n    public void M(List<int> xs)\n    {\n        Func<int> f = () =>\n        {\n            throw new InvalidOperationException();\n        };\n        var o = new Opts { Mode = 1, Q = _ =>\n        {\n            throw new InvalidOperationException(\"called\");\n        }\n        };\n        var o2 = new Opts\n        {\n            Q = _ =>\n            {\n                throw new InvalidOperationException(\"called\");\n            },\n            Mode = 2,\n        };\n        Run(x =>\n        {\n            throw new Exception();\n        });\n        Run(\n            x =>\n            {\n                throw new Exception();\n            },\n            1);\n        Run(x =>\n        {\r\n            throw new Exception();\n        });\n        Func<int, int> g = x => /* c */\n        {\n            throw new Exception();\n        };\n        if (xs.Any(x =>\n        {\n            throw new Exception();\n        })) { }\n    }\n\n    void Run(Func<int, int> f, int a = 0) { }\n}\n",
+        "csharp_style_expression_bodied_lambdas = false:warning\ndotnet_diagnostic.IDE0053.severity = warning",
+    );
+    let input = "using System;\nclass C\n{\n    Func<int, int> h = x => x + 1;\n}\n";
+    assert_code_style(input, input, "csharp_style_expression_bodied_lambdas = false:warning");
+}
+
+#[test]
+fn code_style_lambda_expression_bodies_keep_comments_and_layout() {
+    // Comments before the `return` go with the expression; a comment after `{` or `return`
+    // stays; the `;`'s and `}`'s comments go. Multi-line expressions are formatted with the
+    // lambda; `#pragma` lines leave the lambda alone. Expected: dotnet format style.
+    let input = "using System;\nusing System.Collections.Generic;\nusing System.Linq;\nusing System.Threading.Tasks;\n\npublic class P { public int A { get; set; } public int B { get; set; } }\n\npublic class C\n{\n    public void M(List<int> xs)\n    {\n        var a1 = xs.Select(x => { /* c1 */ return x; });\n        var a2 = xs.Select(x =>\n        {\n            return x; // t2\n        });\n        var a3 = xs.Select(x =>\n        {\n            /* c3 */ return x;\n        });\n        var a4 = xs.Select(x =>\n        {\n            return /* c4 */ x;\n        });\n        var a5 = xs.Select(x =>\n        {\n            return x;\n            // after\n        });\n        var a6 = xs.Select(static x => { return x; });\n        var a7 = xs.Select(int (x) => { return x; });\n        var a8 = xs.Select(x => {\n            return new P\n            {\n                A = x,\n                B = 2,\n            };\n        });\n        var a9 = xs.Select(x =>\n        {\n            return x switch\n            {\n                1 => \"one\",\n                _ => \"other\",\n            };\n        });\n        var a10 = xs.Where(x => { return x > 1; }).Select(x =>\n                {\n                    return x;\n                })\n            .ToList();\n        var a11 = xs.Select(x =>\n        {\n#pragma warning disable CS0168\n            return x;\n#pragma warning restore CS0168\n        });\n        var a12 = xs.Select(x =>\n        {\n            return x;\n        }\n        ).Select(y => { return y; } );\n        Func<Task<int>> f = async () => { return await Task.FromResult(1); };\n        var a13 = xs.Select(x =>\n                            {\n                                return x\n                                    + 1;\n                            });\n        Func<int, Func<int, int>> curry = x => { return y => { return x + y; }; };\n    }\n}\n";
+    let on = "csharp_style_expression_bodied_lambdas = true:warning\ndotnet_diagnostic.IDE0053.severity = warning";
+    assert_code_style(input, "using System;\nusing System.Collections.Generic;\nusing System.Linq;\nusing System.Threading.Tasks;\n\npublic class P { public int A { get; set; } public int B { get; set; } }\n\npublic class C\n{\n    public void M(List<int> xs)\n    {\n        var a1 = xs.Select(x => x);\n        var a2 = xs.Select(x => x);\n        var a3 = xs.Select(x =>\n            /* c3 */ x);\n        var a4 = xs.Select(x => x);\n        var a5 = xs.Select(x => x);\n        var a6 = xs.Select(static x => x);\n        var a7 = xs.Select(int (x) => x);\n        var a8 = xs.Select(x => new P\n        {\n            A = x,\n            B = 2,\n        });\n        var a9 = xs.Select(x => x switch\n            {\n                1 => \"one\",\n                _ => \"other\",\n            });\n        var a10 = xs.Where(x => x > 1).Select(x => x)\n            .ToList();\n        var a11 = xs.Select(x =>\n        {\n#pragma warning disable CS0168\n            return x;\n#pragma warning restore CS0168\n        });\n        var a12 = xs.Select(x => x).Select(y => y);\n        Func<Task<int>> f = async () => await Task.FromResult(1);\n        var a13 = xs.Select(x => x\n                                    + 1);\n        Func<int, Func<int, int>> curry = x => y => x + y;\n    }\n}\n", on);
+    let single = "csharp_style_expression_bodied_lambdas = when_on_single_line:warning\ndotnet_diagnostic.IDE0053.severity = warning";
+    assert_code_style(input, "using System;\nusing System.Collections.Generic;\nusing System.Linq;\nusing System.Threading.Tasks;\n\npublic class P { public int A { get; set; } public int B { get; set; } }\n\npublic class C\n{\n    public void M(List<int> xs)\n    {\n        var a1 = xs.Select(x => x);\n        var a2 = xs.Select(x => x);\n        var a3 = xs.Select(x =>\n            /* c3 */ x);\n        var a4 = xs.Select(x => x);\n        var a5 = xs.Select(x => x);\n        var a6 = xs.Select(static x => x);\n        var a7 = xs.Select(int (x) => x);\n        var a8 = xs.Select(x => {\n            return new P\n            {\n                A = x,\n                B = 2,\n            };\n        });\n        var a9 = xs.Select(x =>\n        {\n            return x switch\n            {\n                1 => \"one\",\n                _ => \"other\",\n            };\n        });\n        var a10 = xs.Where(x => x > 1).Select(x => x)\n            .ToList();\n        var a11 = xs.Select(x =>\n        {\n#pragma warning disable CS0168\n            return x;\n#pragma warning restore CS0168\n        });\n        var a12 = xs.Select(x => x).Select(y => y);\n        Func<Task<int>> f = async () => await Task.FromResult(1);\n        var a13 = xs.Select(x =>\n                            {\n                                return x\n                                    + 1;\n                            });\n        Func<int, Func<int, int>> curry = x => y => x + y;\n    }\n}\n", single);
+    // K&R braces and tabs: the next statement keeps its own indentation.
+    let knr = "csharp_style_expression_bodied_lambdas = true:warning\ndotnet_diagnostic.IDE0053.severity = warning\ncsharp_new_line_before_open_brace = none\nindent_style = tab";
+    assert_code_style(input, "using System;\nusing System.Collections.Generic;\nusing System.Linq;\nusing System.Threading.Tasks;\n\npublic class P { public int A { get; set; } public int B { get; set; } }\n\npublic class C\n{\n    public void M(List<int> xs)\n    {\n        var a1 = xs.Select(x => x);\n        var a2 = xs.Select(x => x);\n        var a3 = xs.Select(x =>\n\t\t\t/* c3 */ x);\n        var a4 = xs.Select(x => x);\n        var a5 = xs.Select(x => x);\n        var a6 = xs.Select(static x => x);\n        var a7 = xs.Select(int (x) => x);\n        var a8 = xs.Select(x => new P {\n\t\t\tA = x,\n\t\t\tB = 2,\n\t\t});\n        var a9 = xs.Select(x => x switch {\n\t\t\t1 => \"one\",\n\t\t\t_ => \"other\",\n\t\t});\n        var a10 = xs.Where(x => x > 1).Select(x => x)\n            .ToList();\n        var a11 = xs.Select(x =>\n        {\n#pragma warning disable CS0168\n            return x;\n#pragma warning restore CS0168\n        });\n        var a12 = xs.Select(x => x).Select(y => y);\n        Func<Task<int>> f = async () => await Task.FromResult(1);\n        var a13 = xs.Select(x => x\n\t\t\t\t\t\t\t\t\t+ 1);\n        Func<int, Func<int, int>> curry = x => y => x + y;\n    }\n}\n", knr);
+}
+
+#[test]
+fn code_style_expression_bodied_property_rebuilds_the_gap_after_its_semicolon() {
+    // `Update` gives the new `;` the return's `;` trailing trivia without line breaks (the
+    // space before `}`) and the declaration's: the cleanup removes that space and rebuilds
+    // the whole gap to the next member with end_of_line. A method's `;` ends its line: its
+    // gap is kept. Verified with `dotnet format style` (SDK 10.0.401).
+    assert_code_style(
+        "class C\n{\n    int x;\n\n    public int P\n    {\n        get { return x; }\n    }\n\n    public int Q { get; set; }\n\n    public int M()\n    {\n        return x;\n    }\n\n    public int O { get; set; }\n}\n",
+        "class C\n{\n    int x;\n\n    public int P => x;\r\n\r\n    public int Q { get; set; }\n\n    public int M() => x;\n\n    public int O { get; set; }\n}\n",
+        "end_of_line = crlf\ncsharp_style_expression_bodied_methods = true:warning\ncsharp_style_expression_bodied_properties = true:warning",
+    );
+}
+
+#[test]
+fn code_style_expression_bodied_to_block_after_a_new_close_brace_keeps_attribute_lines() {
+    // A member after the new `}` of the member before it (on that `}`'s line in the fixed
+    // tree): only the continuation lines of its signature move with the `}`, and their gaps,
+    // rebuilt, take end_of_line. Its attribute lines and the line after them keep their
+    // place and their line breaks. Verified with `dotnet format style` (SDK 10.0.401).
+    assert_code_style(
+        "class C\n{\n\tpublic void A() => B(1);\n\t[Fact]\n\tpublic void D() => B(2);\n\tpublic void E() => B(3);\n\tpublic void F(\n\t\tint x) => B(4);\n\tpublic void G() => B(5);\n\t[Fact]\n\tpublic void H(\n\t\tint x) => B(6);\n\tpublic void I() => B(5);\n\t[Fact] public void J(\n\t\tint x) => B(6);\n\tpublic void K() => B(5);\n\t[Fact]\n\t[Theory]\n\tpublic void L(\n\t\tint x) => B(6);\n\tvoid B(int i) { }\n}\n",
+        "class C\n{\n\tpublic void A()\r\n\t{\r\n\t\tB(1);\r\n\t}\r\n\r\n\t[Fact]\n\tpublic void D()\r\n\t{\r\n\t\tB(2);\r\n\t}\r\n\r\n\tpublic void E()\r\n\t{\r\n\t\tB(3);\r\n\t}\r\n\r\n\tpublic void F(\r\n\t\t\tint x)\r\n\t{\r\n\t\tB(4);\r\n\t}\r\n\r\n\tpublic void G()\r\n\t{\r\n\t\tB(5);\r\n\t}\r\n\r\n\t[Fact]\n\tpublic void H(\r\n\t\t\tint x)\r\n\t{\r\n\t\tB(6);\r\n\t}\r\n\r\n\tpublic void I()\r\n\t{\r\n\t\tB(5);\r\n\t}\r\n\r\n\t[Fact]\r\n\tpublic void J(\r\n\t\t\tint x)\r\n\t{\r\n\t\tB(6);\r\n\t}\r\n\r\n\tpublic void K()\r\n\t{\r\n\t\tB(5);\r\n\t}\r\n\r\n\t[Fact]\n\t[Theory]\n\tpublic void L(\r\n\t\t\tint x)\r\n\t{\r\n\t\tB(6);\r\n\t}\r\n\r\n\tvoid B(int i) { }\n}\n",
+        "indent_style = tab\nend_of_line = crlf\ncsharp_style_expression_bodied_methods = false:warning",
+    );
+}
+
+#[test]
+fn code_style_accessors_turned_into_blocks_after_a_block_accessor_get_a_blank_line() {
+    // After an accessor whose body is a block, new or not, a new block accessor gets a blank
+    // line, unless a comment is in the way.
+    assert_code_style(
+        "public class C\n{\n    int x;\n    public int A1 { get { return x; } set => x = value; }\n\n    public int A2\n    {\n        get { return x; }\n        set => x = value;\n    }\n\n    public int A4\n    {\n        get\n        {\n            return x;\n        }\n        set => x = value;\n    }\n\n    public int A5\n    {\n        set => x = value;\n        get { return x; }\n    }\n\n    public int A6\n    {\n        get { return x; }\n        // comment\n        set => x = value;\n    }\n\n    public int A7\n    {\n        get { return x; }\n\n        set => x = value;\n    }\n}\n",
+        "public class C\n{\n    int x;\n    public int A1\n    {\n        get { return x; }\n\n        set\n        {\n            x = value;\n        }\n    }\n\n    public int A2\n    {\n        get { return x; }\n\n        set\n        {\n            x = value;\n        }\n    }\n\n    public int A4\n    {\n        get\n        {\n            return x;\n        }\n\n        set\n        {\n            x = value;\n        }\n    }\n\n    public int A5\n    {\n        set\n        {\n            x = value;\n        }\n\n        get { return x; }\n    }\n\n    public int A6\n    {\n        get { return x; }\n        // comment\n        set\n        {\n            x = value;\n        }\n    }\n\n    public int A7\n    {\n        get { return x; }\n\n        set\n        {\n            x = value;\n        }\n    }\n}\n",
+        "csharp_style_expression_bodied_accessors = false:warning\ndotnet_diagnostic.IDE0027.severity = warning",
+    );
+}
+
+#[test]
+fn code_style_accessors_turned_into_blocks_after_a_new_close_brace_shift_their_continuation_lines() {
+    // In the fixed tree, an accessor that follows a new `}` on its line hangs from it: its
+    // continuation lines move by the `}`'s column. Not after a blank line or an old block.
+    assert_code_style(
+        "public class C\n{\n    int x;\n    public int R2\n    {\n        get => x;\n        set => x = value > 0\n         ? value\n         : 0;\n    }\n\n    public int R3\n    {\n        get => x;\n      set => x = value > 0\n                    ? value\n                    : 0;\n    }\n\n    public int R4\n    {\n        get => x;   \n        set => x = value > 0\n                    ? value\n                    : 0;\n    }\n\n    public int R5\n    {\n        get { return x; }\n        set => x = value > 0\n                    ? value\n                    : 0;\n    }\n\n    public int R6\n    {\n        get => x; // c\n        set => x = value > 0\n                    ? value\n                    : 0;\n    }\n\n    public int R7\n    {\n        get => x\n            + 1;\n        set => x = value > 0\n                    ? value\n                    : 0;\n    }\n}\n",
+        "public class C\n{\n    int x;\n    public int R2\n    {\n        get\n        {\n            return x;\n        }\n\n        set\n        {\n            x = value > 0\n                 ? value\n                 : 0;\n        }\n    }\n\n    public int R3\n    {\n        get\n        {\n            return x;\n        }\n\n        set\n        {\n            x = value > 0\n                            ? value\n                            : 0;\n        }\n    }\n\n    public int R4\n    {\n        get\n        {\n            return x;\n        }\n\n        set\n        {\n            x = value > 0\n                            ? value\n                            : 0;\n        }\n    }\n\n    public int R5\n    {\n        get { return x; }\n\n        set\n        {\n            x = value > 0\n                    ? value\n                    : 0;\n        }\n    }\n\n    public int R6\n    {\n        get\n        {\n            return x; // c\n        }\n\n        set\n        {\n            x = value > 0\n                            ? value\n                            : 0;\n        }\n    }\n\n    public int R7\n    {\n        get\n        {\n            return x\n            + 1;\n        }\n\n        set\n        {\n            x = value > 0\n                            ? value\n                            : 0;\n        }\n    }\n}\n",
+        "csharp_style_expression_bodied_accessors = false:warning\ndotnet_diagnostic.IDE0027.severity = warning",
+    );
+}
+
+#[test]
+fn code_style_accessors_turned_into_blocks_shift_continuation_lines_from_a_new_line_arrow() {
+    assert_code_style(
+        "public class C\n{\n    int x;\n    public int P\n    {\n        get => x;\n        set\n            => x = value > 0\n                ? value\n                : 0;\n    }\n\n    public int Q\n    {\n        set\n            => x = value > 0\n                ? value\n                : 0;\n    }\n\n    public int R\n    {\n        get => x\n            + 1;\n        set => x = value > 0\n                    ? value\n                    : 0;\n    }\n\n    class D\n    {\n        public int S\n        {\n            get => 1;\n            set => _ = value > 0\n                        ? value\n                        : 0;\n        }\n    }\n}\n",
+        "public class C\n{\n    int x;\n    public int P\n    {\n        get\n        {\n            return x;\n        }\n\n        set\n        {\n            x = value > 0\n                        ? value\n                        : 0;\n        }\n    }\n\n    public int Q\n    {\n        set\n        {\n            x = value > 0\n                        ? value\n                        : 0;\n        }\n    }\n\n    public int R\n    {\n        get\n        {\n            return x\n            + 1;\n        }\n\n        set\n        {\n            x = value > 0\n                            ? value\n                            : 0;\n        }\n    }\n\n    class D\n    {\n        public int S\n        {\n            get\n            {\n                return 1;\n            }\n\n            set\n            {\n                _ = value > 0\n                                    ? value\n                                    : 0;\n            }\n        }\n    }\n}\n",
+        "csharp_style_expression_bodied_accessors = false:warning\ndotnet_diagnostic.IDE0027.severity = warning",
+    );
+}
+
+#[test]
+fn code_style_expression_body_comment_lines_with_indent_size_tab() {
+    // `indent_size = tab`: the formatter indents by 4 columns (two tabs at tab_width 2),
+    // but the comment lines after a new `=>` and the expression after them are tab_width
+    // columns past the declaration. Verified with `dotnet format style` (SDK 10.0.401).
+    assert_code_style(
+        "class C\n{\n\tint A()\n\t{\n\t\t// one\n\t\treturn 1;\n\t}\n\n\t\tint B()\n\t\t{\n\t\t\t// two\n\t\t\treturn 2;\n\t\t}\n}\n",
+        "class C\n{\n\t\tint A() =>\n\t\t\t// one\n\t\t\t1;\n\n\t\tint B() =>\n\t\t\t// two\n\t\t\t2;\n}\n",
+        "indent_style = tab\ntab_width = 2\nindent_size = tab\ncsharp_style_expression_bodied_methods = true:warning",
+    );
+}
+
+#[test]
+fn code_style_expression_bodied_accessor_after_a_block_accessor_gets_a_blank_line() {
+    // An accessor converted to an expression body after one whose block body stays gets a
+    // blank line before it (also from the same line), unless a comment is between them.
+    // Verified with `dotnet format style` (SDK 10.0.401).
+    assert_code_style(
+        "class C\n{\n    int p;\n    public int A\n    {\n        set\n        {\n            p = value;\n            p++;\n        }\n        get\n        {\n            return p;\n        }\n    }\n    public int D\n    {\n        set\n        {\n            p = value;\n            p++;\n        }\n        // c\n        get\n        {\n            return p;\n        }\n    }\n    public int E\n    {\n        set\n        {\n            p = value;\n            p++;\n        }\n\n        get\n        {\n            return p;\n        }\n    }\n    public int F\n    {\n        set { p = value; p++; } get\n        {\n            return p;\n        }\n    }\n}\n",
+        "class C\n{\n    int p;\n    public int A\n    {\n        set\n        {\n            p = value;\n            p++;\n        }\n\n        get => p;\n    }\n    public int D\n    {\n        set\n        {\n            p = value;\n            p++;\n        }\n        // c\n        get\n        // c\n        => p;\n    }\n    public int E\n    {\n        set\n        {\n            p = value;\n            p++;\n        }\n\n        get => p;\n    }\n    public int F\n    {\n        set { p = value; p++; }\n\n        get => p;\n    }\n}\n",
+        "csharp_style_expression_bodied_accessors = true:warning",
+    );
+}
+
+#[test]
+fn code_style_pinned_gaps_the_formatter_reindents_take_end_of_line() {
+    // A gap the fix lays out keeps its line breaks only while the cleanup leaves it alone:
+    // reindented (spaces to tabs here), it is rebuilt with end_of_line. Verified with
+    // `dotnet format style` (SDK 10.0.401).
+    assert_code_style(
+        "class C\n{\n    int p;\n    public int A\n    {\n        set\n        {\n            p = value;\n            p++;\n        }\n        get\n        {\n            return p;\n        }\n    }\n    public int D\n    {\n        set\n        {\n            p = value;\n            p++;\n        }\n        // c\n        get\n        {\n            return p;\n        }\n    }\n    public int E\n    {\n        set\n        {\n            p = value;\n            p++;\n        }\n\n        get\n        {\n            return p;\n        }\n    }\n    public int F\n    {\n        set { p = value; p++; } get\n        {\n            return p;\n        }\n    }\n}\n",
+        "class C\n{\n    int p;\n    public int A\r\n\t{\r\n\t\tset\r\n\t\t{\r\n\t\t\tp = value;\r\n\t\t\tp++;\r\n\t\t}\r\n\r\n\t\tget => p;\r\n\t}\r\n\tpublic int D\r\n\t{\r\n\t\tset\r\n\t\t{\r\n\t\t\tp = value;\r\n\t\t\tp++;\r\n\t\t}\r\n\t\t// c\r\n\t\tget\r\n\t\t// c\r\n\t\t=> p;\r\n\t}\r\n\tpublic int E\r\n\t{\r\n\t\tset\r\n\t\t{\r\n\t\t\tp = value;\r\n\t\t\tp++;\r\n\t\t}\r\n\r\n\t\tget => p;\r\n\t}\r\n\tpublic int F\r\n\t{\r\n\t\tset { p = value; p++; }\r\n\r\n\t\tget => p;\r\n\t}\n}\n",
+        "indent_style = tab\nend_of_line = crlf\ncsharp_style_expression_bodied_accessors = true:warning",
+    );
+}
+
+#[test]
+fn code_style_rebuilt_gaps_keep_the_line_breaks_of_directives() {
+    // A rebuilt gap takes end_of_line, but its directive lines, like its documentation
+    // comment lines, are structured trivia and keep their own line breaks. Verified with
+    // `dotnet format style` (SDK 10.0.401).
+    assert_code_style(
+        "class C\n{\n\tint A()\n\t{\n\t\treturn 1;\n\t}\n\n#if true\n\t// c\n\tint B() => 2;\n#endif\n\n#region R\n\t/// <summary>D</summary>\n\tint E() => 3;\n#endregion\n}\n",
+        "class C\n{\n\tint A()\n\t{\n\t\treturn 1;\n\t}\r\n\r\n#if true\n\t// c\r\n\tint B()\r\n\t{\r\n\t\treturn 2;\r\n\t}\r\n#endif\n\r\n\t#region R\n\t/// <summary>D</summary>\n\tint E()\r\n\t{\r\n\t\treturn 3;\r\n\t}\r\n\t#endregion\n}\n",
+        "indent_style = tab\nend_of_line = crlf\ncsharp_style_expression_bodied_methods = false:warning",
+    );
+}
+
+#[test]
+fn code_style_expression_bodied_to_block_keeps_a_blank_line_already_after_it() {
+    // The `;`'s line break goes before the new `}`: when the next member's leading trivia
+    // is already one blank line, the gap is left as written (LF in a CRLF file); with no
+    // blank line or more than one, it is rebuilt with end_of_line. Verified with
+    // `dotnet format style` (SDK 10.0.401).
+    assert_code_style(
+        "class C\n{\n    int A() => 1;\n\n\n    int B() => 2;\n\n    int D() => 3;\n\n\n\n    int E() => 4;\n    int F;\n}\n",
+        "class C\n{\n    int A()\r\n    {\r\n        return 1;\r\n    }\n\n    int B()\r\n    {\r\n        return 2;\r\n    }\r\n\r\n    int D()\r\n    {\r\n        return 3;\r\n    }\r\n\r\n    int E()\r\n    {\r\n        return 4;\r\n    }\r\n\r\n    int F;\n}\n",
+        "end_of_line = crlf\ncsharp_style_expression_bodied_methods = false:warning",
+    );
+}
+
+#[test]
+fn code_style_expression_body_keeps_blank_lines_among_moved_comments() {
+    // The statement's leading comments move after the new `=>` with their blank lines
+    // (between them, after the `{` and before the expression). Verified with
+    // `dotnet format style` (SDK 10.0.401).
+    assert_code_style(
+        "class C\n{\n    void A()\n    {\n        // a\n        // b\n\n        B();\n    }\n\n    void D()\n    {\n        // a\n\n        // b\n        B();\n    }\n\n    void E()\n    {\n\n        // a\n        B();\n    }\n\n    int F()\n    {\n        // a\n\n\n        return 1;\n    }\n\n    void B() { }\n}\n",
+        "class C\n{\n    void A() =>\n        // a\n        // b\n\n        B();\n\n    void D() =>\n        // a\n\n        // b\n        B();\n\n    void E() =>\n\n        // a\n        B();\n\n    int F() =>\n        // a\n\n\n        1;\n\n    void B() { }\n}\n",
+        "csharp_style_expression_bodied_methods = true:warning",
+    );
+}
+
+#[test]
+fn code_style_local_function_to_block_keeps_its_line_break_after_the_new_close_brace() {
+    // The `;`'s line break ends the new `}`'s line: with the next statement's leading
+    // trivia it makes the gap, which gets a blank line only with fewer than two line breaks
+    // (a blank line before a comment stays, a comment right after the `;` gets none).
+    // Verified with `dotnet format style` (SDK 10.0.401).
+    assert_code_style(
+        "class C\n{\n    void M()\n    {\n        int A() => 1;\n        int x = 1;\n        int B() => 2;\n\n        x++;\n        int D() => 3;\n\n        // c\n        x++;\n        int E() => 4;\n        // d\n        x++;\n        int F() => 5; // t\n        x++;\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        int A()\n        {\n            return 1;\n        }\n\n        int x = 1;\n        int B()\n        {\n            return 2;\n        }\n\n        x++;\n        int D()\n        {\n            return 3;\n        }\n\n        // c\n        x++;\n        int E()\n        {\n            return 4;\n        }\n        // d\n        x++;\n        int F()\n        {\n            return 5; // t\n        }\n\n        x++;\n    }\n}\n",
+        "csharp_style_expression_bodied_local_functions = false:warning",
+    );
+}
+
+#[test]
+fn code_style_tab_comment_gaps_inside_an_initializer_are_left_as_written() {
+    // With tabs, a formatted gap with a comment is rebuilt with end_of_line before a member
+    // (`// c`), but not before a token of an initializer, whose lines the formatter leaves as
+    // written: the line breaks after `// a`, `// own` and `// b` stay LF. Verified with
+    // `dotnet format style` (SDK 10.0.401).
+    assert_code_style(
+        "using System.Collections.Generic;\nclass C\n{\n\t// c\n\tList<int> M() => new List<int>{\n\t\t   1,  // a\n\t\t   // own\n\t\t   2   // b\n\t\t\t};\n}\n",
+        "using System.Collections.Generic;\nclass C\n{\r\n\t// c\r\n\tList<int> M()\r\n\t{\r\n\t\treturn new List<int>{\n\t\t   1,  // a\n\t\t   // own\n\t\t   2   // b\n\t\t\t};\r\n\t}\r\n}\n",
+        "indent_style = tab\nend_of_line = crlf\ncsharp_style_expression_bodied_methods = false:warning",
     );
 }

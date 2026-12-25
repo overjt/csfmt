@@ -8,14 +8,19 @@
 //! diagnostic id at a time (a fix-all over the document, then the code-action cleanup), so
 //! each id is one pass over the current text, in id order.
 //!
-//! The lambda rule (IDE0053) is not applied: both directions need the semantic model
-//! (the lambda's delegate type, `SpeculationAnalyzer`).
+//! IDE0053 (lambdas, `UseExpressionBodyForLambda*`) is applied where syntax decides it: a
+//! block of one `return expr;` or `throw expr;` becomes an expression body, and `=> throw
+//! expr` becomes a block. The other conversions need the semantic model: a block of one
+//! expression statement may change overload resolution (`SpeculationAnalyzer`), and an
+//! expression body becomes `return expr;` or `expr;` by the delegate's return type, and is
+//! not converted at all for an expression tree. Those are left, and IDE0053 stays among the
+//! diagnostics csfmt names as not fixed (`--dotnet-fallback` hands them to dotnet).
 
 use csfmt_config::{ExpressionBodyPreference, FormatOptions, IndentStyle, Severity};
 use csfmt_syntax::{SyntaxKind, SyntaxNode, SyntaxToken, SyntaxTrivia};
 
 use crate::changes::ChangeTracker;
-use crate::code_style::{fallback_newline, format_fix, new_token};
+use crate::code_style::{fallback_newline, format_fix_keeping, new_token};
 use crate::parse_source;
 
 /// The declarations one diagnostic id covers.
@@ -28,6 +33,7 @@ enum Target {
     Property,
     Indexer,
     Accessor,
+    Lambda,
     LocalFunction,
 }
 
@@ -82,6 +88,12 @@ const PASSES: &[Pass] = &[
         description: "Use preferred body for accessors.",
     },
     Pass {
+        id: "IDE0053",
+        option: "csharp_style_expression_bodied_lambdas",
+        target: Target::Lambda,
+        description: "Use preferred body for lambda expressions.",
+    },
+    Pass {
         id: "IDE0061",
         option: "csharp_style_expression_bodied_local_functions",
         target: Target::LocalFunction,
@@ -97,6 +109,7 @@ fn preference(options: &FormatOptions, target: Target) -> ExpressionBodyPreferen
         Target::Property => options.expression_bodied_properties,
         Target::Indexer => options.expression_bodied_indexers,
         Target::Accessor => options.expression_bodied_accessors,
+        Target::Lambda => options.expression_bodied_lambdas,
         Target::LocalFunction => options.expression_bodied_local_functions,
     }
 }
@@ -109,6 +122,8 @@ pub(crate) fn apply_expression_body_rules(
     mut tracker: Option<&mut ChangeTracker>,
 ) -> String {
     let mut current = source.to_string();
+    // The tree of `current`, parsed again only after a pass changed it.
+    let mut parse: Option<csfmt_syntax::Parse> = None;
     for pass in PASSES {
         if options.is_rule_disabled(pass.id, Some(pass.option)) {
             continue;
@@ -117,7 +132,16 @@ pub(crate) fn apply_expression_body_rules(
         if pref == ExpressionBodyPreference::Preserve {
             continue;
         }
-        let Some(next) = run_pass(&current, options, pass.target, pref) else {
+        let tree = parse.get_or_insert_with(|| parse_source(&current, options));
+        if !tree.errors().is_empty() {
+            return current;
+        }
+        let next = if pass.target == Target::Lambda {
+            run_lambda_pass(&current, tree.syntax(), options, pref)
+        } else {
+            run_pass(&current, tree.syntax(), options, pass.target, pref)
+        };
+        let Some(next) = next else {
             continue;
         };
         if next != current {
@@ -125,6 +149,7 @@ pub(crate) fn apply_expression_body_rules(
                 t.record_rule(&current, &next, pass.id, pass.description);
             }
             current = next;
+            parse = None;
         }
     }
     current
@@ -145,44 +170,36 @@ struct Fix {
     pinned: Vec<usize>,
     /// Original offsets of tokens that keep the gap before them.
     pinned_original: Vec<usize>,
+    /// Offsets in `text` of pinned tokens whose gap the cleanup outdents with
+    /// `indent_size = tab` (see [`expression_body_text`]).
+    outdented: Vec<usize>,
 }
 
 fn run_pass(
     source: &str,
+    root: &SyntaxNode,
     options: &FormatOptions,
     target: Target,
     pref: ExpressionBodyPreference,
 ) -> Option<String> {
-    let parse = parse_source(source, options);
-    if !parse.errors().is_empty() {
-        return None;
-    }
-    let root = parse.syntax();
     let cx = Cx::new(source, root, options);
     let mut fixes: Vec<Fix> = Vec::new();
     // Declarations converted to a block body in this pass, by the start of their last token
     // (for the continuation lines of the next declaration).
     let mut blocks: Vec<BlockInfo> = Vec::new();
-    // The driver drops the diagnostics of declarations marked `[GeneratedCode]`.
-    let cst = crate::cst::CstIndex::build(root);
-    let ids: std::collections::HashMap<*const SyntaxNode, usize> =
-        cst.nodes.iter().enumerate().map(|(i, n)| (std::ptr::from_ref(n.node), i)).collect();
+    let generated = Generated::new(source, root);
     let mut parents: Vec<&SyntaxNode> = Vec::new();
     visit(root, &mut parents, &mut |node, parents| {
         if !matches_target(node, target) {
             return;
         }
-        if ids
-            .get(&std::ptr::from_ref(node))
-            .is_some_and(|&id| crate::style::in_generated_code_declaration(&cst, id))
-        {
+        if generated.as_ref().is_some_and(|g| g.covers(node)) {
             return;
         }
         let fix = if target == Target::Accessor {
             // An accessor marked `[GeneratedCode]` is not reported either.
             let generated = |accessor: &SyntaxNode| {
-                ids.get(&std::ptr::from_ref(accessor))
-                    .is_some_and(|&id| crate::style::has_generated_code_attribute(&cst, id))
+                generated.as_ref().is_some_and(|g| g.marks(accessor))
             };
             accessor_list_fix(&cx, node, parents, pref, &generated)
         } else if pref == ExpressionBodyPreference::False || fixes_error(&cx, node, target) {
@@ -219,8 +236,10 @@ fn run_pass(
     };
     let mut ranges = Vec::new();
     let mut pinned = Vec::new();
+    let mut outdented = Vec::new();
     for f in &fixes {
         let start = to_after(f.start);
+        outdented.extend(f.outdented.iter().map(|&p| start + p));
         ranges.push((start, to_after(f.format_end)));
         if let Some((s, e)) = f.extra_format {
             ranges.push((to_after(s), to_after(e)));
@@ -228,7 +247,40 @@ fn run_pass(
         pinned.extend(f.pinned.iter().map(|&p| start + p));
         pinned.extend(f.pinned_original.iter().map(|&p| to_after(p)));
     }
-    Some(format_fix(&after, options, &ranges, &pinned))
+    Some(format_fix_keeping(&after, options, &ranges, &pinned, &[], &outdented))
+}
+
+/// The driver drops the diagnostics of declarations marked `[GeneratedCode]`. The index of
+/// the tree that finds them is only built when the text names the attribute: a pass over a
+/// large multi-target project builds it for every file, target and diagnostic id.
+struct Generated<'a> {
+    cst: crate::cst::CstIndex<'a>,
+    ids: std::collections::HashMap<*const SyntaxNode, usize>,
+}
+
+impl<'a> Generated<'a> {
+    fn new(source: &str, root: &'a SyntaxNode) -> Option<Self> {
+        if !source.contains("GeneratedCode") {
+            return None;
+        }
+        let cst = crate::cst::CstIndex::build(root);
+        let ids = cst.nodes.iter().enumerate().map(|(i, n)| (std::ptr::from_ref(n.node), i)).collect();
+        Some(Generated { cst, ids })
+    }
+
+    /// `node` is, or is inside, a declaration marked `[GeneratedCode]`.
+    fn covers(&self, node: &SyntaxNode) -> bool {
+        self.ids
+            .get(&std::ptr::from_ref(node))
+            .is_some_and(|&id| crate::style::in_generated_code_declaration(&self.cst, id))
+    }
+
+    /// `node` itself is marked `[GeneratedCode]`.
+    fn marks(&self, node: &SyntaxNode) -> bool {
+        self.ids
+            .get(&std::ptr::from_ref(node))
+            .is_some_and(|&id| crate::style::has_generated_code_attribute(&self.cst, id))
+    }
 }
 
 fn visit<'a>(
@@ -748,23 +800,39 @@ fn to_expression(
     };
     let start = node.first_token()?.range.start;
     let indent = cx.indentation(decl_indentation(cx, node, parents));
-    let text = expression_body_text(cx, node, &eb, &indent)?;
+    let mut outdented = Vec::new();
+    let text = expression_body_text(cx, node, &eb, &indent, &mut outdented)?;
     Some(Fix {
         start,
         end: eb.decl_last.full_range().end,
         text,
         format_end: cx.next(eb.decl_last).map_or(cx.src.len(), |t| t.range.start),
         extra_format: None,
-        pinned: Vec::new(),
+        pinned: outdented.clone(),
         pinned_original: Vec::new(),
+        outdented,
     })
 }
 
 /// The declaration with `=> expression;` in place of its body (`Update` with
 /// `useExpressionBody`), laid out as the cleanup formats it: from the start of its first
 /// token to the end of its trailing trivia.
-fn expression_body_text(cx: &Cx<'_>, decl: &SyntaxNode, eb: &ExprBody<'_>, indent: &str) -> Option<String> {
+///
+/// With `indent_size = tab`, Roslyn's formatter cannot parse the size and indents by 4
+/// columns (`ROSLYN_INDENT_SIZE_FOR_TAB`), but the cleanup puts the comment lines the fix
+/// writes after a new `=>` (and the line after them) `tab_width` columns past the
+/// formatted declaration (FluentValidation, `tab_width = 2`: three tabs, not four). Those
+/// gaps go to `outdented` (offsets in the text of the tokens after them), for the cleanup.
+fn expression_body_text(
+    cx: &Cx<'_>,
+    decl: &SyntaxNode,
+    eb: &ExprBody<'_>,
+    indent: &str,
+    outdented: &mut Vec<usize>,
+) -> Option<String> {
     let start = decl.first_token()?.range.start;
+    let o = cx.options;
+    let tab_sized = o.indent_size_is_tab && o.indent_size > o.tab_width;
     let inner = format!("{indent}{}", cx.indentation(cx.unit()));
     let nl = cx.newline;
 
@@ -804,6 +872,9 @@ fn expression_body_text(cx: &Cx<'_>, decl: &SyntaxNode, eb: &ExprBody<'_>, inden
             }
             text.push_str(nl);
             text.push_str(&inner);
+            if tab_sized {
+                outdented.push(text.len());
+            }
         }
         _ => text.push(' '),
     }
@@ -814,19 +885,37 @@ fn expression_body_text(cx: &Cx<'_>, decl: &SyntaxNode, eb: &ExprBody<'_>, inden
         text.push_str(nl);
         text.push_str(&trivia_text(&eb.expr_leading[from..]));
     } else if eb.expr_leading.iter().any(is_comment) {
-        for c in eb.expr_leading.iter().filter(|t| is_comment(t)) {
-            text.push_str(nl);
-            text.push_str(&inner);
-            text.push_str(&c.text);
+        // Each comment on its own line, the expression on the next; the blank lines between
+        // them (and after the `{`) stay.
+        let mut breaks = 1;
+        for t in eb.expr_leading.iter() {
+            if t.kind == SyntaxKind::EndOfLine {
+                breaks += 1;
+            } else if is_comment(t) {
+                text.push_str(&nl.repeat(breaks.max(1)));
+                text.push_str(&inner);
+                text.push_str(&t.text);
+                breaks = 0;
+            }
         }
-        text.push_str(nl);
+        text.push_str(&nl.repeat(breaks.max(1)));
         text.push_str(&inner);
+        if tab_sized {
+            outdented.push(text.len());
+        }
     } else {
         text.push(' ');
     }
     text.push_str(&cx.src[eb.first.range.start..eb.last.range.end]);
     text.push(';');
-    push_without_trailing_whitespace(&mut text, &trailing, nl);
+    if decl.kind() == SyntaxKind::AccessorDeclaration {
+        push_without_trailing_whitespace(&mut text, &trailing, nl);
+    } else {
+        // The whitespace before a line break stays for the cleanup, which formats the gap
+        // up to the next member: removing it rebuilds the whole gap, the next member's
+        // leading line breaks included, with the configured newline.
+        push_keeping_line_ends(&mut text, &trailing, nl);
+    }
     Some(text)
 }
 
@@ -919,6 +1008,16 @@ fn to_block(
     let next = cx.next(parts.semicolon);
     let mut end = parts.semicolon.full_range().end;
     let mut pinned = Vec::new();
+    // A local function's `;` line break ends the new `}`'s line too: the gap after the `}`
+    // is that line break and the next statement's leading trivia, which the cleanup gives a
+    // blank line only when it has fewer than two line breaks. (Before the end of the file,
+    // the cleanup removes it.)
+    if target == Target::LocalFunction
+        && next.is_some_and(|t| t.kind != SyntaxKind::Eof)
+        && let Some(eol) = parts.semicolon.trailing_trivia.iter().find(|t| t.kind == SyntaxKind::EndOfLine)
+    {
+        text.push_str(&eol.text);
+    }
     // Between two members, the line breaks after the new `}`
     // (`ElasticTriviaFormattingRule.GetAdjustNewLinesOperationBetweenMembers`).
     if target != Target::LocalFunction
@@ -937,6 +1036,7 @@ fn to_block(
         extra_format: None,
         pinned,
         pinned_original: Vec::new(),
+        outdented: Vec::new(),
     })
 }
 
@@ -1007,7 +1107,17 @@ fn block_body_text(
     let body_indent = if property { indent + 2 * unit } else { indent + unit };
 
     let mut text = String::new();
-    push_shifted(cx, &mut text, &cx.src[start..parts.before_arrow.range.end], signature_shift);
+    // The attribute lines and the line of the first token after them keep their place: only
+    // the continuation lines of the signature hang from the new `}` before it.
+    let header = decl
+        .child_nodes()
+        .filter(|n| n.kind() == SyntaxKind::AttributeList)
+        .last()
+        .and_then(|list| cx.next(list.last_token()?))
+        .map_or(start, |t| t.range.start)
+        .clamp(start, parts.before_arrow.range.end);
+    text.push_str(&cx.src[start..header]);
+    push_shifted(cx, &mut text, &cx.src[header..parts.before_arrow.range.end], signature_shift);
     // The comments after the signature stay there.
     let after_signature = &parts.before_arrow.trailing_trivia;
     let line_comment_after = after_signature.iter().any(|t| t.kind == SyntaxKind::SingleLineComment);
@@ -1123,18 +1233,43 @@ fn accessor_list_fix(
         || accessors.iter().any(|&a| !generated(a) && fixes_error(cx, a, Target::Accessor))
     {
         let indent = decl_indentation(cx, owner, &parents[..parents.len() - 1]);
-        let mut converted = Vec::new();
+        let mut converted: Vec<Option<String>> = Vec::new();
+        // The previous accessor got a new `}` and its `;` ended the line.
+        let mut after_new_close_line = false;
         for &accessor in &accessors {
-            if generated(accessor) {
-                converted.push(None);
-                continue;
-            }
-            let text = match (arrow_parts(cx, accessor), create_return(cx, accessor, Target::Accessor)) {
-                (Some(parts), Some(ret)) => {
-                    Some(block_body_text(cx, accessor, Target::Accessor, &parts, ret, indent + unit, 0, 0).0)
+            let parts = arrow_parts(cx, accessor);
+            let text = match (&parts, create_return(cx, accessor, Target::Accessor)) {
+                (Some(parts), Some(ret)) if !generated(accessor) => {
+                    // As for members (`to_block`): in the fixed tree an accessor that follows a
+                    // new `}` on its line hangs from that `}`, which the cleanup puts at the
+                    // accessors' indentation; its continuation lines move with it.
+                    let first = accessor.first_token()?;
+                    let signature_shift = if after_new_close_line
+                        && !first.leading_trivia.iter().any(|t| t.kind == SyntaxKind::EndOfLine)
+                    {
+                        indent + unit
+                    } else {
+                        0
+                    };
+                    let arrow_starts_line =
+                        parts.before_arrow.trailing_trivia.iter().any(|t| t.kind == SyntaxKind::EndOfLine);
+                    let body_shift = if arrow_starts_line { indent + unit } else { signature_shift };
+                    let ret = block_body_text(
+                        cx,
+                        accessor,
+                        Target::Accessor,
+                        parts,
+                        ret,
+                        indent + unit,
+                        signature_shift,
+                        body_shift,
+                    );
+                    Some(ret.0)
                 }
                 _ => None,
             };
+            after_new_close_line = text.is_some()
+                && parts.is_some_and(|p| p.semicolon.trailing_trivia.iter().any(|t| t.kind == SyntaxKind::EndOfLine));
             converted.push(text);
         }
         if converted.iter().all(Option::is_none) {
@@ -1166,8 +1301,16 @@ fn accessor_list_fix(
             let first = accessor.first_token()?;
             // After a new `}`: a blank line, from the accessor's leading trivia (the old `;`
             // takes its trailing trivia into the block); elsewhere the gap keeps its blank lines.
+            // A changed accessor after one whose body is a block that stays gets a blank line
+            // too, unless comments are in the way.
+            let after_block = conv.is_some()
+                && previous_end != open.range.end
+                && cx.src[..previous_end].ends_with('}')
+                && cx.src[previous_end..first.range.start].trim().is_empty();
             let (gap_start, min, max) = if previous_new_close {
                 (first.full_range().start, 2, 2)
+            } else if after_block {
+                (previous_end, 2, usize::MAX)
             } else {
                 (previous_end, 1, usize::MAX)
             };
@@ -1216,6 +1359,7 @@ fn accessor_list_fix(
             pinned,
             // The accessor list's `}` is the original one: no blank line after it.
             pinned_original: cx.next(close).map(|t| t.range.start).into_iter().collect(),
+            outdented: Vec::new(),
         });
     }
 
@@ -1228,7 +1372,7 @@ fn accessor_list_fix(
         }
         let text = block_expression_body(cx, accessor, Target::Accessor, pref).and_then(|eb| {
             let start = accessor.first_token()?.range.start;
-            expression_body_text(cx, accessor, &eb, cx.line_indentation(start))
+            expression_body_text(cx, accessor, &eb, cx.line_indentation(start), &mut Vec::new())
         });
         converted.push(text);
     }
@@ -1261,13 +1405,25 @@ fn accessor_list_fix(
             && !previous_ends_with_comment
             && !gap.chars().any(|c| !c.is_whitespace())
             && if i == 0 { !keywords_break } else { count_breaks(&text_tail_gap(&text, gap)) < 2 };
+        // A changed accessor after one whose block body stays gets a blank line before it,
+        // unless comments are in the way (as for a new block accessor after a block one).
+        let after_block = conv.is_some()
+            && i > 0
+            && converted[i - 1].is_none()
+            && accessors[i - 1].last_token().is_some_and(|t| t.kind == SyntaxKind::CloseBrace)
+            && gap.trim().is_empty();
         if collapse {
             trim_trailing_whitespace(&mut text);
             text.push(' ');
+        } else if after_block {
+            text.push_str(&line_breaks(gap, 2, usize::MAX, nl));
+            // The formatter's indentation (pinned).
+            text.push_str(cx.line_indentation(first.range.start));
+            pinned.push(text.len());
         } else {
             text.push_str(gap);
         }
-        if all_bodiless {
+        if all_bodiless && !after_block {
             pinned.push(text.len());
         }
         match conv {
@@ -1294,6 +1450,7 @@ fn accessor_list_fix(
         pinned,
         // Wrapping is suppressed in the property: the gap before its `{` stays.
         pinned_original: if all_bodiless { vec![open.range.start] } else { Vec::new() },
+        outdented: Vec::new(),
     })
 }
 
@@ -1333,6 +1490,20 @@ fn push_without_trailing_whitespace(text: &mut String, trivia: &[SyntaxTrivia], 
         }
         text.push_str(&t.text);
         i += 1;
+    }
+}
+
+/// `trivia` as written, but a directive starts its line and trailing whitespace at the end
+/// (before the next member's leading trivia) is dropped.
+fn push_keeping_line_ends(text: &mut String, trivia: &[SyntaxTrivia], nl: &str) {
+    for (i, t) in trivia.iter().enumerate() {
+        if is_directive(t) && !text.ends_with(['\n', '\r']) {
+            text.push_str(nl);
+        }
+        if t.kind == SyntaxKind::Whitespace && i + 1 == trivia.len() {
+            break;
+        }
+        text.push_str(&t.text);
     }
 }
 
@@ -1405,6 +1576,15 @@ fn gap_after_member_close(cx: &Cx<'_>, next: &SyntaxToken, member_indent: usize)
         }
         // A directive keeps its lines: the `}` gets its own.
         Some(_) => Some(format!("{nl}{}", trivia_text(leading))),
+        // The `;`'s line break goes before the new `}`: a blank line already there, with
+        // nothing else, is left as written (an LF stays LF in a CRLF file).
+        None if matches!(
+            leading.iter().map(|t| t.kind).collect::<Vec<_>>()[..],
+            [SyntaxKind::EndOfLine, SyntaxKind::EndOfLine] | [SyntaxKind::EndOfLine, SyntaxKind::EndOfLine, SyntaxKind::Whitespace]
+        ) =>
+        {
+            Some(trivia_text(leading))
+        }
         None => Some(format!("{nl}{nl}{indentation}")),
     }
 }
@@ -1432,19 +1612,23 @@ fn push_shifted(cx: &Cx<'_>, out: &mut String, text: &str, shift: usize) {
         out.push_str(text);
         return;
     }
+    // A shifted line's gap is rebuilt by the cleanup: its line breaks (blank lines
+    // included) take the configured newline.
     let mut rest = text;
     while let Some(p) = rest.find(['\n', '\r']) {
-        let brk = if rest[p..].starts_with("\r\n") { 2 } else { 1 };
-        out.push_str(&rest[..p + brk]);
-        rest = &rest[p + brk..];
-        let ws_len = rest.len() - rest.trim_start_matches([' ', '\t']).len();
-        let ws = &rest[..ws_len];
-        if rest[ws_len..].starts_with(['\n', '\r']) || rest[ws_len..].is_empty() {
-            out.push_str(ws);
+        out.push_str(&rest[..p]);
+        rest = &rest[p..];
+        let gap_len = rest.len() - rest.trim_start_matches([' ', '\t', '\n', '\r']).len();
+        let gap = &rest[..gap_len];
+        rest = &rest[gap_len..];
+        let last_break = gap.rfind(['\n', '\r']).map_or(0, |q| q + 1);
+        let ws = &gap[last_break..];
+        if rest.is_empty() {
+            out.push_str(gap);
         } else {
+            out.push_str(&crate::code_style::normalize_line_endings(&gap[..last_break], cx.newline));
             out.push_str(&cx.indentation(cx.columns(ws) + shift));
         }
-        rest = &rest[ws_len..];
     }
     out.push_str(rest);
 }
@@ -1521,4 +1705,190 @@ fn alias_is_generic(cx: &Cx<'_>, name: &str) -> bool {
         }
     }
     false
+}
+
+// =============================================================================
+// Lambdas (IDE0053)
+// =============================================================================
+
+/// One replacement of the source in the lambda pass: `[start, end)` becomes `text`.
+struct LambdaEdit {
+    start: usize,
+    end: usize,
+    text: String,
+    /// Offsets in `text` of the tokens whose gap before them the cleanup keeps as written.
+    kept: Vec<usize>,
+}
+
+/// IDE0053 over the document: `UseExpressionBodyForLambdaCodeFixProvider` replaces each
+/// reported lambda with `UseExpressionBodyForLambdaCodeActionHelpers.Update`, annotated with
+/// `Formatter.Annotation`: the cleanup formats the whole lambda. Nested lambdas are fixed
+/// too (the fix-all forks the document per lambda), so a lambda's edits leave its body's
+/// tokens alone and the edits of the lambdas inside it fall between them.
+fn run_lambda_pass(source: &str, root: &SyntaxNode, options: &FormatOptions, pref: ExpressionBodyPreference) -> Option<String> {
+    let cx = Cx::new(source, root, options);
+    let generated = Generated::new(source, root);
+    let mut edits: Vec<LambdaEdit> = Vec::new();
+    // The lambdas, from their first token to the end of their last token's trailing trivia.
+    let mut formatted: Vec<(usize, usize)> = Vec::new();
+    let mut parents: Vec<&SyntaxNode> = Vec::new();
+    visit(root, &mut parents, &mut |node, _| {
+        if node.kind() != SyntaxKind::LambdaExpression {
+            return;
+        }
+        if generated.as_ref().is_some_and(|g| g.covers(node)) {
+            return;
+        }
+        let fix = if pref == ExpressionBodyPreference::False {
+            lambda_to_block(&cx, node)
+        } else {
+            lambda_to_expression(&cx, node, pref)
+        };
+        let Some(fix) = fix else { return };
+        let (Some(first), Some(last)) = (node.first_token(), node.last_token()) else { return };
+        formatted.push((first.range.start, last.full_range().end));
+        edits.extend(fix);
+    });
+    if edits.is_empty() {
+        return Some(source.to_string());
+    }
+    edits.sort_by_key(|e| e.start);
+    if edits.windows(2).any(|w| w[0].end > w[1].start) {
+        return None;
+    }
+
+    let mut after = String::with_capacity(source.len() + 256);
+    let mut pos = 0;
+    let mut map: Vec<(usize, isize)> = Vec::new();
+    let mut delta: isize = 0;
+    let mut kept = Vec::new();
+    for e in &edits {
+        after.push_str(&source[pos..e.start]);
+        kept.extend(e.kept.iter().map(|&k| after.len() + k));
+        after.push_str(&e.text);
+        pos = e.end;
+        delta += e.text.len() as isize - (e.end - e.start) as isize;
+        map.push((e.end, delta));
+    }
+    after.push_str(&source[pos..]);
+    let to_after = |p: usize| -> usize {
+        let d = map.iter().take_while(|&&(end, _)| end <= p).last().map_or(0, |&(_, d)| d);
+        (p as isize + d) as usize
+    };
+    let ranges: Vec<(usize, usize)> = formatted.iter().map(|&(s, e)| (to_after(s), to_after(e))).collect();
+    Some(format_fix_keeping(&after, options, &ranges, &[], &kept, &[]))
+}
+
+/// The `=>` of a lambda (anonymous methods have none) and its body.
+fn lambda_parts(node: &SyntaxNode) -> Option<(&SyntaxToken, &csfmt_syntax::SyntaxElement)> {
+    let children = node.children();
+    let arrow = children.iter().position(|c| c.as_token().is_some_and(|t| t.text == "=>"))?;
+    let body = children.get(arrow + 1)?;
+    (arrow + 2 == children.len()).then_some((children[arrow].as_token()?, body))
+}
+
+/// `WithExpressionBody`: a block of one `return expr;` or `throw expr;` becomes `expr`
+/// (`TryConvertToExpressionBody`). The `;`, the braces and their trivia go; the `=>` gets
+/// `ElasticSpace` as its trailing trivia when it and the expression's leading trivia are only
+/// whitespace.
+///
+/// A block lambda always targets a delegate, and its inferred return type is the
+/// expression's, so `SpeculationAnalyzer` never objects to these. A block of one expression
+/// statement is left: whether `X(() => { F(); })` may become `X(() => F())` is
+/// `SpeculationAnalyzer`'s call (an overload taking a value-returning delegate would be
+/// picked), which needs the semantic model.
+fn lambda_to_expression(cx: &Cx<'_>, node: &SyntaxNode, pref: ExpressionBodyPreference) -> Option<Vec<LambdaEdit>> {
+    let (arrow, body) = lambda_parts(node)?;
+    let block = body.as_node().filter(|n| n.kind() == SyntaxKind::Block)?;
+    let be = body_expression(cx, block)?;
+    if be.statement.kind() == SyntaxKind::ExpressionStatement {
+        return None;
+    }
+    let close = block.last_token()?;
+    if pref == ExpressionBodyPreference::WhenOnSingleLine && !on_single_line(cx, be.first, be.last) {
+        return None;
+    }
+    // `HasAcceptableDirectiveShape` and the lambda helper's check of the `;` (which takes
+    // the `}`'s directives): any `#if` chain ends before the `}`, so a lambda with
+    // directives around its statement is not converted. (`#pragma` / `#region` before a
+    // `return` would move to the expression: left, as rare.)
+    let statement_leading = &be.statement.first_token()?.leading_trivia;
+    if statement_leading.iter().any(is_directive) || close.leading_trivia.iter().any(is_directive) {
+        return None;
+    }
+    let leading = be.leading();
+    let gap = if arrow.trailing_trivia.iter().all(is_ws_or_eol) && leading.iter().all(is_ws_or_eol) {
+        format!("{} ", crate::code_style::ELASTIC_TRAILING)
+    } else {
+        let mut gap = trivia_text(&arrow.trailing_trivia);
+        gap.push_str(&trivia_text(leading));
+        gap
+    };
+    Some(vec![
+        LambdaEdit { start: arrow.range.end, end: be.first.range.start, text: gap, kept: Vec::new() },
+        LambdaEdit { start: be.last.full_range().end, end: close.full_range().end, text: String::new(), kept: Vec::new() },
+    ])
+}
+
+/// `WithBlockBody` for `=> throw expr`: `Block(OpenBraceToken` + `ElasticCarriageReturnLineFeed,
+/// throw expr;, CloseBraceToken)`. Only throw expressions are converted: any other body
+/// becomes `return expr;` or `expr;` by the delegate's return type, and an expression tree's
+/// lambda is not reported at all.
+///
+/// The cleanup lays the new braces out from the rules alone: they align with the first token
+/// on the line where the lambda starts (`AddAlignmentBlockOperationRelativeToFirstTokenOnBaseTokenLine`),
+/// the `{` on its own line when `csharp_new_line_before_open_brace` covers lambdas, the
+/// statement one level deeper. csfmt's formatter lays out the whole document instead (an
+/// object initializer the lambda is in would move to its own lines), so the fix writes these
+/// gaps and the cleanup keeps them.
+fn lambda_to_block(cx: &Cx<'_>, node: &SyntaxNode) -> Option<Vec<LambdaEdit>> {
+    if !cx.options.language_at_least(70) {
+        return None;
+    }
+    let (arrow, body) = lambda_parts(node)?;
+    let throw = body.as_node().filter(|n| n.kind() == SyntaxKind::ThrowExpression)?;
+    let first = throw.first_token()?;
+    let last = throw.last_token()?;
+    // `TryConvertToStatement`: not with directives before the expression. Comments before
+    // the `throw` would be laid out by the formatter: left (rare).
+    if !first.leading_trivia.iter().all(is_ws_or_eol) {
+        return None;
+    }
+    let base = cx.columns(cx.line_indentation(node.first_token()?.range.start));
+    let indent = cx.indentation(base);
+    let inner = cx.indentation(base + cx.unit());
+    let nl = cx.newline;
+    let mut text = String::new();
+    let mut kept = Vec::new();
+    // The `=>`'s comments stay; its whitespace is formatted away.
+    if let Some(last_comment) = arrow.trailing_trivia.iter().rposition(is_comment) {
+        text.push_str(&trivia_text(&arrow.trailing_trivia[..=last_comment]));
+    }
+    if cx.options.new_line_before_open_brace.lambdas {
+        text.push_str(nl);
+        text.push_str(&indent);
+    } else {
+        text.push(' ');
+    }
+    kept.push(text.len());
+    text.push('{');
+    // `{` + `ElasticCarriageReturnLineFeed`, then the `throw`'s own leading trivia: when that
+    // is the right indentation, the formatter leaves the gap as it is, with its hard `\r\n`.
+    let leading = trivia_text(&first.leading_trivia);
+    if !leading.is_empty() && leading == inner {
+        text.push_str("\r\n");
+    } else {
+        text.push_str(nl);
+    }
+    text.push_str(&inner);
+    kept.push(text.len());
+    text.push_str(&cx.src[first.range.start..last.range.end]);
+    text.push_str(&trivia_text(&last.trailing_trivia));
+    text.push_str(&new_token(";"));
+    text.push_str(nl);
+    text.push_str(&indent);
+    kept.push(text.len());
+    text.push_str(&new_token("}"));
+    // The marks sit before the tokens: the kept offsets point at the marks' tokens.
+    Some(vec![LambdaEdit { start: arrow.range.end, end: last.full_range().end, text, kept }])
 }

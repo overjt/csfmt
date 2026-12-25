@@ -142,6 +142,24 @@ pub(crate) fn format_fix(
     formatted_nodes: &[(usize, usize)],
     pinned: &[usize],
 ) -> String {
+    format_fix_keeping(marked, options, formatted_nodes, pinned, &[], &[])
+}
+
+/// [`format_fix`], where the gap before the first token at or after each `kept` offset (of
+/// `marked`) keeps the text the fix wrote: the fix lays it out as the cleanup does, where
+/// csfmt's formatter, which lays out the whole document, would not.
+///
+/// The `pinned` gaps before the tokens at the `outdented` offsets are `indent_size -
+/// tab_width` columns less deep with `indent_size = tab` (see
+/// `expression_body::expression_body_text`).
+pub(crate) fn format_fix_keeping(
+    marked: &str,
+    options: &FormatOptions,
+    formatted_nodes: &[(usize, usize)],
+    pinned: &[usize],
+    kept: &[usize],
+    outdented: &[usize],
+) -> String {
     // The text without its marks, the marks (offset in that text, leading?) and the offsets
     // of `marked` mapped to it.
     let mut after = String::with_capacity(marked.len());
@@ -159,6 +177,8 @@ pub(crate) fn format_fix(
     let formatted_nodes: Vec<(usize, usize)> =
         formatted_nodes.iter().map(|&(s, e)| (unmark(s), unmark(e))).collect();
     let pinned: Vec<usize> = pinned.iter().map(|&p| unmark(p)).collect();
+    let kept: Vec<usize> = kept.iter().map(|&p| unmark(p)).collect();
+    let outdented: Vec<usize> = outdented.iter().map(|&p| unmark(p)).collect();
     if marks.is_empty() && formatted_nodes.is_empty() {
         return after;
     }
@@ -167,37 +187,58 @@ pub(crate) fn format_fix(
         return after;
     };
     let n = tokens.tokens.len();
-    // `touched[k]`: gap `k` (before token `k`; `n` = after the last token) is formatted;
-    // `elastic[k]`: it holds elastic trivia; `trailing[k]`: the previous token's.
-    let mut touched = vec![false; n + 1];
-    let mut elastic = vec![false; n + 1];
-    let mut trailing = vec![false; n + 1];
+    let mut gaps = vec![GapFlags::default(); n + 1];
     for &(pos, leading) in &marks {
         let k = tokens.ranges.partition_point(|r| r.1 <= pos);
-        elastic[k] = true;
+        gaps[k].elastic = true;
         // The token that carries the mark: its gaps on both sides are formatted.
         let token = if leading { k } else { k.wrapping_sub(1) };
         if token < n {
-            touched[token] = true;
-            touched[token + 1] = true;
+            gaps[token].touched = true;
+            gaps[token + 1].touched = true;
         }
         if !leading {
-            trailing[k] = true;
+            gaps[k].trailing = true;
         }
     }
     for &(s, e) in &formatted_nodes {
         let first = tokens.ranges.partition_point(|r| r.0 < s);
         let after_last = tokens.ranges.partition_point(|r| r.0 < e);
-        touched[first..=after_last].fill(true);
+        for g in &mut gaps[first..=after_last] {
+            g.touched = true;
+        }
     }
-    if !touched.iter().any(|&t| t) {
+    if !gaps.iter().any(|g| g.touched) {
         return after;
     }
-    let mut pinned_gaps = vec![false; n + 1];
+    let gap_of = |p: usize| tokens.ranges.partition_point(|r| r.0 < p);
     for &p in &pinned {
-        pinned_gaps[tokens.ranges.partition_point(|r| r.0 < p)] = true;
+        gaps[gap_of(p)].pinned = true;
     }
-    write_formatted_gaps(&after, &tokens, options, &touched, &elastic, &trailing, &pinned_gaps)
+    for &p in &kept {
+        gaps[gap_of(p)].touched = false;
+    }
+    if options.indent_size_is_tab {
+        for &p in &outdented {
+            gaps[gap_of(p)].outdented = true;
+        }
+    }
+    write_formatted_gaps(&after, &tokens, options, &gaps)
+}
+
+/// What [`format_fix`] does with the gap before a token (or after the last one).
+#[derive(Clone, Copy, Default)]
+struct GapFlags {
+    /// Formatted.
+    touched: bool,
+    /// Holds elastic trivia.
+    elastic: bool,
+    /// The elastic trivia is the previous token's trailing trivia.
+    trailing: bool,
+    /// Keeps the line breaks and comments the fix wrote, with the formatter's indentation.
+    pinned: bool,
+    /// Pinned, and outdented with `indent_size = tab`.
+    outdented: bool,
 }
 
 /// `after` with the gaps `touched` formatted ([`format_fix`]).
@@ -205,10 +246,7 @@ fn write_formatted_gaps(
     after: &str,
     after_tokens: &TokensAndGaps,
     options: &FormatOptions,
-    touched: &[bool],
-    elastic: &[bool],
-    trailing: &[bool],
-    pinned: &[bool],
+    gaps: &[GapFlags],
 ) -> String {
     let n = after_tokens.tokens.len();
     let mut ws_options = options.clone();
@@ -227,20 +265,32 @@ fn write_formatted_gaps(
     let newline = fallback_newline(options);
 
     let mut out = String::with_capacity(after.len() + 64);
-    for k in 0..=n {
+    for (k, &g) in gaps.iter().enumerate() {
         let a_text = after_tokens.gap_text(after, k);
-        if pinned[k] {
+        if g.pinned {
             // The fix's lines, with the indentation the formatter gives the token and the
             // comments before it.
-            out.push_str(&with_formatted_indentation(a_text, formatted_tokens.gap_text(&formatted, k)));
-        } else if touched[k] {
+            let mut gap = with_formatted_indentation(a_text, formatted_tokens.gap_text(&formatted, k));
+            if g.outdented {
+                gap = outdent_lines(&gap, options.indent_size.saturating_sub(options.tab_width), options);
+            }
+            // A gap the formatter changes is rebuilt: its line breaks take the newline.
+            if gap != a_text || rebuilds_complex_gap(options, a_text, after_tokens.keeps_layout(k)) {
+                out.push_str(&rewrite_newlines(&gap, newline, a_text));
+            } else {
+                out.push_str(&gap);
+            }
+        } else if g.touched {
             let f_text = formatted_tokens.gap_text(&formatted, k);
-            let mut gap = if elastic[k] || normalize_line_endings(f_text, "\n") != normalize_line_endings(a_text, "\n") {
+            let mut gap = if g.elastic
+                || rebuilds_complex_gap(options, a_text, after_tokens.keeps_layout(k))
+                || normalize_line_endings(f_text, "\n") != normalize_line_endings(a_text, "\n")
+            {
                 rewrite_newlines(f_text, newline, a_text)
             } else {
                 a_text.to_string()
             };
-            if k > 0 && trailing[k] && after_tokens.tokens[k - 1].1 == "}" {
+            if k > 0 && g.trailing && after_tokens.tokens[k - 1].1 == "}" {
                 let next = after_tokens.tokens.get(k).map(|t| t.1.as_str());
                 let next_is_do_while = next == Some("while") && closes_do_body(after_tokens, k - 1);
                 if next_is_do_while {
@@ -294,18 +344,13 @@ pub(crate) fn format_spans(text: &str, options: &FormatOptions, ranges: &[(usize
         return text.to_string();
     }
     let newline = fallback_newline(options);
-    let tabs = options.indent_style == csfmt_config::IndentStyle::Tab;
     let mut out = String::with_capacity(text.len() + 64);
     for (k, &touched) in touched.iter().enumerate() {
         let a_text = tokens.gap_text(text, k);
         let f_text = formatted_tokens.gap_text(&formatted, k);
-        // A gap with comments or directives that ends a line is always rebuilt when the file
-        // indents with tabs (`ComplexTrivia.ShouldFormat`): its line breaks are rewritten.
-        let complex_on_tabs = tabs
-            && a_text.contains(['\n', '\r'])
-            && (a_text.contains("//") || a_text.contains("/*") || a_text.contains('#'));
         if touched
-            && (complex_on_tabs || normalize_line_endings(f_text, "\n") != normalize_line_endings(a_text, "\n"))
+            && (rebuilds_complex_gap(options, a_text, tokens.keeps_layout(k))
+                || normalize_line_endings(f_text, "\n") != normalize_line_endings(a_text, "\n"))
         {
             out.push_str(&rewrite_newlines(f_text, newline, a_text));
         } else {
@@ -317,6 +362,36 @@ pub(crate) fn format_spans(text: &str, options: &FormatOptions, ranges: &[(usize
         }
     }
     out
+}
+
+/// `gap` with every line after a line break `cols` columns less deep.
+fn outdent_lines(gap: &str, cols: usize, options: &FormatOptions) -> String {
+    let tab = options.tab_width.max(1);
+    let mut out = String::with_capacity(gap.len());
+    for (i, line) in gap.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let ws_len = if i == 0 { 0 } else { line.len() - line.trim_start_matches([' ', '\t']).len() };
+        let width = line[..ws_len].chars().fold(0, |c, ch| if ch == '\t' { c - c % tab + tab } else { c + 1 });
+        if ws_len > 0 {
+            out.push_str(&crate::indent::render_indent(width.saturating_sub(cols), options));
+        }
+        out.push_str(&line[ws_len..]);
+    }
+    out
+}
+
+/// A formatted gap with comments or directives that ends a line is always rebuilt when the
+/// file indents with tabs (`ComplexTrivia.ShouldFormat`): its line breaks are rewritten with
+/// the configured newline even when its layout is already right. Not before a token inside an
+/// initializer or a collection expression (`keeps_layout`), whose lines the formatter leaves
+/// as written.
+fn rebuilds_complex_gap(options: &FormatOptions, gap: &str, keeps_layout: bool) -> bool {
+    !keeps_layout
+        && options.indent_style == csfmt_config::IndentStyle::Tab
+        && gap.contains(['\n', '\r'])
+        && (gap.contains("//") || gap.contains("/*") || gap.contains('#'))
 }
 
 /// `gap` with the indentation of its lines that hold a comment or end at the next token
@@ -359,9 +434,18 @@ struct TokensAndGaps {
     ranges: Vec<(usize, usize)>,
     /// Kind of the parent node of each `}`-ish token's enclosing statement (for `do`).
     parents: Vec<SyntaxKind>,
+    /// Whether each token lies in an initializer or a collection expression (and not in a
+    /// statement nested in it).
+    in_initializer: Vec<bool>,
 }
 
 impl TokensAndGaps {
+    /// Whether the formatter leaves the line of token `k` as written: a token in an
+    /// initializer or a collection expression keeps its indentation and line breaks.
+    fn keeps_layout(&self, k: usize) -> bool {
+        self.in_initializer.get(k).copied().unwrap_or(false)
+    }
+
     /// Gap `k`: the text before token `k` (after the previous one); `k == len` is the text
     /// after the last token.
     fn gap_text<'a>(&self, text: &'a str, k: usize) -> &'a str {
@@ -377,20 +461,36 @@ fn tokens_and_gaps(text: &str, options: &FormatOptions) -> Option<TokensAndGaps>
     let mut tokens = Vec::new();
     let mut ranges = Vec::new();
     let mut parents = Vec::new();
-    collect_tokens(parse.syntax(), SyntaxKind::CompilationUnit, &mut tokens, &mut ranges, &mut parents);
-    Some(TokensAndGaps { tokens, ranges, parents })
+    let mut in_initializer = Vec::new();
+    collect_tokens(
+        parse.syntax(),
+        SyntaxKind::CompilationUnit,
+        false,
+        &mut tokens,
+        &mut ranges,
+        &mut (&mut parents, &mut in_initializer),
+    );
+    Some(TokensAndGaps { tokens, ranges, parents, in_initializer })
 }
 
 fn collect_tokens(
     node: &csfmt_syntax::SyntaxNode,
     parent: SyntaxKind,
+    in_initializer: bool,
     tokens: &mut Vec<(SyntaxKind, String)>,
     ranges: &mut Vec<(usize, usize)>,
-    parents: &mut Vec<SyntaxKind>,
+    flags: &mut (&mut Vec<SyntaxKind>, &mut Vec<bool>),
 ) {
+    let in_initializer = match node.kind() {
+        SyntaxKind::InitializerExpression
+        | SyntaxKind::AnonymousObjectCreationExpression
+        | SyntaxKind::CollectionExpression => true,
+        k if k == SyntaxKind::Block || k.is_statement() => false,
+        _ => in_initializer,
+    };
     for child in node.children() {
         if let Some(n) = child.as_node() {
-            collect_tokens(n, node.kind(), tokens, ranges, parents);
+            collect_tokens(n, node.kind(), in_initializer, tokens, ranges, flags);
         } else if let Some(t) = child.as_token() {
             if t.kind == SyntaxKind::Eof || t.range.start == t.range.end {
                 continue;
@@ -398,7 +498,8 @@ fn collect_tokens(
             tokens.push((t.kind, t.text.clone()));
             ranges.push((t.range.start, t.range.end));
             // A block's `}`: record the block's parent (`DoStatement` for `do { } while`).
-            parents.push(if node.kind() == SyntaxKind::Block { parent } else { node.kind() });
+            flags.0.push(if node.kind() == SyntaxKind::Block { parent } else { node.kind() });
+            flags.1.push(in_initializer);
         }
     }
 }
@@ -409,32 +510,28 @@ fn closes_do_body(tokens: &TokensAndGaps, index: usize) -> bool {
 }
 
 /// Writes every line break of `gap` outside comments with `newline`, but those of the
-/// documentation comment lines, which keep their `original` line breaks.
+/// documentation comment and directive lines, which keep their `original` line breaks.
 fn rewrite_newlines(gap: &str, newline: &str, original: &str) -> String {
-    // The line breaks of the documentation comment lines of the unformatted gap, in order.
-    let mut doc_breaks = original
-        .match_indices("///")
-        .filter(|&(p, _)| is_doc_comment_line(&original[p..]) && !original[..p].ends_with('/'))
-        .map(|(p, _)| {
-            let end = original[p..].find(['\r', '\n']).map_or(original.len(), |q| p + q);
-            &original[end..end + line_break_len(&original[end..])]
-        });
+    // The line breaks of the structured lines of the unformatted gap, in order.
+    let mut kept_breaks = structured_line_ends(original).into_iter().map(|(_, brk)| brk);
     let mut out = String::with_capacity(gap.len() + 4);
     let bytes = gap.as_bytes();
     let mut i = 0;
     while i < gap.len() {
+        let at_line_start = gap[..i].trim_end_matches([' ', '\t']).is_empty()
+            || gap[..i].trim_end_matches([' ', '\t']).ends_with(['\n', '\r']);
         if gap[i..].starts_with("/*") {
             let end = gap[i + 2..].find("*/").map_or(gap.len(), |p| i + 2 + p + 2);
             out.push_str(&gap[i..end]);
             i = end;
-        } else if gap[i..].starts_with("//") {
+        } else if gap[i..].starts_with("//") || at_line_start && gap[i..].starts_with('#') {
             let mut end = gap[i..].find(['\r', '\n']).map_or(gap.len(), |p| i + p);
             out.push_str(&gap[i..end]);
-            if is_doc_comment_line(&gap[i..]) {
-                // A documentation comment is structured trivia that the formatter does not
-                // rewrite: its lines keep their line breaks.
+            if is_doc_comment_line(&gap[i..]) || gap[i..].starts_with('#') {
+                // Documentation comments and directives are structured trivia that the
+                // formatter does not rewrite: their lines keep their line breaks.
                 let len = line_break_len(&gap[end..]);
-                out.push_str(doc_breaks.next().unwrap_or(&gap[end..end + len]));
+                out.push_str(kept_breaks.next().unwrap_or(&gap[end..end + len]));
                 end += len;
             }
             i = end;
@@ -451,6 +548,33 @@ fn rewrite_newlines(gap: &str, newline: &str, original: &str) -> String {
         }
     }
     out
+}
+
+/// The documentation comment and directive lines of a gap (their start), with their line
+/// breaks, in order.
+fn structured_line_ends(gap: &str) -> Vec<(usize, &str)> {
+    let mut found = Vec::new();
+    let mut line_start = 0;
+    while line_start < gap.len() {
+        let line_end = gap[line_start..].find(['\r', '\n']).map_or(gap.len(), |q| line_start + q);
+        let content = line_start + (gap[line_start..line_end].len() - gap[line_start..line_end].trim_start_matches([' ', '\t']).len());
+        let rest = &gap[content..line_end];
+        let structured = if rest.starts_with('#') {
+            Some(content)
+        } else {
+            // A documentation comment may follow a block comment on its line: `/* */ ///`.
+            gap[content..line_end]
+                .match_indices("///")
+                .find(|&(p, _)| is_doc_comment_line(&gap[content + p..]) && !gap[..content + p].ends_with('/'))
+                .map(|(p, _)| content + p)
+        };
+        let brk = &gap[line_end..line_end + line_break_len(&gap[line_end..])];
+        if let Some(at) = structured {
+            found.push((at, brk));
+        }
+        line_start = line_end + brk.len().max(usize::from(line_end == gap.len()));
+    }
+    found
 }
 
 /// A gap without a line break (and without comments) becomes a line break followed by
