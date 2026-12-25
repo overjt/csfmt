@@ -16874,3 +16874,16 @@ fn code_style_local_function_to_block_keeps_its_line_break_after_the_new_close_b
         "csharp_style_expression_bodied_local_functions = false:warning",
     );
 }
+
+#[test]
+fn code_style_tab_comment_gaps_inside_an_initializer_are_left_as_written() {
+    // With tabs, a formatted gap with a comment is rebuilt with end_of_line before a member
+    // (`// c`), but not before a token of an initializer, whose lines the formatter leaves as
+    // written: the line breaks after `// a`, `// own` and `// b` stay LF. Verified with
+    // `dotnet format style` (SDK 10.0.401).
+    assert_code_style(
+        "using System.Collections.Generic;\nclass C\n{\n\t// c\n\tList<int> M() => new List<int>{\n\t\t   1,  // a\n\t\t   // own\n\t\t   2   // b\n\t\t\t};\n}\n",
+        "using System.Collections.Generic;\nclass C\n{\r\n\t// c\r\n\tList<int> M()\r\n\t{\r\n\t\treturn new List<int>{\n\t\t   1,  // a\n\t\t   // own\n\t\t   2   // b\n\t\t\t};\r\n\t}\r\n}\n",
+        "indent_style = tab\nend_of_line = crlf\ncsharp_style_expression_bodied_methods = false:warning",
+    );
+}

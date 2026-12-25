@@ -275,7 +275,7 @@ fn write_formatted_gaps(
                 gap = outdent_lines(&gap, options.indent_size.saturating_sub(options.tab_width), options);
             }
             // A gap the formatter changes is rebuilt: its line breaks take the newline.
-            if gap != a_text || rebuilds_complex_gap(options, a_text) {
+            if gap != a_text || rebuilds_complex_gap(options, a_text, after_tokens.keeps_layout(k)) {
                 out.push_str(&rewrite_newlines(&gap, newline, a_text));
             } else {
                 out.push_str(&gap);
@@ -283,7 +283,7 @@ fn write_formatted_gaps(
         } else if g.touched {
             let f_text = formatted_tokens.gap_text(&formatted, k);
             let mut gap = if g.elastic
-                || rebuilds_complex_gap(options, a_text)
+                || rebuilds_complex_gap(options, a_text, after_tokens.keeps_layout(k))
                 || normalize_line_endings(f_text, "\n") != normalize_line_endings(a_text, "\n")
             {
                 rewrite_newlines(f_text, newline, a_text)
@@ -349,7 +349,7 @@ pub(crate) fn format_spans(text: &str, options: &FormatOptions, ranges: &[(usize
         let a_text = tokens.gap_text(text, k);
         let f_text = formatted_tokens.gap_text(&formatted, k);
         if touched
-            && (rebuilds_complex_gap(options, a_text)
+            && (rebuilds_complex_gap(options, a_text, tokens.keeps_layout(k))
                 || normalize_line_endings(f_text, "\n") != normalize_line_endings(a_text, "\n"))
         {
             out.push_str(&rewrite_newlines(f_text, newline, a_text));
@@ -384,9 +384,12 @@ fn outdent_lines(gap: &str, cols: usize, options: &FormatOptions) -> String {
 
 /// A formatted gap with comments or directives that ends a line is always rebuilt when the
 /// file indents with tabs (`ComplexTrivia.ShouldFormat`): its line breaks are rewritten with
-/// the configured newline even when its layout is already right.
-fn rebuilds_complex_gap(options: &FormatOptions, gap: &str) -> bool {
-    options.indent_style == csfmt_config::IndentStyle::Tab
+/// the configured newline even when its layout is already right. Not before a token inside an
+/// initializer or a collection expression (`keeps_layout`), whose lines the formatter leaves
+/// as written.
+fn rebuilds_complex_gap(options: &FormatOptions, gap: &str, keeps_layout: bool) -> bool {
+    !keeps_layout
+        && options.indent_style == csfmt_config::IndentStyle::Tab
         && gap.contains(['\n', '\r'])
         && (gap.contains("//") || gap.contains("/*") || gap.contains('#'))
 }
@@ -431,9 +434,18 @@ struct TokensAndGaps {
     ranges: Vec<(usize, usize)>,
     /// Kind of the parent node of each `}`-ish token's enclosing statement (for `do`).
     parents: Vec<SyntaxKind>,
+    /// Whether each token lies in an initializer or a collection expression (and not in a
+    /// statement nested in it).
+    in_initializer: Vec<bool>,
 }
 
 impl TokensAndGaps {
+    /// Whether the formatter leaves the line of token `k` as written: a token in an
+    /// initializer or a collection expression keeps its indentation and line breaks.
+    fn keeps_layout(&self, k: usize) -> bool {
+        self.in_initializer.get(k).copied().unwrap_or(false)
+    }
+
     /// Gap `k`: the text before token `k` (after the previous one); `k == len` is the text
     /// after the last token.
     fn gap_text<'a>(&self, text: &'a str, k: usize) -> &'a str {
@@ -449,20 +461,36 @@ fn tokens_and_gaps(text: &str, options: &FormatOptions) -> Option<TokensAndGaps>
     let mut tokens = Vec::new();
     let mut ranges = Vec::new();
     let mut parents = Vec::new();
-    collect_tokens(parse.syntax(), SyntaxKind::CompilationUnit, &mut tokens, &mut ranges, &mut parents);
-    Some(TokensAndGaps { tokens, ranges, parents })
+    let mut in_initializer = Vec::new();
+    collect_tokens(
+        parse.syntax(),
+        SyntaxKind::CompilationUnit,
+        false,
+        &mut tokens,
+        &mut ranges,
+        &mut (&mut parents, &mut in_initializer),
+    );
+    Some(TokensAndGaps { tokens, ranges, parents, in_initializer })
 }
 
 fn collect_tokens(
     node: &csfmt_syntax::SyntaxNode,
     parent: SyntaxKind,
+    in_initializer: bool,
     tokens: &mut Vec<(SyntaxKind, String)>,
     ranges: &mut Vec<(usize, usize)>,
-    parents: &mut Vec<SyntaxKind>,
+    flags: &mut (&mut Vec<SyntaxKind>, &mut Vec<bool>),
 ) {
+    let in_initializer = match node.kind() {
+        SyntaxKind::InitializerExpression
+        | SyntaxKind::AnonymousObjectCreationExpression
+        | SyntaxKind::CollectionExpression => true,
+        k if k == SyntaxKind::Block || k.is_statement() => false,
+        _ => in_initializer,
+    };
     for child in node.children() {
         if let Some(n) = child.as_node() {
-            collect_tokens(n, node.kind(), tokens, ranges, parents);
+            collect_tokens(n, node.kind(), in_initializer, tokens, ranges, flags);
         } else if let Some(t) = child.as_token() {
             if t.kind == SyntaxKind::Eof || t.range.start == t.range.end {
                 continue;
@@ -470,7 +498,8 @@ fn collect_tokens(
             tokens.push((t.kind, t.text.clone()));
             ranges.push((t.range.start, t.range.end));
             // A block's `}`: record the block's parent (`DoStatement` for `do { } while`).
-            parents.push(if node.kind() == SyntaxKind::Block { parent } else { node.kind() });
+            flags.0.push(if node.kind() == SyntaxKind::Block { parent } else { node.kind() });
+            flags.1.push(in_initializer);
         }
     }
 }
