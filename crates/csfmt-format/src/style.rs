@@ -517,7 +517,9 @@ fn convert_to_block_scoped_namespace_text(source: &str, options: &FormatOptions)
         return source.to_string();
     }
     let root = parsed.syntax();
-    let Some(fs_ns) = root.child_nodes().find(|c| c.kind() == SyntaxKind::FileScopedNamespaceDeclaration)
+    // A file-scoped namespace inside a block-scoped one (an error) is converted too: its body
+    // ends at the outer namespace's `}`.
+    let Some(fs_ns) = root.descendants().find(|c| c.kind() == SyntaxKind::FileScopedNamespaceDeclaration)
     else {
         return source.to_string();
     };
