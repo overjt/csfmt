@@ -20,6 +20,7 @@ pub const DEFAULT_MODIFIER_ORDER: &[&str] = &[
     "new",
     "virtual",
     "abstract",
+    "closed",
     "sealed",
     "override",
     "readonly",

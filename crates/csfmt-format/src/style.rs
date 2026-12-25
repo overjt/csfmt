@@ -1046,7 +1046,10 @@ fn declaration_modifiers(cst: &CstIndex<'_>, node_id: usize) -> Vec<usize> {
     let mut idx = start;
     while idx < cst.nodes[node_id].last_tok && cst.tokens[idx].parent == node_id {
         let tok = cst.tokens[idx].token;
-        if !tok.kind.is_keyword() || !is_member_modifier(&tok.text) {
+        // C# 15's `closed` is an identifier token here (the parser reads it as a modifier
+        // before a type declaration, like Roslyn's contextual `ClosedKeyword`).
+        let closed = tok.kind == SyntaxKind::Identifier && tok.text == "closed" && kind.is_type_declaration();
+        if !closed && (!tok.kind.is_keyword() || !is_member_modifier(&tok.text)) {
             break;
         }
         if tok.text == "ref" && kind != SyntaxKind::StructDeclaration {
@@ -1262,7 +1265,7 @@ fn apply_preferred_modifier_order(source: &str, options: &FormatOptions) -> Stri
         || options.is_rule_disabled("IDE0036", Some("csharp_preferred_modifier_order"))
         || !order
             .iter()
-            .all(|m| SyntaxKind::is_reserved_keyword(m) || SyntaxKind::is_contextual_keyword(m))
+            .all(|m| SyntaxKind::is_reserved_keyword(m) || SyntaxKind::is_contextual_keyword(m) || m == "closed")
     {
         return source.to_string();
     }
