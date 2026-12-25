@@ -52,7 +52,8 @@ pub(crate) fn move_misplaced_usings(source: &str, options: &FormatOptions) -> Op
     let mut doc = Doc::new(source, root)?;
     match options.using_directive_placement {
         UsingDirectivePlacement::Preserve => return None,
-        UsingDirectivePlacement::OutsideNamespace => doc.move_outside()?,
+        UsingDirectivePlacement::OutsideNamespace => doc.move_outside(false)?,
+        UsingDirectivePlacement::OutsideNamespaceIgnoringAliases => doc.move_outside(true)?,
         UsingDirectivePlacement::InsideNamespace => doc.move_inside()?,
     }
     let (text, mut ranges) = doc.finish();
@@ -72,6 +73,11 @@ pub(crate) fn move_misplaced_usings(source: &str, options: &FormatOptions) -> Op
 
 fn is_namespace(node: &SyntaxNode) -> bool {
     matches!(node.kind(), SyntaxKind::NamespaceDeclaration | SyntaxKind::FileScopedNamespaceDeclaration)
+}
+
+/// `using A = B;`.
+fn is_alias(node: &SyntaxNode) -> bool {
+    node.tokens().any(|t| t.text == "=")
 }
 
 fn is_global_using(node: &SyntaxNode) -> bool {
@@ -256,12 +262,13 @@ impl<'a> Doc<'a> {
         member.range().start.max(if member.range().start == 0 { self.banner_end } else { 0 })
     }
 
-    fn move_outside(&mut self) -> Option<()> {
+    /// `MoveUsingsOutsideNamespaces`; with `ignoring_aliases`, the using aliases stay.
+    fn move_outside(&mut self, ignoring_aliases: bool) -> Option<()> {
         let root = self.root;
         let namespaces: Vec<&SyntaxNode> = root.child_nodes().filter(|n| is_namespace(n)).collect();
         let mut collected: Vec<(&SyntaxNode, String)> = Vec::new();
         for ns in &namespaces {
-            self.remove_usings_from_namespace(ns, "", &mut collected);
+            self.remove_usings_from_namespace(ns, "", ignoring_aliases, &mut collected);
         }
         if collected.is_empty() {
             return None;
@@ -334,19 +341,23 @@ impl<'a> Doc<'a> {
         &mut self,
         ns: &'a SyntaxNode,
         outer: &str,
+        ignoring_aliases: bool,
         collected: &mut Vec<(&'a SyntaxNode, String)>,
     ) {
         let name = join_name(outer, &namespace_name(ns));
-        let own = usings(ns);
+        let (own, aliases): (Vec<&SyntaxNode>, Vec<&SyntaxNode>) =
+            usings(ns).into_iter().partition(|u| !ignoring_aliases || !is_alias(u));
         let nested: Vec<&SyntaxNode> = members(ns).into_iter().filter(|n| is_namespace(n)).collect();
         for u in &own {
             self.edits.push(Edit { start: u.range().start, end: u.range().end, pieces: Vec::new() });
             collected.push((u, name.clone()));
         }
         for inner in nested {
-            self.remove_usings_from_namespace(inner, &name, collected);
+            self.remove_usings_from_namespace(inner, &name, ignoring_aliases, collected);
         }
-        if let Some(first) = members(ns).into_iter().next() {
+        if aliases.is_empty()
+            && let Some(first) = members(ns).into_iter().next()
+        {
             self.remove_leading_blank_lines(first);
         }
     }
