@@ -16849,3 +16849,15 @@ fn code_style_expression_bodied_to_block_keeps_a_blank_line_already_after_it() {
         "end_of_line = crlf\ncsharp_style_expression_bodied_methods = false:warning",
     );
 }
+
+#[test]
+fn code_style_expression_body_keeps_blank_lines_among_moved_comments() {
+    // The statement's leading comments move after the new `=>` with their blank lines
+    // (between them, after the `{` and before the expression). Verified with
+    // `dotnet format style` (SDK 10.0.401).
+    assert_code_style(
+        "class C\n{\n    void A()\n    {\n        // a\n        // b\n\n        B();\n    }\n\n    void D()\n    {\n        // a\n\n        // b\n        B();\n    }\n\n    void E()\n    {\n\n        // a\n        B();\n    }\n\n    int F()\n    {\n        // a\n\n\n        return 1;\n    }\n\n    void B() { }\n}\n",
+        "class C\n{\n    void A() =>\n        // a\n        // b\n\n        B();\n\n    void D() =>\n        // a\n\n        // b\n        B();\n\n    void E() =>\n\n        // a\n        B();\n\n    int F() =>\n        // a\n\n\n        1;\n\n    void B() { }\n}\n",
+        "csharp_style_expression_bodied_methods = true:warning",
+    );
+}

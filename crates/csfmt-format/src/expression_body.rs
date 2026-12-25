@@ -885,12 +885,20 @@ fn expression_body_text(
         text.push_str(nl);
         text.push_str(&trivia_text(&eb.expr_leading[from..]));
     } else if eb.expr_leading.iter().any(is_comment) {
-        for c in eb.expr_leading.iter().filter(|t| is_comment(t)) {
-            text.push_str(nl);
-            text.push_str(&inner);
-            text.push_str(&c.text);
+        // Each comment on its own line, the expression on the next; the blank lines between
+        // them (and after the `{`) stay.
+        let mut breaks = 1;
+        for t in eb.expr_leading.iter() {
+            if t.kind == SyntaxKind::EndOfLine {
+                breaks += 1;
+            } else if is_comment(t) {
+                text.push_str(&nl.repeat(breaks.max(1)));
+                text.push_str(&inner);
+                text.push_str(&t.text);
+                breaks = 0;
+            }
         }
-        text.push_str(nl);
+        text.push_str(&nl.repeat(breaks.max(1)));
         text.push_str(&inner);
         if tab_sized {
             outdented.push(text.len());
