@@ -1,0 +1,1 @@
+abstract partial class C { }

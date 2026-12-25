@@ -1,0 +1,1 @@
+unsafe public delegate void D();

@@ -1,0 +1,3 @@
+closed public class C
+{
+}

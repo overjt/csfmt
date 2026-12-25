@@ -1,0 +1,3 @@
+public unsafe struct C
+{
+}
