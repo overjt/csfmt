@@ -102,20 +102,9 @@ pub(crate) fn normalize_line_endings(text: &str, eol: &str) -> String {
     out
 }
 
-/// The fix cleanup on the edits that turned `before` into `after`, also formatting the nodes
-/// of `after` at the byte ranges in
-/// `formatted_nodes` (nodes a fix annotates with `Formatter.Annotation`): the gap before
-/// each of their tokens.
-pub(crate) fn format_around_edits_with(
-    before: &str,
-    after: &str,
-    options: &FormatOptions,
-    formatted_nodes: &[(usize, usize)],
-) -> String {
-    format_around_edits_impl(before, after, options, formatted_nodes, &[])
-}
-
-/// [`format_around_edits_with`], but the gaps before the tokens of `after` that start in
+/// The fix cleanup on the edits that turned `before` into `after` (a token diff tells the
+/// new tokens), also formatting the nodes of `after` at the byte ranges in `formatted_nodes`;
+/// the gaps before the tokens of `after` that start in
 /// one of the `pinned` byte ranges keep the line breaks and comments the fix wrote (it lays
 /// them out as the cleanup does), with the formatter's indentation.
 pub(crate) fn format_around_edits_pinned(
