@@ -1,0 +1,1 @@
+partial unsafe class C { }

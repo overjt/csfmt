@@ -1,0 +1,3 @@
+internal protected enum C
+{
+}

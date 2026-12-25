@@ -1,0 +1,3 @@
+static internal class C
+{
+}

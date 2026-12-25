@@ -1,0 +1,1 @@
+unsafe partial struct S { }

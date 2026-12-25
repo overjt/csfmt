@@ -1,0 +1,3 @@
+abstract file class C
+{
+}

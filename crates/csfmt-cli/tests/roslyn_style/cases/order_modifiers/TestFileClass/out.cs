@@ -1,0 +1,3 @@
+file abstract class C
+{
+}

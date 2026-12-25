@@ -1,0 +1,3 @@
+unsafe public interface C
+{
+}
