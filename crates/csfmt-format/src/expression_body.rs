@@ -15,7 +15,7 @@ use csfmt_config::{ExpressionBodyPreference, FormatOptions, IndentStyle, Severit
 use csfmt_syntax::{SyntaxKind, SyntaxNode, SyntaxToken, SyntaxTrivia};
 
 use crate::changes::ChangeTracker;
-use crate::code_style::{fallback_newline, format_around_edits_pinned};
+use crate::code_style::{fallback_newline, format_fix, new_token};
 use crate::parse_source;
 
 /// The declarations one diagnostic id covers.
@@ -140,11 +140,11 @@ struct Fix {
     format_end: usize,
     /// Extra original ranges to format (the accessor list of a changed accessor).
     extra_format: Option<(usize, usize)>,
-    /// Ranges of `text` (relative to its start) whose tokens keep the gap before them as
+    /// Offsets in `text` (relative to its start) of tokens that keep the gap before them as
     /// written: the fix lays them out as the cleanup does.
-    pinned: Vec<(usize, usize)>,
-    /// Original ranges whose tokens keep the gap before them.
-    pinned_original: Vec<(usize, usize)>,
+    pinned: Vec<usize>,
+    /// Original offsets of tokens that keep the gap before them.
+    pinned_original: Vec<usize>,
 }
 
 fn run_pass(
@@ -221,14 +221,14 @@ fn run_pass(
     let mut pinned = Vec::new();
     for f in &fixes {
         let start = to_after(f.start);
-        ranges.push((start, to_after(f.format_end) + 1));
+        ranges.push((start, to_after(f.format_end)));
         if let Some((s, e)) = f.extra_format {
-            ranges.push((to_after(s), to_after(e) + 1));
+            ranges.push((to_after(s), to_after(e)));
         }
-        pinned.extend(f.pinned.iter().map(|&(s, e)| (start + s, start + e)));
-        pinned.extend(f.pinned_original.iter().map(|&(s, e)| (to_after(s), to_after(e))));
+        pinned.extend(f.pinned.iter().map(|&p| start + p));
+        pinned.extend(f.pinned_original.iter().map(|&p| to_after(p)));
     }
-    Some(format_around_edits_pinned(source, &after, options, &ranges, &pinned))
+    Some(format_fix(&after, options, &ranges, &pinned))
 }
 
 fn visit<'a>(
@@ -807,7 +807,7 @@ fn expression_body_text(cx: &Cx<'_>, decl: &SyntaxNode, eb: &ExprBody<'_>, inden
         }
         _ => text.push(' '),
     }
-    text.push_str("=>");
+    text.push_str(&new_token("=>"));
     if eb.expr_leading.iter().any(is_directive) {
         // The `return`'s directives: on their own lines, the rest as it is.
         let from = eb.expr_leading.iter().position(|t| !is_ws_or_eol(t)).unwrap_or(0);
@@ -927,7 +927,7 @@ fn to_block(
     {
         end = next.range.start;
         text.push_str(&gap);
-        pinned.push((text.len(), text.len() + 1));
+        pinned.push(text.len());
     }
     Some(Fix {
         start,
@@ -973,11 +973,13 @@ fn top_level_one_line_block(
     {
         return None;
     }
-    let ret = if create_return && !parts.is_throw { "return " } else { "" };
+    let ret = if create_return && !parts.is_throw { format!("{} ", new_token("return")) } else { String::new() };
     Some(format!(
-        "{} {{ {ret}{}; }}{}",
+        "{} {} {ret}{}; {}{}",
         &cx.src[start..parts.before_arrow.range.end],
+        new_token("{"),
         &cx.src[parts.first.range.start..parts.last.range.end],
+        new_token("}"),
         trivia_text(&parts.semicolon.trailing_trivia),
     ))
 }
@@ -1019,7 +1021,7 @@ fn block_body_text(
         } else {
             text.push(' ');
         }
-        text.push('{');
+        text.push_str(&new_token("{"));
         text.push_str(nl);
     };
 
@@ -1038,7 +1040,8 @@ fn block_body_text(
         statement.push_str(&cx.indentation(body_indent));
     }
     if create_return && !parts.is_throw {
-        statement.push_str("return ");
+        statement.push_str(&new_token("return"));
+        statement.push(' ');
     }
     push_shifted(cx, &mut statement, &cx.src[parts.first.range.start..parts.last.range.end], body_shift);
     statement.push(';');
@@ -1052,7 +1055,7 @@ fn block_body_text(
         let flag = if target == Target::Indexer { nlb.indexers } else { nlb.properties };
         open_brace(&mut text, flag, indent);
         text.push_str(&cx.indentation(indent + unit));
-        text.push_str("get");
+        text.push_str(&new_token("get"));
         let accessor_brace = |text: &mut String| {
             if nlb.accessors {
                 text.push_str(nl);
@@ -1060,16 +1063,16 @@ fn block_body_text(
             } else {
                 text.push(' ');
             }
-            text.push('{');
+            text.push_str(&new_token("{"));
             text.push_str(nl);
         };
         accessor_brace(&mut text);
         text.push_str(&statement);
         text.push_str(&cx.indentation(indent + unit));
-        text.push('}');
+        text.push_str(&new_token("}"));
         text.push_str(nl);
         text.push_str(&cx.indentation(indent));
-        text.push('}');
+        text.push_str(&new_token("}"));
         (text, indent + unit)
     } else {
         let flag = match target {
@@ -1080,7 +1083,7 @@ fn block_body_text(
         open_brace(&mut text, flag, indent);
         text.push_str(&statement);
         text.push_str(&cx.indentation(indent));
-        text.push('}');
+        text.push_str(&new_token("}"));
         (text, indent)
     }
 }
@@ -1172,7 +1175,7 @@ fn accessor_list_fix(
             previous_end = accessor.last_token()?.range.end;
             text.push_str(&cx.indentation(indent + unit));
             if previous_new_close {
-                pinned.push((text.len(), text.len() + 1));
+                pinned.push(text.len());
             }
             for c in first.leading_trivia.iter().filter(|t| is_comment(t)) {
                 text.push_str(&c.text);
@@ -1201,7 +1204,7 @@ fn accessor_list_fix(
         text.push_str(&line_breaks(&cx.src[gap_start..close.range.start], 1, max, nl));
         text.push_str(&cx.indentation(indent));
         if previous_new_close {
-            pinned.push((text.len(), text.len() + 1));
+            pinned.push(text.len());
         }
         text.push('}');
         return Some(Fix {
@@ -1212,7 +1215,7 @@ fn accessor_list_fix(
             extra_format: Some((open.range.start, close.range.start)),
             pinned,
             // The accessor list's `}` is the original one: no blank line after it.
-            pinned_original: cx.next(close).map(|t| (t.range.start, t.range.start + 1)).into_iter().collect(),
+            pinned_original: cx.next(close).map(|t| t.range.start).into_iter().collect(),
         });
     }
 
@@ -1265,7 +1268,7 @@ fn accessor_list_fix(
             text.push_str(gap);
         }
         if all_bodiless {
-            pinned.push((text.len(), text.len() + 1));
+            pinned.push(text.len());
         }
         match conv {
             Some(t) => {
@@ -1280,7 +1283,7 @@ fn accessor_list_fix(
     }
     text.push_str(&cx.src[pos..close.range.start]);
     if all_bodiless {
-        pinned.push((text.len(), text.len() + 1));
+        pinned.push(text.len());
     }
     Some(Fix {
         start: open.range.end,
@@ -1290,7 +1293,7 @@ fn accessor_list_fix(
         extra_format: Some((open.range.start, cx.next(close).map_or(cx.src.len(), |t| t.range.start))),
         pinned,
         // Wrapping is suppressed in the property: the gap before its `{` stays.
-        pinned_original: if all_bodiless { vec![(open.range.start, open.range.start + 1)] } else { Vec::new() },
+        pinned_original: if all_bodiless { vec![open.range.start] } else { Vec::new() },
     })
 }
 

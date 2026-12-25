@@ -20,7 +20,6 @@ use csfmt_config::{EndOfLine, FormatOptions};
 use csfmt_syntax::SyntaxKind;
 
 use crate::changes::ChangeTracker;
-use crate::diff::{DiffOp, diff_lines};
 use crate::{FormatMode, organize_imports, parse_source, style};
 
 /// Applies `dotnet format style` to `body` (a document without its BOM).
@@ -102,203 +101,6 @@ pub(crate) fn normalize_line_endings(text: &str, eol: &str) -> String {
     out
 }
 
-/// The fix cleanup on the edits that turned `before` into `after` (a token diff tells the
-/// new tokens), also formatting the nodes of `after` at the byte ranges in `formatted_nodes`;
-/// the gaps before the tokens of `after` that start in
-/// one of the `pinned` byte ranges keep the line breaks and comments the fix wrote (it lays
-/// them out as the cleanup does), with the formatter's indentation.
-pub(crate) fn format_around_edits_pinned(
-    before: &str,
-    after: &str,
-    options: &FormatOptions,
-    formatted_nodes: &[(usize, usize)],
-    pinned: &[(usize, usize)],
-) -> String {
-    format_around_edits_impl(before, after, options, formatted_nodes, pinned)
-}
-
-fn format_around_edits_impl(
-    before: &str,
-    after: &str,
-    options: &FormatOptions,
-    formatted_nodes: &[(usize, usize)],
-    pinned: &[(usize, usize)],
-) -> String {
-    if before == after {
-        return after.to_string();
-    }
-    let Some(before_tokens) = tokens_and_gaps(before, options) else {
-        return after.to_string();
-    };
-    let Some(after_tokens) = tokens_and_gaps(after, options) else {
-        return after.to_string();
-    };
-    let n = after_tokens.tokens.len();
-
-    // Token-level diff: which tokens of `after` are new, and where tokens were removed.
-    let key = |t: &(SyntaxKind, String)| format!("{:?}\u{0}{}", t.0, t.1);
-    let old_keys: Vec<String> = before_tokens.tokens.iter().map(key).collect();
-    let new_keys: Vec<String> = after_tokens.tokens.iter().map(key).collect();
-    let old_refs: Vec<&str> = old_keys.iter().map(String::as_str).collect();
-    let new_refs: Vec<&str> = new_keys.iter().map(String::as_str).collect();
-    // `matched[k]`: the token of `before` that token `k` of `after` is, if it is not new.
-    let mut matched: Vec<Option<usize>> = vec![None; n];
-    for op in diff_lines(&old_refs, &new_refs) {
-        if let DiffOp::Equal(oi, ni) = op {
-            matched[ni] = Some(oi);
-        }
-    }
-    // A run of new tokens can slide over an equal token (`; } }` against `; }`: which `}`
-    // is new?). Keep the alignment where the kept token's whitespace did not change.
-    let gap_eq = |o: usize, a: usize| {
-        u8::from(before_tokens.gap_text(before, o) == after_tokens.gap_text(after, a))
-    };
-    // Ties go to the token whose line has the same indentation (a new `}` closing a body
-    // the fix added sits deeper than the kept `}` of its container).
-    let indent_eq = |o: usize, a: usize| {
-        let last_line = |gap: &str| gap.rsplit(['\n', '\r']).next().unwrap_or("").to_string();
-        let (b, f) = (before_tokens.gap_text(before, o), after_tokens.gap_text(after, a));
-        u8::from(b.contains('\n') == f.contains('\n') && last_line(b) == last_line(f))
-    };
-    let score = |a: usize, o: usize| 2 * (gap_eq(o, a) + gap_eq(o + 1, a + 1)) + indent_eq(o, a);
-    let mut i = 0;
-    while i < n {
-        if matched[i].is_some() {
-            i += 1;
-            continue;
-        }
-        let (mut s, mut e) = (i, i);
-        while e < n && matched[e].is_none() {
-            e += 1;
-        }
-        while s > 0 && new_keys[s - 1] == new_keys[e - 1] {
-            let Some(o) = matched[s - 1] else { break };
-            if score(e - 1, o) <= score(s - 1, o) {
-                break;
-            }
-            matched[e - 1] = Some(o);
-            matched[s - 1] = None;
-            s -= 1;
-            e -= 1;
-        }
-        while e < n && new_keys[s] == new_keys[e] {
-            let Some(o) = matched[e] else { break };
-            if score(s, o) <= score(e, o) {
-                break;
-            }
-            matched[s] = Some(o);
-            matched[e] = None;
-            s += 1;
-            e += 1;
-        }
-        i = e.max(i + 1);
-    }
-
-    let is_new: Vec<bool> = matched.iter().map(Option::is_none).collect();
-    // `touched[k]`: gap `k` (before token `k`; `n` = after the last token) is formatted:
-    // next to a new token, where tokens were removed, or changed by the fix.
-    let mut touched = vec![false; n + 1];
-    let mut prev_old: Option<usize> = None;
-    for k in 0..n {
-        match matched[k] {
-            None => {
-                touched[k] = true;
-                touched[k + 1] = true;
-            }
-            Some(o) => {
-                let removed = match (k, prev_old) {
-                    (0, _) => o > 0,
-                    (_, Some(p)) => !is_new[k - 1] && o != p + 1,
-                    (_, None) => false,
-                };
-                if removed || before_tokens.gap_text(before, o) != after_tokens.gap_text(after, k) {
-                    touched[k] = true;
-                }
-                prev_old = Some(o);
-            }
-        }
-    }
-    for (k, &(start, _)) in after_tokens.ranges.iter().enumerate() {
-        if formatted_nodes.iter().any(|&(s, e)| s <= start && start < e) {
-            touched[k] = true;
-        }
-    }
-    let old_n = before_tokens.tokens.len();
-    if prev_old.map_or(old_n > 0, |p| p + 1 != old_n)
-        || before_tokens.gap_text(before, old_n) != after_tokens.gap_text(after, n)
-    {
-        touched[n] = true;
-    }
-    if !touched.iter().any(|&t| t) {
-        return after.to_string();
-    }
-
-    let mut ws_options = options.clone();
-    // Only the gaps are taken from this run: the file's own final newline and encoding
-    // stay as they are.
-    ws_options.insert_final_newline = None;
-    ws_options.charset = csfmt_config::Charset::Preserve;
-    let formatted = crate::format_impl(after, &ws_options, FormatMode::Whitespace, true).formatted;
-    let formatted = formatted.strip_prefix('\u{feff}').unwrap_or(&formatted).to_string();
-    let Some(formatted_tokens) = tokens_and_gaps(&formatted, options) else {
-        return after.to_string();
-    };
-    if formatted_tokens.tokens.len() != n {
-        return after.to_string();
-    }
-    let newline = fallback_newline(options);
-
-    let mut out = String::with_capacity(after.len() + 64);
-    for k in 0..=n {
-        let a_text = after_tokens.gap_text(after, k);
-        let token_start = after_tokens.ranges.get(k).map_or(after.len(), |r| r.0);
-        if pinned.iter().any(|&(s, e)| s <= token_start && token_start < e) {
-            // The fix's lines, with the indentation the formatter gives the token and the
-            // comments before it.
-            out.push_str(&with_formatted_indentation(a_text, formatted_tokens.gap_text(&formatted, k)));
-        } else if touched[k] {
-            let f_text = formatted_tokens.gap_text(&formatted, k);
-            // A modifier a fix inserts first (IDE0040, IDE0036) takes over the leading trivia
-            // of the declaration's first token: that gap is original trivia, not elastic, and
-            // keeps its text unless formatting changes it.
-            let carried = k < n
-                && is_new[k]
-                && !(k > 0 && is_new[k - 1])
-                && is_modifier(&after_tokens.tokens[k].1)
-                && matched
-                    .get(k + 1)
-                    .copied()
-                    .flatten()
-                    .is_some_and(|o| before_tokens.gap_text(before, o) == a_text);
-            let elastic = !carried && ((k > 0 && is_new[k - 1]) || (k < n && is_new[k]));
-            let mut gap = if elastic || normalize_line_endings(f_text, "\n") != normalize_line_endings(a_text, "\n") {
-                rewrite_newlines(f_text, newline, a_text)
-            } else {
-                a_text.to_string()
-            };
-            if k > 0 && is_new[k - 1] && after_tokens.tokens[k - 1].1 == "}" {
-                let next = after_tokens.tokens.get(k).map(|t| t.1.as_str());
-                let next_is_do_while = next == Some("while") && closes_do_body(&after_tokens, k - 1);
-                if next_is_do_while {
-                    // `LineBreaksAfterCloseBrace`: one line break before the `while` of a
-                    // `do` (no user option covers it).
-                    gap = ensure_line_break(&gap, newline, line_indentation(&out));
-                } else if !matches!(next, None | Some("}" | "else" | "catch" | "finally")) {
-                    gap = ensure_blank_line(&gap, newline);
-                }
-            }
-            out.push_str(&gap);
-        } else {
-            out.push_str(a_text);
-        }
-        if k < n {
-            let (s, e) = after_tokens.ranges[k];
-            out.push_str(&after[s..e]);
-        }
-    }
-    out
-}
-
 /// Marks a code fix writes into its text, in the gap between two tokens: the next token's
 /// leading trivia is elastic ([`ELASTIC_LEADING`], written right before that token) or the
 /// previous token's trailing trivia is ([`ELASTIC_TRAILING`], right after it). Unicode
@@ -331,14 +133,14 @@ pub(crate) fn has_elastic_marks(text: &str) -> bool {
 /// line before what follows (`LineBreaksAfterCloseBrace`), unless that is `}`, `else`,
 /// `catch`, `finally`, the `while` of a `do` or the end of the file.
 ///
-/// The gaps before the tokens that start in one of the `pinned` ranges (of `marked`) keep the
+/// The gap before the first token at or after each `pinned` offset (of `marked`) keeps the
 /// line breaks and comments the fix wrote (it lays them out as the cleanup does), with the
 /// formatter's indentation.
 pub(crate) fn format_fix(
     marked: &str,
     options: &FormatOptions,
     formatted_nodes: &[(usize, usize)],
-    pinned: &[(usize, usize)],
+    pinned: &[usize],
 ) -> String {
     // The text without its marks, the marks (offset in that text, leading?) and the offsets
     // of `marked` mapped to it.
@@ -356,7 +158,7 @@ pub(crate) fn format_fix(
     let unmark = |p: usize| p - removed.partition_point(|&r| r < p) * ELASTIC_LEADING.len_utf8();
     let formatted_nodes: Vec<(usize, usize)> =
         formatted_nodes.iter().map(|&(s, e)| (unmark(s), unmark(e))).collect();
-    let pinned: Vec<(usize, usize)> = pinned.iter().map(|&(s, e)| (unmark(s), unmark(e))).collect();
+    let pinned: Vec<usize> = pinned.iter().map(|&p| unmark(p)).collect();
     if marks.is_empty() && formatted_nodes.is_empty() {
         return after;
     }
@@ -391,7 +193,11 @@ pub(crate) fn format_fix(
     if !touched.iter().any(|&t| t) {
         return after;
     }
-    write_formatted_gaps(&after, &tokens, options, &touched, &elastic, &trailing, &pinned)
+    let mut pinned_gaps = vec![false; n + 1];
+    for &p in &pinned {
+        pinned_gaps[tokens.ranges.partition_point(|r| r.0 < p)] = true;
+    }
+    write_formatted_gaps(&after, &tokens, options, &touched, &elastic, &trailing, &pinned_gaps)
 }
 
 /// `after` with the gaps `touched` formatted ([`format_fix`]).
@@ -402,7 +208,7 @@ fn write_formatted_gaps(
     touched: &[bool],
     elastic: &[bool],
     trailing: &[bool],
-    pinned: &[(usize, usize)],
+    pinned: &[bool],
 ) -> String {
     let n = after_tokens.tokens.len();
     let mut ws_options = options.clone();
@@ -423,8 +229,7 @@ fn write_formatted_gaps(
     let mut out = String::with_capacity(after.len() + 64);
     for k in 0..=n {
         let a_text = after_tokens.gap_text(after, k);
-        let token_start = after_tokens.ranges.get(k).map_or(after.len(), |r| r.0);
-        if pinned.iter().any(|&(s, e)| s <= token_start && token_start < e) {
+        if pinned[k] {
             // The fix's lines, with the indentation the formatter gives the token and the
             // comments before it.
             out.push_str(&with_formatted_indentation(a_text, formatted_tokens.gap_text(&formatted, k)));
@@ -564,15 +369,6 @@ impl TokensAndGaps {
         let end = self.ranges.get(k).map_or(text.len(), |r| r.0);
         &text[start..end]
     }
-}
-
-fn is_modifier(token: &str) -> bool {
-    matches!(
-        token,
-        "public" | "private" | "protected" | "internal" | "file" | "static" | "extern" | "new"
-            | "virtual" | "abstract" | "sealed" | "override" | "readonly" | "unsafe" | "required"
-            | "volatile" | "async" | "partial" | "const"
-    )
 }
 
 /// The tokens of `text` (without the end-of-file token) and their ranges.
