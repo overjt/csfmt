@@ -93,9 +93,9 @@ pub(crate) fn apply_style_rules(
     current = crate::expression_body::apply_expression_body_rules(&current, options, tracker.as_deref_mut());
 
     // 8. Braces on control-flow statements (IDE0011).
-    let (next, kept) = crate::add_braces::add_braces(&current, options);
+    let next = crate::add_braces::add_braces(&current, options);
     if next != current {
-        let next = crate::code_style::format_around_edits_keeping(&current, &next, options, &kept);
+        let next = crate::code_style::format_fix(&next, options, &[], &[]);
         record(&mut current, next, "IDE0011", "Add braces.", &mut tracker);
     }
 

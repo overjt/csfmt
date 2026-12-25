@@ -52,13 +52,13 @@ pub(crate) fn format_code_style(
 }
 
 /// The code-style fixes alone (not on trees with syntax errors: the rules rewrite text and
-/// need a reliable tree).
+/// need a reliable tree; nor on a text holding the fixes' elastic marks).
 pub(crate) fn code_style_fixes(
     body: &str,
     options: &FormatOptions,
     tracker: Option<&mut ChangeTracker>,
 ) -> String {
-    if !parse_source(body, options).errors().is_empty() {
+    if !parse_source(body, options).errors().is_empty() || has_elastic_marks(body) {
         return body.to_string();
     }
     let after_fix = |before: &str, after: &str| format_around_edits(before, after, options);
@@ -127,19 +127,7 @@ pub(crate) fn format_around_edits_with(
     options: &FormatOptions,
     formatted_nodes: &[(usize, usize)],
 ) -> String {
-    format_around_edits_impl(before, after, options, formatted_nodes, &[], &[])
-}
-
-/// [`format_around_edits`], keeping the gaps of `after` that lie within the byte ranges
-/// `kept` as they are: the fix wrote their final whitespace (IDE0011's braces in a gap where
-/// Roslyn suppresses wrapping).
-pub(crate) fn format_around_edits_keeping(
-    before: &str,
-    after: &str,
-    options: &FormatOptions,
-    kept: &[(usize, usize)],
-) -> String {
-    format_around_edits_impl(before, after, options, &[], kept, &[])
+    format_around_edits_impl(before, after, options, formatted_nodes, &[])
 }
 
 /// [`format_around_edits_with`], but the gaps before the tokens of `after` that start in
@@ -152,7 +140,7 @@ pub(crate) fn format_around_edits_pinned(
     formatted_nodes: &[(usize, usize)],
     pinned: &[(usize, usize)],
 ) -> String {
-    format_around_edits_impl(before, after, options, formatted_nodes, &[], pinned)
+    format_around_edits_impl(before, after, options, formatted_nodes, pinned)
 }
 
 fn format_around_edits_impl(
@@ -160,7 +148,6 @@ fn format_around_edits_impl(
     after: &str,
     options: &FormatOptions,
     formatted_nodes: &[(usize, usize)],
-    kept: &[(usize, usize)],
     pinned: &[(usize, usize)],
 ) -> String {
     if before == after {
@@ -291,13 +278,11 @@ fn format_around_edits_impl(
     for k in 0..=n {
         let a_text = after_tokens.gap_text(after, k);
         let token_start = after_tokens.ranges.get(k).map_or(after.len(), |r| r.0);
-        let gap_start = if k == 0 { 0 } else { after_tokens.ranges[k - 1].1 };
-        let is_kept = kept.iter().any(|&(s, e)| s <= gap_start && token_start <= e);
         if pinned.iter().any(|&(s, e)| s <= token_start && token_start < e) {
             // The fix's lines, with the indentation the formatter gives the token and the
             // comments before it.
             out.push_str(&with_formatted_indentation(a_text, formatted_tokens.gap_text(&formatted, k)));
-        } else if touched[k] && !is_kept {
+        } else if touched[k] {
             let f_text = formatted_tokens.gap_text(&formatted, k);
             // A modifier a fix inserts first (IDE0040, IDE0036) takes over the leading trivia
             // of the declaration's first token: that gap is original trivia, not elastic, and
@@ -320,6 +305,160 @@ fn format_around_edits_impl(
             if k > 0 && is_new[k - 1] && after_tokens.tokens[k - 1].1 == "}" {
                 let next = after_tokens.tokens.get(k).map(|t| t.1.as_str());
                 let next_is_do_while = next == Some("while") && closes_do_body(&after_tokens, k - 1);
+                if next_is_do_while {
+                    // `LineBreaksAfterCloseBrace`: one line break before the `while` of a
+                    // `do` (no user option covers it).
+                    gap = ensure_line_break(&gap, newline, line_indentation(&out));
+                } else if !matches!(next, None | Some("}" | "else" | "catch" | "finally")) {
+                    gap = ensure_blank_line(&gap, newline);
+                }
+            }
+            out.push_str(&gap);
+        } else {
+            out.push_str(a_text);
+        }
+        if k < n {
+            let (s, e) = after_tokens.ranges[k];
+            out.push_str(&after[s..e]);
+        }
+    }
+    out
+}
+
+/// Marks a code fix writes into its text, in the gap between two tokens: the next token's
+/// leading trivia is elastic ([`ELASTIC_LEADING`], written right before that token) or the
+/// previous token's trailing trivia is ([`ELASTIC_TRAILING`], right after it). Unicode
+/// noncharacters, reserved for internal use: [`format_fix`] removes them.
+pub(crate) const ELASTIC_LEADING: char = '\u{FDD0}';
+pub(crate) const ELASTIC_TRAILING: char = '\u{FDD1}';
+
+/// A token a fix creates (`SyntaxFactory.Token`): elastic trivia on both sides.
+pub(crate) fn new_token(text: &str) -> String {
+    format!("{ELASTIC_LEADING}{text}{ELASTIC_TRAILING}")
+}
+
+/// The text holds an elastic mark (code-style fixes do not run on such a document).
+pub(crate) fn has_elastic_marks(text: &str) -> bool {
+    text.contains([ELASTIC_LEADING, ELASTIC_TRAILING])
+}
+
+/// The cleanup of a Roslyn code fix (`CodeAction.CleanupDocumentAsync`) on `marked`, the
+/// fix's text with its elastic marks: it formats the nodes annotated with
+/// `Formatter.Annotation` (`formatted_nodes`, byte ranges of `marked`) and the tokens with
+/// elastic trivia (`SyntaxAnnotation.ElasticAnnotation`). Formatting a token formats the
+/// gaps on both of its sides (the span from the previous token to the next one); a gap
+/// with elastic trivia takes the formatter's whitespace, and any other formatted gap keeps
+/// its text unless formatting changes it. Every other gap keeps its text.
+///
+/// A formatted gap is written with Roslyn's newline ([`fallback_newline`]); after a `}`
+/// with elastic trailing trivia that ends a line, `ElasticTriviaFormattingRule` adds a blank
+/// line before what follows (`LineBreaksAfterCloseBrace`), unless that is `}`, `else`,
+/// `catch`, `finally`, the `while` of a `do` or the end of the file.
+///
+/// The gaps before the tokens that start in one of the `pinned` ranges (of `marked`) keep the
+/// line breaks and comments the fix wrote (it lays them out as the cleanup does), with the
+/// formatter's indentation.
+pub(crate) fn format_fix(
+    marked: &str,
+    options: &FormatOptions,
+    formatted_nodes: &[(usize, usize)],
+    pinned: &[(usize, usize)],
+) -> String {
+    // The text without its marks, the marks (offset in that text, leading?) and the offsets
+    // of `marked` mapped to it.
+    let mut after = String::with_capacity(marked.len());
+    let mut marks: Vec<(usize, bool)> = Vec::new();
+    let mut removed: Vec<usize> = Vec::new();
+    for (i, c) in marked.char_indices() {
+        if c == ELASTIC_LEADING || c == ELASTIC_TRAILING {
+            marks.push((after.len(), c == ELASTIC_LEADING));
+            removed.push(i);
+        } else {
+            after.push(c);
+        }
+    }
+    let unmark = |p: usize| p - removed.partition_point(|&r| r < p) * ELASTIC_LEADING.len_utf8();
+    let formatted_nodes: Vec<(usize, usize)> =
+        formatted_nodes.iter().map(|&(s, e)| (unmark(s), unmark(e))).collect();
+    let pinned: Vec<(usize, usize)> = pinned.iter().map(|&(s, e)| (unmark(s), unmark(e))).collect();
+
+    let Some(tokens) = tokens_and_gaps(&after, options) else {
+        return after;
+    };
+    let n = tokens.tokens.len();
+    // `touched[k]`: gap `k` (before token `k`; `n` = after the last token) is formatted;
+    // `elastic[k]`: it holds elastic trivia; `trailing[k]`: the previous token's.
+    let mut touched = vec![false; n + 1];
+    let mut elastic = vec![false; n + 1];
+    let mut trailing = vec![false; n + 1];
+    for &(pos, leading) in &marks {
+        let k = tokens.ranges.partition_point(|r| r.1 <= pos);
+        elastic[k] = true;
+        // The token that carries the mark: its gaps on both sides are formatted.
+        let token = if leading { k } else { k.wrapping_sub(1) };
+        if token < n {
+            touched[token] = true;
+            touched[token + 1] = true;
+        }
+        if !leading {
+            trailing[k] = true;
+        }
+    }
+    for (k, &(start, _)) in tokens.ranges.iter().enumerate() {
+        if formatted_nodes.iter().any(|&(s, e)| s <= start && start < e) {
+            touched[k] = true;
+        }
+    }
+    if !touched.iter().any(|&t| t) {
+        return after;
+    }
+    write_formatted_gaps(&after, &tokens, options, &touched, &elastic, &trailing, &pinned)
+}
+
+/// `after` with the gaps `touched` formatted ([`format_fix`]).
+fn write_formatted_gaps(
+    after: &str,
+    after_tokens: &TokensAndGaps,
+    options: &FormatOptions,
+    touched: &[bool],
+    elastic: &[bool],
+    trailing: &[bool],
+    pinned: &[(usize, usize)],
+) -> String {
+    let n = after_tokens.tokens.len();
+    let mut ws_options = options.clone();
+    // Only the gaps are taken from this run: the file's own final newline and encoding
+    // stay as they are.
+    ws_options.insert_final_newline = None;
+    ws_options.charset = csfmt_config::Charset::Preserve;
+    let formatted = crate::format_impl(after, &ws_options, FormatMode::Whitespace, true).formatted;
+    let formatted = formatted.strip_prefix('\u{feff}').unwrap_or(&formatted).to_string();
+    let Some(formatted_tokens) = tokens_and_gaps(&formatted, options) else {
+        return after.to_string();
+    };
+    if formatted_tokens.tokens.len() != n {
+        return after.to_string();
+    }
+    let newline = fallback_newline(options);
+
+    let mut out = String::with_capacity(after.len() + 64);
+    for k in 0..=n {
+        let a_text = after_tokens.gap_text(after, k);
+        let token_start = after_tokens.ranges.get(k).map_or(after.len(), |r| r.0);
+        if pinned.iter().any(|&(s, e)| s <= token_start && token_start < e) {
+            // The fix's lines, with the indentation the formatter gives the token and the
+            // comments before it.
+            out.push_str(&with_formatted_indentation(a_text, formatted_tokens.gap_text(&formatted, k)));
+        } else if touched[k] {
+            let f_text = formatted_tokens.gap_text(&formatted, k);
+            let mut gap = if elastic[k] || normalize_line_endings(f_text, "\n") != normalize_line_endings(a_text, "\n") {
+                rewrite_newlines(f_text, newline, a_text)
+            } else {
+                a_text.to_string()
+            };
+            if k > 0 && trailing[k] && after_tokens.tokens[k - 1].1 == "}" {
+                let next = after_tokens.tokens.get(k).map(|t| t.1.as_str());
+                let next_is_do_while = next == Some("while") && closes_do_body(after_tokens, k - 1);
                 if next_is_do_while {
                     // `LineBreaksAfterCloseBrace`: one line break before the `while` of a
                     // `do` (no user option covers it).
