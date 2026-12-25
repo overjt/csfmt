@@ -16861,3 +16861,16 @@ fn code_style_expression_body_keeps_blank_lines_among_moved_comments() {
         "csharp_style_expression_bodied_methods = true:warning",
     );
 }
+
+#[test]
+fn code_style_local_function_to_block_keeps_its_line_break_after_the_new_close_brace() {
+    // The `;`'s line break ends the new `}`'s line: with the next statement's leading
+    // trivia it makes the gap, which gets a blank line only with fewer than two line breaks
+    // (a blank line before a comment stays, a comment right after the `;` gets none).
+    // Verified with `dotnet format style` (SDK 10.0.401).
+    assert_code_style(
+        "class C\n{\n    void M()\n    {\n        int A() => 1;\n        int x = 1;\n        int B() => 2;\n\n        x++;\n        int D() => 3;\n\n        // c\n        x++;\n        int E() => 4;\n        // d\n        x++;\n        int F() => 5; // t\n        x++;\n    }\n}\n",
+        "class C\n{\n    void M()\n    {\n        int A()\n        {\n            return 1;\n        }\n\n        int x = 1;\n        int B()\n        {\n            return 2;\n        }\n\n        x++;\n        int D()\n        {\n            return 3;\n        }\n\n        // c\n        x++;\n        int E()\n        {\n            return 4;\n        }\n        // d\n        x++;\n        int F()\n        {\n            return 5; // t\n        }\n\n        x++;\n    }\n}\n",
+        "csharp_style_expression_bodied_local_functions = false:warning",
+    );
+}

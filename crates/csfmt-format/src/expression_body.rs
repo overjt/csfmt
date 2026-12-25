@@ -1008,6 +1008,16 @@ fn to_block(
     let next = cx.next(parts.semicolon);
     let mut end = parts.semicolon.full_range().end;
     let mut pinned = Vec::new();
+    // A local function's `;` line break ends the new `}`'s line too: the gap after the `}`
+    // is that line break and the next statement's leading trivia, which the cleanup gives a
+    // blank line only when it has fewer than two line breaks. (Before the end of the file,
+    // the cleanup removes it.)
+    if target == Target::LocalFunction
+        && next.is_some_and(|t| t.kind != SyntaxKind::Eof)
+        && let Some(eol) = parts.semicolon.trailing_trivia.iter().find(|t| t.kind == SyntaxKind::EndOfLine)
+    {
+        text.push_str(&eol.text);
+    }
     // Between two members, the line breaks after the new `}`
     // (`ElasticTriviaFormattingRule.GetAdjustNewLinesOperationBetweenMembers`).
     if target != Target::LocalFunction
