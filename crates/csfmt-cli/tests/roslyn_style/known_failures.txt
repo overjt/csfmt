@@ -1,6 +1,5 @@
 # Roslyn code-style test cases csfmt does not pass yet (category/name), one per line.
 # Regenerate with CSFMT_ROSLYN_BLESS=1 cargo test -p csfmt-cli --test roslyn_style
-add_accessibility_modifiers/TestAllConstructs
 add_accessibility_modifiers/TestOverriddenMethod
 add_braces/FireForStandaloneElseWithoutBraces_20508a
 convert_namespace/TestConvertToBlockScopedWithMissingCloseBrace

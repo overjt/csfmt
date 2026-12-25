@@ -180,6 +180,8 @@ fn partial_type_maps(
             &DiskConfigFs,
         );
         configure_fix_options(&mut opts, args.severity, &args.diagnostics, &args.exclude_diagnostics);
+        // Unset, the option has Roslyn's default (`for_non_interface_members`).
+        let opts = opts.with_roslyn_style_defaults();
         let adds = matches!(
             opts.require_accessibility_modifiers,
             AccessibilityModifierPreference::Always | AccessibilityModifierPreference::ForNonInterfaceMembers
