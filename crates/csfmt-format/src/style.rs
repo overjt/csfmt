@@ -1526,6 +1526,7 @@ fn apply_prefer_compound_assignment(source: &str, options: &FormatOptions) -> St
     let cst = CstIndex::build(root);
     let events = file_event_names(&cst);
     let unit_constants = file_unit_constants(&cst);
+    let operators = file_operators_without_step(&cst);
 
     let mut edits = Vec::new();
 
@@ -1623,10 +1624,18 @@ fn apply_prefer_compound_assignment(source: &str, options: &FormatOptions) -> St
         // built-in. Constants: literals (int, long, double, decimal, `(1)`, `0x1`, `1.0`;
         // checked for strings and enums too) and the numeric `const`s of the file in scope.
         // User-defined operators need binding: those stay `+=` / `-=`.
-        if matches!(bin_op.text.as_str(), "+" | "-")
-            && let Some(sign) = unit_literal_sign(&bin_ch[2]).or_else(|| unit_constants.sign_of(&cst, node_id, &bin_ch[2]))
-        {
-            let op = if (sign > 0) == (bin_op.text == "+") { "++" } else { "--" };
+        // A user-defined `+` / `-` gives `++` / `--` only if its type declares that operator
+        // too. Without binding, a type of the file that declares the binary operator but not
+        // the step one makes it `+=` / `-=`, which compiles either way.
+        let step = if matches!(bin_op.text.as_str(), "+" | "-") {
+            unit_literal_sign(&bin_ch[2])
+                .or_else(|| unit_constants.sign_of(&cst, node_id, &bin_ch[2]))
+                .map(|sign| if (sign > 0) == (bin_op.text == "+") { "++" } else { "--" })
+                .filter(|op| !operators.contains(&(bin_op.text.clone(), *op)))
+        } else {
+            None
+        };
+        if let Some(op) = step {
             // `PreferPostfix`: `x++` as a statement or a `for` incrementor, else `++x` (the
             // value may be read).
             let postfix = match cst.parent_kind(node_id) {
@@ -1784,6 +1793,37 @@ fn file_event_names(cst: &CstIndex<'_>) -> HashSet<String> {
         }
     }
     names
+}
+
+/// `(binary, step)` pairs (`("+", "++")`, `("-", "--")`, `("+", "--")`, `("-", "++")`) for
+/// which a type of the file declares `operator <binary>` but not `operator <step>`.
+fn file_operators_without_step(cst: &CstIndex<'_>) -> HashSet<(String, &'static str)> {
+    let mut out = HashSet::new();
+    for info in &cst.nodes {
+        if !info.kind.is_type_declaration() {
+            continue;
+        }
+        let declared: HashSet<&str> = info
+            .node
+            .child_nodes()
+            .filter(|n| n.kind() == SyntaxKind::OperatorDeclaration)
+            .filter_map(|n| {
+                let tokens: Vec<&SyntaxToken> = n.tokens().collect();
+                let i = tokens.iter().position(|t| t.is_keyword("operator"))?;
+                tokens.get(i + 1).map(|t| t.text.as_str())
+            })
+            .collect();
+        for binary in ["+", "-"] {
+            if declared.contains(binary) {
+                for step in ["++", "--"] {
+                    if !declared.contains(step) {
+                        out.insert((binary.to_string(), step));
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The assignment `node_id` is one of the incrementors of its `for` statement (after the
