@@ -16800,3 +16800,15 @@ fn code_style_expression_body_comment_lines_with_indent_size_tab() {
         "indent_style = tab\ntab_width = 2\nindent_size = tab\ncsharp_style_expression_bodied_methods = true:warning",
     );
 }
+
+#[test]
+fn code_style_expression_bodied_accessor_after_a_block_accessor_gets_a_blank_line() {
+    // An accessor converted to an expression body after one whose block body stays gets a
+    // blank line before it (also from the same line), unless a comment is between them.
+    // Verified with `dotnet format style` (SDK 10.0.401).
+    assert_code_style(
+        "class C\n{\n    int p;\n    public int A\n    {\n        set\n        {\n            p = value;\n            p++;\n        }\n        get\n        {\n            return p;\n        }\n    }\n    public int D\n    {\n        set\n        {\n            p = value;\n            p++;\n        }\n        // c\n        get\n        {\n            return p;\n        }\n    }\n    public int E\n    {\n        set\n        {\n            p = value;\n            p++;\n        }\n\n        get\n        {\n            return p;\n        }\n    }\n    public int F\n    {\n        set { p = value; p++; } get\n        {\n            return p;\n        }\n    }\n}\n",
+        "class C\n{\n    int p;\n    public int A\n    {\n        set\n        {\n            p = value;\n            p++;\n        }\n\n        get => p;\n    }\n    public int D\n    {\n        set\n        {\n            p = value;\n            p++;\n        }\n        // c\n        get\n        // c\n        => p;\n    }\n    public int E\n    {\n        set\n        {\n            p = value;\n            p++;\n        }\n\n        get => p;\n    }\n    public int F\n    {\n        set { p = value; p++; }\n\n        get => p;\n    }\n}\n",
+        "csharp_style_expression_bodied_accessors = true:warning",
+    );
+}

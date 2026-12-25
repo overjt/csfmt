@@ -1358,13 +1358,25 @@ fn accessor_list_fix(
             && !previous_ends_with_comment
             && !gap.chars().any(|c| !c.is_whitespace())
             && if i == 0 { !keywords_break } else { count_breaks(&text_tail_gap(&text, gap)) < 2 };
+        // A changed accessor after one whose block body stays gets a blank line before it,
+        // unless comments are in the way (as for a new block accessor after a block one).
+        let after_block = conv.is_some()
+            && i > 0
+            && converted[i - 1].is_none()
+            && accessors[i - 1].last_token().is_some_and(|t| t.kind == SyntaxKind::CloseBrace)
+            && gap.trim().is_empty();
         if collapse {
             trim_trailing_whitespace(&mut text);
             text.push(' ');
+        } else if after_block {
+            text.push_str(&line_breaks(gap, 2, usize::MAX, nl));
+            // The formatter's indentation (pinned).
+            text.push_str(cx.line_indentation(first.range.start));
+            pinned.push(text.len());
         } else {
             text.push_str(gap);
         }
-        if all_bodiless {
+        if all_bodiless && !after_block {
             pinned.push(text.len());
         }
         match conv {
