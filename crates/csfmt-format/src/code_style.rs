@@ -61,8 +61,7 @@ pub(crate) fn code_style_fixes(
     if !parse_source(body, options).errors().is_empty() || has_elastic_marks(body) {
         return body.to_string();
     }
-    let after_fix = |before: &str, after: &str| format_around_edits(before, after, options);
-    style::apply_style_rules(body, options, tracker, &after_fix)
+    style::apply_style_rules(body, options, tracker)
 }
 
 /// `end_of_line` as `EndOfLineFormatter.TryGetEndOfLine` reads it.
@@ -103,22 +102,8 @@ pub(crate) fn normalize_line_endings(text: &str, eol: &str) -> String {
     out
 }
 
-/// Formats the whitespace around the edits that turned `before` into `after`, like the
-/// cleanup of a Roslyn code fix: the tokens a fix creates carry elastic trivia, and only
-/// the gaps between tokens (whitespace and comments) next to such a token, or where tokens
-/// were removed, are formatted. Every other gap keeps its text.
-///
-/// A formatted gap takes the whitespace formatter's result, written with Roslyn's newline
-/// ([`fallback_newline`]); after a new `}` that ends a line, `ElasticTriviaFormattingRule`
-/// adds a blank line before what follows (`LineBreaksAfterCloseBrace`), unless that is
-/// `}`, `else`, `catch`, `finally`, the `while` of a `do` or the end of the file.
-///
-/// Falls back to `after` when the token sequences cannot be aligned.
-pub(crate) fn format_around_edits(before: &str, after: &str, options: &FormatOptions) -> String {
-    format_around_edits_with(before, after, options, &[])
-}
-
-/// [`format_around_edits`], also formatting the nodes of `after` at the byte ranges in
+/// The fix cleanup on the edits that turned `before` into `after`, also formatting the nodes
+/// of `after` at the byte ranges in
 /// `formatted_nodes` (nodes a fix annotates with `Formatter.Annotation`): the gap before
 /// each of their tokens.
 pub(crate) fn format_around_edits_with(
@@ -381,6 +366,9 @@ pub(crate) fn format_fix(
     let formatted_nodes: Vec<(usize, usize)> =
         formatted_nodes.iter().map(|&(s, e)| (unmark(s), unmark(e))).collect();
     let pinned: Vec<(usize, usize)> = pinned.iter().map(|&(s, e)| (unmark(s), unmark(e))).collect();
+    if marks.is_empty() && formatted_nodes.is_empty() {
+        return after;
+    }
 
     let Some(tokens) = tokens_and_gaps(&after, options) else {
         return after;
