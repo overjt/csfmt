@@ -5533,6 +5533,7 @@ pub(crate) fn brace_pair_or_unclosed(cst: &CstIndex<'_>, node_id: usize) -> Opti
             SyntaxKind::NamespaceDeclaration
                 | SyntaxKind::ClassDeclaration
                 | SyntaxKind::StructDeclaration
+                | SyntaxKind::UnionDeclaration
                 | SyntaxKind::RecordDeclaration
                 | SyntaxKind::InterfaceDeclaration
                 | SyntaxKind::EnumDeclaration

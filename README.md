@@ -4,12 +4,12 @@
 
 # `csfmt` — Native Rust Replacement for `dotnet format`
 
-A zero-dependency, 100% pure-Rust C# 1–14 & Razor formatter, linter, `.dll` ECMA-335 metadata reader, semantic analyzer, and LSP 3.17 server designed as a drop-in replacement for `dotnet format` (`.editorconfig`, `.globalconfig`, `.sln`, `.slnx`, `.csproj`, `Directory.Build.props`, `Directory.Build.targets`).
+A zero-dependency, 100% pure-Rust C# 1–15 & Razor formatter, linter, `.dll` ECMA-335 metadata reader, semantic analyzer, and LSP 3.17 server designed as a drop-in replacement for `dotnet format` (`.editorconfig`, `.globalconfig`, `.sln`, `.slnx`, `.csproj`, `Directory.Build.props`, `Directory.Build.targets`).
 
 - **~21x faster than `dotnet format whitespace`** on **12,335 real-world C# files** from 10 open-source repositories (Polly, Humanizer, Newtonsoft.Json, Serilog, Dapper, FluentValidation, MediatR, AutoMapper, ILSpy, EF Core): **1.95 s vs 40.1 s**, with 5–10x less memory.
 - **99.99% of files byte-identical to `dotnet format whitespace`** on those repositories, idempotent on all of them (see [the methodology and known differences](https://github.com/overjt/csfmt/blob/main/docs/BENCHMARKS.md)).
 - **Single binary**, `unsafe_code = "forbid"`, **0 external Rust crates** (`std` only), no .NET SDK or MSBuild required for formatting or linting.
-- **Lossless C# 1–14 parser** (including C# 14 `extension(...)` blocks) with `#if` evaluation, plus Razor (`.razor` / `.cshtml`) `@code`/`@functions` formatting.
+- **Lossless C# 1–15 parser** (including C# 14 `extension(...)` blocks and C# 15 unions) with `#if` evaluation, plus Razor (`.razor` / `.cshtml`) `@code`/`@functions` formatting.
 - **Zero-config reference discovery**: reads `obj/project.assets.json` and the installed .NET reference packs (CLI and LSP) for safe unused `using` removal (`IDE0005`, extension-method aware) and BCL hover.
 
 ---

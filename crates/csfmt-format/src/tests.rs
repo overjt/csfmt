@@ -3925,13 +3925,14 @@ fn modifiers_starting_a_statement_make_a_local_declaration_or_function() {
     // IsPossibleLocalDeclarationStatement takes a declaration modifier (`static`, `volatile`)
     // for a local declaration; after attribute lists, accessibility modifiers are local
     // modifiers too (ParseLocalDeclarationStatementModifiers), and `[B] internal` before
-    // `sealed class` is a local declaration with a missing type, name and `;`.
+    // `sealed class` is a local declaration with a missing type, name and `;`. The `union`
+    // case is SDK 11.0.101's, which reads a union declaration there (SDK 10 read a method).
     let mut tabs = test_options();
     tabs.indent_style = IndentStyle::Tab;
     for (input, expected) in [
         ("class S\n{\n    void M()\n    {\n            static readonly int y = 1;\n          volatile int z;\n        static int a = 1, b;\n        static int F() => 1;\n        static async Task G() { }\n        const int c = 1;\n        static\n        int d;\n        F();\n    }\n}\n", "class S\n{\n    void M()\n    {\n        static readonly int y = 1;\n        volatile int z;\n        static int a = 1, b;\n        static int F() => 1;\n        static async Task G() { }\n        const int c = 1;\n        static\n        int d;\n        F();\n    }\n}\n"),
         ("namespace N\n{\n    class S\n    {\n        void M()\n        {\n            [B]\n            internal int x = 1;\n            [B] public void F() { }\n            [B]\n               public void G()\n               {\n               }\n            static readonly int y = 1;\n            volatile int z;\n            const int w = 2;\n            F();\n        }\n        void M2()\n        {\n        [B]\n        internal\n        Foo();\n        }\n    }\n}\n", "namespace N\n{\n    class S\n    {\n        void M()\n        {\n            [B]\n            internal int x = 1;\n            [B] public void F() { }\n            [B]\n            public void G()\n            {\n            }\n            static readonly int y = 1;\n            volatile int z;\n            const int w = 2;\n            F();\n        }\n        void M2()\n        {\n            [B]\n            internal\n            Foo();\n        }\n    }\n}\n"),
-        ("namespace N;\n\ninternal sealed class S\n{\n    private void F()\n    {\n    }\n}\n\n[A]\ninternal union InboxCommand(\n    InboxCommand.Accept,\n    InboxCommand.Resume)\n{\n    [B]\n    internal sealed class Accept(InboxMessage message)\n    {\n        public int X { get; } = message;\n    }\n}\n", "namespace N;\n\ninternal sealed class S\n{\n    private void F()\n    {\n    }\n}\n\n[A]\n    internal union InboxCommand(\n    InboxCommand.Accept,\n    InboxCommand.Resume)\n    {\n        [B]\n        internal sealed class Accept(InboxMessage message)\n{\n    public int X { get; } = message;\n}\n}\n"),
+        ("namespace N;\n\ninternal sealed class S\n{\n    private void F()\n    {\n    }\n}\n\n[A]\ninternal union InboxCommand(\n    InboxCommand.Accept,\n    InboxCommand.Resume)\n{\n    [B]\n    internal sealed class Accept(InboxMessage message)\n    {\n        public int X { get; } = message;\n    }\n}\n", "namespace N;\n\ninternal sealed class S\n{\n    private void F()\n    {\n    }\n}\n\n[A]\ninternal union InboxCommand(\n    InboxCommand.Accept,\n    InboxCommand.Resume)\n{\n    [B]\n    internal sealed class Accept(InboxMessage message)\n    {\n        public int X { get; } = message;\n    }\n}\n"),
     ] {
         assert_ws(input, expected, &test_options());
     }
@@ -3950,6 +3951,23 @@ fn closed_is_a_type_modifier() {
     ] {
         assert_ws(input, expected, &test_options());
     }
+}
+
+#[test]
+fn csharp_15_unions_labeled_jumps_with_arguments_and_unsafe_expressions() {
+    // Verified with `dotnet format whitespace` (SDK 11.0.101): a union is a type declaration
+    // whose case types need no name, `break`/`continue` take a label, `with(...)` leads a
+    // collection expression, and `unsafe(x)` is an UnsafeExpression: a space after the keyword
+    // (no rule of its own) and none inside, whatever csharp_space_between_parentheses says.
+    let input = "using System;\nnamespace N\n{\n[Serializable]\npublic partial union Shape<T>(Circle,Square,T)where T:class\n{\npublic double Area=>this switch{Circle c=>c.R*c.R,_=>0};\n}\ninternal union Empty\n{\n}\npublic union Opt(int,string?,List<int>,(int a,int b));\npublic sealed closed class Base{}\nclass Holder\n{\nunion Inner(int, long);\nint union;\nvoid M(int[] values)\n{\nvar union=1;union.ToString();\nthis.union=union+1;\nList<int> a=[with(),1,2];\nList<int> b=[  with  (comparer:null)  ];\nDictionary<string,int> d=[with(StringComparer.Ordinal),[\"a\"]=1];\nloop:\nwhile(true)\n{\nswitch(values[0])\n{\ncase 1: break loop;\ndefault: continue  loop;\n}\n}\nvar x=unsafe(*p);\nvar y = unsafe( Read() ) + 1;\n}\n}\npublic static class E\n{\nextension(string s)\n{\npublic char this[Index i]{get=>s[i];}\npublic static int Zero=>0;\n}\n}\n}\n";
+    assert_ws(input, "using System;\nnamespace N\n{\n    [Serializable]\n    public partial union Shape<T>(Circle, Square, T) where T : class\n    {\n        public double Area => this switch { Circle c => c.R * c.R, _ => 0 };\n    }\n    internal union Empty\n    {\n    }\n    public union Opt(int, string?, List<int>, (int a, int b));\n    public sealed closed class Base { }\n    class Holder\n    {\n        union Inner(int, long);\n        int union;\n        void M(int[] values)\n        {\n            var union = 1; union.ToString();\n            this.union = union + 1;\n            List<int> a = [with(), 1, 2];\n            List<int> b = [with(comparer: null)];\n            Dictionary<string, int> d = [with(StringComparer.Ordinal), [\"a\"] = 1];\n        loop:\n            while (true)\n            {\n                switch (values[0])\n                {\n                    case 1: break loop;\n                    default: continue loop;\n                }\n            }\n            var x = unsafe (*p);\n            var y = unsafe (Read()) + 1;\n        }\n    }\n    public static class E\n    {\n        extension(string s)\n        {\n            public char this[Index i] { get => s[i]; }\n            public static int Zero => 0;\n        }\n    }\n}\n", &test_options());
+    let mut opts = test_options();
+    opts.space_between_parentheses = ParenthesesSpacing {
+        control_flow_statements: true,
+        expressions: true,
+        type_casts: true,
+    };
+    assert_ws(input, "using System;\nnamespace N\n{\n    [Serializable]\n    public partial union Shape<T>(Circle, Square, T) where T : class\n    {\n        public double Area => this switch { Circle c => c.R * c.R, _ => 0 };\n    }\n    internal union Empty\n    {\n    }\n    public union Opt(int, string?, List<int>, (int a, int b));\n    public sealed closed class Base { }\n    class Holder\n    {\n        union Inner(int, long);\n        int union;\n        void M(int[] values)\n        {\n            var union = 1; union.ToString();\n            this.union = union + 1;\n            List<int> a = [with(), 1, 2];\n            List<int> b = [with(comparer: null)];\n            Dictionary<string, int> d = [with(StringComparer.Ordinal), [\"a\"] = 1];\n        loop:\n            while ( true )\n            {\n                switch ( values[0] )\n                {\n                    case 1: break loop;\n                    default: continue loop;\n                }\n            }\n            var x = unsafe (*p);\n            var y = unsafe (Read()) + 1;\n        }\n    }\n    public static class E\n    {\n        extension(string s)\n        {\n            public char this[Index i] { get => s[i]; }\n            public static int Zero => 0;\n        }\n    }\n}\n", &opts);
 }
 
 #[test]
@@ -6184,10 +6202,11 @@ fn a_member_modifier_ends_the_statements_of_a_block_like_roslyn() {
         "class C\n{\n    int P\n    {\n        get\n        {\n            public int x;\n}\n    }\n}\n",
         &options,
     );
-    // A method in a namespace (here a `union` declaration Roslyn 10.0.401 does not know).
+    // Roslyn 10.0.401 read this `union` declaration as a method in the namespace, which ended
+    // the type's members; C# 15 (SDK 11.0.101) reads a union declaration.
     assert_ws(
         "namespace N\n{\n    public record UnionMember();\n\n    public readonly union GeneratedUnionType(UnionMember, int)\n    {\n        public override string ToString() => $\"{nameof(GeneratedUnionType)}\";\n    }\n\n    [Union]\n    public class CustomUnionType\n    {\n    }\n}\n",
-        "namespace N\n{\n    public record UnionMember();\n\n    public readonly union GeneratedUnionType(UnionMember, int)\n    {\n        public override string ToString() => $\"{nameof(GeneratedUnionType)}\";\n}\n\n[Union]\npublic class CustomUnionType\n{\n}\n}\n",
+        "namespace N\n{\n    public record UnionMember();\n\n    public readonly union GeneratedUnionType(UnionMember, int)\n    {\n        public override string ToString() => $\"{nameof(GeneratedUnionType)}\";\n    }\n\n    [Union]\n    public class CustomUnionType\n    {\n    }\n}\n",
         &options,
     );
     // `namespace` ends the type too; its contents are left alone.
@@ -6429,12 +6448,12 @@ fn parameters_without_names_keep_their_spacing() {
 }
 
 #[test]
-fn union_declaration_is_a_method_with_missing_parameter_names() {
-    // Verified with `dotnet format whitespace`: the attributes of `public union Outer(...)`
-    // after `[A] public class Data { }` belong to a member Roslyn moves into the namespace's
-    // last type (missing parameter names keep the method from being a valid member).
+fn union_declarations_with_attributes_are_namespace_members() {
+    // Verified with `dotnet format whitespace` (SDK 11.0.101). SDK 10.0.401 read
+    // `public union Outer(...)` as a method with missing parameter names and indented its
+    // attributes into the namespace's last type; C# 15 declares a union.
     let input = "namespace N;\n\n[A]\n[UnionTag<int>(0)]\npublic union IntOrString(int, string);\n\n[A]\npublic class Data\n{\n}\n\n[A]\n[UnionTag<IntOrString>(0)]\n[UnionTag<Windows>(1)]\npublic union Outer(IntOrString, Windows);\n\npublic class P { }\n";
-    let expected = "namespace N;\n\n[A]\n[UnionTag<int>(0)]\npublic union IntOrString(int, string);\n\n[A]\npublic class Data\n{\n}\n\n[A]\n    [UnionTag<IntOrString>(0)]\n    [UnionTag<Windows>(1)]\n    public union Outer(IntOrString, Windows);\n\npublic class P { }\n";
+    let expected = "namespace N;\n\n[A]\n[UnionTag<int>(0)]\npublic union IntOrString(int, string);\n\n[A]\npublic class Data\n{\n}\n\n[A]\n[UnionTag<IntOrString>(0)]\n[UnionTag<Windows>(1)]\npublic union Outer(IntOrString, Windows);\n\npublic class P { }\n";
     assert_ws(input, expected, &test_options());
 }
 

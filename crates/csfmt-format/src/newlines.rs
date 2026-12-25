@@ -969,6 +969,7 @@ pub(crate) fn brace_newline_setting(
         // 1. types (including block-scoped namespaces and C# 14 extension blocks per Roslyn)
         SyntaxKind::ClassDeclaration
         | SyntaxKind::StructDeclaration
+        | SyntaxKind::UnionDeclaration
         | SyntaxKind::RecordDeclaration
         | SyntaxKind::InterfaceDeclaration
         | SyntaxKind::EnumDeclaration

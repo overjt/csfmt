@@ -793,7 +793,7 @@ fn accessibility_fixes(
                         | SyntaxKind::NamespaceDeclaration
                         | SyntaxKind::FileScopedNamespaceDeclaration,
                     ) => "internal",
-                    Some(SyntaxKind::ClassDeclaration | SyntaxKind::StructDeclaration | SyntaxKind::RecordDeclaration) => {
+                    Some(SyntaxKind::ClassDeclaration | SyntaxKind::StructDeclaration | SyntaxKind::RecordDeclaration | SyntaxKind::UnionDeclaration) => {
                         "private"
                     }
                     Some(SyntaxKind::InterfaceDeclaration) => "public",
@@ -878,6 +878,7 @@ fn visited_by_accessibility_analyzer(cst: &CstIndex<'_>, node_id: usize) -> bool
             | SyntaxKind::FileScopedNamespaceDeclaration
             | SyntaxKind::ClassDeclaration
             | SyntaxKind::StructDeclaration
+            | SyntaxKind::UnionDeclaration
             | SyntaxKind::RecordDeclaration
             | SyntaxKind::InterfaceDeclaration
             | SyntaxKind::ExtensionDeclaration => current = cst.nodes[id].parent,

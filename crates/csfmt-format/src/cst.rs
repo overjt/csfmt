@@ -224,6 +224,7 @@ impl<'a> CstIndex<'a> {
                 kind,
                 SyntaxKind::ClassDeclaration
                     | SyntaxKind::StructDeclaration
+                    | SyntaxKind::UnionDeclaration
                     | SyntaxKind::RecordDeclaration
                     | SyntaxKind::InterfaceDeclaration
             )
