@@ -185,7 +185,7 @@ fn run_pass(
                     .is_some_and(|&id| crate::style::has_generated_code_attribute(&cst, id))
             };
             accessor_list_fix(&cx, node, parents, pref, &generated)
-        } else if pref == ExpressionBodyPreference::False {
+        } else if pref == ExpressionBodyPreference::False || fixes_error(&cx, node, target) {
             to_block(&cx, node, parents, target, &mut blocks)
         } else {
             to_expression(&cx, node, parents, target, pref)
@@ -344,6 +344,16 @@ fn is_directive(t: &SyntaxTrivia) -> bool {
 
 fn trivia_text(trivia: &[SyntaxTrivia]) -> String {
     trivia.iter().map(|t| t.text.as_str()).collect()
+}
+
+/// `CanOfferUseBlockBody`'s `fixesError`: an expression body the project's C# version does
+/// not allow (none before C# 6; before C# 7, none with a `throw` expression and none of a
+/// constructor or accessor) is reported to become a block whatever the preference.
+fn fixes_error(cx: &Cx<'_>, decl: &SyntaxNode, target: Target) -> bool {
+    let Some(parts) = arrow_parts(cx, decl) else { return false };
+    !cx.options.language_at_least(60)
+        || !cx.options.language_at_least(70)
+            && (parts.is_throw || matches!(target, Target::Constructor | Target::Accessor))
 }
 
 fn language_allows(cx: &Cx<'_>, target: Target) -> bool {
@@ -1062,7 +1072,9 @@ fn accessor_list_fix(
     let nl = cx.newline;
     let unit = cx.unit();
 
-    if pref == ExpressionBodyPreference::False {
+    if pref == ExpressionBodyPreference::False
+        || accessors.iter().any(|&a| !generated(a) && fixes_error(cx, a, Target::Accessor))
+    {
         let indent = decl_indentation(cx, owner, &parents[..parents.len() - 1]);
         let mut converted = Vec::new();
         for &accessor in &accessors {
