@@ -844,7 +844,14 @@ fn expression_body_text(cx: &Cx<'_>, decl: &SyntaxNode, eb: &ExprBody<'_>, inden
     }
     text.push_str(&cx.src[eb.first.range.start..eb.last.range.end]);
     text.push(';');
-    push_without_trailing_whitespace(&mut text, &trailing, nl);
+    if decl.kind() == SyntaxKind::AccessorDeclaration {
+        push_without_trailing_whitespace(&mut text, &trailing, nl);
+    } else {
+        // The whitespace before a line break stays for the cleanup, which formats the gap
+        // up to the next member: removing it rebuilds the whole gap, the next member's
+        // leading line breaks included, with the configured newline.
+        push_keeping_line_ends(&mut text, &trailing, nl);
+    }
     Some(text)
 }
 
@@ -1351,6 +1358,20 @@ fn push_without_trailing_whitespace(text: &mut String, trivia: &[SyntaxTrivia], 
         }
         text.push_str(&t.text);
         i += 1;
+    }
+}
+
+/// `trivia` as written, but a directive starts its line and trailing whitespace at the end
+/// (before the next member's leading trivia) is dropped.
+fn push_keeping_line_ends(text: &mut String, trivia: &[SyntaxTrivia], nl: &str) {
+    for (i, t) in trivia.iter().enumerate() {
+        if is_directive(t) && !text.ends_with(['\n', '\r']) {
+            text.push_str(nl);
+        }
+        if t.kind == SyntaxKind::Whitespace && i + 1 == trivia.len() {
+            break;
+        }
+        text.push_str(&t.text);
     }
 }
 

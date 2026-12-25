@@ -16731,3 +16731,16 @@ fn code_style_lambda_expression_bodies_keep_comments_and_layout() {
     let knr = "csharp_style_expression_bodied_lambdas = true:warning\ndotnet_diagnostic.IDE0053.severity = warning\ncsharp_new_line_before_open_brace = none\nindent_style = tab";
     assert_code_style(input, "using System;\nusing System.Collections.Generic;\nusing System.Linq;\nusing System.Threading.Tasks;\n\npublic class P { public int A { get; set; } public int B { get; set; } }\n\npublic class C\n{\n    public void M(List<int> xs)\n    {\n        var a1 = xs.Select(x => x);\n        var a2 = xs.Select(x => x);\n        var a3 = xs.Select(x =>\n\t\t\t/* c3 */ x);\n        var a4 = xs.Select(x => x);\n        var a5 = xs.Select(x => x);\n        var a6 = xs.Select(static x => x);\n        var a7 = xs.Select(int (x) => x);\n        var a8 = xs.Select(x => new P {\n\t\t\tA = x,\n\t\t\tB = 2,\n\t\t});\n        var a9 = xs.Select(x => x switch {\n\t\t\t1 => \"one\",\n\t\t\t_ => \"other\",\n\t\t});\n        var a10 = xs.Where(x => x > 1).Select(x => x)\n            .ToList();\n        var a11 = xs.Select(x =>\n        {\n#pragma warning disable CS0168\n            return x;\n#pragma warning restore CS0168\n        });\n        var a12 = xs.Select(x => x).Select(y => y);\n        Func<Task<int>> f = async () => await Task.FromResult(1);\n        var a13 = xs.Select(x => x\n\t\t\t\t\t\t\t\t\t+ 1);\n        Func<int, Func<int, int>> curry = x => y => x + y;\n    }\n}\n", knr);
 }
+
+#[test]
+fn code_style_expression_bodied_property_rebuilds_the_gap_after_its_semicolon() {
+    // `Update` gives the new `;` the return's `;` trailing trivia without line breaks (the
+    // space before `}`) and the declaration's: the cleanup removes that space and rebuilds
+    // the whole gap to the next member with end_of_line. A method's `;` ends its line: its
+    // gap is kept. Verified with `dotnet format style` (SDK 10.0.401).
+    assert_code_style(
+        "class C\n{\n    int x;\n\n    public int P\n    {\n        get { return x; }\n    }\n\n    public int Q { get; set; }\n\n    public int M()\n    {\n        return x;\n    }\n\n    public int O { get; set; }\n}\n",
+        "class C\n{\n    int x;\n\n    public int P => x;\r\n\r\n    public int Q { get; set; }\n\n    public int M() => x;\n\n    public int O { get; set; }\n}\n",
+        "end_of_line = crlf\ncsharp_style_expression_bodied_methods = true:warning\ncsharp_style_expression_bodied_properties = true:warning",
+    );
+}
