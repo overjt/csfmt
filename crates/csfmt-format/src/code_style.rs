@@ -232,10 +232,18 @@ fn write_formatted_gaps(
         if pinned[k] {
             // The fix's lines, with the indentation the formatter gives the token and the
             // comments before it.
-            out.push_str(&with_formatted_indentation(a_text, formatted_tokens.gap_text(&formatted, k)));
+            let gap = with_formatted_indentation(a_text, formatted_tokens.gap_text(&formatted, k));
+            if rebuilds_complex_gap(options, a_text) {
+                out.push_str(&rewrite_newlines(&gap, newline, a_text));
+            } else {
+                out.push_str(&gap);
+            }
         } else if touched[k] {
             let f_text = formatted_tokens.gap_text(&formatted, k);
-            let mut gap = if elastic[k] || normalize_line_endings(f_text, "\n") != normalize_line_endings(a_text, "\n") {
+            let mut gap = if elastic[k]
+                || rebuilds_complex_gap(options, a_text)
+                || normalize_line_endings(f_text, "\n") != normalize_line_endings(a_text, "\n")
+            {
                 rewrite_newlines(f_text, newline, a_text)
             } else {
                 a_text.to_string()
@@ -294,18 +302,13 @@ pub(crate) fn format_spans(text: &str, options: &FormatOptions, ranges: &[(usize
         return text.to_string();
     }
     let newline = fallback_newline(options);
-    let tabs = options.indent_style == csfmt_config::IndentStyle::Tab;
     let mut out = String::with_capacity(text.len() + 64);
     for (k, &touched) in touched.iter().enumerate() {
         let a_text = tokens.gap_text(text, k);
         let f_text = formatted_tokens.gap_text(&formatted, k);
-        // A gap with comments or directives that ends a line is always rebuilt when the file
-        // indents with tabs (`ComplexTrivia.ShouldFormat`): its line breaks are rewritten.
-        let complex_on_tabs = tabs
-            && a_text.contains(['\n', '\r'])
-            && (a_text.contains("//") || a_text.contains("/*") || a_text.contains('#'));
         if touched
-            && (complex_on_tabs || normalize_line_endings(f_text, "\n") != normalize_line_endings(a_text, "\n"))
+            && (rebuilds_complex_gap(options, a_text)
+                || normalize_line_endings(f_text, "\n") != normalize_line_endings(a_text, "\n"))
         {
             out.push_str(&rewrite_newlines(f_text, newline, a_text));
         } else {
@@ -317,6 +320,15 @@ pub(crate) fn format_spans(text: &str, options: &FormatOptions, ranges: &[(usize
         }
     }
     out
+}
+
+/// A formatted gap with comments or directives that ends a line is always rebuilt when the
+/// file indents with tabs (`ComplexTrivia.ShouldFormat`): its line breaks are rewritten with
+/// the configured newline even when its layout is already right.
+fn rebuilds_complex_gap(options: &FormatOptions, gap: &str) -> bool {
+    options.indent_style == csfmt_config::IndentStyle::Tab
+        && gap.contains(['\n', '\r'])
+        && (gap.contains("//") || gap.contains("/*") || gap.contains('#'))
 }
 
 /// `gap` with the indentation of its lines that hold a comment or end at the next token

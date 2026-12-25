@@ -12817,6 +12817,20 @@ fn root_expression_bodied_methods_false() {
 }
 
 #[test]
+fn root_expression_bodied_to_block_rebuilds_comment_gaps_with_tabs() {
+    // With tabs, the formatted gap before a converted member that holds a comment is
+    // rebuilt (`ComplexTrivia.ShouldFormat`): its line breaks become end_of_line's. Verified
+    // with `dotnet format style` (SDK 10.0.401).
+    let input = "class C\n{\n\tint A()\n\t{\n\t\treturn 1;\n\t}\n\n\t/// <summary>Doc.</summary>\n\tint B() => 2;\n\n\t// comment\n\tint D() => 3;\n\t/// <summary>Doc.</summary>\n\tint E() => 4;\n}\n";
+    let expected = "class C\n{\n\tint A()\n\t{\n\t\treturn 1;\n\t}\r\n\r\n\t/// <summary>Doc.</summary>\n\tint B()\r\n\t{\r\n\t\treturn 2;\r\n\t}\r\n\r\n\t// comment\r\n\tint D()\r\n\t{\r\n\t\treturn 3;\r\n\t}\r\n\r\n\t/// <summary>Doc.</summary>\n\tint E()\r\n\t{\r\n\t\treturn 4;\r\n\t}\r\n}\n";
+    assert_code_style(
+        input,
+        expected,
+        "indent_style = tab\nend_of_line = crlf\ncsharp_style_expression_bodied_methods = false:warning",
+    );
+}
+
+#[test]
 fn root_expression_bodied_properties_indexers_and_accessors() {
     let input = r#"class Box
 {
