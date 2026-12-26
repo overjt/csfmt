@@ -211,24 +211,22 @@ pub(crate) fn format_impl(
     // Pass 2, 3, 4a: Newlines, horizontal spacing, and contextual indentation.
     // Reuse the built `CstIndex` across consecutive passes whenever a pass produces no changes.
     {
-        let p = cached_parse.get_or_insert_with(|| Rc::new(parse_source(&current, options)));
-        let cst = cst::CstIndex::build(p.syntax());
-        let next = newlines::format_newlines_with_cst(&current, &cst, p.errors(), options);
+        // `current` is still the original document here: use its parse and index.
+        let errors = original_parse.errors();
+        let cst = original_layout.cst();
+        let next = newlines::format_newlines_with_cst(&current, cst, errors, options);
         if next == current {
-            let next_sp = spacing::format_spacing_with_cst(&current, &cst, p.errors(), options);
+            let next_sp = spacing::format_spacing_with_cst(&current, cst, errors, options);
             if next_sp == current {
-                let next_in = indent::format_indent_with_cst(&current, &cst, p.errors(), options, &original_layout);
-                drop(cst);
+                let next_in = indent::format_indent_with_cst(&current, cst, errors, options, &original_layout);
                 accept_ws_pass(&mut current, &mut cached_parse, next_in);
             } else {
-                drop(cst);
                 accept_ws_pass(&mut current, &mut cached_parse, next_sp);
                 let p2 = cached_parse.get_or_insert_with(|| Rc::new(parse_source(&current, options)));
                 let next_in = indent::format_indent(&current, p2.syntax(), p2.errors(), options, &original_layout);
                 accept_ws_pass(&mut current, &mut cached_parse, next_in);
             }
         } else {
-            drop(cst);
             accept_ws_pass(&mut current, &mut cached_parse, next);
 
             let p2 = cached_parse.get_or_insert_with(|| Rc::new(parse_source(&current, options)));
@@ -264,7 +262,9 @@ pub(crate) fn format_impl(
     // Pass 4c: Expressions inside interpolated string holes.
     {
         let p = cached_parse.get_or_insert_with(|| Rc::new(parse_source(&current, options)));
-        let next = interpolation::format_holes(&current, p.syntax(), options);
+        // The original document's index, when no pass changed it.
+        let shared = Rc::ptr_eq(p, &original_parse).then(|| original_layout.cst());
+        let next = interpolation::format_holes(&current, p.syntax(), shared, options);
         if next != current {
             current = next;
             cached_parse = None;

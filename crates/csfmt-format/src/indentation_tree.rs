@@ -1806,7 +1806,8 @@ pub(crate) struct OriginalLayout<'s> {
     options: &'s FormatOptions,
     /// The parse of `source` the caller already has.
     parse: &'s csfmt_syntax::Parse,
-    /// The token index of `parse`, shared by the tables below.
+    /// The token index of `parse`, shared by the tables below and by the passes that run on
+    /// the unchanged document ([`OriginalLayout::cst`]).
     cst: std::cell::OnceCell<CstIndex<'s>>,
     built: std::cell::OnceCell<Option<Layout>>,
     /// Per token of the document before the whitespace passes: whether a line of the trivia
@@ -1929,7 +1930,8 @@ impl<'s> OriginalLayout<'s> {
         (starts.len() == token_count).then(|| starts[tok])
     }
 
-    fn cst(&self) -> &CstIndex<'s> {
+    /// The token index of the document before the whitespace passes. Built on first use.
+    pub(crate) fn cst(&self) -> &CstIndex<'s> {
         self.cst.get_or_init(|| CstIndex::build(self.parse.syntax()))
     }
 

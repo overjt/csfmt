@@ -62,18 +62,32 @@ fn column_after(start: usize, text: &str, tab_width: usize) -> usize {
     col
 }
 
-pub(crate) fn format_holes(source: &str, root: &SyntaxNode, options: &FormatOptions) -> String {
+/// Formats the expressions inside the holes of the interpolated strings of `source`, whose
+/// tree is `root`. `shared` is the token index of `root`, when the caller has it.
+pub(crate) fn format_holes(
+    source: &str,
+    root: &SyntaxNode,
+    shared: Option<&CstIndex<'_>>,
+    options: &FormatOptions,
+) -> String {
     let has_candidates = root.tokens().any(|t| is_interpolated_string(&t.text));
     if !has_candidates {
         return source.to_string();
     }
-    let cst = CstIndex::build(root);
-    let frozen = FrozenInitializers::build(&cst);
+    let built;
+    let cst = match shared {
+        Some(cst) => cst,
+        None => {
+            built = CstIndex::build(root);
+            &built
+        }
+    };
+    let frozen = FrozenInitializers::build(cst);
     let line_map = LineMap::new(source);
     let suppressed = crate::suppression::suppressed_ranges(root);
     // Spacing is suppressed inside a declaration under
     // `csharp_space_around_declaration_statements = ignore`: its holes too.
-    let declarations = crate::spacing::suppressed_declaration_gaps(&cst, options, false);
+    let declarations = crate::spacing::suppressed_declaration_gaps(cst, options, false);
 
     let mut edits = Vec::new();
     for (idx, entry) in cst.tokens.iter().enumerate() {
@@ -97,7 +111,7 @@ pub(crate) fn format_holes(source: &str, root: &SyntaxNode, options: &FormatOpti
         let columns = HoleColumns {
             base: base_cols,
             start: start_cols,
-            statement: statement_indentation(&cst, &line_map, source, idx, options.tab_width),
+            statement: statement_indentation(cst, &line_map, source, idx, options.tab_width),
         };
         if let Some(text) = format_string_holes(&tok.text, &columns, options)
             && text != tok.text
