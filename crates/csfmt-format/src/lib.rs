@@ -126,22 +126,40 @@ pub(crate) fn format_impl(
     mode: FormatMode,
     join: bool,
 ) -> FormatResult {
-    let initial_parse = parse_source(source, options);
+    // Without the BOM, which is whitespace to the lexer: the passes work on that text.
+    let parse = parse_source(source.strip_prefix('\u{feff}').unwrap_or(source), options);
+    format_parsed(source, parse, options, mode, join)
+}
 
-    if options.generated_code != Some(false) && is_auto_generated(initial_parse.syntax()) {
+/// [`format_impl`] for a caller that has the parse of `source` (without its BOM) with
+/// `options`.
+pub(crate) fn format_parsed(
+    source: &str,
+    parse: csfmt_syntax::Parse,
+    options: &FormatOptions,
+    mode: FormatMode,
+    join: bool,
+) -> FormatResult {
+    let original_parse = Rc::new(parse);
+    let original_had_bom = source.starts_with('\u{feff}');
+    let body = source.strip_prefix('\u{feff}').unwrap_or(source);
+    // (Error ranges are offsets in `source`.)
+    let syntax_errors = if original_had_bom && !original_parse.errors().is_empty() {
+        parse_source(source, options).errors().to_vec()
+    } else {
+        original_parse.errors().to_vec()
+    };
+
+    if options.generated_code != Some(false) && is_auto_generated(original_parse.syntax()) {
         return FormatResult {
             formatted: source.to_string(),
             changed: false,
             skipped_auto_generated: true,
-            syntax_errors: initial_parse.errors().to_vec(),
+            syntax_errors,
             edits: Vec::new(),
             changes: Vec::new(),
         };
     }
-
-    let syntax_errors = initial_parse.errors().to_vec();
-    let original_had_bom = source.starts_with('\u{feff}');
-    let body = source.strip_prefix('\u{feff}').unwrap_or(source);
 
     if mode == FormatMode::CodeStyle {
         let mut tracker = ChangeTracker::default();
@@ -173,13 +191,7 @@ pub(crate) fn format_impl(
     let mut tracker = ChangeTracker::default();
     // Offsets are tracked in `body`; the stripped BOM is added back below.
     let bom_len = source.len() - body.len();
-    // The parse of `body`: `initial_parse` when no BOM was stripped, so unchanged files parse
-    // only once. Kept for `OriginalLayout` after the passes replace `cached_parse`.
-    let original_parse = Rc::new(if original_had_bom {
-        parse_source(body, options)
-    } else {
-        initial_parse
-    });
+    // The parse of `current`. (`original_parse` is kept for `OriginalLayout`.)
     let mut cached_parse: Option<Rc<csfmt_syntax::Parse>> = Some(original_parse.clone());
 
     // Text before the whitespace passes, to attribute their changes.
@@ -218,12 +230,12 @@ pub(crate) fn format_impl(
         if next == current {
             let next_sp = spacing::format_spacing_with_cst(&current, cst, errors, options);
             if next_sp == current {
-                let next_in = indent::format_indent_with_cst(&current, cst, errors, options, &original_layout);
+                let next_in = indent::format_indent_with_cst(&current, cst, &original_parse, options, &original_layout);
                 accept_ws_pass(&mut current, &mut cached_parse, next_in);
             } else {
                 accept_ws_pass(&mut current, &mut cached_parse, next_sp);
                 let p2 = cached_parse.get_or_insert_with(|| Rc::new(parse_source(&current, options)));
-                let next_in = indent::format_indent(&current, p2.syntax(), p2.errors(), options, &original_layout);
+                let next_in = indent::format_indent(&current, p2, options, &original_layout);
                 accept_ws_pass(&mut current, &mut cached_parse, next_in);
             }
         } else {
@@ -233,14 +245,14 @@ pub(crate) fn format_impl(
             let cst2 = cst::CstIndex::build(p2.syntax());
             let next_sp = spacing::format_spacing_with_cst(&current, &cst2, p2.errors(), options);
             if next_sp == current {
-                let next_in = indent::format_indent_with_cst(&current, &cst2, p2.errors(), options, &original_layout);
+                let next_in = indent::format_indent_with_cst(&current, &cst2, p2, options, &original_layout);
                 drop(cst2);
                 accept_ws_pass(&mut current, &mut cached_parse, next_in);
             } else {
                 drop(cst2);
                 accept_ws_pass(&mut current, &mut cached_parse, next_sp);
                 let p3 = cached_parse.get_or_insert_with(|| Rc::new(parse_source(&current, options)));
-                let next_in = indent::format_indent(&current, p3.syntax(), p3.errors(), options, &original_layout);
+                let next_in = indent::format_indent(&current, p3, options, &original_layout);
                 accept_ws_pass(&mut current, &mut cached_parse, next_in);
             }
         }
@@ -290,15 +302,14 @@ pub(crate) fn format_impl(
             } else if original_had_bom {
                 format!("\u{feff}{current}")
             } else {
-                current
+                current.clone()
             }
         }
     };
 
     // `#pragma warning disable format` regions keep their original whitespace.
     let formatted = if before_whitespace.contains("pragma") {
-        let ranges =
-            suppression::suppressed_ranges(parse_source(&before_whitespace, options).syntax());
+        let ranges = suppression::suppressed_ranges(original_parse.syntax());
         if ranges.is_empty() {
             formatted
         } else {
@@ -324,15 +335,17 @@ pub(crate) fn format_impl(
             Some(body) => ("\u{feff}", body),
             None => ("", formatted.as_str()),
         };
-        // The pass parses twice: run it only when it can change something, i.e. when a
+        // The pass walks every trivia: run it only when it can change something, i.e. when a
         // directive is not normalized (trailing whitespace, spacing) or some line break
         // differs from `newline`.
         // (Lines split at `\r` too: `end_of_line = cr` makes them lone CRs.)
-        let directive_with_trailing_whitespace = body.contains('#')
-            && body.split(['\n', '\r']).any(|l| {
+        let directive_with_trailing_whitespace = body.contains('#') && {
+            let elif = rewritten_trivia::rewrites_elif(&original_layout, body, newline, options);
+            body.split(['\n', '\r']).any(|l| {
                 let l = l.trim_start();
-                l.starts_with('#') && rewritten_trivia::may_rewrite_directive(l, options)
-            });
+                l.starts_with('#') && rewritten_trivia::may_rewrite_directive(l, elif, options)
+            })
+        };
         let other_line_breaks = newline.is_some_and(|nl| {
             if nl == "\n" {
                 body.contains('\r')
@@ -341,7 +354,13 @@ pub(crate) fn format_impl(
             }
         });
         if directive_with_trailing_whitespace || other_line_breaks {
-            let rewritten = rewritten_trivia::apply(&before_whitespace, body, newline, options);
+            // (`cached_parse` is the parse of `current`.)
+            let parse = match &cached_parse {
+                Some(p) if body == current => p.clone(),
+                _ => Rc::new(parse_source(body, options)),
+            };
+            let rewritten =
+                rewritten_trivia::apply(&original_layout, body, &parse, newline, options);
             format!("{bom}{rewritten}")
         } else {
             formatted
@@ -349,7 +368,7 @@ pub(crate) fn format_impl(
     };
 
     // Last: the operators Roslyn joins although they then read as other tokens.
-    let formatted = if join && options.space_around_binary_operators == BinaryOperatorSpacing::None {
+    let formatted = if join {
         join_operators(formatted, options)
     } else {
         formatted
@@ -445,6 +464,9 @@ fn is_auto_generated(root: &SyntaxNode) -> bool {
 /// Joins the operators of [`spacing::token_changing_operator_joins`] in `formatted`, outside
 /// `#pragma warning disable format` regions.
 pub(crate) fn join_operators(formatted: String, options: &FormatOptions) -> String {
+    if options.space_around_binary_operators != BinaryOperatorSpacing::None {
+        return formatted;
+    }
     let (bom, body) = match formatted.strip_prefix('\u{feff}') {
         Some(body) => ("\u{feff}", body),
         None => ("", formatted.as_str()),

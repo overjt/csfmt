@@ -1930,6 +1930,16 @@ impl<'s> OriginalLayout<'s> {
         (starts.len() == token_count).then(|| starts[tok])
     }
 
+    /// The document before the whitespace passes.
+    pub(crate) fn source(&self) -> &'s str {
+        self.source
+    }
+
+    /// Its parse.
+    pub(crate) fn parse(&self) -> &'s csfmt_syntax::Parse {
+        self.parse
+    }
+
     /// The token index of the document before the whitespace passes. Built on first use.
     pub(crate) fn cst(&self) -> &CstIndex<'s> {
         self.cst.get_or_init(|| CstIndex::build(self.parse.syntax()))
