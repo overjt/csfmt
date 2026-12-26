@@ -24,23 +24,29 @@ Roslyn repository was used only to measure parser coverage.
 
 | Repository | Files | Byte-identical to `dotnet format` | Flagged by `--verify-no-changes` on dotnet output | Idempotent | `csfmt` | `dotnet format` | Speedup |
 | :--- | ---: | ---: | ---: | :---: | ---: | ---: | ---: |
-| Polly | 803 | 803 (100.0%) | 0 | yes | 206 ms | 2,791 ms | 14x |
-| Humanizer *(C# 14)* | 737 | 737 (100.0%) | 0 | yes | 373 ms | 5,300 ms | 14x |
-| Newtonsoft.Json | 951 | 951 (100.0%) | 0 | yes | 478 ms | 3,659 ms | 8x |
-| Serilog | 823 | 823 (100.0%) | 0 | yes | 110 ms | 2,031 ms | 18x |
-| Dapper | 165 | 165 (100.0%) | 0 | yes | 120 ms | 1,516 ms | 13x |
-| FluentValidation | 219 | 219 (100.0%) | 1 | as `dotnet format` | 51 ms | 1,438 ms | 28x |
-| MediatR | 160 | 160 (100.0%) | 0 | yes | 36 ms | 1,110 ms | 31x |
-| AutoMapper | 520 | 520 (100.0%) | 0 | yes | 110 ms | 3,190 ms | 29x |
-| ILSpy | 1,961 | 1,961 (100.0%) | 0 | yes | TBD | TBD | TBD |
-| EF Core | 5,996 | 5,996 (100.0%) | 0 | yes | TBD | TBD | TBD |
-| **Total** | **12,335** | **12,335 (100%)** | **1** | **as `dotnet format`** | TBD | TBD | TBD |
+| Polly | 803 | 803 (100.0%) | 0 | yes | 127 ms | 2,334 ms | 18x |
+| Humanizer *(C# 14)* | 737 | 737 (100.0%) | 0 | yes | 201 ms | 4,023 ms | 20x |
+| Newtonsoft.Json | 951 | 951 (100.0%) | 0 | yes | 222 ms | 2,786 ms | 13x |
+| Serilog | 823 | 823 (100.0%) | 0 | yes | 70 ms | 1,762 ms | 25x |
+| Dapper | 165 | 165 (100.0%) | 0 | yes | 89 ms | 1,353 ms | 15x |
+| FluentValidation | 219 | 219 (100.0%) | 1 | as `dotnet format` | 35 ms | 1,311 ms | 37x |
+| MediatR | 160 | 160 (100.0%) | 0 | yes | 25 ms | 1,059 ms | 42x |
+| AutoMapper | 520 | 520 (100.0%) | 0 | yes | 72 ms | 1,936 ms | 27x |
+| ILSpy | 1,961 | 1,961 (100.0%) | 0 | yes | 361 ms | 5,508 ms | 15x |
+| EF Core | 5,996 | 5,996 (100.0%) | 0 | yes | 1,785 ms | 16,188 ms | 9x |
+| **Total** | **12,335** | **12,335 (100%)** | **1** | **as `dotnet format`** | **2.99 s** | **38.3 s** | **13x** |
 
 Times are wall-clock for `--verify-no-changes` on the formatted tree, best of three runs for both
-tools, on an 8-core Apple M1 with 8 GB of memory (December 25, 2026, commit `33fd45c`). Each run
-starts only once the CPU is back at full clock speed: this machine slows down for a few seconds
-after every multi-core burst. Peak memory (`/usr/bin/time -l`): Serilog 39 MiB vs 266 MiB,
-EF Core TBD vs TBD.
+tools, interleaved, on an 8-core Apple M1 with 8 GB of memory (December 26, 2026, commit
+`8120f29`, no other build or formatter running). Each run starts only once the CPU is back at full
+clock speed: this machine slows down for a few seconds after every multi-core burst. Peak memory
+(`/usr/bin/time -l`): Serilog 31 MiB vs 272 MiB, EF Core 484 MiB vs 1,812 MiB.
+
+**Slower than v0.1.3:** `csfmt` now uses 1.1 to 2.2 times the CPU time of v0.1.3, depending on the
+repository (1.7 times over all ten; EF Core 13.2 s vs 7.4 s). In the same session
+v0.1.3 took 2.00 s of wall-clock in total, 19x faster than `dotnet format`; the 21x published
+earlier compared one `dotnet format` run on another day. The versions since then reproduce more of
+Roslyn's behavior, which takes more work per file. Reducing that cost is in progress.
 
 In FluentValidation, one test file (`RuleDependencyTests.cs`) is not idempotent: `dotnet format`
 changes its own output again on a second run, and `csfmt` does too. That is the file flagged
@@ -73,7 +79,7 @@ platform newline, so results on a CRLF file depend on the operating system for b
 
 Five more groups of repositories were added one after the other. **First run** is the result of the
 `csfmt` version of that day (December 21 to 23, 2026), before any fix for that group: the
-out-of-sample number. The differences found were then fixed, so **Current** (commit `33fd45c`) is
+out-of-sample number. The differences found were then fixed, so **Current** (commit `8120f29`) is
 in-sample too.
 
 | Group | Repositories | Files | First run | Current |
@@ -131,11 +137,11 @@ turned on at `warning` on top of each repository's own configuration.
 | Setting | Rules | Files compared | Identical | Parity | Excluded |
 | :--- | :--- | ---: | ---: | ---: | ---: |
 | `csharp_prefer_braces = when_multiline` | `IDE0011` | 2,011 | 2,007 | 99.80% | 0 |
-| `csharp_prefer_braces = true` | `IDE0011` | 2,006 | 1,982 | 98.80% | 5 |
-| Expression bodies on | `IDE0021`–`0027`, `0053`, `0061` | 2,005 | 1,924 | 95.96% | 6 |
-| Expression bodies off | `IDE0021`–`0027`, `0053`, `0061` | 1,960 | 1,251 | 63.83% | 51 |
+| `csharp_prefer_braces = true` | `IDE0011` | 2,006 | 1,984 | 98.90% | 5 |
+| Expression bodies on | `IDE0021`–`0027`, `0053`, `0061` | 2,005 | 1,955 | 97.51% | 6 |
+| Expression bodies off | `IDE0021`–`0027`, `0053`, `0061` | 1,960 | 1,294 | 66.02% | 51 |
 | `csharp_preferred_modifier_order` | `IDE0036` | 1,996 | 1,989 | 99.65% | 15 |
-| Accessibility modifiers `always` | `IDE0040` | 2,011 | 2,003 | 99.60% | 0 |
+| Accessibility modifiers `always` | `IDE0040` | 2,011 | 2,007 | 99.80% | 0 |
 | Accessibility modifiers `omit_if_default` | `IDE0040` | 2,006 | 2,001 | 99.75% | 5 |
 | Compound assignment | `IDE0054`, `IDE0074` | 2,011 | 1,998 | 99.35% | 0 |
 | Simple `using` statement | `IDE0063` | 2,011 | 2,007 | 99.80% | 0 |
@@ -148,7 +154,9 @@ turned on at `warning` on top of each repository's own configuration.
 - Files that `dotnet format` does not change count as identical when `csfmt` leaves them alone
   too, so these percentages say how safe it is to switch, not how many fixes match.
 - The 4 FluentValidation `IDE0003` files count as differences in every row.
-- **Expression bodies off** is the weak spot, and is being worked on.
+- **Expression bodies off** is the weak spot. About 640 of its 666 differing files are lambdas
+  (`IDE0053`): converting them needs the delegate's type, so `csfmt` converts only the ones where
+  the syntax decides and leaves the rest to `--dotnet-fallback`.
 - **Excluded files** have no single correct output. The order in which `dotnet format` applies
   overlapping fixes is not deterministic, so each setting was run twice and the files where the
   two runs differ are left out. So are the files where it writes "Unmerged change from project"
