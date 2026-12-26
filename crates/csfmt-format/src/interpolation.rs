@@ -86,7 +86,11 @@ pub(crate) fn format_holes(
     };
     let frozen = FrozenInitializers::build(cst);
     let line_map = LineMap::new(source);
-    let suppressed = crate::suppression::suppressed_ranges(root);
+    let suppressed = if source.contains("pragma") {
+        crate::suppression::suppressed_ranges(root)
+    } else {
+        Vec::new()
+    };
     // Spacing is suppressed inside a declaration under
     // `csharp_space_around_declaration_statements = ignore`: its holes too.
     let declarations = crate::spacing::suppressed_declaration_gaps(cst, options, false);
