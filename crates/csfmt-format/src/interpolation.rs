@@ -263,7 +263,8 @@ fn format_expression(
             || (e.recovery == Recovery::SkippedToken && e.range.end == body_end)
     });
     let formatted = format_impl(&wrapped, &inner, FormatMode::Whitespace, false).formatted;
-    if !non_trivia_tokens_match(&wrapped, &formatted) {
+    // (The check parses both texts: only needed when the formatter changed something.)
+    if formatted != wrapped && !non_trivia_tokens_match(&wrapped, &formatted) {
         return None;
     }
     let formatted = crate::join_operators(formatted, &inner);
