@@ -126,10 +126,23 @@ pub(crate) fn format_impl(
     mode: FormatMode,
     join: bool,
 ) -> FormatResult {
+    // Without the BOM, which is whitespace to the lexer: the passes work on that text.
+    let parse = parse_source(source.strip_prefix('\u{feff}').unwrap_or(source), options);
+    format_parsed(source, parse, options, mode, join)
+}
+
+/// [`format_impl`] for a caller that has the parse of `source` (without its BOM) with
+/// `options`.
+pub(crate) fn format_parsed(
+    source: &str,
+    parse: csfmt_syntax::Parse,
+    options: &FormatOptions,
+    mode: FormatMode,
+    join: bool,
+) -> FormatResult {
+    let original_parse = Rc::new(parse);
     let original_had_bom = source.starts_with('\u{feff}');
     let body = source.strip_prefix('\u{feff}').unwrap_or(source);
-    // Without the BOM, which is whitespace to the lexer: the passes work on `body`.
-    let original_parse = Rc::new(parse_source(body, options));
     // (Error ranges are offsets in `source`.)
     let syntax_errors = if original_had_bom && !original_parse.errors().is_empty() {
         parse_source(source, options).errors().to_vec()
@@ -355,7 +368,7 @@ pub(crate) fn format_impl(
     };
 
     // Last: the operators Roslyn joins although they then read as other tokens.
-    let formatted = if join && options.space_around_binary_operators == BinaryOperatorSpacing::None {
+    let formatted = if join {
         join_operators(formatted, options)
     } else {
         formatted
@@ -451,6 +464,9 @@ fn is_auto_generated(root: &SyntaxNode) -> bool {
 /// Joins the operators of [`spacing::token_changing_operator_joins`] in `formatted`, outside
 /// `#pragma warning disable format` regions.
 pub(crate) fn join_operators(formatted: String, options: &FormatOptions) -> String {
+    if options.space_around_binary_operators != BinaryOperatorSpacing::None {
+        return formatted;
+    }
     let (bom, body) = match formatted.strip_prefix('\u{feff}') {
         Some(body) => ("\u{feff}", body),
         None => ("", formatted.as_str()),

@@ -11,7 +11,7 @@ use csfmt_config::FormatOptions;
 use csfmt_syntax::{Recovery, SyntaxKind, SyntaxNode, interpolation_holes};
 
 use crate::cst::{CstIndex, FrozenInitializers, LineMap, apply_edits};
-use crate::{FormatMode, TextEdit, format_impl, non_trivia_tokens_match};
+use crate::{FormatMode, TextEdit, format_impl, format_parsed, non_trivia_tokens_match};
 
 /// Wrapper around a hole expression, for parsing only; the expression starts a statement.
 const PREFIX: &str = "class __C\n{\n    void __M()\n    {\n        __h = ";
@@ -70,7 +70,9 @@ pub(crate) fn format_holes(
     shared: Option<&CstIndex<'_>>,
     options: &FormatOptions,
 ) -> String {
-    let has_candidates = root.tokens().any(|t| is_interpolated_string(&t.text));
+    // (The text is searched first: cheaper than the tokens.)
+    let has_candidates =
+        source.contains('$') && root.tokens().any(|t| is_interpolated_string(&t.text));
     if !has_candidates {
         return source.to_string();
     }
@@ -181,6 +183,11 @@ fn format_string_holes(text: &str, columns: &HoleColumns, options: &FormatOption
     for hole in holes {
         let expression = &text[hole.start..hole.expression_end];
         let tail = &text[hole.expression_end..hole.close];
+        let new_tail = format_tail(tail);
+        // A plain name has nothing to format.
+        if new_tail == tail && is_plain_name(expression, options) {
+            continue;
+        }
         // (The column of the hole's expression in the output.)
         let before = format!("{out}{}", &text[last..hole.start]);
         let hole_cols = column_after(columns.start, &before, options.tab_width);
@@ -189,7 +196,6 @@ fn format_string_holes(text: &str, columns: &HoleColumns, options: &FormatOption
         else {
             continue;
         };
-        let new_tail = format_tail(tail);
         out.push_str(&text[last..hole.start]);
         out.push_str(&new_expression);
         out.push_str(&new_tail);
@@ -198,6 +204,21 @@ fn format_string_holes(text: &str, columns: &HoleColumns, options: &FormatOption
     }
     out.push_str(&text[last..]);
     changed.then_some(out)
+}
+
+/// Whether a hole's expression is one identifier or a member access of identifiers
+/// (`x`, `a.B.c`), without whitespace, that `options` do not space (`a . B`). Keywords are left
+/// out, contextual ones too.
+fn is_plain_name(expression: &str, options: &FormatOptions) -> bool {
+    if (options.space_before_dot || options.space_after_dot) && expression.contains('.') {
+        return false;
+    }
+    expression.split('.').all(|name| {
+        name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && !SyntaxKind::is_reserved_keyword(name)
+            && !SyntaxKind::is_contextual_keyword(name)
+    })
 }
 
 /// `,5:N2` keeps its format text; spaces around the alignment are removed.
@@ -262,7 +283,13 @@ fn format_expression(
         (e.recovery == Recovery::MissingToken && e.range.start == body_end)
             || (e.recovery == Recovery::SkippedToken && e.range.end == body_end)
     });
-    let formatted = format_impl(&wrapped, &inner, FormatMode::Whitespace, false).formatted;
+    // (Symbols only matter to the parser in directives.)
+    let formatted = if inner.preprocessor_symbols.is_none() || !wrapped.contains('#') {
+        format_parsed(&wrapped, parsed, &inner, FormatMode::Whitespace, false)
+    } else {
+        format_impl(&wrapped, &inner, FormatMode::Whitespace, false)
+    }
+    .formatted;
     // (The check parses both texts: only needed when the formatter changed something.)
     if formatted != wrapped && !non_trivia_tokens_match(&wrapped, &formatted) {
         return None;
@@ -417,6 +444,9 @@ fn has_top_level_semicolon(parsed: &csfmt_syntax::Parse, start: usize, end: usiz
 /// Shifts the lines after the first of a hole expression by `delta` columns, except lines
 /// that start inside a multi-line token; `None` if a line would move left of column 0.
 fn shift_lines(body: &str, delta: isize, newline: &str, options: &FormatOptions) -> Option<String> {
+    if !body.contains('\n') {
+        return Some(body.to_string());
+    }
     let wrapper = format!("{PREFIX}{body}{SUFFIX}");
     let parsed = csfmt_syntax::parse(&wrapper);
     let tokens = parsed.syntax().tokens().map(|t| t.range).collect::<Vec<_>>();
@@ -454,4 +484,40 @@ fn indentation_cols(line: &str, tab_width: usize) -> usize {
         }
     }
     cols
+}
+
+#[cfg(test)]
+#[allow(clippy::field_reassign_with_default)]
+mod tests {
+    use super::*;
+    use csfmt_config::{BinaryOperatorSpacing, IndentStyle};
+
+    /// `format_string_holes` skips these holes: formatting them must not change them.
+    #[test]
+    fn a_plain_name_is_never_changed() {
+        let mut tabs = FormatOptions::default();
+        tabs.indent_style = IndentStyle::Tab;
+        tabs.preprocessor_symbols = Some(vec!["DEBUG".to_string()]);
+        let mut tight = FormatOptions::default();
+        tight.indent_braces = true;
+        tight.space_around_binary_operators = BinaryOperatorSpacing::None;
+        let mut dots = FormatOptions::default();
+        dots.space_before_dot = true;
+        dots.space_after_dot = true;
+        for options in [FormatOptions::default(), tabs, tight, dots] {
+            for name in ["x", "_x1", "a.B.c", "Type.Member", "__M", "x.__h", "h"] {
+                let spaced = options.space_before_dot && name.contains('.');
+                assert_eq!(is_plain_name(name, &options), !spaced, "{name}");
+                if spaced {
+                    continue;
+                }
+                let columns = HoleColumns { base: 8, start: 20, statement: Some(8) };
+                let formatted = format_expression(name, &columns, 23, "\n", &options);
+                assert!(formatted.is_none_or(|f| f == name), "{name}");
+            }
+        }
+        for other in ["", ".", "a.", "a ", "1", "a.1", "this.x", "await.x", "a?.b", "a()", "@a", "é"] {
+            assert!(!is_plain_name(other, &FormatOptions::default()), "{other}");
+        }
+    }
 }
