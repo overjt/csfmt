@@ -74,6 +74,7 @@ pub(crate) fn format_spacing_with_cst(
     let declarations = suppressed_declaration_gaps(cst, options, false);
     let parameters = SuppressedParameters::build(cst, options.preprocessor_symbols.is_some());
 
+    let has_block_comments = source.contains("/*");
     for i in 0..cst.tokens.len() {
         // Roslyn always strips trailing horizontal whitespace immediately after a code token
         // before an end-of-line (without touching trailing whitespace inside comments).
@@ -109,7 +110,7 @@ pub(crate) fn format_spacing_with_cst(
 
         // Whitespace between a block comment and a line break is a trailing whitespace
         // trivia: Roslyn's trivia formatter always removes it (`/* x */   ` -> `/* x */`).
-        if !cst.is_in_error_node(i) {
+        if has_block_comments && !cst.is_in_error_node(i) {
             let tok = cst.tokens[i].token;
             let lists = [
                 (&tok.leading_trivia, i),

@@ -374,7 +374,8 @@ pub(crate) fn format_newlines_with_cst(
     // A block comment that starts a line does not keep a structural token (statement,
     // member, brace, `else`, attribute) on that line: Roslyn moves the token to the next line
     // (`/*note*/ F();` becomes `/*note*/` + `F();`).
-    for next_idx in 1..cst.tokens.len() {
+    let gaps = if source.contains("/*") { cst.tokens.len() } else { 0 };
+    for next_idx in 1..gaps {
         if frozen.freezes_gap_before(next_idx)
             || directives.get(&next_idx) == Some(&GapDirective::RemoveNewline)
             || cst.is_in_error_node(next_idx)
