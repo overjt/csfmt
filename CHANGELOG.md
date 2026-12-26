@@ -53,7 +53,9 @@ decisions about *what* to change, the same output, and CI-compatible reporting.
 ### Whitespace parity
 
 Byte-for-byte parity with `dotnet format whitespace` across 10 open-source repositories
-(12,335 files) went from 89.4% to 99.99% (9 of the 10 at 100%). Highlights:
+(12,335 files) went from 89.4% to 100%. On 92 more repositories (138,581 files), all but one file
+match (see `docs/BENCHMARKS.md`). The closer match costs speed: about 1.4 times the CPU time of
+v0.1.3 on the 10 repositories, still about 15x faster than `dotnet format whitespace`. Highlights:
 
 - `csharp_preserve_single_line_statements = false` follows Roslyn (statements and switch
   sections split; accessors, members and single-line blocks kept).
