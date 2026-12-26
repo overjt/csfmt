@@ -49,7 +49,7 @@ pub(crate) fn apply(
     let parameters =
         crate::cst::SuppressedParameters::build(&cst, options.preprocessor_symbols.is_some());
     let declarations = crate::spacing::suppressed_declaration_gaps(&cst, options, false);
-    let original = OriginalLayout::new(before, options);
+    let original = OriginalLayout::new(before, options, &before_parse);
     let columns = OutputColumns {
         cst: &cst,
         text: after,

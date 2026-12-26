@@ -1547,7 +1547,7 @@ enum CommentStart {
     AfterTrivia,
 }
 
-struct IndentCtx<'a> {
+struct IndentCtx<'a, 'o> {
     cst: &'a CstIndex<'a>,
     line_map: &'a LineMap<'a>,
     orig_cols: &'a [usize],
@@ -1555,7 +1555,7 @@ struct IndentCtx<'a> {
     options: &'a FormatOptions,
     unit_cols: usize,
     pattern_braces: &'a PatternBraces,
-    original: &'a OriginalLayout<'a>,
+    original: &'a OriginalLayout<'o>,
     /// Set while placing comment lines: Roslyn formats trivia after every token has moved,
     /// from the indent blocks over the tokens' final columns, so the shift of an outer lambda
     /// body (`lambda_brace_line_cols`) does not apply to them.
@@ -1573,7 +1573,7 @@ struct IndentCtx<'a> {
     nesting_cols: &'a [std::cell::Cell<Option<usize>>],
 }
 
-impl<'a> IndentCtx<'a> {
+impl<'a> IndentCtx<'a, '_> {
     /// Whether `csharp_indent_braces` indents the braces of the brace container `node_id`:
     /// `IndentUserSettingsFormattingRule` skips the block of a lambda (not of an anonymous
     /// method), whose braces stay where its statement puts them.
