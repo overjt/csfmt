@@ -33,6 +33,8 @@ mod suppression;
 mod spacing;
 mod style;
 
+use std::rc::Rc;
+
 use csfmt_config::{BinaryOperatorSpacing, EndOfLine, FormatOptions};
 use csfmt_syntax::{SyntaxError, SyntaxKind, SyntaxNode, TextRange};
 
@@ -171,20 +173,23 @@ pub(crate) fn format_impl(
     let mut tracker = ChangeTracker::default();
     // Offsets are tracked in `body`; the stripped BOM is added back below.
     let bom_len = source.len() - body.len();
-    // Reuse `initial_parse` when no BOM was stripped so unchanged files parse only once.
-    let mut cached_parse: Option<csfmt_syntax::Parse> = if !original_had_bom {
-        Some(initial_parse)
+    // The parse of `body`: `initial_parse` when no BOM was stripped, so unchanged files parse
+    // only once. Kept for `OriginalLayout` after the passes replace `cached_parse`.
+    let original_parse = Rc::new(if original_had_bom {
+        parse_source(body, options)
     } else {
-        None
-    };
+        initial_parse
+    });
+    let mut cached_parse: Option<Rc<csfmt_syntax::Parse>> = Some(original_parse.clone());
 
     // Text before the whitespace passes, to attribute their changes.
     let before_whitespace = current.clone();
-    let original_layout = indentation_tree::OriginalLayout::new(&before_whitespace, options);
+    let original_layout =
+        indentation_tree::OriginalLayout::new(&before_whitespace, options, &original_parse);
 
     // Helper to accept a whitespace pass output while reusing its parse tree.
     let accept_ws_pass = |current: &mut String,
-                          cached_parse: &mut Option<csfmt_syntax::Parse>,
+                          cached_parse: &mut Option<Rc<csfmt_syntax::Parse>>,
                           next: String|
      -> bool {
         if next == *current {
@@ -196,7 +201,7 @@ pub(crate) fn format_impl(
             .is_some_and(|prev| syntax_tokens_match(prev.syntax(), next_parsed.syntax()));
         if matches {
             *current = next;
-            *cached_parse = Some(next_parsed);
+            *cached_parse = Some(Rc::new(next_parsed));
             true
         } else {
             false
@@ -206,7 +211,7 @@ pub(crate) fn format_impl(
     // Pass 2, 3, 4a: Newlines, horizontal spacing, and contextual indentation.
     // Reuse the built `CstIndex` across consecutive passes whenever a pass produces no changes.
     {
-        let p = cached_parse.get_or_insert_with(|| parse_source(&current, options));
+        let p = cached_parse.get_or_insert_with(|| Rc::new(parse_source(&current, options)));
         let cst = cst::CstIndex::build(p.syntax());
         let next = newlines::format_newlines_with_cst(&current, &cst, p.errors(), options);
         if next == current {
@@ -218,7 +223,7 @@ pub(crate) fn format_impl(
             } else {
                 drop(cst);
                 accept_ws_pass(&mut current, &mut cached_parse, next_sp);
-                let p2 = cached_parse.get_or_insert_with(|| parse_source(&current, options));
+                let p2 = cached_parse.get_or_insert_with(|| Rc::new(parse_source(&current, options)));
                 let next_in = indent::format_indent(&current, p2.syntax(), p2.errors(), options, &original_layout);
                 accept_ws_pass(&mut current, &mut cached_parse, next_in);
             }
@@ -226,7 +231,7 @@ pub(crate) fn format_impl(
             drop(cst);
             accept_ws_pass(&mut current, &mut cached_parse, next);
 
-            let p2 = cached_parse.get_or_insert_with(|| parse_source(&current, options));
+            let p2 = cached_parse.get_or_insert_with(|| Rc::new(parse_source(&current, options)));
             let cst2 = cst::CstIndex::build(p2.syntax());
             let next_sp = spacing::format_spacing_with_cst(&current, &cst2, p2.errors(), options);
             if next_sp == current {
@@ -236,7 +241,7 @@ pub(crate) fn format_impl(
             } else {
                 drop(cst2);
                 accept_ws_pass(&mut current, &mut cached_parse, next_sp);
-                let p3 = cached_parse.get_or_insert_with(|| parse_source(&current, options));
+                let p3 = cached_parse.get_or_insert_with(|| Rc::new(parse_source(&current, options)));
                 let next_in = indent::format_indent(&current, p3.syntax(), p3.errors(), options, &original_layout);
                 accept_ws_pass(&mut current, &mut cached_parse, next_in);
             }
@@ -249,7 +254,7 @@ pub(crate) fn format_impl(
         let l = l.trim_start_matches(csfmt_syntax::is_horizontal_whitespace);
         l.contains('\t') && (l.contains("//") || l.contains("/*"))
     }) {
-        let p = cached_parse.get_or_insert_with(|| parse_source(&current, options));
+        let p = cached_parse.get_or_insert_with(|| Rc::new(parse_source(&current, options)));
         let cst = cst::CstIndex::build(p.syntax());
         let next = comment_tabs::expand(&current, &cst, &before_whitespace, options);
         drop(cst);
@@ -258,7 +263,7 @@ pub(crate) fn format_impl(
 
     // Pass 4c: Expressions inside interpolated string holes.
     {
-        let p = cached_parse.get_or_insert_with(|| parse_source(&current, options));
+        let p = cached_parse.get_or_insert_with(|| Rc::new(parse_source(&current, options)));
         let next = interpolation::format_holes(&current, p.syntax(), options);
         if next != current {
             current = next;
@@ -268,7 +273,7 @@ pub(crate) fn format_impl(
 
     // Pass 4b: Final file hygiene (EOL, final newline, BOM/charset).
     let formatted = {
-        let p = cached_parse.get_or_insert_with(|| parse_source(&current, options));
+        let p = cached_parse.get_or_insert_with(|| Rc::new(parse_source(&current, options)));
         let next = hygiene::apply_file_hygiene(
             &current,
             original_had_bom,

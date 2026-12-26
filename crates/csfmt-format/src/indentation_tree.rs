@@ -1804,6 +1804,10 @@ impl IndentationTree {
 pub(crate) struct OriginalLayout<'s> {
     source: &'s str,
     options: &'s FormatOptions,
+    /// The parse of `source` the caller already has.
+    parse: &'s csfmt_syntax::Parse,
+    /// The token index of `parse`, shared by the tables below.
+    cst: std::cell::OnceCell<CstIndex<'s>>,
     built: std::cell::OnceCell<Option<Layout>>,
     /// Per token of the document before the whitespace passes: whether a line of the trivia
     /// before it ends with whitespace (see `gap_has_whitespace_before_line_break`).
@@ -1828,11 +1832,18 @@ struct Layout {
 }
 
 impl<'s> OriginalLayout<'s> {
-    /// `source` is the document before the whitespace passes (same tokens).
-    pub(crate) fn new(source: &'s str, options: &'s FormatOptions) -> Self {
+    /// `source` is the document before the whitespace passes (same tokens) and `parse` its
+    /// parse with `options`.
+    pub(crate) fn new(
+        source: &'s str,
+        options: &'s FormatOptions,
+        parse: &'s csfmt_syntax::Parse,
+    ) -> Self {
         Self {
             source,
             options,
+            parse,
+            cst: std::cell::OnceCell::new(),
             built: std::cell::OnceCell::new(),
             whitespace_before_line_breaks: std::cell::OnceCell::new(),
             line_starts: std::cell::OnceCell::new(),
@@ -1844,8 +1855,7 @@ impl<'s> OriginalLayout<'s> {
     /// not match the document's tokens.
     pub(crate) fn column(&self, tok: usize, token_count: usize) -> Option<usize> {
         let columns = self.columns.get_or_init(|| {
-            let parse = crate::parse_source(self.source, self.options);
-            let cst = CstIndex::build(parse.syntax());
+            let cst = self.cst();
             let tab = self.options.tab_width.max(1);
             cst.tokens
                 .iter()
@@ -1881,8 +1891,7 @@ impl<'s> OriginalLayout<'s> {
         token_count: usize,
     ) -> Option<bool> {
         let flags = self.whitespace_before_line_breaks.get_or_init(|| {
-            let parse = crate::parse_source(self.source, self.options);
-            let cst = CstIndex::build(parse.syntax());
+            let cst = self.cst();
             (0..cst.tokens.len())
                 .map(|i| {
                     let previous = i.checked_sub(1).map(|p| cst.tokens[p].token);
@@ -1904,8 +1913,7 @@ impl<'s> OriginalLayout<'s> {
     /// not match the document's tokens.
     pub(crate) fn starts_line(&self, tok: usize, token_count: usize) -> Option<bool> {
         let starts = self.line_starts.get_or_init(|| {
-            let parse = crate::parse_source(self.source, self.options);
-            let cst = CstIndex::build(parse.syntax());
+            let cst = self.cst();
             let mut prev_end = 0;
             cst.tokens
                 .iter()
@@ -1921,23 +1929,26 @@ impl<'s> OriginalLayout<'s> {
         (starts.len() == token_count).then(|| starts[tok])
     }
 
+    fn cst(&self) -> &CstIndex<'s> {
+        self.cst.get_or_init(|| CstIndex::build(self.parse.syntax()))
+    }
+
     fn layout(&self) -> Option<&Layout> {
         self.built
             .get_or_init(|| {
-                let parse = crate::parse_source(self.source, self.options);
-                if !parse.errors().is_empty() {
+                if !self.parse.errors().is_empty() {
                     return None;
                 }
-                let cst = CstIndex::build(parse.syntax());
+                let cst = self.cst();
                 let utf16 = Utf16Map::new(self.source);
                 let length = utf16.get(self.source.len());
                 let tree = IndentationTree::build(
-                    operations(&cst, self.source, self.options),
+                    operations(cst, self.source, self.options),
                     length,
                     self.options.indent_size,
                 );
                 let gaps = (0..cst.tokens.len())
-                    .map(|i| untouched_comment_lines(&cst, i, &utf16))
+                    .map(|i| untouched_comment_lines(cst, i, &utf16))
                     .collect();
                 let positions =
                     cst.tokens.iter().map(|e| utf16.get(e.token.range.start)).collect();
