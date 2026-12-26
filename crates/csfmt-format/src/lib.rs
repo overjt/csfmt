@@ -126,22 +126,27 @@ pub(crate) fn format_impl(
     mode: FormatMode,
     join: bool,
 ) -> FormatResult {
-    let initial_parse = parse_source(source, options);
+    let original_had_bom = source.starts_with('\u{feff}');
+    let body = source.strip_prefix('\u{feff}').unwrap_or(source);
+    // Without the BOM, which is whitespace to the lexer: the passes work on `body`.
+    let original_parse = Rc::new(parse_source(body, options));
+    // (Error ranges are offsets in `source`.)
+    let syntax_errors = if original_had_bom && !original_parse.errors().is_empty() {
+        parse_source(source, options).errors().to_vec()
+    } else {
+        original_parse.errors().to_vec()
+    };
 
-    if options.generated_code != Some(false) && is_auto_generated(initial_parse.syntax()) {
+    if options.generated_code != Some(false) && is_auto_generated(original_parse.syntax()) {
         return FormatResult {
             formatted: source.to_string(),
             changed: false,
             skipped_auto_generated: true,
-            syntax_errors: initial_parse.errors().to_vec(),
+            syntax_errors,
             edits: Vec::new(),
             changes: Vec::new(),
         };
     }
-
-    let syntax_errors = initial_parse.errors().to_vec();
-    let original_had_bom = source.starts_with('\u{feff}');
-    let body = source.strip_prefix('\u{feff}').unwrap_or(source);
 
     if mode == FormatMode::CodeStyle {
         let mut tracker = ChangeTracker::default();
@@ -173,13 +178,7 @@ pub(crate) fn format_impl(
     let mut tracker = ChangeTracker::default();
     // Offsets are tracked in `body`; the stripped BOM is added back below.
     let bom_len = source.len() - body.len();
-    // The parse of `body`: `initial_parse` when no BOM was stripped, so unchanged files parse
-    // only once. Kept for `OriginalLayout` after the passes replace `cached_parse`.
-    let original_parse = Rc::new(if original_had_bom {
-        parse_source(body, options)
-    } else {
-        initial_parse
-    });
+    // The parse of `current`. (`original_parse` is kept for `OriginalLayout`.)
     let mut cached_parse: Option<Rc<csfmt_syntax::Parse>> = Some(original_parse.clone());
 
     // Text before the whitespace passes, to attribute their changes.
@@ -297,8 +296,7 @@ pub(crate) fn format_impl(
 
     // `#pragma warning disable format` regions keep their original whitespace.
     let formatted = if before_whitespace.contains("pragma") {
-        let ranges =
-            suppression::suppressed_ranges(parse_source(&before_whitespace, options).syntax());
+        let ranges = suppression::suppressed_ranges(original_parse.syntax());
         if ranges.is_empty() {
             formatted
         } else {
