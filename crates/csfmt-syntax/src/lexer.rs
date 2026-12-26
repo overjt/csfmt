@@ -143,13 +143,30 @@ fn alignment_comma(text: &str, start: usize, expression_end: usize, close: usize
 /// emitted as [`SyntaxKind::DisabledText`] trivia instead of tokens. With `None`, all
 /// branches are tokenized (the historical behavior used for whole-file analysis).
 pub fn tokenize_with_symbols(source: &str, symbols: Option<&[String]>) -> Vec<SyntaxToken> {
+    tokenize_with_directives(source, symbols).0
+}
+
+/// [`tokenize_with_symbols`], with the [`BranchDirectives`] it evaluated on the way (empty
+/// without symbols).
+pub(crate) fn tokenize_with_directives(
+    source: &str,
+    symbols: Option<&[String]>,
+) -> (Vec<SyntaxToken>, BranchDirectives) {
     let mut lexer = Lexer::new(source);
     lexer.pp = symbols.map(|s| Preprocessor::new(s.iter().cloned().collect()));
-    lex_all(&mut lexer)
+    let tokens = lex_all(&mut lexer);
+    let directives = lexer
+        .pp
+        .map(|pp| BranchDirectives {
+            taken: pp.taken_branches,
+            bad: pp.bad_directives,
+        })
+        .unwrap_or_default();
+    (tokens, directives)
 }
 
 /// What Roslyn's directive parser makes of the branching and region directives of a source.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BranchDirectives {
     /// Start offsets of the `#if`, `#elif` and `#else` directives whose branch is taken
     /// (Roslyn's `BranchingDirectiveTriviaSyntax.BranchTaken`), in order.
@@ -162,16 +179,7 @@ pub struct BranchDirectives {
 
 /// The [`BranchDirectives`] of `source` for `symbols`.
 pub fn branch_directives(source: &str, symbols: &[String]) -> BranchDirectives {
-    let mut lexer = Lexer::new(source);
-    lexer.pp = Some(Preprocessor::new(symbols.iter().cloned().collect()));
-    lex_all(&mut lexer);
-    lexer
-        .pp
-        .map(|pp| BranchDirectives {
-            taken: pp.taken_branches,
-            bad: pp.bad_directives,
-        })
-        .unwrap_or_default()
+    tokenize_with_directives(source, Some(symbols)).1
 }
 
 fn lex_all(lexer: &mut Lexer<'_>) -> Vec<SyntaxToken> {
