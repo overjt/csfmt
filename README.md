@@ -6,7 +6,7 @@
 
 A zero-dependency, 100% pure-Rust C# 1–15 & Razor formatter, linter, `.dll` ECMA-335 metadata reader, semantic analyzer, and LSP 3.17 server designed as a drop-in replacement for `dotnet format` (`.editorconfig`, `.globalconfig`, `.sln`, `.slnx`, `.csproj`, `Directory.Build.props`, `Directory.Build.targets`).
 
-- **~13x faster than `dotnet format whitespace`** on **12,335 real-world C# files** from 10 open-source repositories (Polly, Humanizer, Newtonsoft.Json, Serilog, Dapper, FluentValidation, MediatR, AutoMapper, ILSpy, EF Core): **2.99 s vs 38.3 s**, with 2–9x less memory.
+- **~15x faster than `dotnet format whitespace`** on **12,335 real-world C# files** from 10 open-source repositories (Polly, Humanizer, Newtonsoft.Json, Serilog, Dapper, FluentValidation, MediatR, AutoMapper, ILSpy, EF Core): **2.48 s vs 36.4 s**, with 3–10x less memory.
 - **All 12,335 files byte-identical to `dotnet format whitespace`** on those repositories, which were used during development. On 92 more repositories (138,581 files), 99.82% matched on the first run; after fixing what they showed, all but one file match (see [the methodology and the known difference](https://github.com/overjt/csfmt/blob/main/docs/BENCHMARKS.md)).
 - **Code style (`csfmt style`)**: 9,371 of 9,375 files byte-identical to `dotnet format style` on 20 repositories with their own `.editorconfig`; [parity per rule](https://github.com/overjt/csfmt/blob/main/docs/BENCHMARKS.md#3-code-style-parity-csfmt-style) ranges from 97.51% to 99.80%, except turning expression bodies off (66.02%: most of the rest are lambdas that need semantic analysis).
 - **Single binary**, `unsafe_code = "forbid"`, **0 external Rust crates** (`std` only), no .NET SDK or MSBuild required for formatting or linting.
@@ -21,17 +21,17 @@ Measured on Apple Silicon (`osx-arm64`), `rustc 1.95.0 --release` vs `.NET SDK 1
 
 | Repository | Files | Byte-identical | `csfmt` | `dotnet format` | Speedup | Idempotent |
 | :--- | ---: | ---: | ---: | ---: | ---: | :---: |
-| Polly | 803 | 100.0% | 127 ms | 2,334 ms | 18x | yes |
-| Humanizer *(C# 14)* | 737 | 100.0% | 201 ms | 4,023 ms | 20x | yes |
-| Newtonsoft.Json | 951 | 100.0% | 222 ms | 2,786 ms | 13x | yes |
-| Serilog | 823 | 100.0% | 70 ms | 1,762 ms | 25x | yes |
-| Dapper | 165 | 100.0% | 89 ms | 1,353 ms | 15x | yes |
-| FluentValidation | 219 | 100.0% | 35 ms | 1,311 ms | 37x | as dotnet |
-| MediatR | 160 | 100.0% | 25 ms | 1,059 ms | 42x | yes |
-| AutoMapper | 520 | 100.0% | 72 ms | 1,936 ms | 27x | yes |
-| ILSpy | 1,961 | 100.0% | 361 ms | 5,508 ms | 15x | yes |
-| EF Core | 5,996 | 100.0% | 1,785 ms | 16,188 ms | 9x | yes |
-| **Total** | **12,335** | **100%** | **2.99 s** | **38.3 s** | **13x** | **as dotnet** |
+| Polly | 803 | 100.0% | 93 ms | 2,275 ms | 24x | yes |
+| Humanizer *(C# 14)* | 737 | 100.0% | 179 ms | 3,028 ms | 17x | yes |
+| Newtonsoft.Json | 951 | 100.0% | 138 ms | 2,664 ms | 19x | yes |
+| Serilog | 823 | 100.0% | 67 ms | 1,755 ms | 26x | yes |
+| Dapper | 165 | 100.0% | 50 ms | 1,339 ms | 27x | yes |
+| FluentValidation | 219 | 100.0% | 28 ms | 1,272 ms | 45x | as dotnet |
+| MediatR | 160 | 100.0% | 23 ms | 1,041 ms | 45x | yes |
+| AutoMapper | 520 | 100.0% | 62 ms | 2,007 ms | 32x | yes |
+| ILSpy | 1,961 | 100.0% | 319 ms | 5,071 ms | 16x | yes |
+| EF Core | 5,996 | 100.0% | 1,523 ms | 15,980 ms | 10x | yes |
+| **Total** | **12,335** | **100%** | **2.48 s** | **36.4 s** | **15x** | **as dotnet** |
 
 These repositories were used during development, so the numbers are in-sample. "As dotnet": `dotnet format` changes one FluentValidation file again when it runs on its own output, and `csfmt` does the same. Results on 92 other repositories and details in [docs/BENCHMARKS.md](https://github.com/overjt/csfmt/blob/main/docs/BENCHMARKS.md).
 

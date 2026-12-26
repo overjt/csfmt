@@ -24,28 +24,28 @@ Roslyn repository was used only to measure parser coverage.
 
 | Repository | Files | Byte-identical to `dotnet format` | Flagged by `--verify-no-changes` on dotnet output | Idempotent | `csfmt` | `dotnet format` | Speedup |
 | :--- | ---: | ---: | ---: | :---: | ---: | ---: | ---: |
-| Polly | 803 | 803 (100.0%) | 0 | yes | 127 ms | 2,334 ms | 18x |
-| Humanizer *(C# 14)* | 737 | 737 (100.0%) | 0 | yes | 201 ms | 4,023 ms | 20x |
-| Newtonsoft.Json | 951 | 951 (100.0%) | 0 | yes | 222 ms | 2,786 ms | 13x |
-| Serilog | 823 | 823 (100.0%) | 0 | yes | 70 ms | 1,762 ms | 25x |
-| Dapper | 165 | 165 (100.0%) | 0 | yes | 89 ms | 1,353 ms | 15x |
-| FluentValidation | 219 | 219 (100.0%) | 1 | as `dotnet format` | 35 ms | 1,311 ms | 37x |
-| MediatR | 160 | 160 (100.0%) | 0 | yes | 25 ms | 1,059 ms | 42x |
-| AutoMapper | 520 | 520 (100.0%) | 0 | yes | 72 ms | 1,936 ms | 27x |
-| ILSpy | 1,961 | 1,961 (100.0%) | 0 | yes | 361 ms | 5,508 ms | 15x |
-| EF Core | 5,996 | 5,996 (100.0%) | 0 | yes | 1,785 ms | 16,188 ms | 9x |
-| **Total** | **12,335** | **12,335 (100%)** | **1** | **as `dotnet format`** | **2.99 s** | **38.3 s** | **13x** |
+| Polly | 803 | 803 (100.0%) | 0 | yes | 93 ms | 2,275 ms | 24x |
+| Humanizer *(C# 14)* | 737 | 737 (100.0%) | 0 | yes | 179 ms | 3,028 ms | 17x |
+| Newtonsoft.Json | 951 | 951 (100.0%) | 0 | yes | 138 ms | 2,664 ms | 19x |
+| Serilog | 823 | 823 (100.0%) | 0 | yes | 67 ms | 1,755 ms | 26x |
+| Dapper | 165 | 165 (100.0%) | 0 | yes | 50 ms | 1,339 ms | 27x |
+| FluentValidation | 219 | 219 (100.0%) | 1 | as `dotnet format` | 28 ms | 1,272 ms | 45x |
+| MediatR | 160 | 160 (100.0%) | 0 | yes | 23 ms | 1,041 ms | 45x |
+| AutoMapper | 520 | 520 (100.0%) | 0 | yes | 62 ms | 2,007 ms | 32x |
+| ILSpy | 1,961 | 1,961 (100.0%) | 0 | yes | 319 ms | 5,071 ms | 16x |
+| EF Core | 5,996 | 5,996 (100.0%) | 0 | yes | 1,523 ms | 15,980 ms | 10x |
+| **Total** | **12,335** | **12,335 (100%)** | **1** | **as `dotnet format`** | **2.48 s** | **36.4 s** | **15x** |
 
 Times are wall-clock for `--verify-no-changes` on the formatted tree, best of three runs for both
 tools, interleaved, on an 8-core Apple M1 with 8 GB of memory (December 26, 2026, commit
-`8120f29`, no other build or formatter running). Each run starts only once the CPU is back at full
+`dd85c33`, no other build or formatter running). Each run starts only once the CPU is back at full
 clock speed: this machine slows down for a few seconds after every multi-core burst. Peak memory
-(`/usr/bin/time -l`): Serilog 31 MiB vs 272 MiB, EF Core 484 MiB vs 1,812 MiB.
+(`/usr/bin/time -l`): Serilog 29 MiB vs 270 MiB, EF Core 407 MiB vs 1,901 MiB.
 
-**Slower than v0.1.3:** `csfmt` now uses 1.1 to 2.2 times the CPU time of v0.1.3, depending on the
-repository (1.7 times over all ten; EF Core 13.2 s vs 7.4 s). In the same session
-v0.1.3 took 2.00 s of wall-clock in total, 19x faster than `dotnet format`; the 21x published
-earlier compared one `dotnet format` run on another day. The versions since then reproduce more of
+**Slower than v0.1.3:** `csfmt` now uses 0.8 to 1.6 times the CPU time of v0.1.3, depending on the
+repository (1.4 times over all ten; EF Core 11.7 s vs 7.3 s), with about the same peak memory. In
+the same session v0.1.3 took 1.97 s of wall-clock in total, 18x faster than `dotnet format`; the
+21x published earlier compared one `dotnet format` run on another day. The versions since then reproduce more of
 Roslyn's behavior, which takes more work per file. Reducing that cost is in progress.
 
 In FluentValidation, one test file (`RuleDependencyTests.cs`) is not idempotent: `dotnet format`
