@@ -236,7 +236,7 @@ pub(crate) fn format_newlines_with_cst(
     }
 
     let frozen = FrozenInitializers::build(cst);
-    let skipped = SkippedTokens::build(cst, errors);
+    let skipped = SkippedTokens::build(cst, source, errors);
     // With either preserve option off, follow Roslyn's suppress operations exactly: a gap
     // inside one that was on one line is never broken. `RoslynLineBreak` gaps always follow them.
     let suppression = (exact

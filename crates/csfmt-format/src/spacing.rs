@@ -70,7 +70,7 @@ pub(crate) fn format_spacing_with_cst(
     let roles = PatternRoles::build(cst);
     let wrapped = wrapped_initializer_ranges(cst);
     let missing = MissingTokens::build(cst, errors);
-    let skipped = SkippedTokens::build(cst, errors);
+    let skipped = SkippedTokens::build(cst, source, errors);
     let declarations = suppressed_declaration_gaps(cst, options, false);
     let parameters = SuppressedParameters::build(cst, options.preprocessor_symbols.is_some());
 
@@ -255,7 +255,7 @@ pub(crate) fn token_changing_operator_joins(
     let roles = PatternRoles::build(cst);
     let wrapped = wrapped_initializer_ranges(cst);
     let missing = MissingTokens::build(cst, errors);
-    let skipped = SkippedTokens::build(cst, errors);
+    let skipped = SkippedTokens::build(cst, source, errors);
     // (Not where spacing is suppressed: `ignore`d declarations, multi-line parameters.)
     let declarations = suppressed_declaration_gaps(cst, options, false);
     let parameters = SuppressedParameters::build(cst, options.preprocessor_symbols.is_some());

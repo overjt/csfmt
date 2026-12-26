@@ -282,7 +282,7 @@ pub(crate) fn format_indent_with_cst<'a>(
     let frozen = FrozenInitializers::build(cst);
     let missing = MissingTokens::build(cst, errors);
     let pattern_braces = PatternBraces::build(cst, &missing);
-    let skipped = SkippedTokens::build(cst, errors);
+    let skipped = SkippedTokens::build(cst, source, errors);
     let declaration_pairs = crate::spacing::suppressed_declaration_gaps(cst, options, true);
     let nesting_cols: Vec<std::cell::Cell<Option<usize>>> = vec![std::cell::Cell::new(None); num_lines];
     let ctx = IndentCtx {
