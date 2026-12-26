@@ -652,9 +652,16 @@ pub(crate) struct SkippedTokens {
 }
 
 impl SkippedTokens {
-    pub(crate) fn build(cst: &CstIndex<'_>, errors: &[csfmt_syntax::SyntaxError]) -> Self {
+    /// `source` is the text of `cst`.
+    pub(crate) fn build(
+        cst: &CstIndex<'_>,
+        source: &str,
+        errors: &[csfmt_syntax::SyntaxError],
+    ) -> Self {
         let mut mid_line_directive = Vec::new();
-        for idx in 0..=cst.tokens.len() {
+        // (Most files have no directive: searching the text is much cheaper than their trivia.)
+        let gaps = if source.contains('#') { cst.tokens.len() + 1 } else { 0 };
+        for idx in 0..gaps {
             let leading = match cst.tokens.get(idx) {
                 Some(entry) => &entry.token.leading_trivia,
                 None => match cst.eof {
