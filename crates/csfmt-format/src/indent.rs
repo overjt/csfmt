@@ -1471,58 +1471,56 @@ struct RegionRules {
 impl RegionRules {
     fn build(cst: &CstIndex<'_>, parse: &Parse, options: &FormatOptions) -> Self {
         // Every trivia in document order, with the token owning it (`None`: end of file).
-        let mut all: Vec<(&SyntaxTrivia, Option<usize>)> = Vec::new();
-        for (idx, entry) in cst.tokens.iter().enumerate() {
-            all.extend(entry.token.leading_trivia.iter().map(|t| (t, Some(idx))));
-            all.extend(entry.token.trailing_trivia.iter().map(|t| (t, Some(idx))));
-        }
-        if let Some(eof) = cst.eof {
-            all.extend(eof.leading_trivia.iter().map(|t| (t, None)));
-        }
-        let keyword = directive_keyword;
+        let all = cst
+            .tokens
+            .iter()
+            .enumerate()
+            .flat_map(|(idx, entry)| {
+                let token = entry.token;
+                token.leading_trivia.iter().chain(&token.trailing_trivia).map(move |t| (t, Some(idx)))
+            })
+            .chain(cst.eof.into_iter().flat_map(|eof| eof.leading_trivia.iter().map(|t| (t, None))));
         let branches = parse.branch_directives();
         let mut rules = std::collections::HashMap::new();
         let mut open: Vec<Option<usize>> = Vec::new();
-        for (i, &(trivia, owner)) in all.iter().enumerate() {
-            let kw = keyword(trivia);
-            if !matches!(kw, Some("region" | "endregion")) {
+        // Whether a region directive here is in a disabled region. Roslyn walks back over the
+        // previous trivia: disabled text, or a branch that is not taken, means it is; an
+        // `#endif` (or a taken branch) ends the search. Bad directives are neither. So the
+        // last of those trivia decides.
+        let mut preserve = false;
+        for (trivia, owner) in all {
+            if trivia.kind == SyntaxKind::DisabledText {
+                preserve = true;
                 continue;
             }
-            let bad = |t: &SyntaxTrivia| branches.bad.binary_search(&t.range.start).is_ok();
-            if kw == Some("endregion") && bad(trivia) {
-                rules.insert(trivia.range.start, RegionRule::NotRegion);
-                continue;
-            }
-            // Roslyn walks back over the previous trivia: disabled text, or a branch that
-            // is not taken, means the directive is in a disabled region; an `#endif` (or a
-            // taken branch) ends the search. Bad directives are neither.
-            let mut preserve = false;
-            for &(prev, _) in all[..i].iter().rev() {
-                if prev.kind == SyntaxKind::DisabledText {
-                    preserve = true;
-                    break;
+            let start = trivia.range.start;
+            let bad = || branches.bad.binary_search(&start).is_ok();
+            let rule = match directive_keyword(trivia) {
+                Some("endregion") if bad() => {
+                    rules.insert(start, RegionRule::NotRegion);
+                    continue;
                 }
-                match keyword(prev) {
-                    Some("endif" | "elif" | "else") if bad(prev) => {}
-                    Some("endif") => break,
-                    Some("if" | "elif" | "else") => {
-                        preserve = options.preprocessor_symbols.is_some()
-                            && branches.taken.binary_search(&prev.range.start).is_err();
-                        break;
-                    }
-                    _ => {}
+                Some("region") => {
+                    open.push(owner);
+                    RegionRule::Default
                 }
-            }
-            let rule = if kw == Some("region") {
-                open.push(owner);
-                RegionRule::Default
-            } else {
-                match open.pop() {
+                Some("endregion") => match open.pop() {
                     Some(region_owner) => RegionRule::MatchRegion(region_owner),
                     None => RegionRule::Default,
+                },
+                Some("endif" | "elif" | "else") if bad() => continue,
+                Some("endif") => {
+                    preserve = false;
+                    continue;
                 }
+                Some("if" | "elif" | "else") => {
+                    preserve = options.preprocessor_symbols.is_some()
+                        && branches.taken.binary_search(&start).is_err();
+                    continue;
+                }
+                _ => continue,
             };
-            rules.insert(trivia.range.start, if preserve { RegionRule::Preserve } else { rule });
+            rules.insert(start, if preserve { RegionRule::Preserve } else { rule });
         }
         Self { rules }
     }
