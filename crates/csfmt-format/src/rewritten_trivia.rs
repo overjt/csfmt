@@ -22,17 +22,17 @@ use csfmt_syntax::{SyntaxKind, SyntaxToken, SyntaxTrivia};
 use crate::indentation_tree::{OriginalLayout, TokenColumns};
 
 /// Applies Roslyn's span rewriting to `after` (the output of the whitespace passes and file
-/// hygiene) for every trivia span that differs from `before` (their input). `newline`
-/// replaces the line breaks of those spans when given. Returns `after` unchanged when the
-/// token streams do not line up.
+/// hygiene, whose parse is `after_parse`) for every trivia span that differs from `original`
+/// (their input). `newline` replaces the line breaks of those spans when given. Returns
+/// `after` unchanged when the token streams do not line up.
 pub(crate) fn apply(
-    before: &str,
+    original: &OriginalLayout<'_>,
     after: &str,
+    after_parse: &csfmt_syntax::Parse,
     newline: Option<&str>,
     options: &FormatOptions,
 ) -> String {
-    let before_parse = crate::parse_source(before, options);
-    let after_parse = crate::parse_source(after, options);
+    let (before, before_parse) = (original.source(), original.parse());
     let before_tokens: Vec<&SyntaxToken> = before_parse.syntax().tokens().collect();
     let after_tokens: Vec<&SyntaxToken> = after_parse.syntax().tokens().collect();
     if before_tokens.len() != after_tokens.len()
@@ -49,7 +49,6 @@ pub(crate) fn apply(
     let parameters =
         crate::cst::SuppressedParameters::build(&cst, options.preprocessor_symbols.is_some());
     let declarations = crate::spacing::suppressed_declaration_gaps(&cst, options, false);
-    let original = OriginalLayout::new(before, options, &before_parse);
     let columns = OutputColumns {
         cst: &cst,
         text: after,
@@ -296,10 +295,29 @@ pub(crate) struct DirectiveColumns {
 }
 
 /// Whether the directive `line` can change in a rewritten span: it is not normalized, or it
-/// is an `#elif` with text, which changes when it is a bad directive.
-pub(crate) fn may_rewrite_directive(line: &str, options: &FormatOptions) -> bool {
+/// is an `#elif` and `rewrites_elif` (see [`rewrites_elif`]).
+pub(crate) fn may_rewrite_directive(line: &str, rewrites_elif: bool, options: &FormatOptions) -> bool {
     normalize_directive(line, options, DirectiveColumns::default()) != line
-        || (options.preprocessor_symbols.is_some() && directive_keyword(line) == Some("elif"))
+        || (rewrites_elif && directive_keyword(line) == Some("elif"))
+}
+
+/// Whether a normalized `#elif` is a reason to run [`apply`]: when the original document has a
+/// bad one, whose text is rewritten. Also when `after` has line breaks other than `\n` that
+/// [`apply`] would write as `newline`.
+pub(crate) fn rewrites_elif(
+    original: &OriginalLayout<'_>,
+    after: &str,
+    newline: Option<&str>,
+    options: &FormatOptions,
+) -> bool {
+    options.preprocessor_symbols.is_some()
+        && (original
+            .parse()
+            .branch_directives()
+            .bad
+            .iter()
+            .any(|&start| directive_keyword(&original.source()[start..]) == Some("elif"))
+            || (newline.is_some() && after.contains(['\r', '\u{85}', '\u{2028}', '\u{2029}'])))
 }
 
 /// The keyword of a directive (`elif` for `#  elif X`).
@@ -720,6 +738,14 @@ impl TokenColumns for OutputColumns<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`super::apply`] on texts without their parses.
+    fn apply(before: &str, after: &str, newline: Option<&str>, options: &FormatOptions) -> String {
+        let before_parse = crate::parse_source(before, options);
+        let after_parse = crate::parse_source(after, options);
+        let original = OriginalLayout::new(before, options, &before_parse);
+        super::apply(&original, after, &after_parse, newline, options)
+    }
 
     #[test]
     fn only_rewritten_spans_get_the_new_line_breaks() {

@@ -290,7 +290,7 @@ pub(crate) fn format_impl(
             } else if original_had_bom {
                 format!("\u{feff}{current}")
             } else {
-                current
+                current.clone()
             }
         }
     };
@@ -324,15 +324,17 @@ pub(crate) fn format_impl(
             Some(body) => ("\u{feff}", body),
             None => ("", formatted.as_str()),
         };
-        // The pass parses twice: run it only when it can change something, i.e. when a
+        // The pass walks every trivia: run it only when it can change something, i.e. when a
         // directive is not normalized (trailing whitespace, spacing) or some line break
         // differs from `newline`.
         // (Lines split at `\r` too: `end_of_line = cr` makes them lone CRs.)
-        let directive_with_trailing_whitespace = body.contains('#')
-            && body.split(['\n', '\r']).any(|l| {
+        let directive_with_trailing_whitespace = body.contains('#') && {
+            let elif = rewritten_trivia::rewrites_elif(&original_layout, body, newline, options);
+            body.split(['\n', '\r']).any(|l| {
                 let l = l.trim_start();
-                l.starts_with('#') && rewritten_trivia::may_rewrite_directive(l, options)
-            });
+                l.starts_with('#') && rewritten_trivia::may_rewrite_directive(l, elif, options)
+            })
+        };
         let other_line_breaks = newline.is_some_and(|nl| {
             if nl == "\n" {
                 body.contains('\r')
@@ -341,7 +343,13 @@ pub(crate) fn format_impl(
             }
         });
         if directive_with_trailing_whitespace || other_line_breaks {
-            let rewritten = rewritten_trivia::apply(&before_whitespace, body, newline, options);
+            // (`cached_parse` is the parse of `current`.)
+            let parse = match &cached_parse {
+                Some(p) if body == current => p.clone(),
+                _ => Rc::new(parse_source(body, options)),
+            };
+            let rewritten =
+                rewritten_trivia::apply(&original_layout, body, &parse, newline, options);
             format!("{bom}{rewritten}")
         } else {
             formatted
