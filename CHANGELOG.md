@@ -53,7 +53,8 @@ decisions about *what* to change, the same output, and CI-compatible reporting.
 ### Whitespace parity
 
 Byte-for-byte parity with `dotnet format whitespace` across 10 open-source repositories
-(12,335 files) went from 89.4% to 99.99% (9 of the 10 at 100%). Highlights:
+(12,335 files) went from 89.4% to 100%. On 92 more repositories (138,581 files), all but one file
+match (see `docs/BENCHMARKS.md`). Highlights:
 
 - `csharp_preserve_single_line_statements = false` follows Roslyn (statements and switch
   sections split; accessors, members and single-line blocks kept).
