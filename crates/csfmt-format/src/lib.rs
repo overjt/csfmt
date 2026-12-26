@@ -218,12 +218,12 @@ pub(crate) fn format_impl(
         if next == current {
             let next_sp = spacing::format_spacing_with_cst(&current, cst, errors, options);
             if next_sp == current {
-                let next_in = indent::format_indent_with_cst(&current, cst, errors, options, &original_layout);
+                let next_in = indent::format_indent_with_cst(&current, cst, &original_parse, options, &original_layout);
                 accept_ws_pass(&mut current, &mut cached_parse, next_in);
             } else {
                 accept_ws_pass(&mut current, &mut cached_parse, next_sp);
                 let p2 = cached_parse.get_or_insert_with(|| Rc::new(parse_source(&current, options)));
-                let next_in = indent::format_indent(&current, p2.syntax(), p2.errors(), options, &original_layout);
+                let next_in = indent::format_indent(&current, p2, options, &original_layout);
                 accept_ws_pass(&mut current, &mut cached_parse, next_in);
             }
         } else {
@@ -233,14 +233,14 @@ pub(crate) fn format_impl(
             let cst2 = cst::CstIndex::build(p2.syntax());
             let next_sp = spacing::format_spacing_with_cst(&current, &cst2, p2.errors(), options);
             if next_sp == current {
-                let next_in = indent::format_indent_with_cst(&current, &cst2, p2.errors(), options, &original_layout);
+                let next_in = indent::format_indent_with_cst(&current, &cst2, p2, options, &original_layout);
                 drop(cst2);
                 accept_ws_pass(&mut current, &mut cached_parse, next_in);
             } else {
                 drop(cst2);
                 accept_ws_pass(&mut current, &mut cached_parse, next_sp);
                 let p3 = cached_parse.get_or_insert_with(|| Rc::new(parse_source(&current, options)));
-                let next_in = indent::format_indent(&current, p3.syntax(), p3.errors(), options, &original_layout);
+                let next_in = indent::format_indent(&current, p3, options, &original_layout);
                 accept_ws_pass(&mut current, &mut cached_parse, next_in);
             }
         }

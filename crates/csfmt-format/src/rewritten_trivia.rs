@@ -63,8 +63,8 @@ pub(crate) fn apply(
     };
     let mut out = String::with_capacity(after.len());
     let mut cursor = 0;
-    // Start offsets in `before` of its bad directives, once needed.
-    let mut bad: Option<Vec<usize>> = None;
+    // Start offsets in `before` of its bad directives.
+    let bad = &before_parse.branch_directives().bad;
     for i in 0..after_tokens.len() {
         let gap = |tokens: &[&'_ SyntaxToken]| -> Vec<SyntaxTrivia> {
             let mut trivia = Vec::new();
@@ -89,11 +89,6 @@ pub(crate) fn apply(
             t.kind == SyntaxKind::PreprocessorDirective
                 && matches!(directive_keyword(&t.text), Some("region" | "endregion"))
         });
-        let bad_directives: &[usize] = match &options.preprocessor_symbols {
-            Some(symbols) if has_region => bad
-                .get_or_insert_with(|| csfmt_syntax::branch_directives(before, symbols).bad),
-            _ => &[],
-        };
         // `ComplexTrivia.ShouldFormat`: no shape check (nor `OnRegion`) in a span whose spacing
         // is suppressed (edge-exclusive): inside a multi-line initializer or a parameter with
         // multi-line attributes (`AddSuppressAllOperationIfOnMultipleLine`: from the gap
@@ -121,7 +116,7 @@ pub(crate) fn apply(
                         && !original.keeps_comments(i, cst.tokens.len(), &columns))
                     || (has_region
                         && region_off_base_indentation(&old_gap, i == 0, options.tab_width, |offset| {
-                            if bad_directives.binary_search(&offset).is_ok() {
+                            if bad.binary_search(&offset).is_ok() {
                                 return None;
                             }
                             original
@@ -169,13 +164,7 @@ pub(crate) fn apply(
                         span_start,
                         directive,
                         bad_elif: directive_keyword(&trivia.text) == Some("elif")
-                            && options.preprocessor_symbols.as_ref().is_some_and(|symbols| {
-                                bad.get_or_insert_with(|| {
-                                    csfmt_syntax::branch_directives(before, symbols).bad
-                                })
-                                .binary_search(&old_start)
-                                .is_ok()
-                            }),
+                            && bad.binary_search(&old_start).is_ok(),
                     };
                     out.push_str(&normalize_directive(&trivia.text, options, columns));
                 }

@@ -1520,6 +1520,8 @@ fn branch_directives_follow_roslyns_directive_nesting() {
         source.split_inclusive('\n').take(line - 1).map(str::len).sum::<usize>()
     };
     let branches = csfmt_syntax::branch_directives(source, &[]);
+    let parse = csfmt_syntax::parse_with_symbols(source, Some(&[]));
+    assert_eq!(parse.branch_directives(), &branches);
     // The `#region T` opened in `#if false` stays open: the `#endif`, `#else` and `#endif`
     // of lines 3-5 and 13 are bad and the rest of the file is inactive (no branch taken).
     // Line 10's `#endregion` is inside `#if X`; lines 16-17 follow an `#else`.

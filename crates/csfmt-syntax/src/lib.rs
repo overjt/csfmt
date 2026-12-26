@@ -28,6 +28,7 @@ pub use tree::{
 pub struct Parse {
     root: SyntaxNode,
     errors: Vec<SyntaxError>,
+    directives: BranchDirectives,
 }
 
 impl Parse {
@@ -39,6 +40,12 @@ impl Parse {
     /// Returns syntax errors encountered during parsing.
     pub fn errors(&self) -> &[SyntaxError] {
         &self.errors
+    }
+
+    /// What [`branch_directives`] returns for the parsed source and symbols (empty for a
+    /// source parsed without symbols).
+    pub fn branch_directives(&self) -> &BranchDirectives {
+        &self.directives
     }
 
     /// Returns `true` if parsing succeeded without syntax errors.
@@ -59,9 +66,13 @@ pub fn parse(source: &str) -> Parse {
 /// `symbols` the way Roslyn does: inactive branches become [`SyntaxKind::DisabledText`]
 /// trivia, so the tree only contains the active code. The tree stays lossless.
 pub fn parse_with_symbols(source: &str, symbols: Option<&[String]>) -> Parse {
-    let tokens = lexer::tokenize_with_symbols(source, symbols);
+    let (tokens, directives) = lexer::tokenize_with_directives(source, symbols);
     let (root, errors) = parser::parse_compilation_unit(tokens);
-    Parse { root, errors }
+    Parse {
+        root,
+        errors,
+        directives,
+    }
 }
 
 #[cfg(test)]

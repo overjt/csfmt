@@ -5,7 +5,7 @@
 //! and collection expressions).
 
 use csfmt_config::{FormatOptions, IndentStyle, LabelIndentation};
-use csfmt_syntax::{SyntaxError, SyntaxKind, SyntaxNode, SyntaxToken, SyntaxTrivia};
+use csfmt_syntax::{Parse, SyntaxError, SyntaxKind, SyntaxToken, SyntaxTrivia};
 
 use crate::indentation_tree::{OriginalLayout, TokenColumns};
 use crate::cst::{
@@ -20,30 +20,30 @@ use crate::cst::{
 /// and anchored expression continuations.
 pub(crate) fn format_indent(
     source: &str,
-    root: &SyntaxNode,
-    errors: &[SyntaxError],
+    parse: &Parse,
     options: &FormatOptions,
     original: &OriginalLayout<'_>,
 ) -> String {
     if source.is_empty() {
         return String::new();
     }
-    let cst = CstIndex::build(root);
-    format_indent_with_cst(source, &cst, errors, options, original)
+    let cst = CstIndex::build(parse.syntax());
+    format_indent_with_cst(source, &cst, parse, options, original)
 }
 
-/// `original` is the document before the whitespace passes, whose layout decides where
+/// `cst` is the index of `parse`, the parse of `source`. `original` is the document before the whitespace passes, whose layout decides where
 /// Roslyn leaves some comments.
 pub(crate) fn format_indent_with_cst<'a>(
     source: &str,
     cst: &CstIndex<'a>,
-    errors: &[SyntaxError],
+    parse: &Parse,
     options: &FormatOptions,
     original: &OriginalLayout<'_>,
 ) -> String {
     if source.is_empty() {
         return String::new();
     }
+    let errors = parse.errors();
 
     let line_map = LineMap::new(source);
     let num_lines = line_map.line_count();
@@ -542,7 +542,7 @@ pub(crate) fn format_indent_with_cst<'a>(
                         let base_before =
                             |tok: usize| original.base_indentation_before(tok, cst.tokens.len(), &columns);
                         let cols = match regions
-                            .get_or_insert_with(|| RegionRules::build(cst, source, options))
+                            .get_or_insert_with(|| RegionRules::build(cst, parse, options))
                             .rule(trivia.range.start)
                         {
                             RegionRule::Preserve => Some(orig_cols[line]),
@@ -673,7 +673,7 @@ pub(crate) fn format_indent_with_cst<'a>(
                     if trimmed_after_hash.starts_with("region")
                         || trimmed_after_hash.starts_with("endregion")
                     {
-                        let rule = regions.get_or_insert_with(|| RegionRules::build(cst, source, options)).rule(trivia.range.start);
+                        let rule = regions.get_or_insert_with(|| RegionRules::build(cst, parse, options)).rule(trivia.range.start);
                         let columns = FormattedColumns {
                             cst,
                             line_map: &line_map,
@@ -1125,7 +1125,7 @@ pub(crate) fn format_indent_with_cst<'a>(
             let cols = match directive_keyword(trivia) {
                 Some("region" | "endregion") => {
                     match regions
-                        .get_or_insert_with(|| RegionRules::build(cst, source, options))
+                        .get_or_insert_with(|| RegionRules::build(cst, parse, options))
                         .rule(trivia.range.start)
                     {
                         RegionRule::Preserve => None,
@@ -1469,7 +1469,7 @@ struct RegionRules {
 }
 
 impl RegionRules {
-    fn build(cst: &CstIndex<'_>, source: &str, options: &FormatOptions) -> Self {
+    fn build(cst: &CstIndex<'_>, parse: &Parse, options: &FormatOptions) -> Self {
         // Every trivia in document order, with the token owning it (`None`: end of file).
         let mut all: Vec<(&SyntaxTrivia, Option<usize>)> = Vec::new();
         for (idx, entry) in cst.tokens.iter().enumerate() {
@@ -1480,11 +1480,7 @@ impl RegionRules {
             all.extend(eof.leading_trivia.iter().map(|t| (t, None)));
         }
         let keyword = directive_keyword;
-        // Only built for sources with a region directive.
-        let branches = match &options.preprocessor_symbols {
-            Some(symbols) => csfmt_syntax::branch_directives(source, symbols),
-            None => csfmt_syntax::BranchDirectives::default(),
-        };
+        let branches = parse.branch_directives();
         let mut rules = std::collections::HashMap::new();
         let mut open: Vec<Option<usize>> = Vec::new();
         for (i, &(trivia, owner)) in all.iter().enumerate() {
