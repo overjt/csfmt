@@ -477,7 +477,7 @@ fn expand(raw: &str, props: &BTreeMap<String, String>) -> String {
 }
 
 /// Like [`expand`], but `None` when a `$(...)` cannot be evaluated.
-fn try_expand(raw: &str, props: &BTreeMap<String, String>) -> Option<String> {
+pub(crate) fn try_expand(raw: &str, props: &BTreeMap<String, String>) -> Option<String> {
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
     while let Some(idx) = rest.find("$(") {

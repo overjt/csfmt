@@ -6,6 +6,7 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 use crate::glob::GlobPattern;
+use crate::package_sources::{PackageItem, package_items};
 use crate::symbols::{
     BuildInput, PropertyAssignment, evaluate_build, evaluate_conditions, negate_condition,
 };
@@ -70,6 +71,9 @@ pub struct ProjectBuild {
     pub no_warn: Vec<String>,
     /// The `.cs` files this build compiles (filled by [`resolve_project_files`]).
     pub files: Vec<PathBuf>,
+    /// The `.cs` files NuGet packages add to this build (see [`crate::package_sources`]). They are
+    /// outside the project: only `format` commands handle them, like `dotnet format`.
+    pub package_files: Vec<PathBuf>,
     /// The build's properties, for item conditions.
     props: BTreeMap<String, String>,
 }
@@ -100,6 +104,10 @@ pub struct ProjectInfo {
     /// `compile_steps[default_items_at]`: after `Directory.Build.props`).
     pub compile_steps: Vec<CompileStep>,
     pub default_items_at: usize,
+    /// Index in `compile_steps` where the packages' `.targets` items go.
+    package_targets_at: usize,
+    /// `$(MSBuildProjectExtensionsPath)`: holds the files `dotnet restore` generates.
+    extensions_dir: PathBuf,
     /// The builds `dotnet format` opens, in target framework order.
     pub builds: Vec<ProjectBuild>,
     /// Union of the builds' files.
@@ -358,6 +366,10 @@ struct ProjectEvaluator {
     compile_updates: Vec<String>,
     compile_steps: Vec<CompileStep>,
     default_items_at: usize,
+    /// Index in `compile_steps` where `Directory.Build.targets` starts.
+    package_targets_at: Option<usize>,
+    /// `$(MSBuildProjectExtensionsPath)`.
+    extensions_dir: PathBuf,
     global_analyzer_config_files: Vec<PathBuf>,
     props_files: Vec<PathBuf>,
     props: BTreeMap<String, String>,
@@ -407,11 +419,37 @@ impl ProjectEvaluator {
             compile_updates: Vec::new(),
             compile_steps: Vec::new(),
             default_items_at: 0,
+            package_targets_at: None,
+            extensions_dir: PathBuf::new(),
             global_analyzer_config_files: Vec::new(),
             props_files: Vec::new(),
             props,
             visited_imports: BTreeSet::new(),
         }
+    }
+
+    /// `$(MSBuildProjectExtensionsPath)`, where NuGet writes its generated files: `obj/` unless
+    /// `Directory.Build.props` moves it (the only file read so far, like in MSBuild).
+    fn project_extensions_dir(&self) -> PathBuf {
+        let prop = |name: &str| self.props.get(name).map(|v| v.trim()).filter(|v| !v.is_empty());
+        if let Some(path) =
+            prop("msbuildprojectextensionspath").or_else(|| prop("baseintermediateoutputpath"))
+        {
+            return join_normalized(&self.dir, &path.replace('\\', "/"));
+        }
+        if prop("useartifactsoutput").is_some_and(|v| v.eq_ignore_ascii_case("true"))
+            || prop("artifactspath").is_some()
+        {
+            let root = match prop("artifactspath") {
+                Some(path) => Some(join_normalized(&self.dir, &path.replace('\\', "/"))),
+                None => find_nearest_file_above(&self.dir, "Directory.Build.props")
+                    .and_then(|p| p.parent().map(|d| d.join("artifacts"))),
+            };
+            if let Some(root) = root {
+                return root.join("obj").join(&self.name);
+            }
+        }
+        self.dir.join("obj")
     }
 
     fn evaluate_imported_file(&mut self, path: &Path) {
@@ -863,6 +901,7 @@ impl ProjectEvaluator {
                     language_version,
                     no_warn,
                     files: Vec::new(),
+                    package_files: Vec::new(),
                     props: eval.props,
                 }
             })
@@ -876,6 +915,7 @@ impl ProjectEvaluator {
             || crate::symbols::project_language_version(self.props.get("langversion").map(String::as_str), None),
             |b| b.language_version,
         );
+        let package_targets_at = self.package_targets_at.unwrap_or(self.compile_steps.len());
         ProjectInfo {
             name: self.name,
             path: self.path,
@@ -898,6 +938,8 @@ impl ProjectEvaluator {
             props_files: self.props_files,
             compile_steps: self.compile_steps,
             default_items_at: self.default_items_at,
+            package_targets_at,
+            extensions_dir: self.extensions_dir,
             builds,
             files: Vec::new(),
         }
@@ -948,34 +990,80 @@ pub fn resolve_project_files(project: &mut ProjectInfo) -> Result<(), ProjectErr
 
     let mut all_files = BTreeSet::new();
     for build in &mut project.builds {
+        let from_packages =
+            package_items(&project.path, &project.extensions_dir, project.sdk_style, &build.props);
         let mut files = BTreeSet::new();
-        for (i, (step, res)) in project.compile_steps.iter().zip(&resolved).enumerate() {
+        let mut package_files = BTreeSet::new();
+        for i in 0..=project.compile_steps.len() {
             if i == project.default_items_at {
+                apply_package_items(&project.dir, &from_packages.props, &mut package_files)?;
                 files.extend(default_files.iter().cloned());
             }
+            if i == project.package_targets_at {
+                apply_package_items(&project.dir, &from_packages.targets, &mut package_files)?;
+            }
+            let Some(step) = project.compile_steps.get(i) else {
+                break;
+            };
             // Conditions this evaluator does not understand count as true (the items are
             // kept, as without conditions).
             if evaluate_conditions(&step.conditions, &build.props, &step.dir) == Some(false) {
                 continue;
             }
-            match res {
+            match &resolved[i] {
                 Resolved::Include(found) => files.extend(found.iter().cloned()),
                 Resolved::Remove(matchers) => {
                     if !matchers.is_empty() {
                         files.retain(|f| !matchers.iter().any(|m| m.matches(f)));
                     }
+                    if let CompileOperation::Remove(pattern) = &step.operation
+                        && !package_files.is_empty()
+                    {
+                        let root = from_packages.package_root.as_deref().unwrap_or_default();
+                        let pattern =
+                            replace_ascii_case_insensitive(pattern, "$(NuGetPackageRoot)", root);
+                        remove_matching(&project.dir, &pattern, &mut package_files);
+                    }
                 }
             }
         }
-        if project.default_items_at >= project.compile_steps.len() {
-            files.extend(default_files.iter().cloned());
-        }
         all_files.extend(files.iter().cloned());
+        build.package_files = package_files.difference(&files).cloned().collect();
         build.files = files.into_iter().collect();
     }
 
     project.files = all_files.into_iter().collect();
     Ok(())
+}
+
+/// Applies the `<Compile>` items of NuGet packages to `files`.
+fn apply_package_items(
+    dir: &Path,
+    items: &[PackageItem],
+    files: &mut BTreeSet<PathBuf>,
+) -> Result<(), ProjectError> {
+    for item in items {
+        match item {
+            PackageItem::Include { include, exclude } => {
+                let item = CompileItem { include: include.clone(), exclude: exclude.clone() };
+                let found = resolve_compile_include(dir, &item)?;
+                files.extend(found.into_iter().filter(|f| {
+                    f.extension().is_some_and(|e| e.eq_ignore_ascii_case("cs"))
+                }));
+            }
+            PackageItem::Remove(pattern) => remove_matching(dir, pattern, files),
+        }
+    }
+    Ok(())
+}
+
+/// Applies a `<Compile Remove>` pattern list to `files`.
+fn remove_matching(dir: &Path, pattern: &str, files: &mut BTreeSet<PathBuf>) {
+    let matchers: Vec<PathMatcher> = split_msbuild_list_raw(pattern)
+        .iter()
+        .filter_map(|pat| PathMatcher::from_msbuild_pattern(dir, pat))
+        .collect();
+    files.retain(|f| !matchers.iter().any(|m| m.matches(f)));
 }
 
 /// The files a `<Compile Include="..." Exclude="..." />` item matches.
@@ -1357,6 +1445,7 @@ fn load_csproj(path: &Path) -> Result<ProjectInfo, ProjectError> {
     }
     // The SDK's default `Compile` glob comes next (`Microsoft.NET.Sdk.DefaultItems.props`).
     eval.default_items_at = eval.compile_steps.len();
+    eval.extensions_dir = eval.project_extensions_dir();
 
     // 2. The .csproj itself (including any local <Import> files)
     eval.visited_imports.insert(csproj_path.clone());
@@ -1365,6 +1454,7 @@ fn load_csproj(path: &Path) -> Result<ProjectInfo, ProjectError> {
     // 3. Directory.Build.targets (nearest ancestor + recursive <Import> chain), after the
     //    SDK has inferred `TargetFrameworkIdentifier` / `TargetFrameworkVersion`.
     eval.targets_at = Some(eval.property_assignments.len());
+    eval.package_targets_at = Some(eval.compile_steps.len());
     if let Some(targets_path) = find_nearest_file_above(&project_dir, "Directory.Build.targets") {
         eval.evaluate_imported_file(&targets_path);
     }
@@ -2190,7 +2280,7 @@ fn parse_quoted_csv(s: &str) -> Vec<String> {
 // =============================================================================
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum XmlEvent {
+pub(crate) enum XmlEvent {
     Start {
         name: String,
         attrs: Vec<(String, String)>,
@@ -2203,7 +2293,7 @@ enum XmlEvent {
     Text(String),
 }
 
-fn find_attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
+pub(crate) fn find_attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
     attrs
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case(name))
@@ -2280,7 +2370,7 @@ fn check_project_xml(events: &[XmlEvent]) -> Result<(), String> {
     Ok(())
 }
 
-fn parse_xml(input: &str) -> Result<Vec<XmlEvent>, String> {
+pub(crate) fn parse_xml(input: &str) -> Result<Vec<XmlEvent>, String> {
     let s = input.strip_prefix('\u{feff}').unwrap_or(input);
     let bytes = s.as_bytes();
     let mut i = 0usize;
