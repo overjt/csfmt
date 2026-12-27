@@ -17,6 +17,7 @@
 pub mod glob;
 pub mod naming;
 pub mod options;
+mod package_sources;
 pub mod project;
 pub mod references;
 pub mod roslyn_rules;
