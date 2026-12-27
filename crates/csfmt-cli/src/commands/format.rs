@@ -1012,7 +1012,8 @@ fn process_file(
         return outcome;
     }
     let style_like = mode == FormatMode::CodeStyle;
-    let remove_unused = settings.remove_unused_usings || (style_like && !options.is_rule_disabled("IDE0005", None));
+    // `--remove-unused-usings` and `--fix-naming` are csfmt's own: they stay in the project's files.
+    let remove_unused = (settings.remove_unused_usings && !item.file.from_package) || (style_like && !options.is_rule_disabled("IDE0005", None));
 
     // Optional `--remove-unused-usings` pre-pass (only confident, non-auto-generated `.cs` files).
     let mut removed_usings = 0usize;
@@ -1046,6 +1047,7 @@ fn process_file(
     let working_source = if !is_razor
         && style_like
         && fix_naming
+        && !item.file.from_package
         && !has_auto_generated_header(&working_source)
     {
         let naming_cfg = naming_only_lint_config();

@@ -477,7 +477,7 @@ fn expand(raw: &str, props: &BTreeMap<String, String>) -> String {
 }
 
 /// Like [`expand`], but `None` when a `$(...)` cannot be evaluated.
-fn try_expand(raw: &str, props: &BTreeMap<String, String>) -> Option<String> {
+pub(crate) fn try_expand(raw: &str, props: &BTreeMap<String, String>) -> Option<String> {
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
     while let Some(idx) = rest.find("$(") {
@@ -837,7 +837,7 @@ pub(crate) fn evaluate_condition(cond: &str, props: &BTreeMap<String, String>) -
 
 /// Evaluates an MSBuild condition written in a file of directory `dir` (relative
 /// `Exists(...)` paths are resolved against it; without it they are not understood).
-fn evaluate_condition_in(
+pub(crate) fn evaluate_condition_in(
     cond: &str,
     props: &BTreeMap<String, String>,
     dir: Option<&Path>,
