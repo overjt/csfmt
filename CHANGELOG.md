@@ -30,9 +30,9 @@ decisions about *what* to change, the same output, and CI-compatible reporting.
   documents include the `<Compile>` items that packages add (`contentFiles` in
   `obj/<project>.nuget.g.props`, and the packages' own `build/*.props` and `*.targets`), so
   `--verify-no-changes` reports them and exits with code 2, and formatting rewrites them in the
-  NuGet package folder. As with `dotnet format`, any
-  `--include` or `--exclude` leaves out those outside the current directory. Files that a build
-  target generates while the project loads are still not seen.
+  NuGet package folder. As with `dotnet format`, any `--include` or `--exclude` leaves out those
+  outside the current directory. Files that a build target generates while the project loads are
+  still not seen.
 - **`#pragma warning disable format`** (or `IDE0055`) regions are left alone, like Roslyn.
 - **Line endings of rewritten whitespace follow Roslyn:** without `end_of_line`, the CLI writes
   the platform newline in the whitespace it rewrites, so a CRLF file formatted on macOS/Linux
@@ -61,7 +61,8 @@ decisions about *what* to change, the same output, and CI-compatible reporting.
 
 Byte-for-byte parity with `dotnet format whitespace` across 10 open-source repositories
 (12,335 files) went from 89.4% to 100%. On 92 more repositories (138,581 files), all but one file
-match (see `docs/BENCHMARKS.md`). The closer match costs speed: about 1.4 times the CPU time of
+match (see `docs/BENCHMARKS.md`). On 37 whole solutions, also used during development, all 23,628
+`.cs` files match. The closer match costs speed: about 1.4 times the CPU time of
 v0.1.3 on the 10 repositories, still about 15x faster than `dotnet format whitespace`. Highlights:
 
 - `csharp_preserve_single_line_statements = false` follows Roslyn (statements and switch
