@@ -17,8 +17,8 @@ nothing) and how many files `csfmt --verify-no-changes` flags in the tree that `
 produced.
 
 **Honesty note:** the ten repositories in section 1 were used while developing the formatter, so
-their numbers are in-sample. Section 2 gives the first-run result on 92 other repositories. The
-Roslyn repository was used only to measure parser coverage.
+their numbers are in-sample, and so are the 37 solutions in section 2. Section 3 gives the first-run
+result on 92 other repositories. The Roslyn repository was used only to measure parser coverage.
 
 ## 1. Whitespace parity and speed (12,335 files)
 
@@ -73,7 +73,114 @@ Line endings follow Roslyn: without `end_of_line`, the whitespace both tools rew
 platform newline, so results on a CRLF file depend on the operating system for both. Set
 `end_of_line` in `.editorconfig` to get identical results on every platform.
 
-## 2. Other repositories and options
+## 2. Whole solutions
+
+`dotnet format whitespace <solution>` against `csfmt whitespace <solution>`, the way CI usually runs
+it, on 37 solutions from the repositories of sections 1 and 3. They were used during development,
+so these numbers are **in-sample**. Only `whitespace` is measured here: without a subcommand, both
+tools also apply code style (section 4).
+
+**Parity:** all 23,922 `.cs` files are byte-identical, and 36 of the 37 trees are identical in every
+file. `dotnet format` changes 6,573 of those `.cs` files. The count is every `.cs` file of the
+repository and its git submodules; files that no project includes must stay untouched. The exception
+is FluentFTP, for its Visual Basic files.
+
+| Solution | `.cs` files | Changed by `dotnet format` | Identical | `csfmt` | `dotnet format` | Speedup | SDK timed |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| AngleSharp | 1,021 | 392 | 1,021 | 268 ms | 6.4 s | 24x | 10 |
+| Ardalis.Specification | 233 | 233 | 233 | 69 ms | 4.6 s | 66x | 11 |
+| AutoFixture | 1,036 | 53 | 1,036 | 148 ms | 7.7 s | 52x | 10 |
+| AutoMapper | 520 | 199 | 520 | 79 ms | 3.8 s | 49x | 11 |
+| Bogus | 215 | 201 | 215 | 31 ms | 2.3 s | 75x | 10 |
+| ClosedXML | 935 | 203 | 935 | 156 ms | 5.4 s | 34x | 10 |
+| CsvHelper | 201 | 199 | 201 | 70 ms | 4.4 s | 63x | 10 |
+| Dapper | 165 | 34 | 165 | 76 ms | 5.2 s | 68x | 10 |
+| dnlib | 784 | 0 | 784 | 205 ms | 7.5 s | 37x | 10 |
+| FastEndpoints | 1,060 | 720 | 1,060 | 190 ms | 14.7 s | 78x | 11 |
+| FluentFTP [1] | 444 | 442 | 444 | 64 ms | 3.9 s | 61x | 10 |
+| FluentValidation | 219 | 217 | 219 | 35 ms | 2.4 s | 69x | 10 |
+| Harmony | 439 | 1 | 439 | 63 ms | 6.2 s | 98x | 10 |
+| Humanizer | 737 | 2 | 737 | 264 ms | 9.0 s | 34x | 11 |
+| LibGit2Sharp | 395 | 0 | 395 | 86 ms | 3.6 s | 42x | 10 |
+| MailKit | 1,206 | 673 | 1,206 | 279 ms | 8.4 s | 30x | 11 |
+| Mapster | 308 | 121 | 308 | 68 ms | 8.5 s | 125x | 10 |
+| MediatR | 160 | 69 | 160 | 36 ms | 3.6 s | 100x | 11 |
+| MimeKit | 755 | 684 | 755 | 293 ms | 8.4 s | 29x | 10 |
+| MiniProfiler | 181 | 20 | 181 | 52 ms | 6.2 s | 118x | 10 |
+| Moq | 194 | 0 | 194 | 63 ms | 3.8 s | 60x | 10 |
+| Newtonsoft.Json | 951 | 79 | 951 | 204 ms | 6.2 s | 31x | 10 |
+| NLog | 708 | 639 | 708 | 149 ms | 7.3 s | 49x | 10 |
+| Noda Time | 492 | 104 | 492 | 86 ms | 5.0 s | 58x | 11 |
+| NSubstitute | 424 | 0 | 424 | 40 ms | 2.8 s | 70x | 10 |
+| Ocelot | 803 | 45 | 803 | 109 ms | 4.5 s | 42x | 11 |
+| Polly | 803 | 2 | 803 | 207 ms | 8.6 s | 42x | 11 |
+| Quartz.NET | 2,377 | 64 | 2,377 | 752 ms | 19.8 s | 26x | 11 |
+| Refit | 1,626 | 24 | 1,626 | 1,454 ms | 28.5 s | 20x | 11 |
+| Respawn | 37 | 9 | 37 | 14 ms | 1.9 s | 134x | 10 |
+| RestSharp | 257 | 171 | 257 | 61 ms | 7.2 s | 118x | 10 |
+| Serilog | 823 | 529 | 823 | 209 ms | 24.4 s | 117x | 11 |
+| Shouldly | 792 | 331 | 792 | 95 ms | 3.9 s | 41x | 11 |
+| Spectre.Console | 476 | 50 | 476 | 114 ms | 5.3 s | 46x | 11 |
+| Stateless | 105 | 34 | 105 | 39 ms | 3.0 s | 77x | 11 |
+| xUnit | 1,671 | 1 | 1,671 | 438 ms | 20.7 s | 47x | 11 |
+| YamlDotNet | 369 | 28 | 369 | 90 ms | 3.6 s | 40x | 11 |
+| **Total** | **23,922** | **6,573** | **23,922** | **6.66 s** | **278.9 s** | **42x** | |
+| **Median** | | | | **90 ms** | **5.4 s** | **52x** | |
+
+**[1] FluentFTP** contains 29 Visual Basic files that `dotnet format` changes. Visual Basic is out of
+scope for `csfmt`. Its `.cs` files are all identical.
+
+### Files outside the repository's sources
+
+In a restored solution, `dotnet format` also formats files that a project compiles but the repository
+does not contain. In two of the 37 solutions some of them are not formatted, so `dotnet format
+--verify-no-changes` exits with 2 even if every file of the repository is formatted, on SDK 10.0.401
+and SDK 11.0.101 alike:
+
+- **Spectre.Console:** `Unicode.cs` and `UnicodeCalculator.cs` of the `Wcwidth.Sources` package, in the
+  NuGet package folder. `csfmt` handles the sources that packages add to a project in the same way,
+  from v0.1.4: it reports the same files and also exits with 2.
+- **MediatR:** `BuildDateGenerated.cs`, which a target of `MediatR.csproj` writes to `obj/` while
+  `dotnet format` loads the project. `csfmt` does not run build targets, so it does not check the
+  file and exits with 0.
+
+Both tools exit with the same code on the other 36. On FluentValidation that code is 2, because of
+the file described in section 1.
+
+### Method
+
+- **Parity:** `dotnet format` 10.0.401 output for all 37 solutions, against `csfmt` at commit
+  `e25bfa8`, on trees that are not restored. Git submodules are checked out at their pinned commits,
+  like in CI (Bogus, Harmony, MailKit, xUnit and YamlDotNet have them). `dotnet restore` failed for
+  17 solutions on SDK 10: 15 target .NET 11, MailKit was first checked out without the submodule it
+  needs, and YamlDotNet has a package with a known vulnerability. Those 17 were also compared with
+  the output of SDK 11.0.101: every `.cs` file is identical.
+- **Timing:** `--verify-no-changes` on the trees `dotnet format` produced, December 27, 2026, commit
+  `e25bfa8` (`cargo build --release`), 8-core Apple M1 with 8 GB of memory, macOS 27.3.1. Each time
+  is the best of three runs, with the two tools interleaved. Each run waits until no other build or
+  formatter is running and the CPU is back at full clock speed.
+- **Restore:** one `dotnet restore` per solution, not timed, then both tools with `--no-restore`, like
+  a CI job with a separate restore step. Without `--no-restore`, `dotnet format` restores first,
+  which would add to its time; `csfmt` never restores.
+- **SDK:** "SDK timed" is the one `dotnet format` ran on: 10.0.401, or 11.0.101 for the 17 solutions
+  above. Quartz.NET was restored with `NuGetAudit=false`, because a vulnerability advisory for one of
+  its packages fails its restore. YamlDotNet was timed without its
+  submodules, which contain no `.cs` files.
+- **Incomplete loads:** projects for the old .NET Framework do not load completely on macOS, and
+  `dotnet format` reports warnings for them. Timings on Windows will differ.
+
+Peak memory (commit `183ebdc`, `/usr/bin/time -l`, the largest single process; `dotnet format` also starts a separate
+MSBuild process, so its real total is higher):
+
+| Solution | `csfmt` | `dotnet format` |
+| :--- | ---: | ---: |
+| Respawn (37 files) | 16 MiB | 261 MiB |
+| NLog (708 files) | 61 MiB | 722 MiB |
+| Newtonsoft.Json (951 files) | 88 MiB | 669 MiB |
+| xUnit (1,671 files) | 83 MiB | 1,078 MiB |
+| Quartz.NET (2,377 files) | 83 MiB | 1,147 MiB |
+
+## 3. Other repositories and options
 
 ### 92 more repositories (138,581 files)
 
@@ -120,7 +227,7 @@ the ten in section 1) are also formatted with their configuration replaced by ea
 
 All 5 × 50,351 outputs are byte-identical to `dotnet format`'s. These runs guided development too.
 
-## 3. Code-style parity (`csfmt style`)
+## 4. Code-style parity (`csfmt style`)
 
 `dotnet format style <solution>` and `csfmt style <solution>` run on two copies of each repository,
 and every `.cs` file is compared byte for byte.
@@ -162,7 +269,7 @@ turned on at `warning` on top of each repository's own configuration.
   two runs differ are left out. So are the files where it writes "Unmerged change from project"
   conflict comments into the code of multi-target projects.
 
-## 4. Parser coverage (`csfmt parse-check`)
+## 5. Parser coverage (`csfmt parse-check`)
 
 Every file of every corpus round-trips losslessly (the concrete syntax tree reproduces the
 source byte for byte). Like `dotnet format`, files with syntax errors are formatted around the
@@ -178,7 +285,7 @@ errors (whitespace only; `--skip-syntax-errors` leaves them untouched).
 `parse-check` itself parses every `#if` branch (it has no symbols), so it reports a few more
 errors than formatting does in files whose branches are mutually exclusive.
 
-## 5. Reference discovery (`.dll` metadata)
+## 6. Reference discovery (`.dll` metadata)
 
 With no `--ref-dir` flag, `csfmt` reads `obj/project.assets.json` and the installed .NET
 reference packs:
@@ -196,3 +303,7 @@ All 172 assemblies of the .NET 10.0.12 runtime (`System.Private.CoreLib.dll`, `S
 
 [`scripts/diff_oracle.py`](../scripts/diff_oracle.py) runs both formatters on a repository and
 reports byte parity, line parity and idempotence.
+
+The harness behind this page is published at <https://github.com/overjt/csfmt-parity-tools>. For
+section 2, `ws.py` compares whole solutions, with their git submodules (`WS_SUBMODULES=0` leaves them
+out), `ws_trees.py` prepares and restores the trees, and `bench_speed.py` times them.

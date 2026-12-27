@@ -8,7 +8,8 @@ A zero-dependency, 100% pure-Rust C# 1–15 & Razor formatter, linter, `.dll` EC
 
 - **~15x faster than `dotnet format whitespace`** on **12,335 real-world C# files** from 10 open-source repositories (Polly, Humanizer, Newtonsoft.Json, Serilog, Dapper, FluentValidation, MediatR, AutoMapper, ILSpy, EF Core): **2.48 s vs 36.4 s**, with 3–10x less memory.
 - **All 12,335 files byte-identical to `dotnet format whitespace`** on those repositories, which were used during development. On 92 more repositories (138,581 files), 99.82% matched on the first run; after fixing what they showed, all but one file match (see [the methodology and the known difference](https://github.com/overjt/csfmt/blob/main/docs/BENCHMARKS.md)).
-- **Code style (`csfmt style`)**: 9,371 of 9,375 files byte-identical to `dotnet format style` on 20 repositories with their own `.editorconfig`; [parity per rule](https://github.com/overjt/csfmt/blob/main/docs/BENCHMARKS.md#3-code-style-parity-csfmt-style) ranges from 97.51% to 99.80%, except turning expression bodies off (66.02%: most of the rest are lambdas that need semantic analysis).
+- **Whole solutions**: on 37 solutions, also used during development, `csfmt whitespace <solution>` leaves all 23,922 `.cs` files byte-identical to `dotnet format whitespace <solution>` and takes **6.7 s in total vs 279 s** (median 90 ms vs 5.4 s per solution, after a restore). [Exceptions and method](https://github.com/overjt/csfmt/blob/main/docs/BENCHMARKS.md#2-whole-solutions).
+- **Code style (`csfmt style`)**: 9,371 of 9,375 files byte-identical to `dotnet format style` on 20 repositories with their own `.editorconfig`; [parity per rule](https://github.com/overjt/csfmt/blob/main/docs/BENCHMARKS.md#4-code-style-parity-csfmt-style) ranges from 97.51% to 99.80%, except turning expression bodies off (66.02%: most of the rest are lambdas that need semantic analysis).
 - **Single binary**, `unsafe_code = "forbid"`, **0 external Rust crates** (`std` only), no .NET SDK or MSBuild required for formatting or linting.
 - **Lossless C# 1–15 parser** (including C# 14 `extension(...)` blocks and C# 15 unions) with `#if` evaluation, plus Razor (`.razor` / `.cshtml`) `@code`/`@functions` formatting.
 - **Zero-config reference discovery**: reads `obj/project.assets.json` and the installed .NET reference packs (CLI and LSP) for safe unused `using` removal (`IDE0005`, extension-method aware) and BCL hover.
@@ -61,6 +62,7 @@ These repositories were used during development, so the numbers are in-sample. "
 - csfmt applies the syntactic code-style rules only. When the configuration enables, at the `--severity` level, a rule that needs semantic analysis, a rule csfmt does not implement, or (without a subcommand) an analyzer's diagnostic, csfmt prints a warning naming them. `--dotnet-fallback` then runs `dotnet format style` / `dotnet format analyzers` on those diagnostics, so the result is `dotnet format`'s. Visual Basic is out of scope.
 - Like `dotnet format`, files with syntax errors are formatted around the errors (only whitespace, never a token; style fixes are not applied to them), with a warning. `--skip-syntax-errors` leaves them untouched.
 - Like `dotnet format`, without `end_of_line` the whitespace `csfmt` rewrites gets the platform newline, so a CRLF file formatted on macOS/Linux can end up with mixed line endings. Set `end_of_line` for identical results on every platform.
+- `dotnet format <solution>` also checks files that a build target writes to `obj/` while it loads the project. csfmt does not run build targets, so `dotnet format --verify-no-changes` can fail where csfmt passes (1 of 37 solutions measured).
 - `#pragma warning disable format` (or `IDE0055`) regions are left alone, as in Roslyn.
 - Like `dotnet format`, after a restore the sources that NuGet packages add to a project (`contentFiles`, and `<Compile>` items in a package's `build/*.props` or `*.targets`) are formatted with it: `--verify-no-changes` reports them, and formatting rewrites them in the NuGet package folder. Any `--include` or `--exclude` leaves out those outside the current directory.
 
@@ -165,3 +167,5 @@ Dual-licensed under either of:
 - MIT license ([LICENSE-MIT](https://github.com/overjt/csfmt/blob/main/LICENSE-MIT))
 
 at your option (`MIT OR Apache-2.0`).
+
+The repository includes test data and code derived from [Roslyn](https://github.com/dotnet/roslyn) (MIT, Copyright (c) .NET Foundation and Contributors): see [THIRD-PARTY-NOTICES.md](https://github.com/overjt/csfmt/blob/main/THIRD-PARTY-NOTICES.md).
