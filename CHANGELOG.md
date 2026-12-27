@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.4 — 2026-12-27
 
 This release focuses on making `csfmt` a safe drop-in replacement for `dotnet format`: the same
 decisions about *what* to change, the same output, and CI-compatible reporting.
@@ -30,9 +30,9 @@ decisions about *what* to change, the same output, and CI-compatible reporting.
   documents include the `<Compile>` items that packages add (`contentFiles` in
   `obj/<project>.nuget.g.props`, and the packages' own `build/*.props` and `*.targets`), so
   `--verify-no-changes` reports them and exits with code 2, and formatting rewrites them in the
-  NuGet package folder. As with `dotnet format`, any
-  `--include` or `--exclude` leaves out those outside the current directory. Files that a build
-  target generates while the project loads are still not seen.
+  NuGet package folder. As with `dotnet format`, any `--include` or `--exclude` leaves out those
+  outside the current directory. Files that a build target generates while the project loads are
+  still not seen.
 - **`#pragma warning disable format`** (or `IDE0055`) regions are left alone, like Roslyn.
 - **Line endings of rewritten whitespace follow Roslyn:** without `end_of_line`, the CLI writes
   the platform newline in the whitespace it rewrites, so a CRLF file formatted on macOS/Linux
@@ -61,7 +61,8 @@ decisions about *what* to change, the same output, and CI-compatible reporting.
 
 Byte-for-byte parity with `dotnet format whitespace` across 10 open-source repositories
 (12,335 files) went from 89.4% to 100%. On 92 more repositories (138,581 files), all but one file
-match (see `docs/BENCHMARKS.md`). The closer match costs speed: about 1.4 times the CPU time of
+match (see `docs/BENCHMARKS.md`). On 37 whole solutions, also used during development, all 23,922
+`.cs` files match. The closer match costs speed: about 1.4 times the CPU time of
 v0.1.3 on the 10 repositories, still about 15x faster than `dotnet format whitespace`. Highlights:
 
 - `csharp_preserve_single_line_statements = false` follows Roslyn (statements and switch
@@ -109,11 +110,25 @@ v0.1.3 on the 10 repositories, still about 15x faster than `dotnet format whites
 - Spans with a comment line before a continuation token get the platform newline when
   `end_of_line` is not set, like Roslyn's regenerated trivia.
 
-### Style rule safety
+### Code style
 
-- `IDE0003` no longer removes `this.` when the member name is also used unqualified in the member
-  (it used to create self-assignments).
-- `IDE0049` skips CLR names the file declares itself (e.g. a user-defined `class String`).
+- Fixes are laid out like `dotnet format style`: the code a fix writes is formatted the way
+  Roslyn's cleanup does, and the rest of the file is left alone. With their own `.editorconfig`,
+  9,371 of 9,375 files in 20 repositories are byte-identical (`docs/BENCHMARKS.md` has parity per rule).
+- `IDE0053` (lambda expression bodies) is applied where syntax decides it: a block with a single
+  `return` or `throw`, and `=> throw`. The conversions that need the delegate type are still named
+  as not fixed.
+- `IDE0063`: `using(var x = F())`, without a space, no longer becomes `usingvar x = F();`.
+- `IDE0040`: partial types get their accessibility when only the rule's severity is set, and explicit
+  interface operators no longer get `private`.
+- `IDE0011`: a braceless statement at the end of a file with top-level statements gets its braces.
+- `IDE0054`: `c = c + 1` becomes `c += 1`, not `c++`, when a type of the file declares `+` without
+  `++`.
+- `IDE0065` supports `outside_namespace_ignoring_aliases`, and `IDE0036` knows `closed`.
+- A documentation comment at the top of a file counts as its banner: it stays there when usings
+  are sorted or moved.
+- A fix is not applied when it needs syntax newer than the project's C# language version.
+
 - `IDE0005` unused usings are removed in style mode when the rule is enabled at the threshold.
 
 ### Reporting and CLI
@@ -133,6 +148,14 @@ v0.1.3 on the 10 repositories, still about 15x faster than `dotnet format whites
 - Writes are atomic (temporary file + rename) and keep permissions.
 - A panic while processing one file is reported as an error for that file (exit code 1).
 - Deeply nested or extremely long expressions no longer overflow the stack.
+
+### Documentation and notices
+
+- `THIRD-PARTY-NOTICES.md` covers the material derived from Roslyn (MIT): test data, the
+  indentation lookup and the rule table. The release archives and the NuGet package include it.
+- Roslyn's own formatting, code-style and organize-usings tests run as part of csfmt's test suite.
+- `docs/BENCHMARKS.md` measures whole solutions: on 37 of them, all 23,922 `.cs` files are
+  byte-identical to `dotnet format whitespace <solution>`, in 6.7 s instead of 279 s in total.
 
 ### Parser
 
