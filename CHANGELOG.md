@@ -26,6 +26,12 @@ decisions about *what* to change, the same output, and CI-compatible reporting.
 - **Files with syntax errors are formatted around the errors**, like `dotnet format`: only
   whitespace, never a token, and no style fixes; a warning names the first error.
   `--skip-syntax-errors` leaves them untouched (`--allow-syntax-errors` is still accepted).
+- **Sources from NuGet packages are checked**, like `dotnet format`. After a restore, the projects'
+  documents include the `<Compile>` items that packages add (`contentFiles` in
+  `obj/<project>.nuget.g.props`, and the packages' own `build/*.props` and `*.targets`), so
+  `--verify-no-changes` reports them and exits with code 2. As with `dotnet format`, any
+  `--include` or `--exclude` leaves out those outside the current directory. Files that a build
+  target generates while the project loads are still not seen.
 - **`#pragma warning disable format`** (or `IDE0055`) regions are left alone, like Roslyn.
 - **Line endings of rewritten whitespace follow Roslyn:** without `end_of_line`, the CLI writes
   the platform newline in the whitespace it rewrites, so a CRLF file formatted on macOS/Linux

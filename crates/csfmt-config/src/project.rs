@@ -994,7 +994,8 @@ pub fn resolve_project_files(project: &mut ProjectInfo) -> Result<(), ProjectErr
             package_items(&project.path, &project.extensions_dir, project.sdk_style, &build.props);
         let mut files = BTreeSet::new();
         let mut package_files = BTreeSet::new();
-        for i in 0..=project.compile_steps.len() {
+        // The packages' items can go after the last step.
+        for (i, step) in project.compile_steps.iter().map(Some).chain([None]).enumerate() {
             if i == project.default_items_at {
                 apply_package_items(&project.dir, &from_packages.props, &mut package_files)?;
                 files.extend(default_files.iter().cloned());
@@ -1002,7 +1003,7 @@ pub fn resolve_project_files(project: &mut ProjectInfo) -> Result<(), ProjectErr
             if i == project.package_targets_at {
                 apply_package_items(&project.dir, &from_packages.targets, &mut package_files)?;
             }
-            let Some(step) = project.compile_steps.get(i) else {
+            let Some(step) = step else {
                 break;
             };
             // Conditions this evaluator does not understand count as true (the items are
