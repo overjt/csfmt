@@ -80,10 +80,10 @@ it, on 37 solutions from the repositories of sections 1 and 3. They were used du
 so these numbers are **in-sample**. Only `whitespace` is measured here: without a subcommand, both
 tools also apply code style (section 4).
 
-**Parity:** all 23,628 `.cs` files are byte-identical, and 36 of the 37 trees are identical in every
+**Parity:** all 23,922 `.cs` files are byte-identical, and 36 of the 37 trees are identical in every
 file. `dotnet format` changes 6,573 of those `.cs` files. The count is every `.cs` file of the
-repository; files that no project includes must stay untouched. The exception is FluentFTP, for its
-Visual Basic files.
+repository and its git submodules; files that no project includes must stay untouched. The exception
+is FluentFTP, for its Visual Basic files.
 
 | Solution | `.cs` files | Changed by `dotnet format` | Identical | `csfmt` | `dotnet format` | Speedup | SDK timed |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -91,7 +91,7 @@ Visual Basic files.
 | Ardalis.Specification | 233 | 233 | 233 | 69 ms | 4.6 s | 66x | 11 |
 | AutoFixture | 1,036 | 53 | 1,036 | 148 ms | 7.7 s | 52x | 10 |
 | AutoMapper | 520 | 199 | 520 | 79 ms | 3.8 s | 49x | 11 |
-| Bogus | 209 | 201 | 209 | 31 ms | 2.4 s | 76x | 10 |
+| Bogus | 215 | 201 | 215 | 31 ms | 2.3 s | 75x | 10 |
 | ClosedXML | 935 | 203 | 935 | 156 ms | 5.4 s | 34x | 10 |
 | CsvHelper | 201 | 199 | 201 | 70 ms | 4.4 s | 63x | 10 |
 | Dapper | 165 | 34 | 165 | 76 ms | 5.2 s | 68x | 10 |
@@ -99,7 +99,7 @@ Visual Basic files.
 | FastEndpoints | 1,060 | 720 | 1,060 | 190 ms | 14.7 s | 78x | 11 |
 | FluentFTP [1] | 444 | 442 | 444 | 64 ms | 3.9 s | 61x | 10 |
 | FluentValidation | 219 | 217 | 219 | 35 ms | 2.4 s | 69x | 10 |
-| Harmony | 151 | 1 | 151 | 64 ms | 6.7 s | 104x | 10 |
+| Harmony | 439 | 1 | 439 | 63 ms | 6.2 s | 98x | 10 |
 | Humanizer | 737 | 2 | 737 | 264 ms | 9.0 s | 34x | 11 |
 | LibGit2Sharp | 395 | 0 | 395 | 86 ms | 3.6 s | 42x | 10 |
 | MailKit | 1,206 | 673 | 1,206 | 279 ms | 8.4 s | 30x | 11 |
@@ -124,7 +124,7 @@ Visual Basic files.
 | Stateless | 105 | 34 | 105 | 39 ms | 3.0 s | 77x | 11 |
 | xUnit | 1,671 | 1 | 1,671 | 438 ms | 20.7 s | 47x | 11 |
 | YamlDotNet | 369 | 28 | 369 | 90 ms | 3.6 s | 40x | 11 |
-| **Total** | **23,628** | **6,573** | **23,628** | **6.66 s** | **279.4 s** | **42x** | |
+| **Total** | **23,922** | **6,573** | **23,922** | **6.66 s** | **278.9 s** | **42x** | |
 | **Median** | | | | **90 ms** | **5.4 s** | **52x** | |
 
 **[1] FluentFTP** contains 29 Visual Basic files that `dotnet format` changes. Visual Basic is out of
@@ -150,11 +150,11 @@ the file described in section 1.
 ### Method
 
 - **Parity:** `dotnet format` 10.0.401 output for all 37 solutions, against `csfmt` at commit
-  `e25bfa8`, on trees that are not restored. xUnit and MailKit are checked out with their git submodules,
-  because their solutions include projects or sources from them. `dotnet restore` failed for 17 solutions on SDK 10: 15 target .NET 11, MailKit was
-  first checked out without the submodule it needs, and YamlDotNet has a package with a known
-  vulnerability. Those 17 were also compared with the output of SDK 11.0.101: every `.cs` file is
-  identical.
+  `e25bfa8`, on trees that are not restored. Git submodules are checked out at their pinned commits,
+  like in CI (Bogus, Harmony, MailKit, xUnit and YamlDotNet have them). `dotnet restore` failed for
+  17 solutions on SDK 10: 15 target .NET 11, MailKit was first checked out without the submodule it
+  needs, and YamlDotNet has a package with a known vulnerability. Those 17 were also compared with
+  the output of SDK 11.0.101: every `.cs` file is identical.
 - **Timing:** `--verify-no-changes` on the trees `dotnet format` produced, December 27, 2026, commit
   `e25bfa8` (`cargo build --release`), 8-core Apple M1 with 8 GB of memory, macOS 27.3.1. Each time
   is the best of three runs, with the two tools interleaved. Each run waits until no other build or
@@ -164,7 +164,8 @@ the file described in section 1.
   which would add to its time; `csfmt` never restores.
 - **SDK:** "SDK timed" is the one `dotnet format` ran on: 10.0.401, or 11.0.101 for the 17 solutions
   above. Quartz.NET was restored with `NuGetAudit=false`, because a vulnerability advisory for one of
-  its packages fails its restore.
+  its packages fails its restore. YamlDotNet was timed without its
+  submodules, which contain no `.cs` files.
 - **Incomplete loads:** projects for the old .NET Framework do not load completely on macOS, and
   `dotnet format` reports warnings for them. Timings on Windows will differ.
 
@@ -304,5 +305,5 @@ All 172 assemblies of the .NET 10.0.12 runtime (`System.Private.CoreLib.dll`, `S
 reports byte parity, line parity and idempotence.
 
 The harness behind this page is published at <https://github.com/overjt/csfmt-parity-tools>. For
-section 2, `ws.py` compares whole solutions (`WS_SUBMODULES=1` checks out the git submodules, for
-xUnit and MailKit), `ws_trees.py` prepares and restores the trees, and `bench_speed.py` times them.
+section 2, `ws.py` compares whole solutions, with their git submodules (`WS_SUBMODULES=0` leaves them
+out), `ws_trees.py` prepares and restores the trees, and `bench_speed.py` times them.
