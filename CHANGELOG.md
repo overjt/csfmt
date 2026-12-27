@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.4 — 2026-12-27
 
 This release focuses on making `csfmt` a safe drop-in replacement for `dotnet format`: the same
 decisions about *what* to change, the same output, and CI-compatible reporting.
@@ -102,11 +102,25 @@ v0.1.3 on the 10 repositories, still about 15x faster than `dotnet format whites
 - Spans with a comment line before a continuation token get the platform newline when
   `end_of_line` is not set, like Roslyn's regenerated trivia.
 
-### Style rule safety
+### Code style
 
-- `IDE0003` no longer removes `this.` when the member name is also used unqualified in the member
-  (it used to create self-assignments).
-- `IDE0049` skips CLR names the file declares itself (e.g. a user-defined `class String`).
+- Fixes are laid out like `dotnet format style`: the code a fix writes is formatted the way
+  Roslyn's cleanup does, and the rest of the file is left alone. With their own `.editorconfig`,
+  9,371 of 9,375 files in 20 repositories are byte-identical (`docs/BENCHMARKS.md` has parity per rule).
+- `IDE0053` (lambda expression bodies) is applied where syntax decides it: a block with a single
+  `return` or `throw`, and `=> throw`. The conversions that need the delegate type are still named
+  as not fixed.
+- `IDE0063`: `using(var x = F())`, without a space, no longer becomes `usingvar x = F();`.
+- `IDE0040`: partial types get their accessibility when only the rule's severity is set, and explicit
+  interface operators no longer get `private`.
+- `IDE0011`: a braceless statement at the end of a file with top-level statements gets its braces.
+- `IDE0054`: `c = c + 1` becomes `c += 1`, not `c++`, when a type of the file declares `+` without
+  `++`.
+- `IDE0065` supports `outside_namespace_ignoring_aliases`, and `IDE0036` knows `closed`.
+- A documentation comment at the top of a file counts as its banner: it stays there when usings
+  are sorted or moved.
+- A fix is not applied when it needs syntax newer than the project's C# language version.
+
 - `IDE0005` unused usings are removed in style mode when the rule is enabled at the threshold.
 
 ### Reporting and CLI
@@ -126,6 +140,14 @@ v0.1.3 on the 10 repositories, still about 15x faster than `dotnet format whites
 - Writes are atomic (temporary file + rename) and keep permissions.
 - A panic while processing one file is reported as an error for that file (exit code 1).
 - Deeply nested or extremely long expressions no longer overflow the stack.
+
+### Documentation and notices
+
+- `THIRD-PARTY-NOTICES.md` covers the material derived from Roslyn (MIT): test data, the
+  indentation lookup and the rule table. The release archives and the NuGet package include it.
+- Roslyn's own formatting, code-style and organize-usings tests run as part of csfmt's test suite.
+- `docs/BENCHMARKS.md` measures whole solutions: on 37 of them, 22,753 of 22,754 `.cs` files are
+  byte-identical to `dotnet format whitespace <solution>`, in 5.5 s instead of 286 s in total.
 
 ### Parser
 
