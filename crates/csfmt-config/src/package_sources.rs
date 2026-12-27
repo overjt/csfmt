@@ -7,8 +7,8 @@
 //! in the package folder).
 //!
 //! Only `<Compile>` items are taken from these files, not symbols or other settings. An item or import
-//! under a condition that cannot be evaluated is left out: the files are shared by every project of the
-//! machine. Without a restore there is nothing to read.
+//! under a condition that cannot be evaluated is left out: formatting rewrites these files, and they are
+//! shared by every project of the machine. Without a restore there is nothing to read.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

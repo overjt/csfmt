@@ -29,7 +29,8 @@ decisions about *what* to change, the same output, and CI-compatible reporting.
 - **Sources from NuGet packages are checked**, like `dotnet format`. After a restore, the projects'
   documents include the `<Compile>` items that packages add (`contentFiles` in
   `obj/<project>.nuget.g.props`, and the packages' own `build/*.props` and `*.targets`), so
-  `--verify-no-changes` reports them and exits with code 2. As with `dotnet format`, any
+  `--verify-no-changes` reports them and exits with code 2, and formatting rewrites them in the
+  NuGet package folder. As with `dotnet format`, any
   `--include` or `--exclude` leaves out those outside the current directory. Files that a build
   target generates while the project loads are still not seen.
 - **`#pragma warning disable format`** (or `IDE0055`) regions are left alone, like Roslyn.

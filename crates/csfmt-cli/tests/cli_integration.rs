@@ -1897,7 +1897,7 @@ fn write_package_sources_fixture(dir: &TempDir) {
 }
 
 #[test]
-fn sources_added_by_nuget_packages_are_verified_like_dotnet_format() {
+fn sources_added_by_nuget_packages_are_formatted_like_dotnet_format() {
     // Checked with `dotnet format whitespace --no-restore` (SDK 10.0.401) on the same files.
     let dir = TempDir::new("package_sources");
     write_package_sources_fixture(&dir);
@@ -1939,7 +1939,19 @@ fn sources_added_by_nuget_packages_are_verified_like_dotnet_format() {
     let out = run_csfmt(&["lint", project]);
     assert!(!String::from_utf8_lossy(&out.stdout).contains("Content.cs"));
 
+    // Formatting rewrites them in the package folder.
+    let read = |rel: &str| fs::read_to_string(dir.path.join("packages/p/1.0.0").join(rel)).unwrap();
+    let out = run_csfmt(&["whitespace", project, "--no-restore"]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    for rel in ["contentFiles/cs/net10.0/Content.cs", "contentFiles/cs/net8.0/Content.cs", "src/Feature.cs", "src/Net8Only.cs"] {
+        assert!(read(rel).contains("void M() { }"), "{rel}");
+    }
+    for rel in ["contentFiles/cs/net10.0/Gen.g.cs", "src/NotUsed.cs", "src/RemovedByProject.cs", "src/InTarget.cs"] {
+        assert!(read(rel).contains("void M( ) { }"), "{rel}");
+    }
+
     // Without a restore there are no package sources.
+    dir.write("packages/p/1.0.0/src/Feature.cs", "class  C { }\n");
     fs::remove_dir_all(dir.path.join("App/obj")).unwrap();
     let out = run_csfmt(&["whitespace", project, "--no-restore", "--verify-no-changes"]);
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));

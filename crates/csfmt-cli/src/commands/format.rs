@@ -302,7 +302,7 @@ pub fn run(mut args: FormatArgs) -> ExitCode {
         let _ = writeln!(stdout, "Formatting code files in workspace '{}'.", workspace.display);
     }
 
-    let mut scan = match discover_format_files(
+    let scan = match discover_format_files(
         &workspace.paths,
         &args.filter,
         args.folder,
@@ -341,9 +341,6 @@ pub fn run(mut args: FormatArgs) -> ExitCode {
 
     let jobs = effective_jobs(args.jobs);
     let write_to_disk = !args.verify_no_changes && !args.diff;
-    if write_to_disk && !WRITE_PACKAGE_SOURCES {
-        scan.files.retain(|f| !f.from_package);
-    }
     let capture_diff = args.diff;
     let capture_sources = args.verbosity.is_detailed();
     // The issues are told apart in full (formatter stages, each target framework's
@@ -923,10 +920,6 @@ fn run_stdin(args: &FormatArgs, mode: FormatMode, whitespace_first: bool) -> Exi
 
     ExitCode::SUCCESS
 }
-
-/// Whether formatting rewrites the sources NuGet packages add to a project, in the package folder,
-/// like `dotnet format`. `--verify-no-changes` and `--diff` cover them either way.
-const WRITE_PACKAGE_SOURCES: bool = false;
 
 fn process_file(
     item: &WorkItem,
