@@ -18,8 +18,7 @@ produced.
 
 **Honesty note:** the ten repositories in section 1 were used while developing the formatter, so
 their numbers are in-sample, and so are the 37 solutions in section 2. Section 3 gives the first-run
-result on 92 other repositories. The
-Roslyn repository was used only to measure parser coverage.
+result on 92 other repositories. The Roslyn repository was used only to measure parser coverage.
 
 ## 1. Whitespace parity and speed (12,335 files)
 
@@ -137,14 +136,22 @@ looked for `.editorconfig` files. `dotnet format` then formats the file with the
 **[2] FluentFTP** contains 29 Visual Basic files that `dotnet format` changes. Visual Basic is out of
 scope for `csfmt`. Its `.cs` files are all identical.
 
-### Exit codes after a restore
+### Files outside the repository's sources
 
-`dotnet format` also checks source files outside the repository's own: files the build generated in
-`obj/` and sources that NuGet packages add to a project. `csfmt` checks neither. In two of the timed
-trees this changes the result of `--verify-no-changes`: `dotnet format` exits with 2 and `csfmt` with
-0, although the repository's files are formatted. The files are `BuildDateGenerated.cs` in MediatR's
-`obj/`, and the `Wcwidth.Sources` package's files in Spectre.Console. Both tools exit with the same
-code on the other 35, including 2 on FluentValidation, for the file described in section 1.
+In a solution, `dotnet format` also checks files that a project compiles but the repository does not
+contain: files a build target writes to `obj/`, and sources that a NuGet package adds to the project.
+`csfmt` checks neither. When such a file is not formatted, `dotnet format --verify-no-changes` exits
+with 2 even if every file of the repository is formatted, and `csfmt` exits with 0.
+
+This happens in two of the 37 solutions, on SDK 10.0.401 and SDK 11.0.101 alike:
+
+- **MediatR:** `BuildDateGenerated.cs`, which a target of `MediatR.csproj` writes to `obj/` while
+  `dotnet format` loads the project (`FINALNEWLINE`).
+- **Spectre.Console:** `Unicode.cs` and `UnicodeCalculator.cs` of the `Wcwidth.Sources` package, in the
+  NuGet package cache (`WHITESPACE`).
+
+Both tools exit with the same code on the other 35. On FluentValidation that code is 2, because of
+the file described in section 1.
 
 ### Method
 

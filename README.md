@@ -62,7 +62,7 @@ These repositories were used during development, so the numbers are in-sample. "
 - csfmt applies the syntactic code-style rules only. When the configuration enables, at the `--severity` level, a rule that needs semantic analysis, a rule csfmt does not implement, or (without a subcommand) an analyzer's diagnostic, csfmt prints a warning naming them. `--dotnet-fallback` then runs `dotnet format style` / `dotnet format analyzers` on those diagnostics, so the result is `dotnet format`'s. Visual Basic is out of scope.
 - Like `dotnet format`, files with syntax errors are formatted around the errors (only whitespace, never a token; style fixes are not applied to them), with a warning. `--skip-syntax-errors` leaves them untouched.
 - Like `dotnet format`, without `end_of_line` the whitespace `csfmt` rewrites gets the platform newline, so a CRLF file formatted on macOS/Linux can end up with mixed line endings. Set `end_of_line` for identical results on every platform.
-- `dotnet format <solution>` also checks files the build generated in `obj/` and sources that NuGet packages add to a project. csfmt does not, so after a restore or build `dotnet format --verify-no-changes` can fail where csfmt passes.
+- `dotnet format <solution>` also checks compiled files that are not part of the repository: files a build target writes to `obj/`, and sources that NuGet packages add to a project. csfmt does not, so `dotnet format --verify-no-changes` can fail where csfmt passes (2 of 37 solutions measured).
 - `#pragma warning disable format` (or `IDE0055`) regions are left alone, as in Roslyn.
 
 ---
