@@ -49,6 +49,14 @@ impl FileFilter {
 
         true
     }
+
+    /// Whether the filters let through a file a NuGet package adds. Like in `dotnet format`, any
+    /// filter leaves out the files outside the current directory, where the package folder is.
+    fn matches_package_file(&self, path: &Path) -> bool {
+        (self.includes.is_empty() && self.excludes.is_empty())
+            || (self.matches(path)
+                && filter_entry_matches(".", "", &absolute_for_filter(path)))
+    }
 }
 
 fn filter_entry_matches(pattern: &str, normalized: &str, absolute: &str) -> bool {
@@ -120,6 +128,8 @@ pub struct DiscoveredFile {
     /// The project of that first build (`None` for folders and loose files): `dotnet
     /// format` names it after each issue it logs.
     pub project_path: Option<PathBuf>,
+    /// A NuGet package adds the file to the project; it is not one of the project's own.
+    pub from_package: bool,
 }
 
 /// The `.cs` files of one project build and its preprocessor symbols.
@@ -161,6 +171,7 @@ pub fn discover_workspace_files(
 ///
 /// Individual `.razor`/`.cshtml` paths passed explicitly are always included; directories and
 /// workspaces additionally scan `.razor`/`.cshtml` files when `include_razor` is `true`.
+/// Like `dotnet format`, projects also include the sources their NuGet packages add.
 pub fn discover_format_files(
     paths: &[PathBuf],
     filter: &FileFilter,
@@ -175,7 +186,7 @@ fn discover_workspace_files_inner(
     filter: &FileFilter,
     folder_mode: bool,
     include_razor: bool,
-    allow_explicit_razor: bool,
+    for_format: bool,
 ) -> Result<WorkspaceScan, String> {
     let mut acc = ScanAccumulator::default();
     let mut discoveries: Vec<WorkspaceDiscovery> = Vec::new();
@@ -188,9 +199,9 @@ fn discover_workspace_files_inner(
         if path.is_file() {
             if is_workspace_file(path) {
                 let discovery = WorkspaceTarget::discover(path).map_err(format_project_error)?;
-                absorb_discovery(&discovery, filter, include_razor, &mut acc)?;
+                absorb_discovery(&discovery, filter, include_razor, for_format, &mut acc)?;
                 discoveries.push(discovery);
-            } else if (is_cs_file(path) || (allow_explicit_razor && is_razor_file(path)))
+            } else if (is_cs_file(path) || (for_format && is_razor_file(path)))
                 && filter.matches(path)
             {
                 acc.file_map.entry(path.clone()).or_default();
@@ -204,7 +215,7 @@ fn discover_workspace_files_inner(
             } else {
                 WorkspaceTarget::discover(path).map_err(format_project_error)?
             };
-            absorb_discovery(&discovery, filter, include_razor, &mut acc)?;
+            absorb_discovery(&discovery, filter, include_razor, for_format, &mut acc)?;
             discoveries.push(discovery);
         }
     }
@@ -217,6 +228,7 @@ fn discover_workspace_files_inner(
         mut no_warn_map,
         mut build_map,
         mut project_map,
+        package_files,
         all_globals,
         projects_count,
         workspaces,
@@ -238,6 +250,7 @@ fn discover_workspace_files_inner(
                 suppressed_diagnostics: no_warn_map.remove(&path).unwrap_or_default(),
                 project_build: build_map.remove(&path),
                 project_path: project_map.remove(&path),
+                from_package: package_files.contains(&path),
                 preprocessor_symbols,
                 language_version,
                 other_targets,
@@ -274,6 +287,8 @@ struct ScanAccumulator {
     build_map: BTreeMap<PathBuf, Arc<ProjectBuildFiles>>,
     /// File -> the project of that build.
     project_map: BTreeMap<PathBuf, PathBuf>,
+    /// Files that only NuGet packages add to the projects.
+    package_files: BTreeSet<PathBuf>,
     all_globals: BTreeSet<PathBuf>,
     projects_count: usize,
     workspaces: Vec<(WorkspaceKind, PathBuf)>,
@@ -283,6 +298,7 @@ fn absorb_discovery(
     discovery: &WorkspaceDiscovery,
     filter: &FileFilter,
     include_razor: bool,
+    include_package_files: bool,
     acc: &mut ScanAccumulator,
 ) -> Result<(), String> {
     let ScanAccumulator {
@@ -293,6 +309,7 @@ fn absorb_discovery(
         no_warn_map,
         build_map,
         project_map,
+        package_files,
         all_globals,
         projects_count,
         workspaces,
@@ -311,17 +328,31 @@ fn absorb_discovery(
             for g in &proj.global_analyzer_config_files {
                 all_globals.insert(g.clone());
             }
-            let matched: BTreeSet<&PathBuf> =
+            let mut matched: BTreeSet<&PathBuf> =
                 proj.files.iter().filter(|f| filter.matches(f)).collect();
+            for file in &proj.files {
+                package_files.remove(file);
+            }
+            if include_package_files {
+                for file in proj.builds.iter().flat_map(|b| &b.package_files) {
+                    if filter.matches_package_file(file) && matched.insert(file) && !file_map.contains_key(file) {
+                        package_files.insert(file.clone());
+                    }
+                }
+            }
             // Like `dotnet format`, a document compiled by several projects (or target
             // frameworks) is formatted once, with the parse options of the first build
             // that compiles it, in solution then target framework order.
             for build in &proj.builds {
+                let mut compiled = build.files.clone();
+                if include_package_files {
+                    compiled.extend(build.package_files.iter().cloned());
+                }
                 let build_files = Arc::new(ProjectBuildFiles {
-                    files: build.files.clone(),
+                    files: compiled,
                     preprocessor_symbols: build.preprocessor_symbols.clone(),
                 });
-                for file in build.files.iter().filter(|f| matched.contains(f)) {
+                for file in build_files.files.iter().filter(|f| matched.contains(f)) {
                     if !symbol_map.contains_key(file) {
                         symbol_map.insert(file.clone(), build.preprocessor_symbols.clone());
                         lang_map.insert(file.clone(), build.language_version);

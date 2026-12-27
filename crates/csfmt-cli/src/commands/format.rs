@@ -302,7 +302,7 @@ pub fn run(mut args: FormatArgs) -> ExitCode {
         let _ = writeln!(stdout, "Formatting code files in workspace '{}'.", workspace.display);
     }
 
-    let scan = match discover_format_files(
+    let mut scan = match discover_format_files(
         &workspace.paths,
         &args.filter,
         args.folder,
@@ -341,6 +341,9 @@ pub fn run(mut args: FormatArgs) -> ExitCode {
 
     let jobs = effective_jobs(args.jobs);
     let write_to_disk = !args.verify_no_changes && !args.diff;
+    if write_to_disk && !WRITE_PACKAGE_SOURCES {
+        scan.files.retain(|f| !f.from_package);
+    }
     let capture_diff = args.diff;
     let capture_sources = args.verbosity.is_detailed();
     // The issues are told apart in full (formatter stages, each target framework's
@@ -921,6 +924,10 @@ fn run_stdin(args: &FormatArgs, mode: FormatMode, whitespace_first: bool) -> Exi
     ExitCode::SUCCESS
 }
 
+/// Whether formatting rewrites the sources NuGet packages add to a project, in the package folder,
+/// like `dotnet format`. `--verify-no-changes` and `--diff` cover them either way.
+const WRITE_PACKAGE_SOURCES: bool = false;
+
 fn process_file(
     item: &WorkItem,
     settings: &FileSettings,
@@ -1012,7 +1019,8 @@ fn process_file(
         return outcome;
     }
     let style_like = mode == FormatMode::CodeStyle;
-    let remove_unused = settings.remove_unused_usings || (style_like && !options.is_rule_disabled("IDE0005", None));
+    // `--remove-unused-usings` and `--fix-naming` are csfmt's own: they stay in the project's files.
+    let remove_unused = (settings.remove_unused_usings && !item.file.from_package) || (style_like && !options.is_rule_disabled("IDE0005", None));
 
     // Optional `--remove-unused-usings` pre-pass (only confident, non-auto-generated `.cs` files).
     let mut removed_usings = 0usize;
@@ -1046,6 +1054,7 @@ fn process_file(
     let working_source = if !is_razor
         && style_like
         && fix_naming
+        && !item.file.from_package
         && !has_auto_generated_header(&working_source)
     {
         let naming_cfg = naming_only_lint_config();

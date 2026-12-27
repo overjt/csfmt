@@ -1814,3 +1814,133 @@ fn rewritten_whitespace_uses_the_platform_newline_without_end_of_line() {
     };
     assert_eq!(fs::read_to_string(&file).unwrap(), expected);
 }
+
+/// Writes project `App` and a package folder as `dotnet restore` leaves them.
+fn write_package_sources_fixture(dir: &TempDir) {
+    const BAD: &str = "class C\n{\n    void M( ) { }\n}\n";
+    dir.write(".editorconfig", "root = true\n[*.cs]\nend_of_line = lf\n");
+    dir.write(
+        "App/App.csproj",
+        r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;net8.0</TargetFrameworks>
+    <UseFeature>yes</UseFeature>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="$(NuGetPackageRoot)p/1.0.0/src/RemovedByProject.cs" />
+  </ItemGroup>
+</Project>
+"#,
+    );
+    dir.write("App/Own.cs", "class Own { }\n");
+    let content = |tfm: &str| {
+        format!(
+            r#"  <ItemGroup Condition=" '$(TargetFramework)' == '{tfm}' AND '$(ExcludeRestorePackageImports)' != 'true' ">
+    <Compile Include="$(NuGetPackageRoot)p/1.0.0/contentFiles/cs/{tfm}/Content.cs" Condition="Exists('$(NuGetPackageRoot)p/1.0.0/contentFiles/cs/{tfm}/Content.cs')" />
+    <Compile Include="$(NuGetPackageRoot)p/1.0.0/contentFiles/cs/{tfm}/Gen.g.cs" />
+  </ItemGroup>
+"#
+        )
+    };
+    let import = |ext: &str| {
+        format!(
+            r#"  <ImportGroup Condition=" '$(ExcludeRestorePackageImports)' != 'true' ">
+    <Import Project="$(NuGetPackageRoot)p/1.0.0/build/p.{ext}" Condition="Exists('$(NuGetPackageRoot)p/1.0.0/build/p.{ext}')" />
+  </ImportGroup>
+"#
+        )
+    };
+    dir.write(
+        "App/obj/App.csproj.nuget.g.props",
+        &format!(
+            "\u{feff}<Project>\n  <PropertyGroup>\n    <NuGetPackageRoot>$(MSBuildThisFileDirectory)../../packages/</NuGetPackageRoot>\n  </PropertyGroup>\n{}{}{}</Project>\n",
+            content("net10.0"),
+            content("net8.0"),
+            import("props")
+        ),
+    );
+    dir.write(
+        "App/obj/App.csproj.nuget.g.targets",
+        &format!("\u{feff}<Project>\n{}</Project>\n", import("targets")),
+    );
+    let item = |name: &str, condition: &str| {
+        format!(
+            "<Compile Include=\"$(MSBuildThisFileDirectory)../src/{name}.cs\" Condition=\"{condition}\" />"
+        )
+    };
+    dir.write(
+        "packages/p/1.0.0/build/p.props",
+        &format!(
+            "<Project><ItemGroup>{}{}{}</ItemGroup></Project>",
+            // The project sets the property later: items see its final value.
+            item("Feature", "'$(UseFeature)' == 'yes'"),
+            item("NotUsed", "'$(UseFeature)' != 'yes'"),
+            item("RemovedByProject", "true"),
+        ),
+    );
+    dir.write(
+        "packages/p/1.0.0/build/p.targets",
+        &format!(
+            "<Project><ItemGroup>{}</ItemGroup><Target Name=\"T\"><ItemGroup>{}</ItemGroup></Target></Project>",
+            item("Net8Only", "'$(TargetFramework)' == 'net8.0'"),
+            item("InTarget", "true"),
+        ),
+    );
+    for name in ["Feature", "NotUsed", "RemovedByProject", "Net8Only", "InTarget"] {
+        dir.write(&format!("packages/p/1.0.0/src/{name}.cs"), BAD);
+    }
+    for tfm in ["net10.0", "net8.0"] {
+        for name in ["Content.cs", "Gen.g.cs"] {
+            dir.write(&format!("packages/p/1.0.0/contentFiles/cs/{tfm}/{name}"), BAD);
+        }
+    }
+}
+
+#[test]
+fn sources_added_by_nuget_packages_are_verified_like_dotnet_format() {
+    // Checked with `dotnet format whitespace --no-restore` (SDK 10.0.401) on the same files.
+    let dir = TempDir::new("package_sources");
+    write_package_sources_fixture(&dir);
+    let project = dir.path.join("App/App.csproj");
+    let project = project.to_str().unwrap();
+    let reported = |out: &std::process::Output| -> Vec<String> {
+        let mut files: Vec<String> = String::from_utf8_lossy(&out.stderr)
+            .lines()
+            .filter(|l| l.contains(": error WHITESPACE"))
+            .map(|l| l.split(".cs(").next().unwrap().replace('\\', "/"))
+            .map(|l| l.split("/1.0.0/").nth(1).unwrap_or(&l).to_string())
+            .collect();
+        files.sort();
+        files.dedup();
+        files
+    };
+
+    let out = run_csfmt(&["whitespace", project, "--no-restore", "--verify-no-changes"]);
+    assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        reported(&out),
+        [
+            "contentFiles/cs/net10.0/Content",
+            "contentFiles/cs/net8.0/Content",
+            "src/Feature",
+            "src/Net8Only",
+        ]
+    );
+
+    // With a filter, files outside the current directory are left out.
+    let packages = dir.path.join("packages");
+    for filter in [["--include", packages.to_str().unwrap()], ["--exclude", "nothing"]] {
+        let args = ["whitespace", project, "--no-restore", "--verify-no-changes", filter[0], filter[1]];
+        let out = run_csfmt(&args);
+        assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    // `lint` is csfmt's own command: it only looks at the project's files.
+    let out = run_csfmt(&["lint", project]);
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("Content.cs"));
+
+    // Without a restore there are no package sources.
+    fs::remove_dir_all(dir.path.join("App/obj")).unwrap();
+    let out = run_csfmt(&["whitespace", project, "--no-restore", "--verify-no-changes"]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+}
