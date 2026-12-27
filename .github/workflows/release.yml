@@ -110,6 +110,7 @@ jobs:
           [ -f README.md ] && cp README.md "${STAGE_DIR}/" || true
           [ -f LICENSE-MIT ] && cp LICENSE-MIT "${STAGE_DIR}/" || true
           [ -f LICENSE-APACHE ] && cp LICENSE-APACHE "${STAGE_DIR}/" || true
+          cp THIRD-PARTY-NOTICES.md "${STAGE_DIR}/"
 
           tar -C dist -czf "dist/${PKG_NAME}.tar.gz" "${PKG_NAME}"
           rm -rf "${STAGE_DIR}"
@@ -129,6 +130,8 @@ jobs:
               Copy-Item $doc $stageDir
             }
           }
+
+          Copy-Item "THIRD-PARTY-NOTICES.md" $stageDir
 
           Compress-Archive -Path $stageDir -DestinationPath "dist/$pkgName.zip" -Force
           Remove-Item -Recurse -Force $stageDir
@@ -519,6 +522,7 @@ jobs:
 
             def install
               bin.install "csfmt"
+              doc.install "THIRD-PARTY-NOTICES.md"
             end
 
             test do
