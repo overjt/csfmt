@@ -164,3 +164,5 @@ Dual-licensed under either of:
 - MIT license ([LICENSE-MIT](https://github.com/overjt/csfmt/blob/main/LICENSE-MIT))
 
 at your option (`MIT OR Apache-2.0`).
+
+The repository includes test data and code derived from [Roslyn](https://github.com/dotnet/roslyn) (MIT, Copyright (c) .NET Foundation and Contributors): see [THIRD-PARTY-NOTICES.md](https://github.com/overjt/csfmt/blob/main/THIRD-PARTY-NOTICES.md).
