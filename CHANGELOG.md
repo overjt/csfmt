@@ -61,7 +61,7 @@ decisions about *what* to change, the same output, and CI-compatible reporting.
 
 Byte-for-byte parity with `dotnet format whitespace` across 10 open-source repositories
 (12,335 files) went from 89.4% to 100%. On 92 more repositories (138,581 files), all but one file
-match (see `docs/BENCHMARKS.md`). On 37 whole solutions, also used during development, all 23,628
+match (see `docs/BENCHMARKS.md`). On 37 whole solutions, also used during development, all 23,922
 `.cs` files match. The closer match costs speed: about 1.4 times the CPU time of
 v0.1.3 on the 10 repositories, still about 15x faster than `dotnet format whitespace`. Highlights:
 
@@ -154,7 +154,7 @@ v0.1.3 on the 10 repositories, still about 15x faster than `dotnet format whites
 - `THIRD-PARTY-NOTICES.md` covers the material derived from Roslyn (MIT): test data, the
   indentation lookup and the rule table. The release archives and the NuGet package include it.
 - Roslyn's own formatting, code-style and organize-usings tests run as part of csfmt's test suite.
-- `docs/BENCHMARKS.md` measures whole solutions: on 37 of them, all 23,628 `.cs` files are
+- `docs/BENCHMARKS.md` measures whole solutions: on 37 of them, all 23,922 `.cs` files are
   byte-identical to `dotnet format whitespace <solution>`, in 6.7 s instead of 279 s in total.
 
 ### Parser
