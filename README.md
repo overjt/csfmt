@@ -64,6 +64,7 @@ These repositories were used during development, so the numbers are in-sample. "
 - Like `dotnet format`, without `end_of_line` the whitespace `csfmt` rewrites gets the platform newline, so a CRLF file formatted on macOS/Linux can end up with mixed line endings. Set `end_of_line` for identical results on every platform.
 - `dotnet format <solution>` also checks compiled files that are not part of the repository: files a build target writes to `obj/`, and sources that NuGet packages add to a project. csfmt does not, so `dotnet format --verify-no-changes` can fail where csfmt passes (2 of 37 solutions measured).
 - `#pragma warning disable format` (or `IDE0055`) regions are left alone, as in Roslyn.
+- Like `dotnet format`, after a restore the sources that NuGet packages add to a project (`contentFiles`, and `<Compile>` items in a package's `build/*.props` or `*.targets`) are formatted with it: `--verify-no-changes` reports them, and formatting rewrites them in the NuGet package folder. Any `--include` or `--exclude` leaves out those outside the current directory.
 
 ---
 
