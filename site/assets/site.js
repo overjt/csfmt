@@ -145,7 +145,7 @@
     barD.style.setProperty("--w", s.d / s.top); barC.style.setProperty("--w", s.c / s.top);
     termD.classList.remove("running"); termC.classList.remove("running");
     setResult(s, true);
-    skipBtn.hidden = true;
+    skipBtn.classList.add("off"); skipBtn.disabled = true;
     bottom();
   }
   function run() {
@@ -156,7 +156,7 @@
     clockD.textContent = "0 ms"; clockC.textContent = "0 ms";
     barD.style.setProperty("--w", 0); barC.style.setProperty("--w", 0);
     setResult(s, false);
-    skipBtn.hidden = false;
+    skipBtn.classList.remove("off"); skipBtn.disabled = false;
     var cDone = false;
     t0 = performance.now();
     function frame(now) {
@@ -177,7 +177,7 @@
 
   load(data.filter(function (s) { return s.n === DEFAULT; })[0]);
   final(cur); /* the no-motion state; also what the static HTML shows */
-  skipBtn.addEventListener("click", function () { final(cur); });
+  skipBtn.addEventListener("click", function () { final(cur); replayBtn.focus(); });
   replayBtn.addEventListener("click", function () { run(); });
 
   if (!reduce.matches) {

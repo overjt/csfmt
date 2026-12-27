@@ -82,7 +82,7 @@
       <div class="race-top">
         <div class="sol" role="tablist" aria-label="Solution to race" data-sol></div>
         <div class="race-ctl">
-          <button type="button" class="btn-q" data-skip>Skip to end</button>
+          <button type="button" class="btn-q off" data-skip disabled>Skip to end</button>
           <button type="button" class="btn-q" data-replay>
             <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M12 1.5v3h-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
             Replay
@@ -221,8 +221,8 @@
             <thead role="rowgroup"><tr role="row">
               <th role="columnheader" scope="col" class="r-name">Repository</th>
               <th role="columnheader" scope="col" class="r-bars"><span class="vh">Bars</span>
-                <span class="axis axis-lin" aria-hidden="true"><i style="--p:0">0</i><i style="--p:.3125">5 s</i><i style="--p:.625">10 s</i><i style="--p:.9375">15 s</i></span>
-                <span class="axis axis-log" aria-hidden="true"><i style="--p:0">10 ms</i><i style="--p:.30293">100 ms</i><i style="--p:.60586">1 s</i><i style="--p:.90879">10 s</i></span>
+                <span class="axis axis-lin" aria-hidden="true"><i style="--p:0">0</i><i style="--p:.3125">5</i><i style="--p:.625">10</i><i style="--p:.9375">15 s</i></span>
+                <span class="axis axis-log" aria-hidden="true"><i style="--p:0">10 ms</i><i style="--p:.30293">0.1 s</i><i style="--p:.60586">1 s</i><i style="--p:.90879">10 s</i></span>
               </th>
               <th role="columnheader" scope="col" class="r-t r-tc">csfmt</th>
               <th role="columnheader" scope="col" class="r-t r-td">dotnet format</th>
@@ -256,7 +256,7 @@
             <thead role="rowgroup"><tr role="row">
               <th role="columnheader" scope="col" class="r-name">Solution</th>
               <th role="columnheader" scope="col" class="r-bars"><span class="vh">Bars</span>
-                <span class="axis axis-lin" aria-hidden="true"><i style="--p:0">0</i><i style="--p:.33333">400 MiB</i><i style="--p:.66667">800 MiB</i><i style="--p:1">1.2 GiB</i></span>
+                <span class="axis axis-lin" aria-hidden="true"><i style="--p:0">0</i><i style="--p:.33333">400</i><i style="--p:.66667">800</i><i style="--p:1">1,200 MiB</i></span>
               </th>
               <th role="columnheader" scope="col" class="r-t r-tc">csfmt</th>
               <th role="columnheader" scope="col" class="r-t r-td">dotnet format</th>
@@ -355,7 +355,7 @@
       <div class="col">
         <h3>Zed, Neovim, any LSP client</h3>
         <div class="code">
-          <div class="code-h"><span>init.lua (Neovim 0.11+)</span></div>
+          <div class="code-h code-h-plain"><span>init.lua (Neovim 0.11+)</span></div>
 <pre><code>vim.lsp.config("csfmt", {
   cmd = { "csfmt", "lsp" },
   filetypes = { "cs" },
