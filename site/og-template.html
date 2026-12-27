@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>og.png template</title><meta name="robots" content="noindex">
+<!-- Template for assets/og.png: open at 1200x630 in a headless browser and screenshot. See README.md. -->
+<link rel="stylesheet" href="assets/site.css">
+<style>
+html,body{margin:0;width:1200px;height:630px;overflow:hidden;background:#0b0c10}
+.og{box-sizing:border-box;width:1200px;height:630px;padding:64px 72px 56px;display:flex;flex-direction:column;position:relative;
+ background:#0b0c10}
+.og-top{display:flex;align-items:center;gap:16px;font:800 34px/1 var(--disp);letter-spacing:-.02em;color:var(--fg)}
+.og-top img{width:56px;height:56px;border-radius:12px}
+.og h1{margin-top:56px;font-size:112px}
+.og .h-tool{font-size:58px}
+.og-race{margin-top:auto;display:grid;grid-template-columns:auto 1fr 130px;align-items:center;gap:14px 20px;font:500 22px/1 var(--mono);color:var(--fg-3);white-space:nowrap}
+.og-race i{display:block;height:18px;border-radius:3px}
+.og-race .t{font:800 30px/1 var(--disp);letter-spacing:-.02em;text-align:right;color:var(--dn-ink)}
+.og-race .c{color:var(--cs-ink)} .og-race .tc{color:var(--cs)}
+.og-note{margin-top:26px;font:400 19px/1.4 var(--sans);color:var(--fg-3)}
+</style></head><body>
+<div class="og">
+ <div class="og-top"><img src="assets/icon-64.webp" alt="">csfmt</div>
+ <h1><span class="h-tool">dotnet format,</span> <span class="h-claim"><span class="h-x">42×</span> faster.</span></h1>
+ <div class="og-race">
+  <span>dotnet format</span><i style="background:var(--dn);width:100%"></i><span class="t">278.9 s</span>
+  <span class="c">csfmt</span><i style="background:var(--cs);width:2.39%"></i><span class="t tc">6.66 s</span>
+ </div>
+ <p class="og-note">whitespace --verify-no-changes on 37 whole C# solutions, total wall-clock. 8-core Apple M1, best of three, in-sample.</p>
+</div></body></html>

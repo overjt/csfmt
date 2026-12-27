@@ -1,0 +1,31 @@
+# Cloudflare Pages response headers. Format: https://developers.cloudflare.com/pages/configuration/headers/
+# Rules apply in order and repeated headers are joined, so narrower rules detach Cache-Control first.
+
+/*
+  Cache-Control: public, max-age=0, must-revalidate
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+  Cross-Origin-Opener-Policy: same-origin
+  Strict-Transport-Security: max-age=31536000
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+
+# Everything under assets/ (images): a week, then revalidate.
+/assets/*
+  ! Cache-Control
+  Cache-Control: public, max-age=604800
+
+# Fonts never change under the same name.
+/assets/fonts/*
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable
+
+# CSS and JS are requested with ?v=N from index.html: bump N when they change.
+/assets/site.css
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable
+
+/assets/site.js
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable

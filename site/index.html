@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>csfmt: dotnet format, 42× faster</title>
+<meta name="description" content="csfmt is a native, drop-in replacement for dotnet format, written in Rust: same arguments, byte-identical output, 42× faster on 37 whole solutions.">
+<meta name="theme-color" content="#0b0c10">
+<meta name="color-scheme" content="dark">
+<meta property="og:type" content="website">
+<meta property="og:title" content="csfmt: dotnet format, 42× faster">
+<meta property="og:description" content="A native, drop-in replacement for dotnet format. Same arguments, byte-identical output. 6.66 s vs 278.9 s on 37 whole solutions.">
+<meta property="og:image" content="assets/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="csfmt: 6.66 s against dotnet format's 278.9 s on 37 whole C# solutions.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="csfmt: dotnet format, 42× faster">
+<meta name="twitter:description" content="A native, drop-in replacement for dotnet format. Same arguments, byte-identical output.">
+<meta name="twitter:image" content="assets/og.png">
+<link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preload" href="assets/fonts/csfmt-sans-expanded.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/csfmt-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/martian-mono.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/site.css?v=1">
+<script src="assets/site.js?v=1" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <div class="wrap top-in">
+    <a class="brand" href="./" aria-label="csfmt home">
+      <img src="assets/icon-64.webp" width="28" height="28" alt="">
+      <span>csfmt</span>
+    </a>
+    <nav aria-label="Sections">
+      <ul class="nav">
+        <li><a href="#benchmarks">Benchmarks</a></li>
+        <li><a href="#parity">Parity</a></li>
+        <li><a href="#drop-in">Drop-in</a></li>
+        <li><a href="#install">Install</a></li>
+      </ul>
+    </nav>
+    <a class="gh" href="https://github.com/overjt/csfmt">
+      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      <span>GitHub</span>
+    </a>
+  </div>
+</header>
+
+<main id="main">
+
+<section class="hero" aria-labelledby="hero-title">
+  <div class="wrap hero-grid">
+    <div class="hero-copy">
+      <h1 id="hero-title"><span class="h-tool">dotnet format,</span> <span class="h-claim"><span class="h-x">42×</span> faster.</span></h1>
+      <p class="lede"><strong>csfmt</strong> is a native, drop-in replacement for <code>dotnet format</code>, written in Rust. Same commands, same <code>.editorconfig</code>, byte-identical output. One binary: formatting needs no .NET SDK and no MSBuild.</p>
+      <p class="fine"><strong>42×</strong> is the total wall-clock time of <code>whitespace --verify-no-changes</code> on 37 whole solutions: 6.66 s against 278.9 s (median 90 ms against 5.4 s). In <code>--folder</code> mode it is <strong>15×</strong> on 12,335 files. Measured on an 8-core Apple M1, best of three, on repositories used during development. <a href="#method">How it was measured</a></p>
+    </div>
+
+    <div class="get" id="get">
+      <div class="tabs" role="tablist" aria-label="Install method" data-tabs>
+        <button role="tab" id="t-sh" aria-controls="p-sh" aria-selected="true">macOS · Linux</button>
+        <button role="tab" id="t-ps" aria-controls="p-ps" aria-selected="false" tabindex="-1">Windows</button>
+        <button role="tab" id="t-dn" aria-controls="p-dn" aria-selected="false" tabindex="-1">.NET tool</button>
+        <button role="tab" id="t-br" aria-controls="p-br" aria-selected="false" tabindex="-1">Homebrew</button>
+        <button role="tab" id="t-cg" aria-controls="p-cg" aria-selected="false" tabindex="-1">Cargo</button>
+      </div>
+      <div class="cmd" role="tabpanel" id="p-sh" aria-labelledby="t-sh"><code><span class="ps">$</span> curl -fsSL https://raw.githubusercontent.com/overjt/csfmt/main/scripts/install.sh | sh</code><button class="copy" type="button" data-copy>Copy</button></div>
+      <div class="cmd" role="tabpanel" id="p-ps" aria-labelledby="t-ps" hidden><code><span class="ps">&gt;</span> irm https://raw.githubusercontent.com/overjt/csfmt/main/scripts/install.ps1 | iex</code><button class="copy" type="button" data-copy>Copy</button></div>
+      <div class="cmd" role="tabpanel" id="p-dn" aria-labelledby="t-dn" hidden><code><span class="ps">$</span> dotnet tool install -g Csfmt.Tool</code><button class="copy" type="button" data-copy>Copy</button></div>
+      <div class="cmd" role="tabpanel" id="p-br" aria-labelledby="t-br" hidden><code><span class="ps">$</span> brew install overjt/tap/csfmt</code><button class="copy" type="button" data-copy>Copy</button></div>
+      <div class="cmd" role="tabpanel" id="p-cg" aria-labelledby="t-cg" hidden><code><span class="ps">$</span> cargo install --git https://github.com/overjt/csfmt csfmt-cli</code><button class="copy" type="button" data-copy>Copy</button></div>
+      <p class="get-note">The install scripts verify the release's SHA-256 checksum. <a href="https://github.com/overjt/csfmt/releases">v0.1.4 release notes</a></p>
+    </div>
+  </div>
+
+  <div class="wrap">
+    <figure class="race" id="race" aria-labelledby="race-cap">
+      <div class="race-top">
+        <div class="sol" role="tablist" aria-label="Solution to race" data-sol></div>
+        <div class="race-ctl">
+          <button type="button" class="btn-q" data-skip>Skip to end</button>
+          <button type="button" class="btn-q" data-replay>
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M12 1.5v3h-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            Replay
+          </button>
+        </div>
+      </div>
+      <div class="panes" role="tabpanel" aria-label="Race" data-panes>
+        <section class="pane pane-d" aria-label="dotnet format">
+          <header class="pane-h"><span class="who">dotnet format <span class="sdk" data-sdk>SDK 10.0.401</span></span><span class="clock" data-clock="d">6.2 s</span></header>
+          <div class="term" data-term="d" tabindex="0" aria-label="dotnet format output"><p><span class="pr"><span class="pd">~/Newtonsoft.Json </span>$</span> dotnet format whitespace Src/Newtonsoft.Json.slnx --no-restore --verify-no-changes</p><p class="out">Warnings were encountered while loading the workspace. Set the verbosity option to the 'diagnostic' level to log warnings.</p><p><span class="pr"><span class="pd">~/Newtonsoft.Json </span>$</span> <span class="cur"></span></p></div>
+        </section>
+        <section class="pane pane-c" aria-label="csfmt">
+          <header class="pane-h"><span class="who">csfmt <span class="sdk">0.1.4</span></span><span class="clock" data-clock="c">204 ms</span></header>
+          <div class="term" data-term="c" tabindex="0" aria-label="csfmt output"><p><span class="pr"><span class="pd">~/Newtonsoft.Json </span>$</span> csfmt whitespace Src/Newtonsoft.Json.slnx --no-restore --verify-no-changes</p><p><span class="pr"><span class="pd">~/Newtonsoft.Json </span>$</span> <span class="cur"></span></p></div>
+        </section>
+      </div>
+      <div class="ruler" aria-hidden="true" data-ruler>
+        <div class="ticks" data-ticks><i style="--p:0.0"><span>0</span></i><i style="--p:0.14286"><span>1 s</span></i><i style="--p:0.28571"><span>2 s</span></i><i style="--p:0.42857"><span>3 s</span></i><i style="--p:0.57143"><span>4 s</span></i><i style="--p:0.71429"><span>5 s</span></i><i style="--p:0.85714"><span>6 s</span></i><i style="--p:1.0"><span>7 s</span></i></div>
+        <div class="track track-d"><span class="lab">dotnet format</span><i data-bar="d" style="--w:.88571"></i></div>
+        <div class="track track-c"><span class="lab">csfmt</span><i data-bar="c" style="--w:.02914"></i></div>
+      </div>
+      <figcaption id="race-cap">
+        <p class="result" data-result aria-live="polite"><span class="r-c">csfmt 204 ms</span> <span class="sep">·</span> <span class="r-d">dotnet format 6.2 s</span> <span class="sep">·</span> <span class="r-x">31× faster</span></p>
+        <p class="race-note">Replayed at real speed from the published benchmark (<a href="#method">best of three, 8-core M1, Dec 27 2026</a>). The commands and their output were captured from real runs of both tools on the same trees; both exit with code 0.</p>
+      </figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="sec" id="benchmarks" aria-labelledby="bench-title">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2 id="bench-title">Measured, with the conditions attached.</h2>
+      <p>Every number on this page comes from <a href="https://github.com/overjt/csfmt/blob/main/docs/BENCHMARKS.md">docs/BENCHMARKS.md</a> at v0.1.4. Each one carries the machine, SDK and method it was measured with, and says whether it is in-sample or out-of-sample.</p>
+    </div>
+
+    <div class="block" id="whole">
+      <div class="block-head">
+        <h3>Whole solutions</h3>
+        <p><code>csfmt whitespace &lt;solution&gt;</code> against <code>dotnet format whitespace &lt;solution&gt;</code>, both with <code>--no-restore --verify-no-changes</code>, the way CI runs it. In total 6.66 s against 278.9 s: <strong>42× faster</strong>.</p>
+      </div>
+      <div class="chart" data-chart data-sort="d" data-collapsed>
+        <div class="tools">
+          <div class="seg" role="group" aria-label="Sort by">
+            <span class="seg-l">Sort</span>
+            <button type="button" aria-pressed="true" data-sort-key="d">dotnet <span class="lg">format </span>time</button>
+            <button type="button" aria-pressed="false" data-sort-key="x">Speedup</button>
+            <button type="button" aria-pressed="false" data-sort-key="files">Files</button>
+            <button type="button" aria-pressed="false" data-sort-key="name">Name</button>
+          </div>
+          <div class="seg" role="group" aria-label="Scale">
+            <span class="seg-l">Scale</span>
+            <button type="button" aria-pressed="true" data-scale="lin">Linear</button>
+            <button type="button" aria-pressed="false" data-scale="log">Log</button>
+          </div>
+        </div>
+        <table class="bars" role="table" aria-label="Whole-solution timings, 37 solutions">
+          <thead role="rowgroup">
+            <tr role="row">
+              <th role="columnheader" scope="col" class="r-name">Solution</th>
+              <th role="columnheader" scope="col" class="r-bars"><span class="vh">Bars</span>
+                <span class="axis axis-lin" aria-hidden="true"><i style="--p:0">0</i><i style="--p:.16667">5 s</i><i style="--p:.33333">10 s</i><i style="--p:.5">15 s</i><i style="--p:.66667">20 s</i><i style="--p:.83333">25 s</i><i style="--p:1">30 s</i></span>
+                <span class="axis axis-log" aria-hidden="true"><i style="--p:0">10 ms</i><i style="--p:.28758">100 ms</i><i style="--p:.57517">1 s</i><i style="--p:.86275">10 s</i></span>
+              </th>
+              <th role="columnheader" scope="col" class="r-t r-tc">csfmt</th>
+              <th role="columnheader" scope="col" class="r-t r-td">dotnet format</th>
+              <th role="columnheader" scope="col" class="r-x">Speedup</th>
+            </tr>
+          </thead>
+          <tbody role="rowgroup">
+<tr role="row" data-name="refit" data-files="1626" data-c="1454" data-d="28500" data-x="20" data-sdk="11" style="--c:0.04847;--d:0.95000;--cl:0.62194;--dl:0.99359"><th role="rowheader" scope="row" class="r-name">Refit<span class="r-files">1,626 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">1,454 ms</td><td role="cell" class="r-t r-td">28.5 s</td><td role="cell" class="r-x">20×</td></tr>
+<tr role="row" data-name="serilog" data-files="823" data-c="209" data-d="24400" data-x="117" data-sdk="11" style="--c:0.00697;--d:0.81333;--cl:0.37967;--dl:0.97419"><th role="rowheader" scope="row" class="r-name">Serilog<span class="r-files">823 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">209 ms</td><td role="cell" class="r-t r-td">24.4 s</td><td role="cell" class="r-x">117×</td></tr>
+<tr role="row" data-name="xunit" data-files="1671" data-c="438" data-d="20700" data-x="47" data-sdk="11" style="--c:0.01460;--d:0.69000;--cl:0.47208;--dl:0.95365"><th role="rowheader" scope="row" class="r-name">xUnit<span class="r-files">1,671 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">438 ms</td><td role="cell" class="r-t r-td">20.7 s</td><td role="cell" class="r-x">47×</td></tr>
+<tr role="row" data-name="quartz.net" data-files="2377" data-c="752" data-d="19800" data-x="26" data-sdk="11" style="--c:0.02507;--d:0.66000;--cl:0.53959;--dl:0.94810"><th role="rowheader" scope="row" class="r-name">Quartz.NET<span class="r-files">2,377 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">752 ms</td><td role="cell" class="r-t r-td">19.8 s</td><td role="cell" class="r-x">26×</td></tr>
+<tr role="row" data-name="fastendpoints" data-files="1060" data-c="190" data-d="14700" data-x="78" data-sdk="11" style="--c:0.00633;--d:0.49000;--cl:0.36776;--dl:0.91090"><th role="rowheader" scope="row" class="r-name">FastEndpoints<span class="r-files">1,060 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">190 ms</td><td role="cell" class="r-t r-td">14.7 s</td><td role="cell" class="r-x">78×</td></tr>
+<tr role="row" data-name="humanizer" data-files="737" data-c="264" data-d="9000" data-x="34" data-sdk="11" style="--c:0.00880;--d:0.30000;--cl:0.40885;--dl:0.84962"><th role="rowheader" scope="row" class="r-name">Humanizer<span class="r-files">737 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">264 ms</td><td role="cell" class="r-t r-td">9.0 s</td><td role="cell" class="r-x">34×</td></tr>
+<tr role="row" data-name="polly" data-files="803" data-c="207" data-d="8600" data-x="42" data-sdk="11" style="--c:0.00690;--d:0.28667;--cl:0.37847;--dl:0.84394"><th role="rowheader" scope="row" class="r-name">Polly<span class="r-files">803 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">207 ms</td><td role="cell" class="r-t r-td">8.6 s</td><td role="cell" class="r-x">42×</td></tr>
+<tr role="row" data-name="mapster" data-files="308" data-c="68" data-d="8500" data-x="125" data-sdk="10" style="--c:0.00227;--d:0.28333;--cl:0.23942;--dl:0.84248"><th role="rowheader" scope="row" class="r-name">Mapster<span class="r-files">308 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">68 ms</td><td role="cell" class="r-t r-td">8.5 s</td><td role="cell" class="r-x">125×</td></tr>
+<tr role="row" data-name="mailkit" data-files="1206" data-c="279" data-d="8400" data-x="30" data-sdk="11" style="--c:0.00930;--d:0.28000;--cl:0.41575;--dl:0.84101"><th role="rowheader" scope="row" class="r-name">MailKit<span class="r-files">1,206 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">279 ms</td><td role="cell" class="r-t r-td">8.4 s</td><td role="cell" class="r-x">30×</td></tr>
+<tr role="row" data-name="mimekit" data-files="755" data-c="293" data-d="8400" data-x="29" data-sdk="10" style="--c:0.00977;--d:0.28000;--cl:0.42186;--dl:0.84101"><th role="rowheader" scope="row" class="r-name">MimeKit<span class="r-files">755 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">293 ms</td><td role="cell" class="r-t r-td">8.4 s</td><td role="cell" class="r-x">29×</td></tr>
+<tr role="row" data-name="autofixture" data-files="1036" data-c="148" data-d="7700" data-x="52" data-sdk="10" style="--c:0.00493;--d:0.25667;--cl:0.33656;--dl:0.83014"><th role="rowheader" scope="row" class="r-name">AutoFixture<span class="r-files">1,036 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">148 ms</td><td role="cell" class="r-t r-td">7.7 s</td><td role="cell" class="r-x">52×</td></tr>
+<tr role="row" data-name="dnlib" data-files="784" data-c="205" data-d="7500" data-x="37" data-sdk="10" style="--c:0.00683;--d:0.25000;--cl:0.37725;--dl:0.82685"><th role="rowheader" scope="row" class="r-name">dnlib<span class="r-files">784 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">205 ms</td><td role="cell" class="r-t r-td">7.5 s</td><td role="cell" class="r-x">37×</td></tr>
+<tr role="row" data-name="nlog" data-files="708" data-c="149" data-d="7300" data-x="49" data-sdk="10" style="--c:0.00497;--d:0.24333;--cl:0.33740;--dl:0.82348"><th role="rowheader" scope="row" class="r-name">NLog<span class="r-files">708 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">149 ms</td><td role="cell" class="r-t r-td">7.3 s</td><td role="cell" class="r-x">49×</td></tr>
+<tr role="row" data-name="restsharp" data-files="257" data-c="61" data-d="7200" data-x="118" data-sdk="10" style="--c:0.00203;--d:0.24000;--cl:0.22586;--dl:0.82175"><th role="rowheader" scope="row" class="r-name">RestSharp<span class="r-files">257 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">61 ms</td><td role="cell" class="r-t r-td">7.2 s</td><td role="cell" class="r-x">118×</td></tr>
+<tr role="row" data-name="anglesharp" data-files="1021" data-c="268" data-d="6400" data-x="24" data-sdk="10" style="--c:0.00893;--d:0.21333;--cl:0.41072;--dl:0.80704"><th role="rowheader" scope="row" class="r-name">AngleSharp<span class="r-files">1,021 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">268 ms</td><td role="cell" class="r-t r-td">6.4 s</td><td role="cell" class="r-x">24×</td></tr>
+<tr role="row" data-name="harmony" data-files="439" data-c="63" data-d="6200" data-x="98" data-sdk="10" style="--c:0.00210;--d:0.20667;--cl:0.22989;--dl:0.80308"><th role="rowheader" scope="row" class="r-name">Harmony<span class="r-files">439 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">63 ms</td><td role="cell" class="r-t r-td">6.2 s</td><td role="cell" class="r-x">98×</td></tr>
+<tr role="row" data-name="miniprofiler" data-files="181" data-c="52" data-d="6200" data-x="118" data-sdk="10" style="--c:0.00173;--d:0.20667;--cl:0.20592;--dl:0.80308"><th role="rowheader" scope="row" class="r-name">MiniProfiler<span class="r-files">181 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">52 ms</td><td role="cell" class="r-t r-td">6.2 s</td><td role="cell" class="r-x">118×</td></tr>
+<tr role="row" data-name="newtonsoft.json" data-files="951" data-c="204" data-d="6200" data-x="31" data-sdk="10" style="--c:0.00680;--d:0.20667;--cl:0.37664;--dl:0.80308"><th role="rowheader" scope="row" class="r-name">Newtonsoft.Json<span class="r-files">951 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">204 ms</td><td role="cell" class="r-t r-td">6.2 s</td><td role="cell" class="r-x">31×</td></tr>
+<tr role="row" data-name="closedxml" data-files="935" data-c="156" data-d="5400" data-x="34" data-sdk="10" style="--c:0.00520;--d:0.18000;--cl:0.34314;--dl:0.78582"><th role="rowheader" scope="row" class="r-name">ClosedXML<span class="r-files">935 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">156 ms</td><td role="cell" class="r-t r-td">5.4 s</td><td role="cell" class="r-x">34×</td></tr>
+<tr role="row" data-name="spectre.console" data-files="476" data-c="114" data-d="5300" data-x="46" data-sdk="11" style="--c:0.00380;--d:0.17667;--cl:0.30396;--dl:0.78349"><th role="rowheader" scope="row" class="r-name">Spectre.Console<span class="r-files">476 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">114 ms</td><td role="cell" class="r-t r-td">5.3 s</td><td role="cell" class="r-x">46×</td></tr>
+<tr role="row" data-name="dapper" data-files="165" data-c="76" data-d="5200" data-x="68" data-sdk="10" style="--c:0.00253;--d:0.17333;--cl:0.25332;--dl:0.78111"><th role="rowheader" scope="row" class="r-name">Dapper<span class="r-files">165 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">76 ms</td><td role="cell" class="r-t r-td">5.2 s</td><td role="cell" class="r-x">68×</td></tr>
+<tr role="row" data-name="noda time" data-files="492" data-c="86" data-d="5000" data-x="58" data-sdk="11" style="--c:0.00287;--d:0.16667;--cl:0.26876;--dl:0.77621"><th role="rowheader" scope="row" class="r-name">Noda Time<span class="r-files">492 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">86 ms</td><td role="cell" class="r-t r-td">5.0 s</td><td role="cell" class="r-x">58×</td></tr>
+<tr role="row" data-name="ardalis.specification" data-files="233" data-c="69" data-d="4600" data-x="66" data-sdk="11" style="--c:0.00230;--d:0.15333;--cl:0.24125;--dl:0.76579"><th role="rowheader" scope="row" class="r-name">Ardalis.Specification<span class="r-files">233 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">69 ms</td><td role="cell" class="r-t r-td">4.6 s</td><td role="cell" class="r-x">66×</td></tr>
+<tr role="row" data-name="ocelot" data-files="803" data-c="109" data-d="4500" data-x="42" data-sdk="11" style="--c:0.00363;--d:0.15000;--cl:0.29836;--dl:0.76305"><th role="rowheader" scope="row" class="r-name">Ocelot<span class="r-files">803 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">109 ms</td><td role="cell" class="r-t r-td">4.5 s</td><td role="cell" class="r-x">42×</td></tr>
+<tr role="row" data-name="csvhelper" data-files="201" data-c="70" data-d="4400" data-x="63" data-sdk="10" style="--c:0.00233;--d:0.14667;--cl:0.24305;--dl:0.76024"><th role="rowheader" scope="row" class="r-name">CsvHelper<span class="r-files">201 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">70 ms</td><td role="cell" class="r-t r-td">4.4 s</td><td role="cell" class="r-x">63×</td></tr>
+<tr role="row" data-name="fluentftp" data-files="444" data-c="64" data-d="3900" data-x="61" data-sdk="10" style="--c:0.00213;--d:0.13000;--cl:0.23185;--dl:0.74518"><th role="rowheader" scope="row" class="r-name">FluentFTP<span class="r-files">444 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">64 ms</td><td role="cell" class="r-t r-td">3.9 s</td><td role="cell" class="r-x">61×</td></tr>
+<tr role="row" data-name="shouldly" data-files="792" data-c="95" data-d="3900" data-x="41" data-sdk="11" style="--c:0.00317;--d:0.13000;--cl:0.28119;--dl:0.74518"><th role="rowheader" scope="row" class="r-name">Shouldly<span class="r-files">792 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">95 ms</td><td role="cell" class="r-t r-td">3.9 s</td><td role="cell" class="r-x">41×</td></tr>
+<tr role="row" data-name="automapper" data-files="520" data-c="79" data-d="3800" data-x="49" data-sdk="11" style="--c:0.00263;--d:0.12667;--cl:0.25815;--dl:0.74193"><th role="rowheader" scope="row" class="r-name">AutoMapper<span class="r-files">520 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">79 ms</td><td role="cell" class="r-t r-td">3.8 s</td><td role="cell" class="r-x">49×</td></tr>
+<tr role="row" data-name="moq" data-files="194" data-c="63" data-d="3800" data-x="60" data-sdk="10" style="--c:0.00210;--d:0.12667;--cl:0.22989;--dl:0.74193"><th role="rowheader" scope="row" class="r-name">Moq<span class="r-files">194 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">63 ms</td><td role="cell" class="r-t r-td">3.8 s</td><td role="cell" class="r-x">60×</td></tr>
+<tr role="row" data-name="libgit2sharp" data-files="395" data-c="86" data-d="3600" data-x="42" data-sdk="10" style="--c:0.00287;--d:0.12000;--cl:0.26876;--dl:0.73518"><th role="rowheader" scope="row" class="r-name">LibGit2Sharp<span class="r-files">395 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">86 ms</td><td role="cell" class="r-t r-td">3.6 s</td><td role="cell" class="r-x">42×</td></tr>
+<tr role="row" data-name="mediatr" data-files="160" data-c="36" data-d="3600" data-x="100" data-sdk="11" style="--c:0.00120;--d:0.12000;--cl:0.15999;--dl:0.73518"><th role="rowheader" scope="row" class="r-name">MediatR<span class="r-files">160 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">36 ms</td><td role="cell" class="r-t r-td">3.6 s</td><td role="cell" class="r-x">100×</td></tr>
+<tr role="row" data-name="yamldotnet" data-files="369" data-c="90" data-d="3600" data-x="40" data-sdk="11" style="--c:0.00300;--d:0.12000;--cl:0.27443;--dl:0.73518"><th role="rowheader" scope="row" class="r-name">YamlDotNet<span class="r-files">369 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">90 ms</td><td role="cell" class="r-t r-td">3.6 s</td><td role="cell" class="r-x">40×</td></tr>
+<tr role="row" data-name="stateless" data-files="105" data-c="39" data-d="3000" data-x="77" data-sdk="11" style="--c:0.00130;--d:0.10000;--cl:0.16999;--dl:0.71241"><th role="rowheader" scope="row" class="r-name">Stateless<span class="r-files">105 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">39 ms</td><td role="cell" class="r-t r-td">3.0 s</td><td role="cell" class="r-x">77×</td></tr>
+<tr role="row" data-name="nsubstitute" data-files="424" data-c="40" data-d="2800" data-x="70" data-sdk="10" style="--c:0.00133;--d:0.09333;--cl:0.17315;--dl:0.70379"><th role="rowheader" scope="row" class="r-name">NSubstitute<span class="r-files">424 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">40 ms</td><td role="cell" class="r-t r-td">2.8 s</td><td role="cell" class="r-x">70×</td></tr>
+<tr role="row" data-name="fluentvalidation" data-files="219" data-c="35" data-d="2400" data-x="69" data-sdk="10" style="--c:0.00117;--d:0.08000;--cl:0.15647;--dl:0.68454"><th role="rowheader" scope="row" class="r-name">FluentValidation<span class="r-files">219 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">35 ms</td><td role="cell" class="r-t r-td">2.4 s</td><td role="cell" class="r-x">69×</td></tr>
+<tr role="row" data-name="bogus" data-files="215" data-c="31" data-d="2300" data-x="75" data-sdk="10" style="--c:0.00103;--d:0.07667;--cl:0.14131;--dl:0.67922"><th role="rowheader" scope="row" class="r-name">Bogus<span class="r-files">215 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">31 ms</td><td role="cell" class="r-t r-td">2.3 s</td><td role="cell" class="r-x">75×</td></tr>
+<tr role="row" data-name="respawn" data-files="37" data-c="14" data-d="1900" data-x="134" data-sdk="10" style="--c:0.00047;--d:0.06333;--cl:0.04203;--dl:0.65536"><th role="rowheader" scope="row" class="r-name">Respawn<span class="r-files">37 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">14 ms</td><td role="cell" class="r-t r-td">1.9 s</td><td role="cell" class="r-x">134×</td></tr>
+          </tbody>
+          <tfoot role="rowgroup">
+            <tr role="row" class="tot"><th role="rowheader" scope="row" class="r-name">Total<span class="r-files">23,922 files</span></th><td role="cell" class="r-bars"></td><td role="cell" class="r-t r-tc">6.66 s</td><td role="cell" class="r-t r-td">278.9 s</td><td role="cell" class="r-x">42×</td></tr>
+            <tr role="row" class="tot"><th role="rowheader" scope="row" class="r-name">Median</th><td role="cell" class="r-bars"></td><td role="cell" class="r-t r-tc">90 ms</td><td role="cell" class="r-t r-td">5.4 s</td><td role="cell" class="r-x">52×</td></tr>
+          </tfoot>
+        </table>
+        <div class="chart-foot">
+          <button type="button" class="more" data-more aria-expanded="false">Show all 37 solutions</button>
+          <p class="legend"><span class="k k-c"></span>csfmt <span class="k k-d"></span>dotnet format. Bars are true to scale; bars thinner than 2 px are drawn at 2 px. dotnet format ran on SDK 10.0.401, or 11.0.101 for the 17 solutions that need it. In-sample: these solutions were used during development.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="split">
+      <div class="block" id="folder">
+        <div class="block-head">
+          <h3>Folder mode</h3>
+          <p><code>whitespace --folder</code>, dotnet format's fastest mode, which loads no MSBuild. On 12,335 files from 10 repositories: 2.48 s against 36.4 s, <strong>15× faster</strong>.</p>
+        </div>
+        <div class="chart chart-sm" data-chart>
+          <div class="tools">
+            <div class="seg" role="group" aria-label="Scale">
+              <span class="seg-l">Scale</span>
+              <button type="button" aria-pressed="true" data-scale="lin">Linear</button>
+              <button type="button" aria-pressed="false" data-scale="log">Log</button>
+            </div>
+          </div>
+          <table class="bars" role="table" aria-label="Folder-mode timings, 10 repositories">
+            <thead role="rowgroup"><tr role="row">
+              <th role="columnheader" scope="col" class="r-name">Repository</th>
+              <th role="columnheader" scope="col" class="r-bars"><span class="vh">Bars</span>
+                <span class="axis axis-lin" aria-hidden="true"><i style="--p:0">0</i><i style="--p:.3125">5 s</i><i style="--p:.625">10 s</i><i style="--p:.9375">15 s</i></span>
+                <span class="axis axis-log" aria-hidden="true"><i style="--p:0">10 ms</i><i style="--p:.30293">100 ms</i><i style="--p:.60586">1 s</i><i style="--p:.90879">10 s</i></span>
+              </th>
+              <th role="columnheader" scope="col" class="r-t r-tc">csfmt</th>
+              <th role="columnheader" scope="col" class="r-t r-td">dotnet format</th>
+              <th role="columnheader" scope="col" class="r-x">Speedup</th>
+            </tr></thead>
+            <tbody role="rowgroup">
+<tr role="row" data-name="ef core" data-files="5996" data-c="1523" data-d="15980" data-x="10" style="--c:0.09519;--d:0.99875;--cl:0.66122;--dl:0.97048"><th role="rowheader" scope="row" class="r-name">EF Core<span class="r-files">5,996 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">1,523 ms</td><td role="cell" class="r-t r-td">15,980 ms</td><td role="cell" class="r-x">10×</td></tr>
+<tr role="row" data-name="ilspy" data-files="1961" data-c="319" data-d="5071" data-x="16" style="--c:0.01994;--d:0.31694;--cl:0.45555;--dl:0.81947"><th role="rowheader" scope="row" class="r-name">ILSpy<span class="r-files">1,961 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">319 ms</td><td role="cell" class="r-t r-td">5,071 ms</td><td role="cell" class="r-x">16×</td></tr>
+<tr role="row" data-name="humanizer" data-files="737" data-c="179" data-d="3028" data-x="17" style="--c:0.01119;--d:0.18925;--cl:0.37953;--dl:0.75163"><th role="rowheader" scope="row" class="r-name">Humanizer<span class="r-files">737 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">179 ms</td><td role="cell" class="r-t r-td">3,028 ms</td><td role="cell" class="r-x">17×</td></tr>
+<tr role="row" data-name="newtonsoft.json" data-files="951" data-c="138" data-d="2664" data-x="19" style="--c:0.00863;--d:0.16650;--cl:0.34531;--dl:0.73478"><th role="rowheader" scope="row" class="r-name">Newtonsoft.Json<span class="r-files">951 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">138 ms</td><td role="cell" class="r-t r-td">2,664 ms</td><td role="cell" class="r-x">19×</td></tr>
+<tr role="row" data-name="polly" data-files="803" data-c="93" data-d="2275" data-x="24" style="--c:0.00581;--d:0.14219;--cl:0.29339;--dl:0.71401"><th role="rowheader" scope="row" class="r-name">Polly<span class="r-files">803 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">93 ms</td><td role="cell" class="r-t r-td">2,275 ms</td><td role="cell" class="r-x">24×</td></tr>
+<tr role="row" data-name="automapper" data-files="520" data-c="62" data-d="2007" data-x="32" style="--c:0.00387;--d:0.12544;--cl:0.24004;--dl:0.69752"><th role="rowheader" scope="row" class="r-name">AutoMapper<span class="r-files">520 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">62 ms</td><td role="cell" class="r-t r-td">2,007 ms</td><td role="cell" class="r-x">32×</td></tr>
+<tr role="row" data-name="serilog" data-files="823" data-c="67" data-d="1755" data-x="26" style="--c:0.00419;--d:0.10969;--cl:0.25025;--dl:0.67987"><th role="rowheader" scope="row" class="r-name">Serilog<span class="r-files">823 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">67 ms</td><td role="cell" class="r-t r-td">1,755 ms</td><td role="cell" class="r-x">26×</td></tr>
+<tr role="row" data-name="dapper" data-files="165" data-c="50" data-d="1339" data-x="27" style="--c:0.00313;--d:0.08369;--cl:0.21174;--dl:0.64428"><th role="rowheader" scope="row" class="r-name">Dapper<span class="r-files">165 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">50 ms</td><td role="cell" class="r-t r-td">1,339 ms</td><td role="cell" class="r-x">27×</td></tr>
+<tr role="row" data-name="fluentvalidation" data-files="219" data-c="28" data-d="1272" data-x="45" style="--c:0.00175;--d:0.07950;--cl:0.13546;--dl:0.63752"><th role="rowheader" scope="row" class="r-name">FluentValidation<span class="r-files">219 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">28 ms</td><td role="cell" class="r-t r-td">1,272 ms</td><td role="cell" class="r-x">45×</td></tr>
+<tr role="row" data-name="mediatr" data-files="160" data-c="23" data-d="1041" data-x="45" style="--c:0.00144;--d:0.06506;--cl:0.10958;--dl:0.61116"><th role="rowheader" scope="row" class="r-name">MediatR<span class="r-files">160 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">23 ms</td><td role="cell" class="r-t r-td">1,041 ms</td><td role="cell" class="r-x">45×</td></tr>
+            </tbody>
+            <tfoot role="rowgroup"><tr role="row" class="tot"><th role="rowheader" scope="row" class="r-name">Total<span class="r-files">12,335 files</span></th><td role="cell" class="r-bars"></td><td role="cell" class="r-t r-tc">2.48 s</td><td role="cell" class="r-t r-td">36.4 s</td><td role="cell" class="r-x">15×</td></tr></tfoot>
+          </table>
+          <p class="legend">December 26, 2026, SDK 10.0.401, best of three. In-sample.</p>
+        </div>
+      </div>
+
+      <div class="block" id="memory">
+        <div class="block-head">
+          <h3>Peak memory</h3>
+          <p>The largest single process, from <code>/usr/bin/time -l</code>. dotnet format also starts a separate MSBuild process, so its real total is higher than shown.</p>
+        </div>
+        <div class="chart chart-sm chart-mem">
+          <table class="bars" role="table" aria-label="Peak memory per solution">
+            <thead role="rowgroup"><tr role="row">
+              <th role="columnheader" scope="col" class="r-name">Solution</th>
+              <th role="columnheader" scope="col" class="r-bars"><span class="vh">Bars</span>
+                <span class="axis axis-lin" aria-hidden="true"><i style="--p:0">0</i><i style="--p:.33333">400 MiB</i><i style="--p:.66667">800 MiB</i><i style="--p:1">1.2 GiB</i></span>
+              </th>
+              <th role="columnheader" scope="col" class="r-t r-tc">csfmt</th>
+              <th role="columnheader" scope="col" class="r-t r-td">dotnet format</th>
+              <th role="columnheader" scope="col" class="r-x">Ratio</th>
+            </tr></thead>
+            <tbody role="rowgroup">
+<tr role="row" style="--c:0.01333;--d:0.21750"><th role="rowheader" scope="row" class="r-name">Respawn<span class="r-files">37 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">16 MiB</td><td role="cell" class="r-t r-td">261 MiB</td><td role="cell" class="r-x">16×</td></tr>
+<tr role="row" style="--c:0.05083;--d:0.60167"><th role="rowheader" scope="row" class="r-name">NLog<span class="r-files">708 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">61 MiB</td><td role="cell" class="r-t r-td">722 MiB</td><td role="cell" class="r-x">12×</td></tr>
+<tr role="row" style="--c:0.07333;--d:0.55750"><th role="rowheader" scope="row" class="r-name">Newtonsoft.Json<span class="r-files">951 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">88 MiB</td><td role="cell" class="r-t r-td">669 MiB</td><td role="cell" class="r-x">8×</td></tr>
+<tr role="row" style="--c:0.06917;--d:0.89833"><th role="rowheader" scope="row" class="r-name">xUnit<span class="r-files">1,671 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">83 MiB</td><td role="cell" class="r-t r-td">1,078 MiB</td><td role="cell" class="r-x">13×</td></tr>
+<tr role="row" style="--c:0.06917;--d:0.95583"><th role="rowheader" scope="row" class="r-name">Quartz.NET<span class="r-files">2,377 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">83 MiB</td><td role="cell" class="r-t r-td">1,147 MiB</td><td role="cell" class="r-x">14×</td></tr>
+            </tbody>
+          </table>
+          <p class="legend">Whole solutions, linear scale. In <code>--folder</code> mode: Serilog 29 MiB against 270 MiB, EF Core 407 MiB against 1,901 MiB.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="block method" id="method">
+      <div class="block-head">
+        <h3>Method</h3>
+        <p>In short. The full method, with every exception, is in <a href="https://github.com/overjt/csfmt/blob/main/docs/BENCHMARKS.md#2-whole-solutions">docs/BENCHMARKS.md</a>.</p>
+      </div>
+      <dl class="facts">
+        <div><dt>Machine</dt><dd>8-core Apple M1, 8 GB of memory, macOS 27.3.1. Windows timings will differ: .NET Framework projects do not load completely on macOS.</dd></div>
+        <div><dt>Tools</dt><dd>csfmt from a <code>cargo build --release</code> at commit <code>e25bfa8</code>. dotnet format from SDK 10.0.401, or 11.0.101 for the 17 solutions that target .NET 11 or fail to restore on SDK 10.</dd></div>
+        <div><dt>Runs</dt><dd>Best of three per tool, the two tools interleaved. Each run waits until no other build or formatter is running and the CPU is back at full clock speed. Whole solutions on December 27, 2026; folder mode on December 26, 2026.</dd></div>
+        <div><dt>Restore</dt><dd>One untimed <code>dotnet restore</code> per solution, then both tools with <code>--no-restore</code>, like a CI job with a separate restore step. Both check trees that dotnet format had already formatted.</dd></div>
+        <div><dt>Sample</dt><dd><strong>In-sample:</strong> the 37 solutions and the 10 folder-mode repositories were used during development. <strong>Out-of-sample:</strong> on 92 other repositories, the first run matched 99.82% of 138,581 files (<a href="#parity">parity</a>).</dd></div>
+      </dl>
+      <p class="repro"><a class="btn-line" href="https://github.com/overjt/csfmt-parity-tools">Reproduce it yourself
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 12 12 4M6 4h6v6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+        <span>The harness is public: <code>ws_trees.py</code> prepares and restores the trees, <code>bench_speed.py</code> times them.</span></p>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="parity" aria-labelledby="parity-title">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2 id="parity-title">Faster, and the same bytes.</h2>
+      <p>A file counts only if both outputs are identical byte for byte, line endings, BOM and trailing whitespace included.</p>
+    </div>
+    <ol class="ledger">
+      <li><p class="big">23,922<span class="of">/ 23,922</span></p><div><h3>Every <code>.cs</code> file of 37 whole solutions</h3><p>Identical to <code>dotnet format whitespace &lt;solution&gt;</code>, which changed 6,573 of them. 36 of the 37 trees match in every file; the 37th differs only in Visual Basic files. In-sample.</p></div></li>
+      <li><p class="big">150,915<span class="of">/ 150,916</span></p><div><h3>Files in <code>whitespace --folder</code> across 102 repositories</h3><p>One known difference: a MessagePack file that ends in a lone carriage return. Lone <code>\r</code> line endings are out of scope.</p></div></li>
+      <li><p class="big">99.82<span class="of">%</span></p><div><h3>First run on 92 repositories never used before</h3><p>The out-of-sample number: 138,335 of 138,581 files matched before any fix for them. The differences were then fixed.</p></div></li>
+      <li><p class="big">99.96<span class="of">%</span></p><div><h3><code>style</code> with each repository's own <code>.editorconfig</code></h3><p>9,371 of 9,375 files on 20 repositories. The other 4 need <code>IDE0003</code>, a semantic rule that csfmt leaves to <code>--dotnet-fallback</code> by design.</p></div></li>
+      <li><p class="big">C# 1–15</p><div><h3>A lossless parser</h3><p>Every file of every corpus round-trips byte for byte through the syntax tree, C# 14 <code>extension</code> blocks and C# 15 unions included. Files with syntax errors are formatted around the errors, like dotnet format does.</p></div></li>
+    </ol>
+  </div>
+</section>
+
+<section class="sec" id="drop-in" aria-labelledby="drop-title">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2 id="drop-title">Change one word in CI.</h2>
+      <p>csfmt takes dotnet format's subcommands and flags: <code>whitespace</code>, <code>style</code>, <code>--verify-no-changes</code>, <code>--report</code>, <code>--folder</code>, <code>--include</code>, <code>--exclude</code>, <code>--severity</code>, <code>--diagnostics</code>, <code>-v</code>, <code>--no-restore</code>. It reports files with the same MSBuild-style messages and exits with code 2 when a file would change.</p>
+    </div>
+
+    <div class="code code-ci">
+      <div class="code-h"><span>.github/workflows/ci.yml</span><button class="copy" type="button" data-copy-target="ci-copy">Copy</button></div>
+<pre class="diff"><code><span class="ctx">      - name: Check formatting</span>
+<span class="del">-       run: dotnet format whitespace MySolution.sln --verify-no-changes</span>
+<span class="add">+       run: |</span>
+<span class="add">+         dotnet tool install -g Csfmt.Tool</span>
+<span class="add">+         csfmt whitespace MySolution.sln --verify-no-changes</span></code></pre>
+      <textarea id="ci-copy" hidden>      - name: Check formatting
+        run: |
+          dotnet tool install -g Csfmt.Tool
+          csfmt whitespace MySolution.sln --verify-no-changes</textarea>
+    </div>
+
+    <div class="trio">
+      <div class="col">
+        <h3>pre-commit</h3>
+        <div class="code">
+          <div class="code-h"><span>.pre-commit-config.yaml</span><button class="copy" type="button" data-copy-target="pc-copy">Copy</button></div>
+<pre><code id="pc-copy">repos:
+  - repo: https://github.com/overjt/csfmt
+    rev: v0.1.4
+    hooks:
+      - id: csfmt-whitespace
+      - id: csfmt-lint</code></pre>
+        </div>
+        <p>A <code>csfmt-style</code> hook is there too.</p>
+      </div>
+      <div class="col">
+        <h3>VS Code</h3>
+        <p>The <strong>csfmt</strong> extension (<code>OverJT.csfmt</code>) runs <code>csfmt lsp</code>: formatting, diagnostics, quick fixes, definition, references and hover. It downloads the verified binary on first launch.</p>
+        <ul class="links">
+          <li><a href="https://marketplace.visualstudio.com/items?itemName=OverJT.csfmt">Visual Studio Marketplace</a></li>
+          <li><a href="https://open-vsx.org/extension/OverJT/csfmt">Open VSX</a></li>
+        </ul>
+      </div>
+      <div class="col">
+        <h3>Zed, Neovim, any LSP client</h3>
+        <div class="code">
+          <div class="code-h"><span>init.lua (Neovim 0.11+)</span></div>
+<pre><code>vim.lsp.config("csfmt", {
+  cmd = { "csfmt", "lsp" },
+  filetypes = { "cs" },
+})
+vim.lsp.enable("csfmt")</code></pre>
+        </div>
+        <p><a href="https://github.com/overjt/csfmt/blob/main/editors/vscode/README.md">Zed and other setups</a></p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="sec sec-pair" aria-label="What is included and what is not">
+  <div class="wrap pair">
+    <div>
+      <h2 id="box-title">One binary, nothing to install with it.</h2>
+      <ul class="plain">
+        <li><strong>Zero external crates.</strong> Rust's standard library only, and <code>unsafe_code = "forbid"</code>.</li>
+        <li><strong><code>style</code>:</strong> the syntactic code-style rules, naming rules (<code>IDE1006</code>) and safe unused-<code>using</code> removal (<code>IDE0005</code>).</li>
+        <li><strong>Razor:</strong> <code>@code</code> and <code>@functions</code> blocks in <code>.razor</code> and <code>.cshtml</code>, markup untouched.</li>
+        <li><strong><code>lint</code>:</strong> 15 syntactic rules (<code>CSL001</code>–<code>CSL015</code>) such as <code>async void</code> and <code>throw ex;</code>, with <code>--fix</code>.</li>
+        <li><strong><code>csfmt lsp</code>:</strong> an LSP 3.17 server for any editor.</li>
+      </ul>
+    </div>
+    <div id="scope">
+      <h2 id="scope-title">What csfmt does not do.</h2>
+      <ul class="plain plain-no">
+        <li><strong>Visual Basic.</strong> Only C# is formatted.</li>
+        <li><strong>Third-party analyzers.</strong> csfmt runs no analyzer assemblies. It names the analyzer diagnostics your configuration enables, and <code>--dotnet-fallback</code> hands them to <code>dotnet format analyzers</code>.</li>
+        <li><strong>Semantic code-style rules</strong> such as <code>var</code>, <code>this.</code>, <code>readonly</code> and pattern matching. csfmt names them; <code>--dotnet-fallback</code> runs <code>dotnet format style</code> on them.</li>
+        <li><strong>Build targets.</strong> Files that a target writes while a project loads are not checked (1 of the 37 solutions has one).</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="install" aria-labelledby="install-title">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2 id="install-title">Install.</h2>
+      <p>macOS, Linux and Windows. Then run <code>csfmt</code> wherever you ran <code>dotnet format</code>.</p>
+    </div>
+    <ul class="inst">
+      <li><span class="inst-l">macOS · Linux</span><div class="cmd"><code><span class="ps">$</span> curl -fsSL https://raw.githubusercontent.com/overjt/csfmt/main/scripts/install.sh | sh</code><button class="copy" type="button" data-copy>Copy</button></div></li>
+      <li><span class="inst-l">Windows</span><div class="cmd"><code><span class="ps">&gt;</span> irm https://raw.githubusercontent.com/overjt/csfmt/main/scripts/install.ps1 | iex</code><button class="copy" type="button" data-copy>Copy</button></div></li>
+      <li><span class="inst-l">.NET global tool</span><div class="cmd"><code><span class="ps">$</span> dotnet tool install -g Csfmt.Tool</code><button class="copy" type="button" data-copy>Copy</button></div></li>
+      <li><span class="inst-l">Homebrew</span><div class="cmd"><code><span class="ps">$</span> brew install overjt/tap/csfmt</code><button class="copy" type="button" data-copy>Copy</button></div></li>
+      <li><span class="inst-l">Cargo</span><div class="cmd"><code><span class="ps">$</span> cargo install --git https://github.com/overjt/csfmt csfmt-cli</code><button class="copy" type="button" data-copy>Copy</button></div></li>
+    </ul>
+    <div class="code code-verify">
+<pre><code><span class="ps">$</span> csfmt --version
+csfmt 0.1.4
+<span class="ps">$</span> csfmt whitespace MySolution.sln --verify-no-changes</code></pre>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-in">
+    <div class="foot-brand">
+      <img src="assets/icon-64.webp" width="24" height="24" alt="" loading="lazy">
+      <span>csfmt v0.1.4</span>
+    </div>
+    <ul class="foot-links">
+      <li><a href="https://github.com/overjt/csfmt">GitHub</a></li>
+      <li><a href="https://github.com/overjt/csfmt/blob/main/CHANGELOG.md">Changelog</a></li>
+      <li><a href="https://github.com/overjt/csfmt/blob/main/docs/BENCHMARKS.md">Benchmarks</a></li>
+      <li><a href="https://github.com/overjt/csfmt/releases">Releases</a></li>
+    </ul>
+    <p class="foot-legal">Dual-licensed <a href="https://github.com/overjt/csfmt/blob/main/LICENSE-MIT">MIT</a> OR <a href="https://github.com/overjt/csfmt/blob/main/LICENSE-APACHE">Apache-2.0</a>. Includes test data and code derived from Roslyn (MIT, .NET Foundation and Contributors): <a href="https://github.com/overjt/csfmt/blob/main/THIRD-PARTY-NOTICES.md">third-party notices</a>. Fonts: Mona Sans (as Csfmt Sans) and Martian Mono, <abbr title="SIL Open Font License">OFL</abbr>.</p>
+    <p class="foot-weight" data-weight hidden></p>
+  </div>
+</footer>
+
+<script type="application/json" id="race-data">[{"n":"Respawn","sln":"Respawn.sln","files":"37","c":14.0,"d":1900.0,"ct":"14 ms","dt":"1.9 s","x":"134","sdk":"10.0.401","dout":[],"cout":[],"dexit":0,"cexit":0},{"n":"Dapper","sln":"Dapper.slnx","files":"165","c":76.0,"d":5200.0,"ct":"76 ms","dt":"5.2 s","x":"68","sdk":"10.0.401","dout":["Warnings were encountered while loading the workspace. Set the verbosity option to the 'diagnostic' level to log warnings."],"cout":[],"dexit":0,"cexit":0},{"n":"Polly","sln":"Polly.slnx","files":"803","c":207.0,"d":8600.0,"ct":"207 ms","dt":"8.6 s","x":"42","sdk":"11.0.101","dout":[],"cout":[],"dexit":0,"cexit":0},{"n":"Serilog","sln":"Serilog.sln","files":"823","c":209.0,"d":24400.0,"ct":"209 ms","dt":"24.4 s","x":"117","sdk":"11.0.101","dout":["Warnings were encountered while loading the workspace. Set the verbosity option to the 'diagnostic' level to log warnings."],"cout":[],"dexit":0,"cexit":0},{"n":"Newtonsoft.Json","sln":"Src/Newtonsoft.Json.slnx","files":"951","c":204.0,"d":6200.0,"ct":"204 ms","dt":"6.2 s","x":"31","sdk":"10.0.401","dout":["Warnings were encountered while loading the workspace. Set the verbosity option to the 'diagnostic' level to log warnings."],"cout":[],"dexit":0,"cexit":0},{"n":"Refit","sln":"src/Refit.slnx","files":"1,626","c":1454.0,"d":28500.0,"ct":"1,454 ms","dt":"28.5 s","x":"20","sdk":"11.0.101","dout":["Warnings were encountered while loading the workspace. Set the verbosity option to the 'diagnostic' level to log warnings."],"cout":[],"dexit":0,"cexit":0},{"n":"xUnit","sln":"xunit.slnx","files":"1,671","c":438.0,"d":20700.0,"ct":"438 ms","dt":"20.7 s","x":"47","sdk":"11.0.101","dout":["Warnings were encountered while loading the workspace. Set the verbosity option to the 'diagnostic' level to log warnings."],"cout":[],"dexit":0,"cexit":0},{"n":"Quartz.NET","sln":"Quartz.slnx","files":"2,377","c":752.0,"d":19800.0,"ct":"752 ms","dt":"19.8 s","x":"26","sdk":"11.0.101","dout":["Could not format '…/src/Quartz.Examples.FSharp/Quartz.Examples.FSharp.fsproj'. Format currently supports only C# and Visual Basic projects."],"cout":[],"dexit":0,"cexit":0}]</script>
+</body>
+</html>
