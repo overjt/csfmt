@@ -6,7 +6,7 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 use crate::glob::GlobPattern;
-use crate::package_sources::{PackageItem, package_items};
+use crate::package_sources::{PackageFiles, PackageItem, package_items};
 use crate::symbols::{
     BuildInput, PropertyAssignment, evaluate_build, evaluate_conditions, negate_condition,
 };
@@ -952,6 +952,13 @@ impl ProjectEvaluator {
 /// conditions that hold for the build (an `Include` after a `Remove` adds the file back; a
 /// `Remove` in `Directory.Build.props` precedes the default glob and does not affect it).
 pub fn resolve_project_files(project: &mut ProjectInfo) -> Result<(), ProjectError> {
+    resolve_project_files_with(project, &mut PackageFiles::default())
+}
+
+fn resolve_project_files_with(
+    project: &mut ProjectInfo,
+    package_xml: &mut PackageFiles,
+) -> Result<(), ProjectError> {
     let mut default_files = Vec::new();
     if project.enable_default_compile_items && project.dir.is_dir() {
         let default_exclude_matchers: Vec<PathMatcher> = project
@@ -991,7 +998,7 @@ pub fn resolve_project_files(project: &mut ProjectInfo) -> Result<(), ProjectErr
     let mut all_files = BTreeSet::new();
     for build in &mut project.builds {
         let from_packages =
-            package_items(&project.path, &project.extensions_dir, project.sdk_style, &build.props);
+            package_items(&project.path, &project.extensions_dir, project.sdk_style, &build.props, package_xml);
         let mut files = BTreeSet::new();
         let mut package_files = BTreeSet::new();
         // The packages' items can go after the last step.
@@ -1351,6 +1358,7 @@ fn assemble_solution(
     let mut all_globals = BTreeSet::new();
     let mut warnings = Vec::new();
 
+    let mut package_xml = PackageFiles::default();
     for proj_path in project_paths {
         let mut info = match load_csproj(&proj_path) {
             Ok(info) => info,
@@ -1359,7 +1367,7 @@ fn assemble_solution(
                 continue;
             }
         };
-        resolve_project_files(&mut info)?;
+        resolve_project_files_with(&mut info, &mut package_xml)?;
         for f in &info.files {
             all_files.insert(f.clone());
         }
