@@ -1,5 +1,6 @@
-# Cloudflare Pages response headers. Format: https://developers.cloudflare.com/pages/configuration/headers/
-# Rules apply in order and repeated headers are joined, so narrower rules detach Cache-Control first.
+# Response headers for the static assets. Format: https://developers.cloudflare.com/workers/static-assets/headers/
+# Every matching rule applies, in alphabetical order of its path, and repeated headers are joined,
+# so narrower rules detach Cache-Control first.
 
 /*
   Cache-Control: public, max-age=0, must-revalidate
