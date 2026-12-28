@@ -1,7 +1,8 @@
 # csfmt website
 
 The public homepage of csfmt: one static page with no build step, no npm, no framework and no
-external requests. It is served by Cloudflare Pages from this folder.
+external requests. It is live at <https://csfmt.overjt.com/>, served from this folder by a Cloudflare
+Worker with static assets.
 
 | File | What |
 | --- | --- |
@@ -11,13 +12,15 @@ external requests. It is served by Cloudflare Pages from this folder.
 | `assets/fonts/` | Self-hosted subset WOFF2 fonts and their OFL licenses (see [Fonts](#fonts)). |
 | `assets/og.png` | The 1200×630 social image, rendered from `og-template.html`. |
 | `assets/icon-64.*`, `favicon-32.png`, `apple-touch-icon.png` | Resized from `../assets/icon.png`. |
-| `404.html` | Cloudflare Pages serves it for any missing URL. It is self-contained and links to `/`. |
-| `_headers` | Cache and security headers (Cloudflare Pages reads this file and does not serve it). |
-| `robots.txt` | Allows everything except the OG template. |
+| `404.html` | Cloudflare serves it for any missing URL (`not_found_handling` in `../wrangler.jsonc`). It is self-contained and links to `/`. |
+| `_headers` | Cache and security headers (Cloudflare reads this file and does not serve it). |
+| `.assetsignore` | Files that are not deployed: this README and the OG template. |
+| `robots.txt` | Allows everything. |
+| `../wrangler.jsonc` | The Worker's configuration, at the repository root. |
 
-All paths in the page are relative, so it also works from a subpath or a local file server.
-`404.html` is the one exception: Cloudflare serves it at whatever depth the missing URL has, so it
-loads nothing and links home with `/`.
+The page loads everything through relative paths, so it also works from a subpath or a local file
+server. Only the canonical and social-preview URLs in its `<head>` are absolute. `404.html` is served
+at whatever depth the missing URL has, so it loads nothing and links home with `/`.
 
 ## Preview locally
 
@@ -29,55 +32,59 @@ python3 -m http.server 8000 --directory site
 `python3 -m http.server` does not compress, so the transfer size it shows is larger than on Cloudflare
 (about 170 KB here, about 99 KB with compression).
 
-## Deploy on Cloudflare Pages
+## Deploy on Cloudflare Workers
 
-Checked against Cloudflare's docs on 2026-12-27. Cloudflare now suggests Workers Builds for new
-Git-connected apps, but Pages Git integration is still supported and documented. Because this
-folder is plain static files, a later move to Workers static assets is possible
-([migration guide](https://developers.cloudflare.com/workers/static-assets/migration-guides/migrate-from-pages/)).
+Checked against Cloudflare's docs on 2026-12-27.
 
-1. In the Cloudflare dashboard, open **Workers & Pages** and choose **Create application**. Use
-   the **Pages** option at the bottom ("Get started" or "Continue to Pages"), then **Import an
-   existing Git repository**.
-2. Choose GitHub, authorize the Cloudflare app for `overjt/csfmt`, select the repository, and
-   choose **Begin setup**.
-3. Under **Set up builds and deployments**:
-   - Project name: for example `csfmt`, which serves the site at `https://csfmt.pages.dev`.
-   - Production branch: `main`.
-   - Framework preset: **None**.
-   - Build command: leave it empty, or `exit 0` if the form requires one.
-   - Build output directory: `site`.
-   - Root directory (advanced): leave it empty, which means the repository root.
-4. **Save and Deploy**. Pull requests and other branches get preview deployments.
-5. Pushes that touch only Rust code should not redeploy the site. Open **Settings > Build >
-   Build watch paths** and set **Include paths** to `site/*`. In Cloudflare's syntax, `*` also
-   matches `/`, so this is the equivalent of `site/**`. Leave **Exclude paths** empty. Builds
-   still always run for a push with no file changes, with 3,000 or more changed files, or with 20
-   or more commits.
+The site is the Worker `csfmt`: static assets only, with no script. Workers Builds is connected to
+`overjt/csfmt` and deploys it on pushes to `main`. The settings live in two places:
 
-A Git-connected Pages project cannot be switched to Direct Upload later.
+- **`wrangler.jsonc`** at the repository root configures the Worker: the assets folder, the 404 page,
+  the custom domain, the workers.dev URL and logs. Change these in the file, not in the dashboard,
+  because the next deploy applies the file. `name` must match the Worker's name.
+- **Settings > Build** in the Worker's dashboard configures the builds. `wrangler.jsonc` cannot set these, so check that they are:
+  - Production branch: `main`.
+  - Build command: empty. There is nothing to build.
+  - Deploy command: `npx wrangler deploy` (the default), without `--assets` or `--name`, so that the
+    file decides.
+  - Root directory: the repository root, where `wrangler.jsonc` is.
+  - Build watch paths, **Include paths**: `site/*` and `wrangler.jsonc`, so that pushes that touch only
+    Rust code do not redeploy the site. `*` also matches `/`, so `site/*` covers subfolders. Leave
+    **Exclude paths** empty. A push with no file changes, with 3,000 or more changed files, or with 20
+    or more commits always builds.
 
-Docs: [Git integration](https://developers.cloudflare.com/pages/get-started/git-integration/),
-[build watch paths](https://developers.cloudflare.com/pages/configuration/build-watch-paths/),
-[headers](https://developers.cloudflare.com/pages/configuration/headers/),
-[serving pages](https://developers.cloudflare.com/pages/configuration/serving-pages/).
+To check the configuration and the list of deployed files without uploading anything:
 
-### Custom subdomain, later
+```sh
+WRANGLER_LOG=debug npx -y wrangler@latest deploy --dry-run
+```
 
-1. In the Pages project, open **Custom domains** and choose **Set up a custom domain**. Enter the
-   subdomain, for example `csfmt.example.com`, and choose **Continue**. Add it here before you
-   touch DNS; otherwise visitors get error 522.
-2. If the parent domain is a zone on the same Cloudflare account, Cloudflare creates the record.
-   If it is not, add a CNAME at the DNS provider: name `csfmt` (the subdomain), target
-   `<project>.pages.dev`. A subdomain does not need to be on Cloudflare; an apex domain does.
-3. Once the domain is live, set an absolute URL for social previews: in `index.html`, change
-   `og:image` and `twitter:image` from `assets/og.png` to `https://<domain>/assets/og.png`, and add
-   `<meta property="og:url" content="https://<domain>/">` and
-   `<link rel="canonical" href="https://<domain>/">`. Some crawlers (X/Twitter in particular)
-   ignore relative image URLs, so previews may be missing until this is done. You can also add
-   `Sitemap: https://<domain>/sitemap.xml` to `robots.txt` if you add a sitemap.
+Cloudflare Pages would also work, with `site` as the build output directory.
 
-Docs: [custom domains](https://developers.cloudflare.com/pages/configuration/custom-domains/).
+Docs: [static assets](https://developers.cloudflare.com/workers/static-assets/),
+[`.assetsignore`](https://developers.cloudflare.com/workers/static-assets/binding/#ignoring-assets),
+[404 page](https://developers.cloudflare.com/workers/static-assets/routing/static-site-generation/#custom-404-pages),
+[Wrangler configuration](https://developers.cloudflare.com/workers/wrangler/configuration/),
+[Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/),
+[build watch paths](https://developers.cloudflare.com/workers/ci-cd/builds/build-watch-paths/).
+
+### Domain
+
+`csfmt.overjt.com` is a Worker custom domain in the `overjt.com` zone, on the same Cloudflare account.
+Cloudflare manages its DNS record and certificate. <https://csfmt.overjt.workers.dev> also serves the
+site, because `wrangler.jsonc` sets `workers_dev` to `true`.
+
+To move the site to another domain:
+
+1. Change `routes` in `wrangler.jsonc`. The new domain's zone must be active on the same Cloudflare
+   account, and the hostname must not already have a CNAME record.
+2. In `index.html`, change the four absolute URLs: `canonical`, `og:url`, `og:image` and
+   `twitter:image`. The image URLs must stay absolute, because some crawlers ignore relative ones.
+3. Change the link in the repository's `README.md` and the URLs in this file.
+4. After the deploy, check **Settings > Domains & Routes** and remove the old domain if it is still
+   there.
+
+Docs: [custom domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/).
 
 ### Headers and caching
 
