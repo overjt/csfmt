@@ -42,16 +42,38 @@ The site is the Worker `csfmt`: static assets only, with no script. Workers Buil
 - **`wrangler.jsonc`** at the repository root configures the Worker: the assets folder, the 404 page,
   the custom domain, the workers.dev URL and logs. Change these in the file, not in the dashboard,
   because the next deploy applies the file. `name` must match the Worker's name.
-- **Settings > Build** in the Worker's dashboard configures the builds. `wrangler.jsonc` cannot set these, so check that they are:
-  - Production branch: `main`.
-  - Build command: empty. There is nothing to build.
-  - Deploy command: `npx wrangler deploy` (the default), without `--assets` or `--name`, so that the
-    file decides.
-  - Root directory: the repository root, where `wrangler.jsonc` is.
-  - Build watch paths, **Include paths**: `site/*` and `wrangler.jsonc`, so that pushes that touch only
-    Rust code do not redeploy the site. `*` also matches `/`, so `site/*` covers subfolders. Leave
-    **Exclude paths** empty. A push with no file changes, with 3,000 or more changed files, or with 20
-    or more commits always builds.
+- **Settings > Build** in the Worker's dashboard configures the builds. `wrangler.jsonc` cannot set these.
+
+| Build setting | Value |
+| --- | --- |
+| Production branch | `main` |
+| Build command | Empty: there is nothing to build. |
+| Deploy command | `npx wrangler deploy`, without `--assets` or `--name`, so that the file decides. |
+| Root directory | Empty (the repository root), because Workers Builds expects it to be the folder that holds `wrangler.jsonc`. |
+| Build watch paths | Include `site/*` and `wrangler.jsonc`; exclude nothing. |
+
+With those watch paths, pushes that touch only Rust code do not redeploy the site. `*` also matches `/`,
+so `site/*` covers subfolders. A push with no file changes, with 3,000 or more changed files, or with
+20 or more commits always builds.
+
+### Switching the dashboard to `wrangler.jsonc` (once)
+
+The Worker was first connected with root directory `/site/` and no configuration file. Change the
+dashboard **before** merging the pull request that adds `wrangler.jsonc`:
+
+1. In the Cloudflare dashboard, open **Workers & Pages**, select `csfmt`, and go to **Settings > Build**.
+2. Under **Build watch paths**, replace the include path `*` with `site/*` and `wrangler.jsonc`. Leave the
+   exclude paths empty. Save.
+3. Under **Build configuration**, clear **Root directory** (`/site/` becomes empty, or `/` if the form
+   requires a value). Leave the build command empty and the deploy command as `npx wrangler deploy`. Save.
+4. Merge the pull request soon after. Saving does not deploy: the new settings apply to the next build,
+   which is the merge. Until then `main` has no configuration file at its root, so do not push other
+   site changes or retry an old build.
+5. When the build finishes, check that <https://csfmt.overjt.com/nope> shows the 404 page and that
+   <https://csfmt.overjt.com/README.md> returns 404.
+
+If the merge happened first, make the same changes and then use **Retry build** on the merge's build in
+the build history. A retry uses the current settings.
 
 To check the configuration and the list of deployed files without uploading anything:
 
