@@ -66,7 +66,7 @@
     } else {
       var code = b.parentNode.querySelector("code").cloneNode(true);
       $$(".ps", code).forEach(function (p) { p.remove(); });
-      text = code.textContent.replace(/\u00a0/g, " ").trim(); /* &nbsp; keeps "| sh" together on screen, not in the shell */
+      text = code.textContent.replace(/\u00a0/g, " ").trim();
     }
     copyText(text, b);
   });

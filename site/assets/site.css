@@ -410,3 +410,4 @@ figcaption { border-top: 1px solid var(--line); padding: 16px 18px 18px; display
   .hero .get { order: 5; margin-top: 28px; }
 }
 .term::-webkit-scrollbar { display: none; }
+.nw { white-space: nowrap; }

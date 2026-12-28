@@ -23,8 +23,8 @@
 <link rel="preload" href="assets/fonts/csfmt-sans-expanded.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="assets/fonts/csfmt-sans.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="assets/fonts/martian-mono.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="assets/site.css?v=3">
-<script src="assets/site.js?v=3" defer></script>
+<link rel="stylesheet" href="assets/site.css?v=4">
+<script src="assets/site.js?v=4" defer></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -68,8 +68,8 @@
         <button role="tab" id="t-br" aria-controls="p-br" aria-selected="false" tabindex="-1">Homebrew</button>
         <button role="tab" id="t-cg" aria-controls="p-cg" aria-selected="false" tabindex="-1">Cargo</button>
       </div>
-      <div class="cmd" role="tabpanel" id="p-sh" aria-labelledby="t-sh"><code><span class="ps">$</span> curl -fsSL https://raw.githubusercontent.com/<wbr>overjt/<wbr>csfmt/<wbr>main/<wbr>scripts/<wbr>install.sh&nbsp;|&nbsp;sh</code><button class="copy" type="button" data-copy>Copy</button></div>
-      <div class="cmd" role="tabpanel" id="p-ps" aria-labelledby="t-ps" hidden><code><span class="ps">&gt;</span> irm https://raw.githubusercontent.com/<wbr>overjt/<wbr>csfmt/<wbr>main/<wbr>scripts/<wbr>install.ps1&nbsp;|&nbsp;iex</code><button class="copy" type="button" data-copy>Copy</button></div>
+      <div class="cmd" role="tabpanel" id="p-sh" aria-labelledby="t-sh"><code><span class="ps">$</span> curl -fsSL https://raw.githubusercontent.com/<wbr>overjt/<wbr>csfmt/<wbr>main/<wbr>scripts/<wbr><span class="nw">install.sh | sh</span></code><button class="copy" type="button" data-copy>Copy</button></div>
+      <div class="cmd" role="tabpanel" id="p-ps" aria-labelledby="t-ps" hidden><code><span class="ps">&gt;</span> irm https://raw.githubusercontent.com/<wbr>overjt/<wbr>csfmt/<wbr>main/<wbr>scripts/<wbr><span class="nw">install.ps1 | iex</span></code><button class="copy" type="button" data-copy>Copy</button></div>
       <div class="cmd" role="tabpanel" id="p-dn" aria-labelledby="t-dn" hidden><code><span class="ps">$</span> dotnet tool install -g Csfmt.Tool</code><button class="copy" type="button" data-copy>Copy</button></div>
       <div class="cmd" role="tabpanel" id="p-br" aria-labelledby="t-br" hidden><code><span class="ps">$</span> brew install overjt/tap/csfmt</code><button class="copy" type="button" data-copy>Copy</button></div>
       <div class="cmd" role="tabpanel" id="p-cg" aria-labelledby="t-cg" hidden><code><span class="ps">$</span> cargo install --git https://github.com/<wbr>overjt/<wbr>csfmt csfmt-cli</code><button class="copy" type="button" data-copy>Copy</button></div>
@@ -307,6 +307,7 @@
       <li><p class="big">99.96<span class="of">%</span></p><div><h3><code>style</code> with each repository's own <code>.editorconfig</code></h3><p>9,371 of 9,375 files on 20 repositories. The other 4 need <code>IDE0003</code>, a semantic rule that csfmt leaves to <code>--dotnet-fallback</code> by design.</p></div><div class="frac" style="--f:0.99957" aria-hidden="true"><span class="bar"><i class="ok"></i><i class="no"></i></span><span class="frac-l">4 left to <code>--dotnet-fallback</code></span></div></li>
       <li><p class="big">C# 1–15</p><div><h3>A lossless parser</h3><p>Every file of every corpus round-trips byte for byte through the syntax tree, C# 14 <code>extension</code> blocks and C# 15 unions included. Files with syntax errors are formatted around the errors, like dotnet format does.</p></div></li>
     </ol>
+    <p class="legend">Bars are true to scale; differences thinner than 3 px are drawn at 3 px.</p>
   </div>
 </section>
 
@@ -399,8 +400,8 @@ vim.lsp.enable("csfmt")</code></pre>
       <p>macOS, Linux and Windows. Then run <code>csfmt</code> wherever you ran <code>dotnet format</code>.</p>
     </div>
     <ul class="inst">
-      <li><span class="inst-l">macOS · Linux</span><div class="cmd"><code><span class="ps">$</span> curl -fsSL https://raw.githubusercontent.com/<wbr>overjt/<wbr>csfmt/<wbr>main/<wbr>scripts/<wbr>install.sh&nbsp;|&nbsp;sh</code><button class="copy" type="button" data-copy>Copy</button></div></li>
-      <li><span class="inst-l">Windows</span><div class="cmd"><code><span class="ps">&gt;</span> irm https://raw.githubusercontent.com/<wbr>overjt/<wbr>csfmt/<wbr>main/<wbr>scripts/<wbr>install.ps1&nbsp;|&nbsp;iex</code><button class="copy" type="button" data-copy>Copy</button></div></li>
+      <li><span class="inst-l">macOS · Linux</span><div class="cmd"><code><span class="ps">$</span> curl -fsSL https://raw.githubusercontent.com/<wbr>overjt/<wbr>csfmt/<wbr>main/<wbr>scripts/<wbr><span class="nw">install.sh | sh</span></code><button class="copy" type="button" data-copy>Copy</button></div></li>
+      <li><span class="inst-l">Windows</span><div class="cmd"><code><span class="ps">&gt;</span> irm https://raw.githubusercontent.com/<wbr>overjt/<wbr>csfmt/<wbr>main/<wbr>scripts/<wbr><span class="nw">install.ps1 | iex</span></code><button class="copy" type="button" data-copy>Copy</button></div></li>
       <li><span class="inst-l">.NET global tool</span><div class="cmd"><code><span class="ps">$</span> dotnet tool install -g Csfmt.Tool</code><button class="copy" type="button" data-copy>Copy</button></div></li>
       <li><span class="inst-l">Homebrew</span><div class="cmd"><code><span class="ps">$</span> brew install overjt/tap/csfmt</code><button class="copy" type="button" data-copy>Copy</button></div></li>
       <li><span class="inst-l">Cargo</span><div class="cmd"><code><span class="ps">$</span> cargo install --git https://github.com/<wbr>overjt/<wbr>csfmt csfmt-cli</code><button class="copy" type="button" data-copy>Copy</button></div></li>
