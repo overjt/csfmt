@@ -1,0 +1,25 @@
+{
+	// Deploys the landing page in site/ as a Cloudflare Worker with static assets only (no script).
+	// Workers Builds runs `npx wrangler deploy` on every push to main; see site/README.md.
+	"name": "csfmt",
+	"compatibility_date": "2026-12-17",
+	"assets": {
+		"directory": "./site",
+		// Serve site/404.html, with status 404, for any missing URL.
+		"not_found_handling": "404-page"
+	},
+	"routes": [
+		{ "pattern": "csfmt.overjt.com", "custom_domain": true }
+	],
+	// Declaring routes turns workers.dev off by default; keep https://csfmt.overjt.workers.dev working.
+	"workers_dev": true,
+	"observability": {
+		"enabled": true,
+		"logs": {
+			"enabled": true,
+			"head_sampling_rate": 1,
+			"persist": true,
+			"invocation_logs": true
+		}
+	}
+}
