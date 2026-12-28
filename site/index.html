@@ -23,8 +23,8 @@
 <link rel="preload" href="assets/fonts/csfmt-sans-expanded.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="assets/fonts/csfmt-sans.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="assets/fonts/martian-mono.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="assets/site.css?v=1">
-<script src="assets/site.js?v=1" defer></script>
+<link rel="stylesheet" href="assets/site.css?v=3">
+<script src="assets/site.js?v=3" defer></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -68,16 +68,16 @@
         <button role="tab" id="t-br" aria-controls="p-br" aria-selected="false" tabindex="-1">Homebrew</button>
         <button role="tab" id="t-cg" aria-controls="p-cg" aria-selected="false" tabindex="-1">Cargo</button>
       </div>
-      <div class="cmd" role="tabpanel" id="p-sh" aria-labelledby="t-sh"><code><span class="ps">$</span> curl -fsSL https://raw.githubusercontent.com/overjt/csfmt/main/scripts/install.sh | sh</code><button class="copy" type="button" data-copy>Copy</button></div>
-      <div class="cmd" role="tabpanel" id="p-ps" aria-labelledby="t-ps" hidden><code><span class="ps">&gt;</span> irm https://raw.githubusercontent.com/overjt/csfmt/main/scripts/install.ps1 | iex</code><button class="copy" type="button" data-copy>Copy</button></div>
+      <div class="cmd" role="tabpanel" id="p-sh" aria-labelledby="t-sh"><code><span class="ps">$</span> curl -fsSL https://raw.githubusercontent.com/<wbr>overjt/<wbr>csfmt/<wbr>main/<wbr>scripts/<wbr>install.sh&nbsp;|&nbsp;sh</code><button class="copy" type="button" data-copy>Copy</button></div>
+      <div class="cmd" role="tabpanel" id="p-ps" aria-labelledby="t-ps" hidden><code><span class="ps">&gt;</span> irm https://raw.githubusercontent.com/<wbr>overjt/<wbr>csfmt/<wbr>main/<wbr>scripts/<wbr>install.ps1&nbsp;|&nbsp;iex</code><button class="copy" type="button" data-copy>Copy</button></div>
       <div class="cmd" role="tabpanel" id="p-dn" aria-labelledby="t-dn" hidden><code><span class="ps">$</span> dotnet tool install -g Csfmt.Tool</code><button class="copy" type="button" data-copy>Copy</button></div>
       <div class="cmd" role="tabpanel" id="p-br" aria-labelledby="t-br" hidden><code><span class="ps">$</span> brew install overjt/tap/csfmt</code><button class="copy" type="button" data-copy>Copy</button></div>
-      <div class="cmd" role="tabpanel" id="p-cg" aria-labelledby="t-cg" hidden><code><span class="ps">$</span> cargo install --git https://github.com/overjt/csfmt csfmt-cli</code><button class="copy" type="button" data-copy>Copy</button></div>
+      <div class="cmd" role="tabpanel" id="p-cg" aria-labelledby="t-cg" hidden><code><span class="ps">$</span> cargo install --git https://github.com/<wbr>overjt/<wbr>csfmt csfmt-cli</code><button class="copy" type="button" data-copy>Copy</button></div>
       <p class="get-note">The install scripts verify the release's SHA-256 checksum. <a href="https://github.com/overjt/csfmt/releases">v0.1.4 release notes</a></p>
     </div>
   </div>
 
-  <div class="wrap">
+  <div class="wrap race-wrap">
     <figure class="race" id="race" aria-labelledby="race-cap">
       <div class="race-top">
         <div class="sol" role="tablist" aria-label="Solution to race" data-sol></div>
@@ -256,7 +256,7 @@
             <thead role="rowgroup"><tr role="row">
               <th role="columnheader" scope="col" class="r-name">Solution</th>
               <th role="columnheader" scope="col" class="r-bars"><span class="vh">Bars</span>
-                <span class="axis axis-lin" aria-hidden="true"><i style="--p:0">0</i><i style="--p:.33333">400</i><i style="--p:.66667">800</i><i style="--p:1">1,200 MiB</i></span>
+                <span class="axis axis-lin" aria-hidden="true"><i style="--p:0">0</i><i style="--p:.41667">500</i><i style="--p:.83333">1,000</i></span>
               </th>
               <th role="columnheader" scope="col" class="r-t r-tc">csfmt</th>
               <th role="columnheader" scope="col" class="r-t r-td">dotnet format</th>
@@ -270,7 +270,7 @@
 <tr role="row" style="--c:0.06917;--d:0.95583"><th role="rowheader" scope="row" class="r-name">Quartz.NET<span class="r-files">2,377 files</span></th><td role="cell" class="r-bars" aria-hidden="true"><i class="b b-d"></i><i class="b b-c"></i></td><td role="cell" class="r-t r-tc">83 MiB</td><td role="cell" class="r-t r-td">1,147 MiB</td><td role="cell" class="r-x">14×</td></tr>
             </tbody>
           </table>
-          <p class="legend">Whole solutions, linear scale. In <code>--folder</code> mode: Serilog 29 MiB against 270 MiB, EF Core 407 MiB against 1,901 MiB.</p>
+          <p class="legend">Whole solutions, MiB, linear scale. In <code>--folder</code> mode: Serilog 29 MiB against 270 MiB, EF Core 407 MiB against 1,901 MiB.</p>
         </div>
       </div>
     </div>
@@ -301,10 +301,10 @@
       <p>A file counts only if both outputs are identical byte for byte, line endings, BOM and trailing whitespace included.</p>
     </div>
     <ol class="ledger">
-      <li><p class="big">23,922<span class="of">/ 23,922</span></p><div><h3>Every <code>.cs</code> file of 37 whole solutions</h3><p>Identical to <code>dotnet format whitespace &lt;solution&gt;</code>, which changed 6,573 of them. 36 of the 37 trees match in every file; the 37th differs only in Visual Basic files. In-sample.</p></div></li>
-      <li><p class="big">150,915<span class="of">/ 150,916</span></p><div><h3>Files in <code>whitespace --folder</code> across 102 repositories</h3><p>One known difference: a MessagePack file that ends in a lone carriage return. Lone <code>\r</code> line endings are out of scope.</p></div></li>
-      <li><p class="big">99.82<span class="of">%</span></p><div><h3>First run on 92 repositories never used before</h3><p>The out-of-sample number: 138,335 of 138,581 files matched before any fix for them. The differences were then fixed.</p></div></li>
-      <li><p class="big">99.96<span class="of">%</span></p><div><h3><code>style</code> with each repository's own <code>.editorconfig</code></h3><p>9,371 of 9,375 files on 20 repositories. The other 4 need <code>IDE0003</code>, a semantic rule that csfmt leaves to <code>--dotnet-fallback</code> by design.</p></div></li>
+      <li><p class="big">23,922<span class="of">/ 23,922</span></p><div><h3>Every <code>.cs</code> file of 37 whole solutions</h3><p>Identical to <code>dotnet format whitespace &lt;solution&gt;</code>, which changed 6,573 of them. 36 of the 37 trees match in every file; the 37th differs only in Visual Basic files. In-sample.</p></div><div class="frac" style="--f:1" aria-hidden="true"><span class="bar"><i class="ok"></i></span><span class="frac-l">23,922 identical, 0 differ</span></div></li>
+      <li><p class="big">150,915<span class="of">/ 150,916</span></p><div><h3>Files in <code>whitespace --folder</code> across 102 repositories</h3><p>One known difference: a MessagePack file that ends in a lone carriage return. Lone <code>\r</code> line endings are out of scope.</p></div><div class="frac" style="--f:0.999993" aria-hidden="true"><span class="bar"><i class="ok"></i><i class="no"></i></span><span class="frac-l">1 file differs</span></div></li>
+      <li><p class="big">99.82<span class="of">%</span></p><div><h3>First run on 92 repositories never used before</h3><p>The out-of-sample number: 138,335 of 138,581 files matched before any fix for them. The differences were then fixed.</p></div><div class="frac" style="--f:0.99822" aria-hidden="true"><span class="bar"><i class="ok"></i><i class="no"></i></span><span class="frac-l">246 differed on the first run</span></div></li>
+      <li><p class="big">99.96<span class="of">%</span></p><div><h3><code>style</code> with each repository's own <code>.editorconfig</code></h3><p>9,371 of 9,375 files on 20 repositories. The other 4 need <code>IDE0003</code>, a semantic rule that csfmt leaves to <code>--dotnet-fallback</code> by design.</p></div><div class="frac" style="--f:0.99957" aria-hidden="true"><span class="bar"><i class="ok"></i><i class="no"></i></span><span class="frac-l">4 left to <code>--dotnet-fallback</code></span></div></li>
       <li><p class="big">C# 1–15</p><div><h3>A lossless parser</h3><p>Every file of every corpus round-trips byte for byte through the syntax tree, C# 14 <code>extension</code> blocks and C# 15 unions included. Files with syntax errors are formatted around the errors, like dotnet format does.</p></div></li>
     </ol>
   </div>
@@ -399,11 +399,11 @@ vim.lsp.enable("csfmt")</code></pre>
       <p>macOS, Linux and Windows. Then run <code>csfmt</code> wherever you ran <code>dotnet format</code>.</p>
     </div>
     <ul class="inst">
-      <li><span class="inst-l">macOS · Linux</span><div class="cmd"><code><span class="ps">$</span> curl -fsSL https://raw.githubusercontent.com/overjt/csfmt/main/scripts/install.sh | sh</code><button class="copy" type="button" data-copy>Copy</button></div></li>
-      <li><span class="inst-l">Windows</span><div class="cmd"><code><span class="ps">&gt;</span> irm https://raw.githubusercontent.com/overjt/csfmt/main/scripts/install.ps1 | iex</code><button class="copy" type="button" data-copy>Copy</button></div></li>
+      <li><span class="inst-l">macOS · Linux</span><div class="cmd"><code><span class="ps">$</span> curl -fsSL https://raw.githubusercontent.com/<wbr>overjt/<wbr>csfmt/<wbr>main/<wbr>scripts/<wbr>install.sh&nbsp;|&nbsp;sh</code><button class="copy" type="button" data-copy>Copy</button></div></li>
+      <li><span class="inst-l">Windows</span><div class="cmd"><code><span class="ps">&gt;</span> irm https://raw.githubusercontent.com/<wbr>overjt/<wbr>csfmt/<wbr>main/<wbr>scripts/<wbr>install.ps1&nbsp;|&nbsp;iex</code><button class="copy" type="button" data-copy>Copy</button></div></li>
       <li><span class="inst-l">.NET global tool</span><div class="cmd"><code><span class="ps">$</span> dotnet tool install -g Csfmt.Tool</code><button class="copy" type="button" data-copy>Copy</button></div></li>
       <li><span class="inst-l">Homebrew</span><div class="cmd"><code><span class="ps">$</span> brew install overjt/tap/csfmt</code><button class="copy" type="button" data-copy>Copy</button></div></li>
-      <li><span class="inst-l">Cargo</span><div class="cmd"><code><span class="ps">$</span> cargo install --git https://github.com/overjt/csfmt csfmt-cli</code><button class="copy" type="button" data-copy>Copy</button></div></li>
+      <li><span class="inst-l">Cargo</span><div class="cmd"><code><span class="ps">$</span> cargo install --git https://github.com/<wbr>overjt/<wbr>csfmt csfmt-cli</code><button class="copy" type="button" data-copy>Copy</button></div></li>
     </ul>
     <div class="code code-verify">
 <pre><code><span class="ps">$</span> csfmt --version

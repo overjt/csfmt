@@ -66,7 +66,7 @@
     } else {
       var code = b.parentNode.querySelector("code").cloneNode(true);
       $$(".ps", code).forEach(function (p) { p.remove(); });
-      text = code.textContent.trim();
+      text = code.textContent.replace(/\u00a0/g, " ").trim(); /* &nbsp; keeps "| sh" together on screen, not in the shell */
     }
     copyText(text, b);
   });
@@ -93,7 +93,25 @@
     b.setAttribute("aria-label", s.n + ", " + s.files + " files");
     solList.appendChild(b);
   });
-  var sols = tablist(solList, function (tab) { load(data[+tab.dataset.i]); run(); });
+  var sols = tablist(solList, function (tab) { show(tab); load(data[+tab.dataset.i]); run(); });
+  function fades() {
+    var max = solList.scrollWidth - solList.clientWidth;
+    solList.classList.toggle("fade-l", solList.scrollLeft > 2);
+    solList.classList.toggle("fade-r", solList.scrollLeft < max - 2);
+  }
+  function show(tab) { /* keep the selected solution visible in the strip, without scrolling the page */
+    var l = tab.offsetLeft, r = l + tab.offsetWidth, v = solList.scrollLeft, w = solList.clientWidth;
+    if (l < v + 8) solList.scrollLeft = l - 8;
+    else if (r > v + w - 28) solList.scrollLeft = r - w + 28;
+    fades();
+  }
+  solList.addEventListener("scroll", fades, { passive: true });
+  window.addEventListener("resize", fades);
+  requestAnimationFrame(function () {
+    solList.style.scrollBehavior = "auto";
+    show(solList.querySelector("[aria-selected=true]"));
+    solList.style.scrollBehavior = "";
+  });
 
   function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
   function dir(s) { return "~/" + s.n; }
@@ -231,15 +249,17 @@
       var nav = performance.getEntriesByType("navigation")[0];
       if (!nav) return;
       var res = performance.getEntriesByType("resource");
-      var wire = nav.transferSize || 0, body = nav.encodedBodySize || 0, ext = 0;
+      var wire = nav.transferSize || 0, ext = 0;
       res.forEach(function (r) {
-        wire += r.transferSize || 0; body += r.encodedBodySize || 0;
+        wire += r.transferSize || 0;
         if (r.name.indexOf(location.origin) !== 0 && location.protocol !== "file:") ext++;
       });
       var kb = function (b) { return Math.round(b / 1024) + " KB"; };
       var parts = [];
-      if (wire > 0) parts.push("This page took <b>" + kb(wire) + "</b> over the wire");
-      else if (body > 0) parts.push("This page weighs <b>" + kb(body) + "</b>, compressed (loaded from cache this time)");
+      /* A cached or revalidated response reports only its headers (or nothing) as transferSize. */
+      /* Only a visit that fetched every file from the network can state its own weight truthfully. */
+      var fresh = [nav].concat(res).every(function (r) { return r.transferSize > 0 && r.transferSize >= (r.encodedBodySize || 0); });
+      if (fresh) parts.push("This visit took <b>" + kb(wire) + "</b> over the wire");
       if (!parts.length) return;
       if (nav.domContentLoadedEventEnd > 0) parts.push("was ready in <b>" + Math.round(nav.domContentLoadedEventEnd) + " ms</b>");
       parts.push(ext === 0 ? "and made no third-party requests." : "and made " + ext + " third-party requests.");

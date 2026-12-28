@@ -6,6 +6,7 @@ external requests. It is served by Cloudflare Pages from this folder.
 | File | What |
 | --- | --- |
 | `index.html` | The page. Every number is written into the markup (see [Where the numbers come from](#where-the-numbers-come-from)). |
+| `og-template.html` | The source of `assets/og.png` (`noindex`). |
 | `assets/site.css`, `assets/site.js` | Styles, plus the vanilla JS for the race, tabs, copy buttons and chart controls. `index.html` requests them as `?v=N`. |
 | `assets/fonts/` | Self-hosted subset WOFF2 fonts and their OFL licenses (see [Fonts](#fonts)). |
 | `assets/og.png` | The 1200×630 social image, rendered from `og-template.html`. |
@@ -26,7 +27,7 @@ python3 -m http.server 8000 --directory site
 ```
 
 `python3 -m http.server` does not compress, so the transfer size it shows is larger than on Cloudflare
-(about 170 KB here, about 98 KB with compression).
+(about 170 KB here, about 99 KB with compression).
 
 ## Deploy on Cloudflare Pages
 
@@ -165,4 +166,4 @@ At 375, 768 and 1440 px: no horizontal overflow, keyboard use of every control (
 and End in the tablists), visible focus, and `prefers-reduced-motion` (the race shows its final
 state and plays only on Replay). Lighthouse 12, served with gzip on 2026-12-27: 100 in
 performance, accessibility, best practices and SEO, on both mobile and desktop. CLS was 0 on
-mobile and 0.001 on desktop, and the page transferred 98 KiB.
+both, and the page transferred 99 KiB.
