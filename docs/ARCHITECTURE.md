@@ -92,7 +92,9 @@ flowchart LR
 5. **`csfmt-metadata`** — PE32/PE32+ ECMA-335 reader for referenced assemblies.
 6. **`csfmt-sema`** — hybrid `.cs` + `.dll` symbol index: partial types, `var` inference, unused
    `using` detection (`IDE0005`, aware of extension methods and XML `cref`s), definition,
-   references and hover.
+   references and hover. A `using` is only unused when csfmt knows all it could be used for: every
+   reference of the project was found (reference packs per target framework, packages, projects)
+   and every name in the file is declared in one of them or in the sources. Otherwise it stays.
 7. **`csfmt-lsp`** — JSON-RPC 2.0 server: diagnostics, minimal-edit document and range
    formatting, code actions, definition, references, hover and document symbols. Malformed
    messages get a parse error and the session continues.
