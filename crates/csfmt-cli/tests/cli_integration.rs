@@ -1956,3 +1956,134 @@ fn sources_added_by_nuget_packages_are_formatted_like_dotnet_format() {
     let out = run_csfmt(&["whitespace", project, "--no-restore", "--verify-no-changes"]);
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
 }
+
+const IDE0005_EDITORCONFIG: &str = "root = true\n[*.cs]\ndotnet_diagnostic.IDE0005.severity = warning\n";
+
+/// Runs `csfmt style` with IDE0005 on `project`; returns `file` afterwards.
+fn remove_unused_usings(dir: &TempDir, project: &str, file: &str) -> String {
+    let project = dir.path().join(project);
+    let out = run_csfmt(&["style", project.to_str().unwrap(), "--no-restore"]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    fs::read_to_string(dir.path().join(file)).unwrap()
+}
+
+fn sdk_project(sdk: &str, tfm: &str, items: &str) -> String {
+    format!(
+        "<Project Sdk=\"{sdk}\">\n  <PropertyGroup><TargetFramework>{tfm}</TargetFramework></PropertyGroup>\n  \
+         <ItemGroup>{items}</ItemGroup>\n</Project>\n"
+    )
+}
+
+/// `using Microsoft.AspNetCore.SignalR;` is only resolvable through the ASP.NET Core pack.
+const HUB: &str = "using System.Text;\nusing Microsoft.AspNetCore.SignalR;\n\nnamespace Small;\n\npublic class ChatHub : Hub\n{\n}\n";
+
+/// A target framework whose .NET and ASP.NET Core reference packs are installed.
+fn framework_with_aspnetcore_pack() -> Option<String> {
+    let packs = csfmt_config::find_dotnet_sdk_root()?.join("packs");
+    let has = |pack: &str, tfm: &str| {
+        fs::read_dir(packs.join(pack)).is_ok_and(|mut dirs| {
+            dirs.any(|dir| dir.is_ok_and(|dir| dir.path().join("ref").join(tfm).is_dir()))
+        })
+    };
+    (8..=12)
+        .map(|major| format!("net{major}.0"))
+        .find(|tfm| has("Microsoft.NETCore.App.Ref", tfm) && has("Microsoft.AspNetCore.App.Ref", tfm))
+}
+
+#[test]
+fn ide0005_sees_the_framework_references_of_the_project_sdk() {
+    let Some(tfm) = framework_with_aspnetcore_pack() else {
+        return;
+    };
+    for (sdk, items) in [
+        ("Microsoft.NET.Sdk.Web", ""),
+        ("Microsoft.NET.Sdk", "<FrameworkReference Include=\"Microsoft.AspNetCore.App\" />"),
+    ] {
+        let dir = TempDir::new("ide0005_web");
+        dir.write(".editorconfig", IDE0005_EDITORCONFIG);
+        dir.write("Small.csproj", &sdk_project(sdk, &tfm, items));
+        dir.write("ChatHub.cs", HUB);
+        let after = remove_unused_usings(&dir, "Small.csproj", "ChatHub.cs");
+        assert_eq!(after, HUB.replace("using System.Text;\n", ""), "{sdk}");
+    }
+}
+
+#[test]
+fn ide0005_keeps_every_using_of_a_project_with_unknown_references() {
+    let package = "<PackageReference Include=\"Some.Package\" Version=\"1.0.0\" />";
+    let assets = |tfm: &str, package: &str| {
+        format!(
+            r#"{{"version": 3,
+  "targets": {{"{tfm}": {{"{package}/1.0.0": {{"type": "package", "compile": {{"lib/{tfm}/{package}.dll": {{}}}}}}}}}},
+  "libraries": {{"{package}/1.0.0": {{"type": "package", "path": "{package}/1.0.0"}}}},
+  "packageFolders": {{"/nowhere/packages/": {{}}}},
+  "project": {{"frameworks": {{"{tfm}": {{"dependencies": {{"{package}": {{}}}},
+    "frameworkReferences": {{"Microsoft.NETCore.App": {{}}}}}}}}}}}}"#
+        )
+    };
+    let cases = [
+        // No reference pack for that framework.
+        ("missing pack", sdk_project("Microsoft.NET.Sdk.Web", "net5.0", ""), None),
+        ("not restored", sdk_project("Microsoft.NET.Sdk", "net10.0", package), None),
+        ("missing package", sdk_project("Microsoft.NET.Sdk", "net10.0", package), Some(assets("net10.0", "some.package"))),
+        ("restored for another framework", sdk_project("Microsoft.NET.Sdk", "net10.0", ""), Some(assets("net8.0", "some.package"))),
+        ("missing assembly", sdk_project("Microsoft.NET.Sdk", "net10.0", "<Reference Include=\"X\"><HintPath>lib/X.dll</HintPath></Reference>"), None),
+        ("missing project", sdk_project("Microsoft.NET.Sdk", "net10.0", "<ProjectReference Include=\"../Gone/Gone.csproj\" />"), None),
+    ];
+    for (name, project, assets) in cases {
+        let dir = TempDir::new("ide0005_unresolved");
+        dir.write(".editorconfig", IDE0005_EDITORCONFIG);
+        dir.write("Small.csproj", &project);
+        if let Some(assets) = assets {
+            dir.write("obj/project.assets.json", &assets);
+        }
+        // Every name of the file is known, and the namespace is declared in the project.
+        dir.write("Unused.cs", "namespace Small.Unused;\n\npublic class Ghost { }\n");
+        let source = "using Small.Unused;\n\nnamespace Small;\n\npublic class A { }\n";
+        dir.write("A.cs", source);
+        assert_eq!(remove_unused_usings(&dir, "Small.csproj", "A.cs"), source, "{name}");
+    }
+}
+
+#[test]
+fn ide0005_reads_the_sources_of_projects_outside_the_workspace() {
+    let Some(tfm) = framework_with_aspnetcore_pack() else {
+        return;
+    };
+    let dir = TempDir::new("ide0005_projref");
+    dir.write(".editorconfig", IDE0005_EDITORCONFIG);
+    dir.write("Lib/Lib.csproj", &sdk_project("Microsoft.NET.Sdk", &tfm, ""));
+    dir.write("Lib/Lib.cs", "namespace Lib { public class Thing { } }\nnamespace Lib.Un { public class Un { } }\n");
+    let reference = "<ProjectReference Include=\"..\\Lib\\Lib.csproj\" />";
+    dir.write("App/App.csproj", &sdk_project("Microsoft.NET.Sdk", &tfm, reference));
+    dir.write("App/A.cs", "using Lib;\nusing Lib.Un;\n\nnamespace App;\n\npublic class A\n{\n    public Thing X;\n}\n");
+    let after = remove_unused_usings(&dir, "App/App.csproj", "App/A.cs");
+    assert_eq!(after, "using Lib;\n\nnamespace App;\n\npublic class A\n{\n    public Thing X;\n}\n");
+}
+
+#[test]
+fn ide0005_keeps_usings_of_implicitly_called_extension_methods() {
+    let cases = [
+        (
+            "public static System.Collections.Generic.IEnumerator<int> GetEnumerator(this T t) => null;",
+            "foreach (var x in t) { }",
+        ),
+        ("public static void Deconstruct(this T t, out int a, out int b) { a = b = 0; }", "var (a, b) = t;"),
+        ("public static void Deconstruct(this T t, out int a, out int b) { a = b = 0; }", "_ = t is (1, 2);"),
+        ("extension(T t) { public int Size => 1; }", "_ = t.Size;"),
+        ("extension(T) { public static T operator +(T a, T b) => a; }", "_ = t + t;"),
+    ];
+    for (extension, statement) in cases {
+        let dir = TempDir::new("ide0005_implicit");
+        dir.write(".editorconfig", IDE0005_EDITORCONFIG);
+        dir.write("T.cs", "namespace Small;\n\npublic class T { }\n");
+        dir.write("E.cs", &format!("namespace Ext;\n\npublic static class E\n{{\n    {extension}\n}}\n"));
+        let source = format!(
+            "using Ext;\n\nnamespace Small;\n\npublic class A\n{{\n    public void M(T t)\n    {{\n        {statement}\n    }}\n}}\n"
+        );
+        let file = dir.write("A.cs", &source);
+        let out = run_csfmt(&["style", dir.path().to_str().unwrap(), "--folder"]);
+        assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(fs::read_to_string(&file).unwrap(), source, "{statement}");
+    }
+}
