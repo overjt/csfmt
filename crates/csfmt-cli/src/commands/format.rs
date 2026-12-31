@@ -10,8 +10,8 @@ use std::time::Instant;
 
 use csfmt_config::{
     AccessibilityModifierPreference, Charset, DiskConfigFs, EditorConfigCache, EndOfLine,
-    ExpressionBodyPreference, FormatOptions, NamespaceDeclarationPreference, Severity,
-    UsingDirectivePlacement,
+    ExpressionBodyPreference, FormatOptions, NamespaceDeclarationPreference, ProjectNames, Severity,
+    UsingDirectivePlacement, WorkspaceDiscovery,
 };
 use csfmt_format::{
     APPLIED_CODE_STYLE_RULES, FormatMode, FormatResult, format_razor_str, format_str_with_mode, is_generated_file_name, unified_diff,
@@ -31,7 +31,7 @@ const PLATFORM_NEWLINE: &str = if cfg!(windows) { "\r\n" } else { "\n" };
 
 use crate::parallel::{catch_panic, effective_jobs, parallel_map};
 use crate::source_io::{SourceText, encode, read_source, target_encoding, write_atomic};
-use crate::util::{IndexOptions, absolutize_for_config, build_index};
+use crate::util::{IndexOptions, absolutize_for_config, build_index, load_project_names};
 use crate::walker::{DiscoveredFile, ProjectBuildFiles, discover_format_files, is_razor_file};
 use crate::workspace;
 
@@ -157,6 +157,8 @@ struct WorkItem {
     uri: String,
     /// The accessibility of the partial types of the file's project build (IDE0040).
     partial_types: Option<PartialTypeMap>,
+    /// What the file's project build declares and references (IDE0065), if the file needs it.
+    project_names: Option<Arc<ProjectNames>>,
 }
 
 /// Partial type (qualified name with arities) -> the accessibility keywords a part states.
@@ -210,6 +212,56 @@ fn partial_type_maps(
         maps.insert(key, Arc::new(map));
     }
     maps
+}
+
+/// `csfmt style`: IDE0065's fix writes the full name of what a moved `using` names, which another
+/// file, project or assembly may declare. For each of `files`, what its project build sees, if the
+/// file has such a `using`; read before any file is rewritten.
+fn project_names_of(
+    files: &[DiscoveredFile],
+    discoveries: &[WorkspaceDiscovery],
+    jobs: usize,
+    config_cache: &EditorConfigCache,
+    args: &FormatArgs,
+) -> Vec<Option<Arc<ProjectNames>>> {
+    if !args.auto_refs {
+        return vec![None; files.len()];
+    }
+    let needed = parallel_map(files, jobs, |f| {
+        let build = f.project_build.as_ref()?;
+        let mut opts = config_cache.resolve_options_with_globals(
+            &absolutize_for_config(&f.path),
+            &f.global_configs,
+            &DiskConfigFs,
+        );
+        configure_fix_options(&mut opts, args.severity, &args.diagnostics, &args.exclude_diagnostics);
+        // Unset, the option has Roslyn's default (`outside_namespace`).
+        let mut opts = opts.with_roslyn_style_defaults();
+        if opts.using_directive_placement == UsingDirectivePlacement::InsideNamespace
+            || opts.is_rule_disabled("IDE0065", Some("csharp_using_directive_placement"))
+        {
+            return None;
+        }
+        opts.preprocessor_symbols = Some(build.preprocessor_symbols.iter().chain(&args.define).cloned().collect());
+        opts.language_version = f.language_version;
+        opts.suppressed_diagnostics = f.suppressed_diagnostics.clone();
+        let source = read_source(&f.path).ok()?;
+        csfmt_format::needs_project_names(&source.text, &opts).then(|| Arc::clone(build))
+    });
+    let mut loaded: HashMap<*const ProjectBuildFiles, Option<Arc<ProjectNames>>> = HashMap::new();
+    let mut names_of = |file: &DiscoveredFile, build: Arc<ProjectBuildFiles>| {
+        loaded
+            .entry(Arc::as_ptr(&build))
+            .or_insert_with(|| {
+                let path = file.project_path.as_ref()?;
+                let mut project = discoveries.iter().flat_map(|d| &d.projects).find(|p| &p.path == path)?.clone();
+                // The document is fixed as this build compiles it, whatever the others reference.
+                project.builds.retain(|b| b.preprocessor_symbols == build.preprocessor_symbols);
+                load_project_names(project, &build.files, &build.preprocessor_symbols, jobs, args.verbosity).map(Arc::new)
+            })
+            .clone()
+    };
+    files.iter().zip(needed).map(|(file, build)| names_of(file, build?)).collect()
 }
 
 /// The csfmt format mode of a command, and whether the whitespace formatters run first.
@@ -426,6 +478,7 @@ pub fn run(mut args: FormatArgs) -> ExitCode {
                     file,
                     preloaded: Some(res),
                     partial_types: None,
+                    project_names: None,
                 })
                 .collect();
 
@@ -441,6 +494,7 @@ pub fn run(mut args: FormatArgs) -> ExitCode {
                         preloaded: None,
                         uri,
                         partial_types: None,
+                        project_names: None,
                     }
                 })
                 .collect();
@@ -451,7 +505,9 @@ pub fn run(mut args: FormatArgs) -> ExitCode {
     if mode == FormatMode::CodeStyle {
         let files: Vec<DiscoveredFile> = work_items.iter().map(|i| i.file.clone()).collect();
         let maps = partial_type_maps(&files, jobs, &config_cache, &args);
-        for item in &mut work_items {
+        let names = project_names_of(&files, &scan.discoveries, jobs, &config_cache, &args);
+        for (item, names) in work_items.iter_mut().zip(names) {
+            item.project_names = names;
             item.partial_types = item
                 .file
                 .project_build
@@ -977,6 +1033,7 @@ fn process_file(
     options.language_version = item.file.language_version;
     options.suppressed_diagnostics = item.file.suppressed_diagnostics.clone();
     options.partial_type_accessibility = item.partial_types.clone();
+    options.project_names = item.project_names.clone();
     options.rewritten_whitespace_newline = Some(PLATFORM_NEWLINE);
     if settings.include_generated {
         options.generated_code = Some(false);

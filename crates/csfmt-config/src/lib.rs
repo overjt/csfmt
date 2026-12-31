@@ -35,6 +35,7 @@ pub use naming::{
     SymbolKind, SymbolModifier,
 };
 pub use options::{
+    NameBinding, ProjectNames,
     AccessibilityModifierPreference, BinaryOperatorSpacing, Charset, DEFAULT_MODIFIER_ORDER,
     DeclarationStatementSpacing, EndOfLine, ExpressionBodyPreference, FormatOptions, IndentStyle,
     LabelIndentation, NamespaceDeclarationPreference, NewLineBeforeOpenBrace, ParenthesesSpacing,

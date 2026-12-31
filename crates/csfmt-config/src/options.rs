@@ -1,7 +1,7 @@
 //! Typed `.editorconfig` formatting and syntactic style options for C#
 //! (`dotnet format` whitespace / IDE0055, `using` directives, and syntactic style rules).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use crate::roslyn_rules::{ROSLYN_RULES, RoslynRule};
 use std::sync::LazyLock;
@@ -483,6 +483,58 @@ pub struct FormatOptions {
     /// writes it, to its keywords). IDE0040's fix gives a partial type part without one the
     /// accessibility of the merged symbol. `None` when the project's files are not known.
     pub partial_type_accessibility: Option<std::sync::Arc<BTreeMap<String, String>>>,
+    /// The names the owning project's compilation declares, for the files whose misplaced `using`s
+    /// (IDE0065) hold names that nothing in the file explains. `None` when the file needs none, or
+    /// when the project has a reference csfmt does not know.
+    pub project_names: Option<std::sync::Arc<ProjectNames>>,
+}
+
+/// The namespaces (with every prefix) and namespace-level types a compilation sees, by full name
+/// without arity.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectNames {
+    /// Declared by the project's own sources.
+    pub own: HashSet<String>,
+    /// Declared by the projects and assemblies it references. This may hold a little more than the
+    /// compiler sees: references that a referenced project keeps private.
+    pub referenced: HashSet<String>,
+    /// Types a plain name may or may not bind to: generic ones, and those of another assembly
+    /// that are not public.
+    pub uncertain: HashSet<String>,
+}
+
+/// What the first identifier of a name binds to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NameBinding {
+    /// A member of this namespace, one of those the name is used in.
+    Within(String),
+    /// A member of the global namespace.
+    Global,
+    Unknown,
+}
+
+impl ProjectNames {
+    /// Binds `name` used inside `namespace`: C# looks it up there, then in each enclosing
+    /// namespace, then in the global one.
+    pub fn bind(&self, name: &str, namespace: &str) -> NameBinding {
+        let mut scopes = std::iter::successors(Some(namespace), |n| n.rfind('.').map(|i| &n[..i])).filter(|n| !n.is_empty());
+        let known = |full: &str| self.own.contains(full) || self.referenced.contains(full);
+        while let Some(scope) = scopes.next() {
+            let full = format!("{scope}.{name}");
+            if self.own.contains(&full) {
+                return NameBinding::Within(scope.to_string());
+            }
+            if self.referenced.contains(&full) {
+                // If the compiler did not see this one, it would take one further out.
+                let only = !known(name) && !scopes.any(|outer| known(&format!("{outer}.{name}")));
+                return if only { NameBinding::Within(scope.to_string()) } else { NameBinding::Unknown };
+            }
+            if self.uncertain.contains(&full) {
+                return NameBinding::Unknown;
+            }
+        }
+        if known(name) { NameBinding::Global } else { NameBinding::Unknown }
+    }
 }
 
 impl Default for FormatOptions {
@@ -573,6 +625,7 @@ impl Default for FormatOptions {
             language_version: None,
             suppressed_diagnostics: Vec::new(),
             partial_type_accessibility: None,
+            project_names: None,
         }
     }
 }
