@@ -2057,8 +2057,18 @@ impl<'a> IndentCtx<'a, '_> {
         // array initializer's `{` (no line operation) moves by its own anchor's delta, an
         // explicit array's `}` with it (the alignment block relative to `{`), and an implicit
         // array's `}` stays.
+        // (The same when that line starts a switch expression arm, placed by a line operation
+        // too, or with a closing delimiter, `}, new[]\n{`: what moved that line, if anything,
+        // reaches an implicit array's `}` through `outer_block_shift`.)
         if cst.nodes[parent].kind == SyntaxKind::ArrayCreationExpression
-            && self.first_tok_on_line[new_line].is_some_and(item_line)
+            && self.first_tok_on_line[new_line].is_some_and(|first| {
+                item_line(first)
+                    || starts_switch_arm(cst, first)
+                    || matches!(
+                        cst.tokens[first].token.kind,
+                        SyntaxKind::CloseBrace | SyntaxKind::CloseParen | SyntaxKind::CloseBracket
+                    )
+            })
         {
             return if implicit_array_close { None } else { self.anchor_line(open) };
         }
@@ -2316,20 +2326,6 @@ impl<'a> IndentCtx<'a, '_> {
         self.outer_block_shift(&path[..pos], tok_idx, computed)
     }
 
-    /// Whether `line` starts with the `]` of a collection expression whose `[` is on an
-    /// earlier line.
-    fn starts_with_collection_close(&self, line: usize) -> bool {
-        let cst = self.cst;
-        self.first_tok_on_line[line].is_some_and(|first| {
-            let node = cst.tokens[first].parent;
-            cst.tokens[first].token.kind == SyntaxKind::CloseBracket
-                && cst.nodes[node].kind == SyntaxKind::CollectionExpression
-                && cst.nodes[node].last_tok == first + 1
-                && self.line_map.line_of(cst.tokens[cst.nodes[node].first_tok].token.range.start)
-                    < line
-        })
-    }
-
     /// Whether the first token of `line` is one Roslyn's first pass leaves where it was, for
     /// its anchor to move it (`AnchorOperationCandidate`): a token continuing its statement
     /// that already started a line (no line operation, or `ForceLinesIfOnSingleLine` between
@@ -2380,15 +2376,11 @@ impl<'a> IndentCtx<'a, '_> {
         };
         let head_line = first_token_line(cst, self.line_map, lambda);
         let open_line = self.line_map.line_of(cst.tokens[open].token.range.start);
-        for line in [head_line, open_line] {
-            if self.anchored_line(line) {
-                let delta = self.line_delta(line, computed);
-                if delta != 0 {
-                    return delta;
-                }
-            }
-        }
-        0
+        [head_line, open_line]
+            .into_iter()
+            .map(|line| self.recorded_line_shift(line, computed))
+            .find(|&delta| delta != 0)
+            .unwrap_or(0)
     }
 
     /// The shift Roslyn's last pass gives a token, below the lambda bodies of `outer` (the
@@ -2468,14 +2460,9 @@ impl<'a> IndentCtx<'a, '_> {
                     let base_line = self.string_owner_line(
                         self.line_map.line_of(cst.tokens[base].token.range.start),
                     );
-                    // (Also when that line starts with the `]` of a multi-line collection
-                    // expression that moved: by its anchor, or earlier in this pass. Either way
-                    // it is in `previousChangesMap`: `( [\n..\n], [\n..\n] )`.)
-                    if self.anchored_line(base_line) || self.starts_with_collection_close(base_line) {
-                        let delta = self.line_delta(base_line, computed);
-                        if delta != 0 {
-                            return Some(delta);
-                        }
+                    let delta = self.recorded_line_shift(base_line, computed);
+                    if delta != 0 {
+                        return Some(delta);
                     }
                     continue;
                 }
@@ -2552,15 +2539,37 @@ impl<'a> IndentCtx<'a, '_> {
             if open > tok_idx || tok_idx > close {
                 continue;
             }
-            let base_line = first_token_line(cst, self.line_map, id);
-            if self.anchored_line(base_line) {
-                let delta = self.line_delta(base_line, computed);
-                if delta != 0 {
-                    return Some(delta);
-                }
+            let delta = self.recorded_line_shift(first_token_line(cst, self.line_map, id), computed);
+            if delta != 0 {
+                return Some(delta);
             }
         }
         None
+    }
+
+    /// The change `previousChangesMap` holds for the first token of `line`, which
+    /// `ApplyBaseTokenIndentationChangesFromTo` passes on to an indent block relative to that
+    /// line: the delta of its anchor, or, for a closing delimiter (`}, items:\n[`,
+    /// `), new List<int>\n{`), also the shift an earlier relative block gave it in the same
+    /// pass. 0 when a line operation placed the token and nothing shifted it after.
+    fn recorded_line_shift(&self, line: usize, computed: &[Option<usize>]) -> isize {
+        let cst = self.cst;
+        let Some(first) = self.first_tok_on_line[line] else { return 0 };
+        let node = cst.tokens[first].parent;
+        match cst.tokens[first].token.kind {
+            // (The braces of a collection or array initializer get no line operation:
+            // wrapping is suppressed there.)
+            SyntaxKind::CloseBrace if !is_collection_initializer(cst, node) => {
+                let mut path = Vec::new();
+                cst.fill_path_from_root(node, &mut path);
+                self.outer_block_shift(&path, first, computed).unwrap_or(0)
+            }
+            SyntaxKind::CloseBrace | SyntaxKind::CloseParen | SyntaxKind::CloseBracket => {
+                self.line_delta(line, computed)
+            }
+            _ if self.anchored_line(line) => self.line_delta(line, computed),
+            _ => 0,
+        }
     }
 
     /// Where Roslyn puts the line of the `{` of a lambda body (`block`, at `path[pos]`) as a
@@ -2582,6 +2591,29 @@ impl<'a> IndentCtx<'a, '_> {
             && !self.first_tok_on_line[open_line]
                 .is_some_and(|first| is_query_clause_line_op(self.cst, first))
             && let Some(shift) = self.outer_block_shift(&path[..pos], tok_idx, computed)
+        {
+            return (self.orig_cols[open_line] as isize + shift).max(0) as usize;
+        }
+        // The lambda's own first block is relative to the line of its first token: when that
+        // line starts with a `}`, `)` or `]` the last pass shifted (`}, e =>\n{`), the body,
+        // placed from the original line of `{`, takes that shift and not the anchor delta
+        // `{` moved by.
+        if !self.for_trivia.get()
+            && let Some(&lambda) = pos.checked_sub(1).and_then(|p| path.get(p))
+            && self.cst.nodes[path[pos]].kind == SyntaxKind::Block
+            && self.cst.nodes[lambda].kind == SyntaxKind::LambdaExpression
+            && tok_idx > self.cst.nodes[path[pos]].first_tok
+            && self.anchored_line(open_line)
+            && let head_line = first_token_line(self.cst, self.line_map, lambda)
+            && head_line < open_line
+            && self.first_tok_on_line[head_line].is_some_and(|t| {
+                matches!(
+                    self.cst.tokens[t].token.kind,
+                    SyntaxKind::CloseBrace | SyntaxKind::CloseParen | SyntaxKind::CloseBracket
+                )
+            })
+            && let shift = self.recorded_line_shift(head_line, computed)
+            && shift != 0
         {
             return (self.orig_cols[open_line] as isize + shift).max(0) as usize;
         }
@@ -5315,10 +5347,12 @@ fn reindented_collection_brace(cst: &CstIndex<'_>, tok_idx: usize, options: &For
 }
 
 /// Whether the array creation `node` names its type (`new int[] {`, `new int[32] {`), as
-/// opposed to `new[] {`: Roslyn's `ArrayCreationExpression`, with an `ArrayType`. (csfmt
-/// parses the sizes of `new int[32]` as a bracketed argument list after the element type.)
+/// opposed to `new[] {`: Roslyn's `ArrayCreationExpression`, with an `ArrayType` (not a
+/// `StackAllocArrayCreationExpression`). (csfmt parses the sizes of `new int[32]` as a
+/// bracketed argument list after the element type.)
 fn explicit_array_creation(cst: &CstIndex<'_>, node: usize) -> bool {
-    cst.direct_child_nodes_iter(node).any(|id| {
+    !cst.tokens[cst.nodes[node].first_tok].token.is_keyword("stackalloc")
+        && cst.direct_child_nodes_iter(node).any(|id| {
         matches!(
             cst.nodes[id].kind,
             SyntaxKind::ArrayType | SyntaxKind::BracketedArgumentList

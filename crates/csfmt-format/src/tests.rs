@@ -17119,3 +17119,587 @@ fn collection_initializer_braces_in_a_switch_arm_stay() {
         &options,
     );
 }
+
+/// What follows a closing delimiter on its line (`}, items:\n[`, `), new List<int>\n{`) is an
+/// indent block relative to that delimiter, and takes the shift `previousChangesMap` holds for it.
+/// Verified with `dotnet format whitespace` (SDK 10.0.401).
+#[test]
+fn constructs_after_a_shifted_closing_delimiter_take_its_shift() {
+    let mut options = test_options();
+    options.indent_size = 2;
+    assert_ws(
+        r#"class C
+{
+    void M()
+    {
+        Package(dir =>
+        {
+            N();
+        }, quests:
+        [
+            new Q(5001, 12,
+                [new O(0, 3)]),
+        ], items: [new I(1)]);
+    }
+
+    static readonly S s = new(
+        new Dictionary<uint, D>
+        {
+            [1] = new(1),
+        },
+        [
+            new T(1, 1),
+            new T(2, 2),
+        ],
+        c: 1);
+}
+"#,
+        r#"class C
+{
+  void M()
+  {
+    Package(dir =>
+    {
+      N();
+    }, quests:
+    [
+        new Q(5001, 12,
+                [new O(0, 3)]),
+    ], items: [new I(1)]);
+  }
+
+  static readonly S s = new(
+      new Dictionary<uint, D>
+      {
+        [1] = new(1),
+      },
+      [
+          new T(1, 1),
+            new T(2, 2),
+      ],
+      c: 1);
+}
+"#,
+        &options,
+    );
+}
+
+/// The same after each kind of closing delimiter, with `csharp_indent_braces`. (dotnet format is
+/// not idempotent here.)
+/// Verified with `dotnet format whitespace` (SDK 10.0.401).
+#[test]
+fn constructs_after_every_closing_delimiter_with_indented_braces() {
+    let mut options = test_options();
+    options.indent_size = 2;
+    options.indent_braces = true;
+    assert_ws_twice(
+        r#"class C
+{
+    void M()
+    {
+        F(d =>
+        {
+            N();
+        }, q:
+        [
+            1,
+        ]);
+        F(d =>
+        {
+            N();
+        }, new List<int>
+        {
+            1,
+        });
+        F(d =>
+        {
+            N();
+        }, new int[]
+        {
+            1,
+        });
+        F(d =>
+        {
+            N();
+        }, new[]
+        {
+            1,
+        });
+        F(d =>
+        {
+            N();
+        }, e =>
+        {
+            N();
+        });
+        F(delegate
+        {
+            N();
+        }, q:
+        [
+            1,
+        ]);
+        F(delegate
+        {
+            N();
+        }, e =>
+        {
+            N();
+        });
+        F(x switch
+        {
+            _ => 1,
+        }, q:
+        [
+            1,
+        ]);
+        F(x switch
+        {
+            _ => 1,
+        }, new List<int>
+        {
+            1,
+        });
+        F(x switch
+        {
+            _ => 1,
+        }, new[]
+        {
+            1,
+        });
+        F(new int[]
+        {
+            1,
+        }, q:
+        [
+            1,
+        ]);
+        F(new int[]
+        {
+            1,
+        }, new List<int>
+        {
+            1,
+        });
+        F(new int[]
+        {
+            1,
+        }, new int[]
+        {
+            1,
+        });
+        F(new int[]
+        {
+            1,
+        }, new[]
+        {
+            1,
+        });
+        F(new int[]
+        {
+            1,
+        }, e =>
+        {
+            N();
+        });
+        F(new[]
+        {
+            1,
+        }, q:
+        [
+            1,
+        ]);
+        F(new[]
+        {
+            1,
+        }, new List<int>
+        {
+            1,
+        });
+        F(new[]
+        {
+            1,
+        }, new[]
+        {
+            1,
+        });
+        F(G(
+            1
+        ), q:
+        [
+            1,
+        ]);
+        F(G(
+            1
+        ), new List<int>
+        {
+            1,
+        });
+        F(G(
+            1
+        ), new[]
+        {
+            1,
+        });
+        F([
+            1,
+        ], q:
+        [
+            1,
+        ]);
+        F([
+            1,
+        ], new List<int>
+        {
+            1,
+        });
+        F([
+            1,
+        ], new[]
+        {
+            1,
+        });
+    }
+}
+"#,
+        r#"class C
+  {
+  void M()
+    {
+    F(d =>
+    {
+      N();
+    }, q:
+    [
+        1,
+    ]);
+    F(d =>
+    {
+      N();
+    }, new List<int>
+    {
+            1,
+    });
+    F(d =>
+    {
+      N();
+    }, new int[]
+    {
+            1,
+    });
+    F(d =>
+    {
+      N();
+    }, new[]
+    {
+            1,
+    });
+    F(d =>
+    {
+      N();
+    }, e =>
+    {
+      N();
+    });
+    F(delegate
+    {
+      N();
+      }, q:
+    [
+        1,
+    ]);
+    F(delegate
+    {
+      N();
+      }, e =>
+          {
+      N();
+    });
+    F(x switch
+      {
+        _ => 1,
+        }, q:
+    [
+        1,
+        ]);
+    F(x switch
+      {
+        _ => 1,
+        }, new List<int>
+        {
+            1,
+        });
+    F(x switch
+      {
+        _ => 1,
+        }, new[]
+    {
+            1,
+        });
+    F(new int[]
+    {
+            1,
+    }, q:
+    [
+        1,
+    ]);
+    F(new int[]
+    {
+            1,
+    }, new List<int>
+    {
+            1,
+    });
+    F(new int[]
+    {
+            1,
+    }, new int[]
+    {
+            1,
+    });
+    F(new int[]
+    {
+            1,
+    }, new[]
+    {
+            1,
+    });
+    F(new int[]
+    {
+            1,
+    }, e =>
+    {
+      N();
+    });
+    F(new[]
+    {
+            1,
+        }, q:
+    [
+        1,
+        ]);
+    F(new[]
+    {
+            1,
+        }, new List<int>
+        {
+            1,
+        });
+    F(new[]
+    {
+            1,
+        }, new[]
+    {
+            1,
+        });
+    F(G(
+        1
+    ), q:
+    [
+        1,
+    ]);
+    F(G(
+        1
+    ), new List<int>
+    {
+            1,
+    });
+    F(G(
+        1
+    ), new[]
+    {
+            1,
+    });
+    F([
+        1,
+        ], q:
+    [
+        1,
+        ]);
+    F([
+        1,
+        ], new List<int>
+        {
+            1,
+        });
+    F([
+        1,
+        ], new[]
+    {
+            1,
+        });
+    }
+  }
+"#,
+        r#"class C
+  {
+  void M()
+    {
+    F(d =>
+    {
+      N();
+    }, q:
+    [
+        1,
+    ]);
+    F(d =>
+    {
+      N();
+    }, new List<int>
+    {
+            1,
+    });
+    F(d =>
+    {
+      N();
+    }, new int[]
+    {
+            1,
+    });
+    F(d =>
+    {
+      N();
+    }, new[]
+    {
+            1,
+    });
+    F(d =>
+    {
+      N();
+    }, e =>
+    {
+      N();
+    });
+    F(delegate
+    {
+      N();
+      }, q:
+    [
+        1,
+    ]);
+    F(delegate
+    {
+      N();
+      }, e =>
+          {
+            N();
+          });
+    F(x switch
+      {
+        _ => 1,
+        }, q:
+    [
+        1,
+        ]);
+    F(x switch
+      {
+        _ => 1,
+        }, new List<int>
+        {
+            1,
+        });
+    F(x switch
+      {
+        _ => 1,
+        }, new[]
+    {
+            1,
+        });
+    F(new int[]
+    {
+            1,
+    }, q:
+    [
+        1,
+    ]);
+    F(new int[]
+    {
+            1,
+    }, new List<int>
+    {
+            1,
+    });
+    F(new int[]
+    {
+            1,
+    }, new int[]
+    {
+            1,
+    });
+    F(new int[]
+    {
+            1,
+    }, new[]
+    {
+            1,
+    });
+    F(new int[]
+    {
+            1,
+    }, e =>
+    {
+      N();
+    });
+    F(new[]
+    {
+            1,
+        }, q:
+    [
+        1,
+        ]);
+    F(new[]
+    {
+            1,
+        }, new List<int>
+        {
+            1,
+        });
+    F(new[]
+    {
+            1,
+        }, new[]
+    {
+            1,
+        });
+    F(G(
+        1
+    ), q:
+    [
+        1,
+    ]);
+    F(G(
+        1
+    ), new List<int>
+    {
+            1,
+    });
+    F(G(
+        1
+    ), new[]
+    {
+            1,
+    });
+    F([
+        1,
+        ], q:
+    [
+        1,
+        ]);
+    F([
+        1,
+        ], new List<int>
+        {
+            1,
+        });
+    F([
+        1,
+        ], new[]
+    {
+            1,
+        });
+    }
+  }
+"#,
+        &options,
+    );
+}
