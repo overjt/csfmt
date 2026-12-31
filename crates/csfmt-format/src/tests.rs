@@ -16923,3 +16923,40 @@ fn code_style_new_braces_of_top_level_statements_keep_the_line_ends_around_them(
         "csharp_prefer_braces = true:warning\ndotnet_diagnostic.IDE0011.severity = warning\nend_of_line = crlf",
     );
 }
+
+#[test]
+fn code_style_coalesce_if_accepts_nullable_value_types_without_a_user_defined_equality() {
+    // `x == null` is a null check unless it binds to a user-defined operator: a tuple, an
+    // enum, a struct without `==`, `decimal` (built in) and `Nullable<int>` have none; `O`,
+    // a record struct and `DateTime` do.
+    // Verified with `dotnet format style` (SDK 10.0.401).
+    assert_code_style(
+        "using System;\nenum E { A }\nstruct S { }\nstruct O\n{\n    public static bool operator ==(O a, O b) => true;\n    public static bool operator !=(O a, O b) => false;\n}\nrecord struct R(int A);\nclass C\n{\n    (int A, string B)? _tuple;\n    E? _enum;\n    S? _struct;\n    O? _operator;\n    R? _record;\n    decimal? _decimal;\n    Nullable<int> _nullable;\n    DateTime? _date;\n    void M()\n    {\n        if (_tuple == null) _tuple = default;\n        if (_enum == null) _enum = default;\n        if (_struct == null) _struct = default;\n        if (_operator == null) _operator = default;\n        if (_record == null) _record = default;\n        if (_decimal == null) _decimal = default;\n        if (_nullable == null) _nullable = default;\n        if (_date == null) _date = default;\n    }\n}\n",
+        "using System;\nenum E { A }\nstruct S { }\nstruct O\n{\n    public static bool operator ==(O a, O b) => true;\n    public static bool operator !=(O a, O b) => false;\n}\nrecord struct R(int A);\nclass C\n{\n    (int A, string B)? _tuple;\n    E? _enum;\n    S? _struct;\n    O? _operator;\n    R? _record;\n    decimal? _decimal;\n    Nullable<int> _nullable;\n    DateTime? _date;\n    void M()\n    {\n        _tuple ??= default;\n        _enum ??= default;\n        _struct ??= default;\n        if (_operator == null) _operator = default;\n        if (_record == null) _record = default;\n        _decimal ??= default;\n        _nullable ??= default;\n        if (_date == null) _date = default;\n    }\n}\n",
+        "dotnet_style_prefer_compound_assignment = true:warning\ndotnet_diagnostic.IDE0074.severity = warning",
+    );
+}
+
+#[test]
+fn code_style_coalesce_if_in_top_level_statements() {
+    // Locals of the top-level statements, `args`, and local functions with locals of the same
+    // names. `summary.Self().Reason` is not side effect free.
+    // Verified with `dotnet format style` (SDK 10.0.401).
+    assert_code_style(
+        "using System;\n\nvar summary = new Summary { Count = 1 };\nif (summary.Reason is null)\n{\n    summary.Reason = \"a\";\n}\nstring s = null;\nif (s == null) s = \"b\";\nif (args == null) args = new string[0];\nAction a = () => { if (s == null) s = \"c\"; };\nWrite(summary);\n\nstatic void Write(Summary summary)\n{\n    string s = null;\n    if (s == null) s = \"d\";\n    if (summary.Reason == null) summary.Reason = \"e\";\n    if (summary.Self().Reason == null) summary.Self().Reason = \"f\";\n}\n\nclass Summary\n{\n    public int Count { get; set; }\n    public string Reason { get; set; }\n    public Summary Self() => this;\n}\n",
+        "using System;\n\nvar summary = new Summary { Count = 1 };\nsummary.Reason ??= \"a\";\nstring s = null;\ns ??= \"b\";\nargs ??= new string[0];\nAction a = () => { s ??= \"c\"; };\nWrite(summary);\n\nstatic void Write(Summary summary)\n{\n    string s = null;\n    s ??= \"d\";\n    summary.Reason ??= \"e\";\n    if (summary.Self().Reason == null) summary.Self().Reason = \"f\";\n}\n\nclass Summary\n{\n    public int Count { get; set; }\n    public string Reason { get; set; }\n    public Summary Self() => this;\n}\n",
+        "dotnet_style_prefer_compound_assignment = true:warning\ndotnet_diagnostic.IDE0074.severity = warning",
+    );
+}
+
+#[test]
+fn code_style_coalesce_if_resolves_names_to_the_innermost_scope() {
+    // `O` has a user-defined `==`, `string`'s is accepted: each `s` and `p` is the one of its
+    // innermost scope.
+    // Verified with `dotnet format style` (SDK 10.0.401).
+    assert_code_style(
+        "using System;\nclass O\n{\n    public static bool operator ==(O a, O b) => true;\n    public static bool operator !=(O a, O b) => false;\n}\nclass C\n{\n    string s;\n    void M()\n    {\n        { O s = new O(); if (s == null) s = new O(); }\n        { string s = null; if (s == null) s = \"a\"; }\n        if (this.s == null) this.s = \"b\";\n        void L(string s) { if (s == null) s = \"c\"; }\n        static void K(O s) { if (s == null) s = new O(); }\n    }\n    void N(string p)\n    {\n        static void K(O p) { if (p == null) p = new O(); }\n        if (p == null) p = \"d\";\n    }\n    void P()\n    {\n        if (s == null) s = \"e\";\n    }\n}\n",
+        "using System;\nclass O\n{\n    public static bool operator ==(O a, O b) => true;\n    public static bool operator !=(O a, O b) => false;\n}\nclass C\n{\n    string s;\n    void M()\n    {\n        { O s = new O(); if (s == null) s = new O(); }\n        { string s = null; s ??= \"a\"; }\n        this.s ??= \"b\";\n        void L(string s) { s ??= \"c\"; }\n        static void K(O s) { if (s == null) s = new O(); }\n    }\n    void N(string p)\n    {\n        static void K(O p) { if (p == null) p = new O(); }\n        p ??= \"d\";\n    }\n    void P()\n    {\n        s ??= \"e\";\n    }\n}\n",
+        "dotnet_style_prefer_compound_assignment = true:warning\ndotnet_diagnostic.IDE0074.severity = warning",
+    );
+}
