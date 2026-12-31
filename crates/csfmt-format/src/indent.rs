@@ -3876,7 +3876,9 @@ impl<'a> IndentCtx<'a, '_> {
                         )
                         && base_line < tok_line
                     {
-                        cols = self.line_target(base_line, computed) + unit;
+                        // (Like its `}`: from the place of that line before the anchors when
+                        // an outer block shifts the contents after them.)
+                        cols = self.lambda_brace_line_cols(path, pos, base_line, tok_idx, computed) + unit;
                         active_stmt_anchor_line = None;
                         cont_lines.clear();
                         continue;

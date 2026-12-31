@@ -17703,3 +17703,235 @@ fn constructs_after_every_closing_delimiter_with_indented_braces() {
         &options,
     );
 }
+
+/// The members of an initializer whose `{` was joined to a continuation line (`: new P(3) {`) are
+/// placed from the original column of that line and then shifted with the lambda body around it,
+/// like the `}`, not with the anchor delta of the line. (dotnet format is not idempotent here.)
+/// Verified with `dotnet format whitespace` (SDK 10.0.401).
+#[test]
+fn joined_initializer_contents_in_a_moved_lambda_body() {
+    let mut options = test_options();
+    options.indent_size = 8;
+    options.new_line_before_open_brace = NewLineBeforeOpenBrace {
+        control_blocks: true,
+        lambdas: true,
+        ..NewLineBeforeOpenBrace::none()
+    };
+    assert_ws_twice(
+        r#"class C
+{
+    void M()
+    {
+        // stmt
+        return r == 1
+            ? new P(2)
+            : new P(3)
+            {
+                A = 1,
+            };
+        // lam
+        F(d =>
+        {
+            return r == 1
+                ? new P(2)
+                : new P(3)
+                {
+                    A = 1,
+                };
+        });
+        // lamcoll
+        F(d =>
+        {
+            return r == 1
+                ? new P(2)
+                : new
+                {
+                    A = 1,
+                };
+        });
+        // lam2
+        F(d =>
+            {
+                return r == 1
+                    ? new P(2)
+                    : new P(3)
+                    {
+                        A = 1,
+                    };
+            });
+        // with
+        F(d =>
+            {
+                return r == 1
+                    ? new P(2)
+                    : p with
+                    {
+                        A = 1,
+                    };
+            });
+        // sw
+        F(d =>
+            {
+                return r == 1
+                    ? new P(2)
+                    : p switch
+                    {
+                        1 => 1,
+                    };
+            });
+        // chain
+        x
+            .F(d => new P
+            {
+                A = 1,
+            })
+            .G(d =>
+            {
+                N(d
+                    .F(d => new P
+                    {
+                        A = 1,
+                    }));
+            });
+    }
+}
+"#,
+        r#"class C {
+        void M() {
+                // stmt
+                return r == 1
+                    ? new P(2)
+                    : new P(3) {
+                            A = 1,
+                    };
+                // lam
+                F(d =>
+                {
+                        return r == 1
+                    ? new P(2)
+                    : new P(3) {
+                                A = 1,
+                        };
+                });
+                // lamcoll
+                F(d =>
+                {
+                        return r == 1
+                    ? new P(2)
+                    : new {
+                                A = 1,
+                        };
+                });
+                // lam2
+                F(d =>
+                    {
+                            return r == 1
+                        ? new P(2)
+                        : new P(3) {
+                                    A = 1,
+                            };
+                    });
+                // with
+                F(d =>
+                    {
+                            return r == 1
+                        ? new P(2)
+                        : p with {
+                                    A = 1,
+                            };
+                    });
+                // sw
+                F(d =>
+                    {
+                            return r == 1
+                        ? new P(2)
+                        : p switch {
+                                    1 => 1,
+                            };
+                    });
+                // chain
+                x
+                    .F(d => new P {
+                            A = 1,
+                    })
+                    .G(d =>
+                    {
+                            N(d
+                        .F(d => new P {
+                                    A = 1,
+                            }));
+                    });
+        }
+}
+"#,
+        r#"class C {
+        void M() {
+                // stmt
+                return r == 1
+                    ? new P(2)
+                    : new P(3) {
+                            A = 1,
+                    };
+                // lam
+                F(d =>
+                {
+                        return r == 1
+                    ? new P(2)
+                    : new P(3) {
+                            A = 1,
+                    };
+                });
+                // lamcoll
+                F(d =>
+                {
+                        return r == 1
+                    ? new P(2)
+                    : new {
+                            A = 1,
+                    };
+                });
+                // lam2
+                F(d =>
+                    {
+                            return r == 1
+                        ? new P(2)
+                        : new P(3) {
+                                A = 1,
+                        };
+                    });
+                // with
+                F(d =>
+                    {
+                            return r == 1
+                        ? new P(2)
+                        : p with {
+                                A = 1,
+                        };
+                    });
+                // sw
+                F(d =>
+                    {
+                            return r == 1
+                        ? new P(2)
+                        : p switch {
+                                1 => 1,
+                        };
+                    });
+                // chain
+                x
+                    .F(d => new P {
+                            A = 1,
+                    })
+                    .G(d =>
+                    {
+                            N(d
+                        .F(d => new P {
+                                A = 1,
+                        }));
+                    });
+        }
+}
+"#,
+        &options,
+    );
+}
