@@ -17935,3 +17935,111 @@ fn joined_initializer_contents_in_a_moved_lambda_body() {
         &options,
     );
 }
+
+/// Roslyn never breaks lines between the `=` and the `}` of a member's or declaration's own
+/// initializer (`IsInitializerForArrayOrCollectionCreationExpression`), whatever
+/// `csharp_preserve_single_line_blocks` says (issue #13, `Converters = { new J() }`).
+#[test]
+fn assigned_initializers_are_never_wrapped() {
+    let source = r#"class C
+{
+    static readonly S Options = new()
+    {
+        WriteIndented = true,
+        Converters = { new J() }, Map = { ["a"] = { 1, 2 } }, Nested = { A = 1, B = { 3 } }, None = { },
+        Actions = { () => { F(); G(); }, delegate { F(); } },
+        Split = { 1,
+            2, 3 },
+    };
+    S copy = p with
+    {
+        Inner = new() { L = { 1, 2 } },
+    };
+    int[] Items { get; } = { 1, 2 };
+    void M()
+    {
+        F(new()
+        {
+            L = { 1, 2 },
+        }, new() { L = { 1 } });
+    }
+}
+"#;
+    let mut options = test_options();
+    options.preserve_single_line_blocks = false;
+    assert_ws(
+        source,
+        r#"class C
+{
+    static readonly S Options = new()
+    {
+        WriteIndented = true,
+        Converters = { new J() },
+        Map = { ["a"] = { 1, 2 } },
+        Nested = { A = 1, B = { 3 } },
+        None = { },
+        Actions = { () => { F(); G(); }, delegate { F(); } },
+        Split = { 1,
+            2, 3 },
+    };
+    S copy = p with
+    {
+        Inner = new()
+        {
+            L = { 1, 2 }
+        },
+    };
+    int[] Items { get; } = { 1, 2 };
+    void M()
+    {
+        F(new()
+        {
+            L = { 1, 2 },
+        }, new()
+        {
+            L = { 1 }
+        });
+    }
+}
+"#,
+        &options,
+    );
+    options.new_line_before_open_brace = NewLineBeforeOpenBrace {
+        types: true,
+        methods: true,
+        properties: true,
+        ..NewLineBeforeOpenBrace::none()
+    };
+    assert_ws(
+        source,
+        r#"class C
+{
+    static readonly S Options = new() {
+        WriteIndented = true,
+        Converters = { new J() },
+        Map = { ["a"] = { 1, 2 } },
+        Nested = { A = 1, B = { 3 } },
+        None = { },
+        Actions = { () => { F(); G(); }, delegate { F(); } },
+        Split = { 1,
+            2, 3 },
+    };
+    S copy = p with {
+        Inner = new() {
+            L = { 1, 2 }
+        },
+    };
+    int[] Items { get; } = { 1, 2 };
+    void M()
+    {
+        F(new() {
+            L = { 1, 2 },
+        }, new() {
+            L = { 1 }
+        });
+    }
+}
+"#,
+        &options,
+    );
+}

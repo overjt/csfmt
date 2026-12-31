@@ -380,13 +380,15 @@ impl Generator<'_, '_> {
             Some(SyntaxKind::ObjectCreationExpression) => {
                 crate::cst::is_collection_initializer(self.cst, node_id)
             }
-            // `int[] a = { 1 };`
-            Some(SyntaxKind::LocalDeclarationStatement | SyntaxKind::FieldDeclaration) => {
-                let parent = self.cst.nodes[node_id].parent.unwrap_or(node_id);
-                self.cst
-                    .direct_child_nodes_iter(parent)
-                    .any(|c| self.kind(c) == SyntaxKind::ArrayType)
-            }
+            // An `EqualsValueClause` (`int[] a = { 1 };`) or a `SimpleAssignmentExpression`: a
+            // member of an object initializer (`new() { Items = { x } }`), whatever its braces
+            // hold.
+            Some(
+                SyntaxKind::LocalDeclarationStatement
+                | SyntaxKind::FieldDeclaration
+                | SyntaxKind::PropertyDeclaration
+                | SyntaxKind::AssignmentExpression,
+            ) => true,
             _ => false,
         }
     }
