@@ -816,8 +816,8 @@ impl FormatOptions {
         o
     }
 
-    /// Assembles all resolved `dotnet_naming_rule.*` rules in definition order
-    /// by joining each rule with its symbol specification and naming style.
+    /// The `dotnet_naming_rule.*` rules in the order Roslyn evaluates them; its default rules
+    /// when none is configured.
     pub fn naming_rules(&self) -> Vec<NamingRule> {
         self.naming.resolve_rules()
     }
@@ -833,7 +833,7 @@ impl FormatOptions {
             || key.starts_with("dotnet_naming_symbols.")
             || key.starts_with("dotnet_naming_style.")
         {
-            let _ = self.naming.apply_property(&key, value);
+            self.naming.apply_property(&key, value);
             return;
         }
 

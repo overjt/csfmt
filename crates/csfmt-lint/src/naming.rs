@@ -4,7 +4,6 @@
 //! evaluated against resolved [`csfmt_config::NamingRule`] rules with Roslyn-compatible
 //! specificity ordering, C# default accessibility rules, and suppression support.
 
-use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
 use csfmt_config::{
@@ -72,9 +71,8 @@ pub(crate) fn run_naming_rules_with_renames(
         return (Vec::new(), Vec::new());
     }
 
-    let ordered_rules = order_rules(&rules);
     let mut checker = NamingChecker {
-        rules: &ordered_rules,
+        rules: &rules,
         line_index,
         suppressions,
         collect_renames: true,
@@ -101,9 +99,8 @@ pub(crate) fn run_naming_rules_with_resolved(
         return Vec::new();
     }
 
-    let ordered_rules = order_rules(rules);
     let mut checker = NamingChecker {
-        rules: &ordered_rules,
+        rules,
         line_index,
         suppressions,
         collect_renames: false,
@@ -118,64 +115,6 @@ pub(crate) fn run_naming_rules_with_resolved(
         .diagnostics
         .sort_by_key(|d| (d.range.start, d.range.end, d.rule_id));
     checker.diagnostics
-}
-
-fn order_rules(rules: &[NamingRule]) -> Vec<&NamingRule> {
-    // Order rules by Roslyn specificity (more required modifiers, narrower symbol kinds,
-    // narrower accessibilities), preserving declaration order as a stable tie-breaker.
-    let mut ordered: Vec<(usize, &NamingRule)> = rules.iter().enumerate().collect();
-    ordered.sort_by_key(|(decl_idx, rule)| rule_specificity_key(rule, *decl_idx));
-    ordered.into_iter().map(|(_, r)| r).collect()
-}
-
-/// Computes a sort key where smaller values indicate higher specificity / priority.
-fn rule_specificity_key(
-    rule: &NamingRule,
-    decl_idx: usize,
-) -> (Reverse<usize>, Reverse<bool>, usize, usize, usize) {
-    let mod_count = count_distinct_modifiers(&rule.symbols.required_modifiers);
-    let has_const = rule.symbols.required_modifiers.contains(&SymbolModifier::Const);
-
-    let kind_count = if rule.symbols.applicable_kinds.is_empty()
-        || rule.symbols.applicable_kinds.contains(&SymbolKind::All)
-    {
-        usize::MAX
-    } else {
-        count_distinct(&rule.symbols.applicable_kinds)
-    };
-
-    let acc_count = if rule.symbols.applicable_accessibilities.is_empty()
-        || rule
-            .symbols
-            .applicable_accessibilities
-            .contains(&SymbolAccessibility::All)
-    {
-        usize::MAX
-    } else {
-        count_distinct(&rule.symbols.applicable_accessibilities)
-    };
-
-    (Reverse(mod_count), Reverse(has_const), kind_count, acc_count, decl_idx)
-}
-
-fn count_distinct_modifiers(mods: &[SymbolModifier]) -> usize {
-    let mut seen: Vec<SymbolModifier> = Vec::with_capacity(mods.len());
-    for &m in mods {
-        if m != SymbolModifier::All && !seen.contains(&m) {
-            seen.push(m);
-        }
-    }
-    seen.len()
-}
-
-fn count_distinct<T: Copy + PartialEq>(items: &[T]) -> usize {
-    let mut seen: Vec<T> = Vec::with_capacity(items.len());
-    for &item in items {
-        if !seen.contains(&item) {
-            seen.push(item);
-        }
-    }
-    seen.len()
 }
 
 /// Enclosing declaration container determining implicit C# default accessibility.
@@ -245,7 +184,7 @@ struct PendingRename<'a> {
 }
 
 struct NamingChecker<'a> {
-    rules: &'a [&'a NamingRule],
+    rules: &'a [NamingRule],
     line_index: &'a LineIndex,
     suppressions: &'a SuppressionMap,
     collect_renames: bool,
@@ -1012,7 +951,6 @@ impl<'a> NamingChecker<'a> {
         let Some(rule) = self
             .rules
             .iter()
-            .copied()
             .find(|r| r.symbols.matches_symbol(kind, accessibility, modifiers))
         else {
             return;
@@ -1022,9 +960,9 @@ impl<'a> NamingChecker<'a> {
             return;
         };
 
-        if rule.style.matches(ident) {
+        let Some(reason) = rule.style.failure_reason(ident) else {
             return;
-        }
+        };
 
         let (line, column) = self.line_index.line_col_one_based(name_tok.range.start);
         if self.suppressions.is_suppressed(
@@ -1036,22 +974,8 @@ impl<'a> NamingChecker<'a> {
             return;
         }
 
-        // Roslyn's message ("Naming rule violation: {reason}"); csfmt's own where Roslyn's
-        // check would pass but csfmt's stricter one does not.
         let suggestion = rule.style.suggest(ident);
-        let message = if let Some(reason) = rule.style.failure_reason(ident) {
-            format!("Naming rule violation: {reason}")
-        } else if suggestion != ident {
-            format!(
-                "Naming rule violation ({}): '{}' should be '{}'",
-                rule.name, ident, suggestion
-            )
-        } else {
-            format!(
-                "Naming rule violation ({}): '{}' does not match style '{}'",
-                rule.name, ident, rule.style.name
-            )
-        };
+        let message = format!("Naming rule violation: {reason}");
 
         let diag_idx = self.diagnostics.len();
         self.diagnostics.push(LintDiagnostic {
@@ -1069,7 +993,7 @@ impl<'a> NamingChecker<'a> {
             && !ident.starts_with('@')
             && is_valid_csharp_identifier(&suggestion)
             && !SyntaxKind::is_reserved_keyword(&suggestion)
-            && rule.style.matches(&suggestion)
+            && rule.style.failure_reason(&suggestion).is_none()
         {
             self.pending_renames.push(PendingRename {
                 diag_idx,
@@ -4893,7 +4817,20 @@ dotnet_naming_style.prefix_i.capitalization = pascal_case
     #[test]
     fn naming_linter_is_resilient_on_empty_default_and_malformed_inputs() {
         let default_opts = FormatOptions::default();
-        assert!(lint_naming("class bad {}", &default_opts).is_empty());
+        // Without naming rules Roslyn's default ones apply, as suggestions (dotnet format,
+        // SDK 10.0.401, `--severity info`).
+        let found: Vec<(String, LintSeverity)> = lint_naming("interface Foo { } class bad { int f; void m() { } }", &default_opts)
+            .into_iter()
+            .map(|d| (d.message, d.severity))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("Naming rule violation: Missing prefix: 'I'".to_string(), LintSeverity::Info),
+                ("Naming rule violation: These words must begin with upper case characters: bad".to_string(), LintSeverity::Info),
+                ("Naming rule violation: These words must begin with upper case characters: m".to_string(), LintSeverity::Info),
+            ]
+        );
 
         let opts = options_from_editorconfig(
             r#"
