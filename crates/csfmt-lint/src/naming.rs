@@ -1,19 +1,28 @@
 //! Roslyn `.editorconfig` naming convention verification (`dotnet_naming_rule.*`, `IDE1006`).
 //!
-//! Pure syntactic extraction of C# symbols from the lossless `csfmt-syntax` CST,
-//! evaluated against resolved [`csfmt_config::NamingRule`] rules with Roslyn-compatible
-//! specificity ordering, C# default accessibility rules, and suppression support.
+//! Emulates Roslyn's `NamingStyleDiagnosticAnalyzer` on the `csfmt-syntax` CST: which symbols
+//! it looks at, their accessibility and modifiers, the first rule that applies to them, and
+//! where it reports. [`crate::naming_project`] answers what other files decide.
 
-use std::cmp::Reverse;
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::Arc;
 
-use csfmt_config::{
-    FormatOptions, NamingRule, Severity, SymbolAccessibility, SymbolKind, SymbolModifier,
-};
+use csfmt_config::{FormatOptions, NamingRule, Severity, SymbolAccessibility, SymbolKind, SymbolModifier};
 use csfmt_syntax::{
     LineIndex, SyntaxElement, SyntaxError, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, parse,
 };
 
+use crate::declarations::{
+    MemberHeader, MemberName, delegate_header, extract_parameter_name, extract_type_parameter_tokens, has_implementation,
+    has_modifier, is_ident_like, is_member_modifier, member_header, skip_attribute_lists, stated_accessibility,
+    symbol_name, type_header,
+};
+use crate::naming_project::{
+    Member, MergedType, NamingProject, NamingWorkspace, SymbolId, join, member_id, namespace_name_tokens,
+    suppresses, type_parameters, with_arity,
+};
 use crate::rules::extract_interpolation_holes;
 use crate::suppressions::SuppressionMap;
 use crate::{LintDiagnostic, LintSeverity};
@@ -35,150 +44,85 @@ pub(crate) struct RenamePlan {
     pub(crate) edits: Vec<TextRange>,
 }
 
-/// Evaluates all `.editorconfig` naming rules configured in `options` against `root`.
+/// The violations of the naming rules of `options` in `root`.
+///
+/// `file` and `workspace` say where the source comes from: a partial type, an interface or a
+/// `[assembly: SuppressMessage]` in another file can decide whether a name is reported.
 pub(crate) fn run_naming_rules(
     root: &SyntaxNode,
+    source: &str,
     line_index: &LineIndex,
     options: &FormatOptions,
     suppressions: &SuppressionMap,
+    origin: Option<(&Path, &dyn NamingWorkspace)>,
 ) -> Vec<LintDiagnostic> {
-    if options.diagnostic_severity(NAMING_RULE_ID) == Some(Severity::None) {
+    let Some(checker) = check(root, source, line_index, options, suppressions, origin, false) else {
         return Vec::new();
-    }
-
-    let rules = options.naming_rules();
-    if rules.is_empty() {
-        return Vec::new();
-    }
-
-    run_naming_rules_with_resolved(root, line_index, &rules, suppressions)
+    };
+    let mut diagnostics = checker.diagnostics;
+    diagnostics.sort_by_key(|d| (d.range.start, d.range.end, d.rule_id));
+    diagnostics
 }
 
-/// Evaluates all `.editorconfig` naming rules configured in `options` against `root`
-/// and computes safe intra-file [`RenamePlan`]s for eligible `IDE1006` diagnostics.
+/// Like [`run_naming_rules`], with safe intra-file [`RenamePlan`]s for eligible diagnostics.
 pub(crate) fn run_naming_rules_with_renames(
     root: &SyntaxNode,
+    source: &str,
     syntax_errors: &[SyntaxError],
     line_index: &LineIndex,
     options: &FormatOptions,
     suppressions: &SuppressionMap,
 ) -> (Vec<LintDiagnostic>, Vec<RenamePlan>) {
-    if options.diagnostic_severity(NAMING_RULE_ID) == Some(Severity::None) {
+    let Some(checker) = check(root, source, line_index, options, suppressions, None, true) else {
         return (Vec::new(), Vec::new());
-    }
-
-    let rules = options.naming_rules();
-    if rules.is_empty() {
-        return (Vec::new(), Vec::new());
-    }
-
-    let ordered_rules = order_rules(&rules);
-    let mut checker = NamingChecker {
-        rules: &ordered_rules,
-        line_index,
-        suppressions,
-        collect_renames: true,
-        enclosing_type: None,
-        block_stack: Vec::new(),
-        callable_stack: Vec::new(),
-        diagnostics: Vec::new(),
-        pending_renames: Vec::new(),
     };
-    checker.visit_node(root, ContainerKind::TopLevel, None, None);
-
     let plans = resolve_rename_plans(&checker.pending_renames, syntax_errors);
     (checker.diagnostics, plans)
 }
 
-/// Evaluates an already-resolved slice of [`NamingRule`]s against `root`.
-pub(crate) fn run_naming_rules_with_resolved(
-    root: &SyntaxNode,
-    line_index: &LineIndex,
-    rules: &[NamingRule],
-    suppressions: &SuppressionMap,
-) -> Vec<LintDiagnostic> {
-    if rules.is_empty() {
-        return Vec::new();
+fn check<'a>(
+    root: &'a SyntaxNode,
+    source: &'a str,
+    line_index: &'a LineIndex,
+    options: &FormatOptions,
+    suppressions: &'a SuppressionMap,
+    origin: Option<(&'a Path, &'a dyn NamingWorkspace)>,
+    collect_renames: bool,
+) -> Option<NamingChecker<'a>> {
+    if options.is_diagnostic_filtered_out(NAMING_RULE_ID) {
+        return None;
     }
-
-    let ordered_rules = order_rules(rules);
+    let configured = options.configured_severity(NAMING_RULE_ID);
+    if configured == Some(Severity::None) {
+        return None;
+    }
     let mut checker = NamingChecker {
-        rules: &ordered_rules,
+        root,
+        source,
+        rules: options.naming_rules(),
+        configured_severity: configured,
         line_index,
         suppressions,
-        collect_renames: false,
-        enclosing_type: None,
+        origin,
+        project: OnceCell::new(),
+        collect_renames,
+        types: Vec::new(),
+        namespace: String::new(),
+        members: Vec::new(),
+        declared: HashSet::new(),
+        suppressed: 0,
+        parameters: Owner::Symbol(SymbolAccessibility::Local),
+        type_parameters: Owner::Symbol(SymbolAccessibility::Local),
         block_stack: Vec::new(),
         callable_stack: Vec::new(),
         diagnostics: Vec::new(),
         pending_renames: Vec::new(),
     };
-    checker.visit_node(root, ContainerKind::TopLevel, None, None);
-    checker
-        .diagnostics
-        .sort_by_key(|d| (d.range.start, d.range.end, d.rule_id));
-    checker.diagnostics
+    checker.visit_node(root, ContainerKind::TopLevel, None);
+    Some(checker)
 }
 
-fn order_rules(rules: &[NamingRule]) -> Vec<&NamingRule> {
-    // Order rules by Roslyn specificity (more required modifiers, narrower symbol kinds,
-    // narrower accessibilities), preserving declaration order as a stable tie-breaker.
-    let mut ordered: Vec<(usize, &NamingRule)> = rules.iter().enumerate().collect();
-    ordered.sort_by_key(|(decl_idx, rule)| rule_specificity_key(rule, *decl_idx));
-    ordered.into_iter().map(|(_, r)| r).collect()
-}
-
-/// Computes a sort key where smaller values indicate higher specificity / priority.
-fn rule_specificity_key(
-    rule: &NamingRule,
-    decl_idx: usize,
-) -> (Reverse<usize>, Reverse<bool>, usize, usize, usize) {
-    let mod_count = count_distinct_modifiers(&rule.symbols.required_modifiers);
-    let has_const = rule.symbols.required_modifiers.contains(&SymbolModifier::Const);
-
-    let kind_count = if rule.symbols.applicable_kinds.is_empty()
-        || rule.symbols.applicable_kinds.contains(&SymbolKind::All)
-    {
-        usize::MAX
-    } else {
-        count_distinct(&rule.symbols.applicable_kinds)
-    };
-
-    let acc_count = if rule.symbols.applicable_accessibilities.is_empty()
-        || rule
-            .symbols
-            .applicable_accessibilities
-            .contains(&SymbolAccessibility::All)
-    {
-        usize::MAX
-    } else {
-        count_distinct(&rule.symbols.applicable_accessibilities)
-    };
-
-    (Reverse(mod_count), Reverse(has_const), kind_count, acc_count, decl_idx)
-}
-
-fn count_distinct_modifiers(mods: &[SymbolModifier]) -> usize {
-    let mut seen: Vec<SymbolModifier> = Vec::with_capacity(mods.len());
-    for &m in mods {
-        if m != SymbolModifier::All && !seen.contains(&m) {
-            seen.push(m);
-        }
-    }
-    seen.len()
-}
-
-fn count_distinct<T: Copy + PartialEq>(items: &[T]) -> usize {
-    let mut seen: Vec<T> = Vec::with_capacity(items.len());
-    for &item in items {
-        if !seen.contains(&item) {
-            seen.push(item);
-        }
-    }
-    seen.len()
-}
-
-/// Enclosing declaration container determining implicit C# default accessibility.
+/// What encloses a declaration: decides its default accessibility and which exclusions apply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ContainerKind {
     /// Compilation unit or namespace: top-level types default to `internal`.
@@ -187,31 +131,48 @@ enum ContainerKind {
     ClassOrStruct,
     /// `interface`: members and nested types default to `public`.
     Interface,
+    /// `extension(...)` block.
+    Extension,
 }
 
 impl ContainerKind {
     const fn default_type_accessibility(self) -> SymbolAccessibility {
         match self {
             Self::TopLevel => SymbolAccessibility::Internal,
-            Self::ClassOrStruct => SymbolAccessibility::Private,
+            Self::ClassOrStruct | Self::Extension => SymbolAccessibility::Private,
             Self::Interface => SymbolAccessibility::Public,
         }
     }
 
     const fn default_member_accessibility(self) -> SymbolAccessibility {
         match self {
-            Self::TopLevel | Self::ClassOrStruct => SymbolAccessibility::Private,
+            Self::TopLevel | Self::ClassOrStruct | Self::Extension => SymbolAccessibility::Private,
             Self::Interface => SymbolAccessibility::Public,
         }
     }
 }
 
-#[derive(Clone, Copy)]
+/// The symbol whose accessibility a parameter or type parameter has.
+#[derive(Debug, Clone, Copy)]
+enum Owner {
+    Symbol(SymbolAccessibility),
+    /// The primary constructor of the innermost type.
+    PrimaryConstructor,
+    /// The innermost type.
+    Type,
+}
+
 struct TypeContext<'a> {
     node: &'a SyntaxNode,
-    kind: SyntaxKind,
     name: Option<&'a str>,
+    /// As in [`NamingProject`].
+    key: String,
     is_partial: bool,
+    /// What this declaration alone says.
+    own: MergedType,
+    default_accessibility: SymbolAccessibility,
+    /// Roslyn reports the type (and its type parameters) here and not at another part.
+    is_first: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -245,11 +206,27 @@ struct PendingRename<'a> {
 }
 
 struct NamingChecker<'a> {
-    rules: &'a [&'a NamingRule],
+    root: &'a SyntaxNode,
+    source: &'a str,
+    rules: Vec<NamingRule>,
+    /// `dotnet_diagnostic.IDE1006.severity`: replaces the severity of every rule but `none`.
+    configured_severity: Option<Severity>,
     line_index: &'a LineIndex,
     suppressions: &'a SuppressionMap,
+    origin: Option<(&'a Path, &'a dyn NamingWorkspace)>,
+    /// The project and the position of this file in it.
+    project: OnceCell<(Arc<NamingProject>, usize)>,
     collect_renames: bool,
-    enclosing_type: Option<TypeContext<'a>>,
+    types: Vec<TypeContext<'a>>,
+    namespace: String,
+    /// The members around the current node, outermost first.
+    members: Vec<SymbolId>,
+    /// The namespaces and partial types already seen in this file.
+    declared: HashSet<String>,
+    /// How many enclosing declarations have a `[SuppressMessage]`.
+    suppressed: usize,
+    parameters: Owner,
+    type_parameters: Owner,
     block_stack: Vec<&'a SyntaxNode>,
     callable_stack: Vec<&'a SyntaxNode>,
     diagnostics: Vec<LintDiagnostic>,
@@ -261,822 +238,665 @@ impl<'a> NamingChecker<'a> {
         &mut self,
         node: &'a SyntaxNode,
         container: ContainerKind,
-        parent_kind: Option<SyntaxKind>,
-        active_param_owner: Option<&RenameCandidate<'a>>,
+        parameter_owner: Option<&RenameCandidate<'a>>,
     ) {
-        let kind = node.kind();
+        // `GetDeclaredSymbol` of a lambda is not a symbol attributes suppress.
+        let suppresses = node.kind() != SyntaxKind::LambdaExpression
+            && node.kind() != SyntaxKind::CompilationUnit
+            && suppresses(node);
+        self.suppressed += usize::from(suppresses);
+        self.visit_declaration(node, container, parameter_owner);
+        self.suppressed -= usize::from(suppresses);
+    }
 
-        match kind {
-            SyntaxKind::CompilationUnit => {
-                self.block_stack.push(node);
-                self.visit_children(node, ContainerKind::TopLevel, Some(kind), None);
-                self.block_stack.pop();
-                return;
-            }
+    fn visit_declaration(
+        &mut self,
+        node: &'a SyntaxNode,
+        container: ContainerKind,
+        parameter_owner: Option<&RenameCandidate<'a>>,
+    ) {
+        match node.kind() {
             SyntaxKind::NamespaceDeclaration | SyntaxKind::FileScopedNamespaceDeclaration => {
-                self.visit_children(node, ContainerKind::TopLevel, Some(kind), None);
-                return;
+                let outer = self.namespace.clone();
+                self.check_namespace(node);
+                self.visit_children(node, ContainerKind::TopLevel);
+                self.namespace = outer;
             }
-            SyntaxKind::ClassDeclaration => {
-                let (name, is_partial) =
-                    self.check_simple_type(node, SymbolKind::Class, "class", container);
-                self.visit_type_body(
-                    node,
-                    TypeContext {
-                        node,
-                        kind,
-                        name,
-                        is_partial,
-                    },
-                    ContainerKind::ClassOrStruct,
-                );
-                return;
-            }
-            SyntaxKind::StructDeclaration => {
-                let (name, is_partial) =
-                    self.check_simple_type(node, SymbolKind::Struct, "struct", container);
-                self.visit_type_body(
-                    node,
-                    TypeContext {
-                        node,
-                        kind,
-                        name,
-                        is_partial,
-                    },
-                    ContainerKind::ClassOrStruct,
-                );
-                return;
-            }
-            SyntaxKind::RecordDeclaration => {
-                let (name, is_partial) = self.check_record_type(node, container);
-                self.visit_type_body(
-                    node,
-                    TypeContext {
-                        node,
-                        kind,
-                        name,
-                        is_partial,
-                    },
-                    ContainerKind::ClassOrStruct,
-                );
-                return;
-            }
-            SyntaxKind::InterfaceDeclaration => {
-                let (name, is_partial) =
-                    self.check_simple_type(node, SymbolKind::Interface, "interface", container);
-                self.visit_type_body(
-                    node,
-                    TypeContext {
-                        node,
-                        kind,
-                        name,
-                        is_partial,
-                    },
-                    ContainerKind::Interface,
-                );
-                return;
-            }
+            SyntaxKind::ClassDeclaration
+            | SyntaxKind::StructDeclaration
+            | SyntaxKind::RecordDeclaration
+            | SyntaxKind::InterfaceDeclaration => self.visit_type(node, container),
             SyntaxKind::EnumDeclaration => {
-                let _ = self.check_simple_type(node, SymbolKind::Enum, "enum", container);
-                return;
+                if let Some(header) = type_header(node) {
+                    let accessibility = stated_accessibility(&header.modifiers)
+                        .unwrap_or(container.default_type_accessibility());
+                    self.members.push(self.type_id(node, header.name));
+                    self.check_symbol(SymbolKind::Enum, accessibility, &[], header.name, None);
+                    self.members.pop();
+                }
             }
             SyntaxKind::DelegateDeclaration => {
-                self.check_delegate(node, container);
-                self.visit_isolated_children(node, container, Some(kind));
-                return;
+                let Some(header) = delegate_header(node) else {
+                    return;
+                };
+                let accessibility =
+                    stated_accessibility(&header.modifiers).unwrap_or(container.default_type_accessibility());
+                self.members.push(self.type_id(node, header.name));
+                self.check_symbol(SymbolKind::Delegate, accessibility, &[], header.name, None);
+                // Its parameters are those of the public `Invoke` method.
+                self.with_owners(Owner::Symbol(SymbolAccessibility::Public), Owner::Symbol(accessibility), |c| {
+                    c.visit_children(node, container);
+                });
+                self.members.pop();
             }
+            SyntaxKind::UnionDeclaration => {}
             SyntaxKind::ExtensionDeclaration => {
-                self.visit_isolated_children(node, container, Some(kind));
-                return;
+                let public = Owner::Symbol(SymbolAccessibility::Public);
+                self.with_owners(public, public, |c| c.visit_children(node, ContainerKind::Extension));
             }
-            SyntaxKind::MethodDeclaration => {
-                let param_owner = self.check_method_or_property(node, SymbolKind::Method, container);
-                self.callable_stack.push(node);
-                self.visit_callable_children(node, container, kind, param_owner.as_ref());
-                self.callable_stack.pop();
-                return;
-            }
-            SyntaxKind::ConstructorDeclaration => {
-                let param_owner = self.constructor_param_owner(node, container);
-                self.callable_stack.push(node);
-                self.visit_callable_children(node, container, kind, param_owner.as_ref());
-                self.callable_stack.pop();
-                return;
-            }
-            SyntaxKind::PropertyDeclaration => {
-                let _ = self.check_method_or_property(node, SymbolKind::Property, container);
-            }
-            SyntaxKind::FieldDeclaration => {
-                self.check_field(node, container);
-            }
-            SyntaxKind::EventDeclaration => {
-                self.check_event(node, container);
-            }
+            SyntaxKind::MethodDeclaration
+            | SyntaxKind::PropertyDeclaration
+            | SyntaxKind::EventDeclaration
+            | SyntaxKind::FieldDeclaration
+            | SyntaxKind::ConstructorDeclaration
+            | SyntaxKind::DestructorDeclaration
+            | SyntaxKind::OperatorDeclaration
+            | SyntaxKind::IndexerDeclaration => self.visit_member(node, container),
             SyntaxKind::LocalFunctionStatement => {
-                let param_owner = self.check_local_function(node);
-                self.callable_stack.push(node);
-                self.visit_callable_children(node, container, kind, param_owner.as_ref());
-                self.callable_stack.pop();
-                return;
+                let owner = self.check_local_function(node);
+                let local = Owner::Symbol(SymbolAccessibility::Local);
+                self.with_owners(local, local, |c| c.visit_callable(node, container, owner.as_ref()));
             }
             SyntaxKind::LambdaExpression => {
-                let param_owner = self.lambda_param_owner(node);
-                self.callable_stack.push(node);
-                self.visit_callable_children(node, container, kind, param_owner.as_ref());
-                self.callable_stack.pop();
-                return;
+                let owner = self.lambda_param_owner(node);
+                if node.first_child_by_kind(SyntaxKind::ParameterList).is_none() {
+                    for name in extract_lambda_param_tokens(node) {
+                        self.check_symbol(SymbolKind::Parameter, SymbolAccessibility::Local, &[], name, owner.as_ref());
+                    }
+                }
+                let local = Owner::Symbol(SymbolAccessibility::Local);
+                self.with_owners(local, local, |c| c.visit_callable(node, container, owner.as_ref()));
             }
-            SyntaxKind::AccessorDeclaration
-            | SyntaxKind::IndexerDeclaration
-            | SyntaxKind::OperatorDeclaration
-            | SyntaxKind::DestructorDeclaration => {
+            SyntaxKind::AccessorDeclaration => {
                 self.callable_stack.push(node);
-                self.visit_children(node, container, Some(kind), None);
+                self.visit_children(node, container);
                 self.callable_stack.pop();
-                return;
             }
-            SyntaxKind::Block | SyntaxKind::SwitchSection => {
+            SyntaxKind::CompilationUnit | SyntaxKind::Block | SyntaxKind::SwitchSection => {
+                if node.kind() == SyntaxKind::CompilationUnit {
+                    self.check_implicit_program(node);
+                }
                 self.block_stack.push(node);
-                self.visit_children(node, container, Some(kind), None);
+                self.visit_children(node, container);
                 self.block_stack.pop();
-                return;
             }
-            SyntaxKind::ParameterList if parent_kind == Some(SyntaxKind::RecordDeclaration) => {
-                // Positional record parameters (e.g. `record Person(string FirstName)`)
-                // synthesize public properties in C# and follow property naming rules.
-                for param in node.children_by_kind(SyntaxKind::Parameter) {
-                    if let Some(name_tok) = extract_parameter_name(param) {
-                        self.check_symbol(
-                            SymbolKind::Property,
-                            SymbolAccessibility::Public,
-                            &[],
-                            name_tok,
-                            None,
-                        );
-                    }
-                    // Still visit default value expressions inside the parameter.
-                    self.visit_children(param, container, Some(SyntaxKind::Parameter), None);
+            SyntaxKind::TypeParameterList => {
+                if matches!(self.type_parameters, Owner::Type) && self.types.last().is_some_and(|t| !t.is_first) {
+                    return;
                 }
-                return;
-            }
-            SyntaxKind::ParameterList if active_param_owner.is_some() => {
-                for param in node.children_by_kind(SyntaxKind::Parameter) {
-                    if let Some(name_tok) = extract_parameter_name(param) {
-                        self.check_symbol(
-                            SymbolKind::Parameter,
-                            SymbolAccessibility::Local,
-                            &[],
-                            name_tok,
-                            active_param_owner,
-                        );
-                    }
-                    self.visit_children(param, container, Some(SyntaxKind::Parameter), None);
+                for name in extract_type_parameter_tokens(node) {
+                    let accessibility = self.owner_accessibility(self.type_parameters);
+                    self.check_symbol(SymbolKind::TypeParameter, accessibility, &[], name, None);
                 }
-                return;
             }
             SyntaxKind::Parameter => {
-                if let Some(name_tok) = extract_parameter_name(node) {
+                if let Some(name) = extract_parameter_name(node) {
+                    let primary = matches!(self.parameters, Owner::PrimaryConstructor);
+                    if primary
+                        && self.types.last().is_some_and(|t| t.node.kind() == SyntaxKind::RecordDeclaration)
+                    {
+                        self.check_positional_property(name);
+                    } else {
+                        let accessibility = self.owner_accessibility(self.parameters);
+                        self.check_symbol(SymbolKind::Parameter, accessibility, &[], name, parameter_owner);
+                    }
+                }
+                self.visit_children(node, container);
+            }
+            SyntaxKind::ParameterList | SyntaxKind::BracketedParameterList => {
+                for child in node.child_nodes() {
+                    self.visit_node(child, container, parameter_owner);
+                }
+            }
+            _ => {
+                self.check_locals(node);
+                self.visit_children(node, container);
+            }
+        }
+    }
+
+    fn visit_children(&mut self, node: &'a SyntaxNode, container: ContainerKind) {
+        for child in node.child_nodes() {
+            self.visit_node(child, container, None);
+        }
+    }
+
+    /// The children of a method, local function or lambda; `owner` is for its parameters.
+    fn visit_callable(&mut self, node: &'a SyntaxNode, container: ContainerKind, owner: Option<&RenameCandidate<'a>>) {
+        self.callable_stack.push(node);
+        for child in node.child_nodes() {
+            let owner = owner.filter(|_| child.kind() == SyntaxKind::ParameterList);
+            self.visit_node(child, container, owner);
+        }
+        self.callable_stack.pop();
+    }
+
+    fn with_owners(&mut self, parameters: Owner, type_parameters: Owner, visit: impl FnOnce(&mut Self)) {
+        let outer = (self.parameters, self.type_parameters);
+        (self.parameters, self.type_parameters) = (parameters, type_parameters);
+        visit(self);
+        (self.parameters, self.type_parameters) = outer;
+    }
+
+    fn owner_accessibility(&self, owner: Owner) -> SymbolAccessibility {
+        match (owner, self.types.last()) {
+            (Owner::Symbol(accessibility), _) => accessibility,
+            (Owner::PrimaryConstructor, Some(ty)) if self.merged(ty).is_abstract => SymbolAccessibility::Protected,
+            (Owner::Type, Some(ty)) => self.merged(ty).accessibility.unwrap_or(ty.default_accessibility),
+            _ => SymbolAccessibility::Public,
+        }
+    }
+
+    /// The project of the file, or one of just this file. `usize` is the file's position.
+    fn project(&self) -> &(Arc<NamingProject>, usize) {
+        self.project.get_or_init(|| {
+            self.origin
+                .and_then(|(path, workspace)| {
+                    let project = workspace.project()?;
+                    let file = project.file(path)?;
+                    Some((project, file))
+                })
+                .unwrap_or_else(|| (Arc::new(NamingProject::single_file(self.root)), 0))
+        })
+    }
+
+    /// What all the parts of a type say.
+    fn merged(&self, ty: &TypeContext<'a>) -> MergedType {
+        if ty.is_partial { self.project().0.merged_type(&ty.key) } else { ty.own }
+    }
+
+    /// Some rule for symbols of this kind rejects the name. Everything else about the symbol
+    /// only matters then.
+    fn may_violate(&self, kind: SymbolKind, name: &SyntaxToken) -> bool {
+        let name = symbol_name(name);
+        !is_special_discard_name(&name)
+            && self.rules.iter().any(|rule| {
+                rule.severity != Severity::None
+                    && rule.symbols.applicable_kinds.contains(&kind)
+                    && rule.style.failure_reason(&name).is_some()
+            })
+    }
+
+    fn current_outer_scopes(&self) -> Vec<&'a SyntaxNode> {
+        self.callable_stack.iter().chain(&self.block_stack).copied().collect()
+    }
+
+    fn check_namespace(&mut self, node: &'a SyntaxNode) {
+        for name in namespace_name_tokens(node) {
+            self.namespace = join(&self.namespace, &symbol_name(name));
+            if self.declared.insert(self.namespace.clone()) && self.may_violate(SymbolKind::Namespace, name) {
+                let (project, file) = self.project();
+                if project.declares_namespace_first(&self.namespace, *file) {
                     self.check_symbol(
-                        SymbolKind::Parameter,
-                        SymbolAccessibility::Local,
-                        &[],
-                        name_tok,
+                        SymbolKind::Namespace,
+                        SymbolAccessibility::Public,
+                        &[SymbolModifier::Static],
+                        name,
                         None,
                     );
                 }
             }
+        }
+    }
+
+    fn visit_type(&mut self, node: &'a SyntaxNode, container: ContainerKind) {
+        let Some(header) = type_header(node) else {
+            return;
+        };
+        let is_partial = has_modifier(&header.modifiers, "partial");
+        let key = self.type_id(node, header.name).name;
+        let is_interface = header.kind == SymbolKind::Interface;
+        let mut context = TypeContext {
+            node,
+            name: Some(header.name.text.as_str()),
+            is_partial,
+            own: MergedType {
+                accessibility: stated_accessibility(&header.modifiers),
+                is_abstract: has_modifier(&header.modifiers, "abstract"),
+                is_static: has_modifier(&header.modifiers, "static"),
+            },
+            default_accessibility: container.default_type_accessibility(),
+            is_first: !is_partial || self.declared.insert(key.clone()),
+            key,
+        };
+        let names_matter = self.may_violate(header.kind, header.name)
+            || node
+                .first_child_by_kind(SyntaxKind::TypeParameterList)
+                .is_some_and(|list| {
+                    extract_type_parameter_tokens(list)
+                        .into_iter()
+                        .any(|name| self.may_violate(SymbolKind::TypeParameter, name))
+                });
+        if is_partial && context.is_first && names_matter {
+            let (project, file) = self.project();
+            context.is_first = project.declares_type_first(&context.key, *file);
+        }
+        let outer_blocks = std::mem::take(&mut self.block_stack);
+        let outer_callables = std::mem::take(&mut self.callable_stack);
+        let outer_members = std::mem::take(&mut self.members);
+        self.types.push(context);
+        if let Some(context) = self.types.last()
+            && context.is_first
+            && self.may_violate(header.kind, header.name)
+        {
+            let merged = self.merged(context);
+            let mut modifiers = Vec::new();
+            if merged.is_static {
+                modifiers.push(SymbolModifier::Static);
+            }
+            if merged.is_abstract || is_interface {
+                modifiers.push(SymbolModifier::Abstract);
+            }
+            let accessibility = merged.accessibility.unwrap_or(context.default_accessibility);
+            self.check_symbol(header.kind, accessibility, &modifiers, header.name, None);
+        }
+        let inner = if is_interface { ContainerKind::Interface } else { ContainerKind::ClassOrStruct };
+        self.with_owners(Owner::PrimaryConstructor, Owner::Type, |c| c.visit_children(node, inner));
+        self.types.pop();
+        self.block_stack = outer_blocks;
+        self.callable_stack = outer_callables;
+        self.members = outer_members;
+    }
+
+    /// The documentation id of a type in the innermost type or namespace.
+    fn type_id(&self, node: &SyntaxNode, name: &SyntaxToken) -> SymbolId {
+        let name = with_arity(&self.member_name(&symbol_name(name), 0), type_parameters(node).len());
+        SymbolId { name, parameters: None }
+    }
+
+    /// The documentation id of a member of the innermost type.
+    fn member_name(&self, name: &str, arity: usize) -> String {
+        let parent = self.types.last().map_or(self.namespace.as_str(), |t| t.key.as_str());
+        member_id(parent, name, arity)
+    }
+
+    fn visit_member(&mut self, node: &'a SyntaxNode, container: ContainerKind) {
+        let header = member_header(node);
+        let is_explicit = matches!(header.name, Some(MemberName::Explicit(_)));
+        let kind = node.kind();
+        let accessibility = match kind {
+            _ if is_explicit => SymbolAccessibility::Private,
+            SyntaxKind::OperatorDeclaration => SymbolAccessibility::Public,
+            _ => stated_accessibility(&header.modifiers).unwrap_or(container.default_member_accessibility()),
+        };
+        let own_name = match (kind, header.name) {
+            (_, Some(MemberName::Simple(name))) => symbol_name(name),
+            (SyntaxKind::ConstructorDeclaration, _) => "#ctor".to_string(),
+            (SyntaxKind::IndexerDeclaration, _) => "Item".to_string(),
+            _ => String::new(),
+        };
+        let parameters = node
+            .first_child_by_kind(SyntaxKind::ParameterList)
+            .map(|list| list.children_by_kind(SyntaxKind::Parameter).count())
+            .filter(|_| kind != SyntaxKind::IndexerDeclaration);
+        let id = |c: &Self, name: &str| SymbolId { name: c.member_name(name, type_parameters(node).len()), parameters };
+
+        let symbol_kind = match kind {
+            SyntaxKind::MethodDeclaration => Some(SymbolKind::Method),
+            SyntaxKind::PropertyDeclaration => Some(SymbolKind::Property),
+            SyntaxKind::EventDeclaration => Some(SymbolKind::Event),
+            SyntaxKind::FieldDeclaration => Some(SymbolKind::Field),
+            _ => None,
+        };
+        if let (Some(symbol_kind), Some(MemberName::Simple(first))) = (symbol_kind, header.name) {
+            let modifiers = member_modifiers(node, symbol_kind, &header, container);
+            let rename = self.member_rename(symbol_kind, accessibility, &modifiers, &header, first);
+            for name in std::iter::once(first).chain(header.more_names.iter().copied()) {
+                self.members.push(id(self, &symbol_name(name)));
+                if self.may_violate(symbol_kind, name)
+                    && self.is_analyzed(node, symbol_kind, accessibility, &modifiers, &header, name, container)
+                {
+                    self.check_symbol(symbol_kind, accessibility, &modifiers, name, rename.as_ref());
+                }
+                self.members.pop();
+            }
+        }
+
+        let owner = self.member_parameter_rename(node, accessibility, &header);
+        self.members.push(id(self, &own_name));
+        let symbol = Owner::Symbol(accessibility);
+        self.with_owners(symbol, symbol, |c| c.visit_callable(node, container, owner.as_ref()));
+        self.members.pop();
+    }
+
+    /// Roslyn's analyzer looks at the member: not at overrides, implementations of interface
+    /// members, `extern` members, the entry point and members a source generator implements.
+    #[expect(clippy::too_many_arguments, reason = "the facts of one declaration")]
+    fn is_analyzed(
+        &self,
+        node: &SyntaxNode,
+        kind: SymbolKind,
+        accessibility: SymbolAccessibility,
+        modifiers: &[SymbolModifier],
+        header: &MemberHeader<'_>,
+        name: &SyntaxToken,
+        container: ContainerKind,
+    ) -> bool {
+        if header.has("extern") || kind == SymbolKind::Method && is_entry_point(header, name) {
+            return false;
+        }
+        if kind == SymbolKind::Field {
+            return true;
+        }
+        let is_static = modifiers.contains(&SymbolModifier::Static);
+        let in_class = container == ContainerKind::ClassOrStruct;
+        if in_class && !is_static && header.has("override") {
+            return false;
+        }
+        let Some(ty) = self.types.last() else {
+            return true;
+        };
+        let name = symbol_name(name);
+        let implements = in_class && !is_static && accessibility == SymbolAccessibility::Public;
+        if !implements && !header.has("partial") {
+            return true;
+        }
+        let Some(member) = Member::declared(node).into_iter().find(|m| m.name == name) else {
+            return true;
+        };
+        let returns_void =
+            header.ty.and_then(SyntaxElement::as_token).is_some_and(|t| t.is_keyword("void"));
+        if self.project().0.is_implemented_by_generator(&ty.key, &member, returns_void) {
+            return false;
+        }
+        !(implements && self.implements_interface(&ty.key, &member))
+    }
+
+    fn implements_interface(&self, key: &str, member: &Member) -> bool {
+        self.project().0.implements_interface(key, member, |interface, member| {
+            self.origin.is_none_or(|(_, workspace)| workspace.may_have_external_member(interface, member))
+        })
+    }
+
+    /// A positional record parameter is checked as the property it declares.
+    fn check_positional_property(&mut self, name: &'a SyntaxToken) {
+        if !self.may_violate(SymbolKind::Property, name) {
+            return;
+        }
+        let Some(ty) = self.types.last() else {
+            return;
+        };
+        let property = symbol_name(name);
+        if self.project().0.synthesizes_property(&ty.key, &property)
+            && !self.implements_interface(&ty.key, &Member::positional_property(&property))
+        {
+            self.members.push(SymbolId { name: self.member_name(&property, 0), parameters: None });
+            self.check_symbol(SymbolKind::Property, SymbolAccessibility::Public, &[], name, None);
+            self.members.pop();
+        }
+    }
+
+    /// The locals `node` itself declares.
+    fn check_locals(&mut self, node: &'a SyntaxNode) {
+        let children = node.children();
+        let is_token = |c: &SyntaxElement, text: &str| c.as_token().is_some_and(|t| t.text == text);
+        let position = |text: &str| children.iter().position(|c| is_token(c, text));
+        let mut constant = false;
+        let mut names = Vec::new();
+        match node.kind() {
+            // `await task;` can be read as a declaration.
+            SyntaxKind::LocalDeclarationStatement if !children.first().is_some_and(|c| is_token(c, "await")) => {
+                constant = children.first().is_some_and(|c| is_token(c, "const"));
+                names = parse_local_decl_slice(children).0;
+            }
+            SyntaxKind::UsingStatement | SyntaxKind::ForStatement | SyntaxKind::FixedStatement => {
+                let start = match position("(") {
+                    Some(open) => open + 1,
+                    None => position("using").map_or(0, |i| i + 1),
+                };
+                if looks_like_local_decl_slice(&children[start..]) || node.kind() == SyntaxKind::FixedStatement {
+                    names = parse_local_decl_slice(&children[start..]).0;
+                }
+            }
+            // The visit of a tuple expression in the header reports its names.
+            SyntaxKind::ForEachStatement
+                if !children.iter().take_while(|c| !is_token(c, "in")).any(
+                    |c| matches!(c, SyntaxElement::Node(n) if n.kind() == SyntaxKind::TupleExpression),
+                ) || children.iter().any(|c| is_token(c, "var")) =>
+            {
+                names = extract_foreach_var_tokens(node);
+            }
+            SyntaxKind::CatchClause => names.extend(extract_catch_var_token(node)),
+            SyntaxKind::Argument => names.extend(extract_inline_out_var_token(node)),
+            SyntaxKind::TupleExpression => collect_deconstruction_var_tokens(node, &mut names),
+            SyntaxKind::BinaryExpression if children.get(1).is_some_and(|c| is_token(c, "is")) => {
+                names = extract_pattern_declared_tokens(&children[2..]);
+            }
+            SyntaxKind::SwitchLabel if children.first().is_some_and(|c| is_token(c, "case")) => {
+                let end = position("when").unwrap_or(children.len() - 1);
+                names = extract_pattern_declared_tokens(&children[1..end.max(1)]);
+            }
+            SyntaxKind::SwitchExpressionArm => {
+                let end = position("when").or_else(|| position("=>")).unwrap_or(children.len());
+                names = extract_pattern_declared_tokens(&children[..end]);
+            }
             _ => {}
         }
-
-        self.visit_children(node, container, Some(kind), None);
-    }
-
-    fn visit_type_body(
-        &mut self,
-        node: &'a SyntaxNode,
-        type_ctx: TypeContext<'a>,
-        inner_container: ContainerKind,
-    ) {
-        let prev_type = self.enclosing_type.replace(type_ctx);
-        let prev_blocks = std::mem::take(&mut self.block_stack);
-        let prev_callables = std::mem::take(&mut self.callable_stack);
-
-        self.visit_children(node, inner_container, Some(node.kind()), None);
-
-        self.enclosing_type = prev_type;
-        self.block_stack = prev_blocks;
-        self.callable_stack = prev_callables;
-    }
-
-    fn visit_isolated_children(
-        &mut self,
-        node: &'a SyntaxNode,
-        container: ContainerKind,
-        parent_kind: Option<SyntaxKind>,
-    ) {
-        let prev_type = self.enclosing_type.take();
-        let prev_blocks = std::mem::take(&mut self.block_stack);
-        let prev_callables = std::mem::take(&mut self.callable_stack);
-
-        self.visit_children(node, container, parent_kind, None);
-
-        self.enclosing_type = prev_type;
-        self.block_stack = prev_blocks;
-        self.callable_stack = prev_callables;
-    }
-
-    fn visit_callable_children(
-        &mut self,
-        node: &'a SyntaxNode,
-        container: ContainerKind,
-        parent_kind: SyntaxKind,
-        param_owner: Option<&RenameCandidate<'a>>,
-    ) {
-        for child in node.child_nodes() {
-            let owner = if child.kind() == SyntaxKind::ParameterList {
-                param_owner
-            } else {
-                None
-            };
-            self.visit_node(child, container, Some(parent_kind), owner);
+        let modifiers: &[SymbolModifier] = if constant { &[SymbolModifier::Const] } else { &[] };
+        for name in names {
+            self.check_symbol(SymbolKind::Local, SymbolAccessibility::Local, modifiers, name, None);
         }
     }
 
-    fn visit_children(
-        &mut self,
-        node: &'a SyntaxNode,
-        container: ContainerKind,
-        parent_kind: Option<SyntaxKind>,
-        active_param_owner: Option<&RenameCandidate<'a>>,
-    ) {
-        for child in node.child_nodes() {
-            self.visit_node(child, container, parent_kind, active_param_owner);
+    fn check_local_function(&mut self, node: &'a SyntaxNode) -> Option<RenameCandidate<'a>> {
+        let header = member_header(node);
+        let Some(MemberName::Simple(name)) = header.name else {
+            return None;
+        };
+        let mut modifiers = Vec::new();
+        if header.has("static") {
+            modifiers.push(SymbolModifier::Static);
         }
-    }
-
-    fn current_outer_scopes(&self) -> Vec<&'a SyntaxNode> {
-        let mut scopes = Vec::with_capacity(self.callable_stack.len() + self.block_stack.len());
-        scopes.extend(self.callable_stack.iter().copied());
-        scopes.extend(self.block_stack.iter().copied());
-        scopes
-    }
-
-    fn private_member_candidate(&self, is_static: bool) -> Option<RenameCandidate<'a>> {
-        if !self.collect_renames {
+        if header.has("async") {
+            modifiers.push(SymbolModifier::Async);
+        }
+        if header.has("extern") {
             return None;
         }
-        let tc = self.enclosing_type?;
-        if tc.is_partial
-            || !matches!(
-                tc.kind,
-                SyntaxKind::ClassDeclaration
-                    | SyntaxKind::StructDeclaration
-                    | SyntaxKind::RecordDeclaration
-            )
+        let candidate = |kind, scope_node, named_arg_check_node| RenameCandidate {
+            kind,
+            scope_node,
+            enclosing_type_range: self.types.last().map(|t| t.node.range()),
+            enclosing_type_name: self.types.last().and_then(|t| t.name),
+            named_arg_check_node,
+            outer_scopes: self.current_outer_scopes(),
+        };
+        let block = self.block_stack.last().copied().filter(|_| self.collect_renames);
+        let rename = block.map(|block| candidate(RenameKind::LocalFunction, block, None));
+        let parameters =
+            (self.collect_renames && has_callable_body(node)).then(|| candidate(RenameKind::Parameter, node, block));
+        self.check_symbol(SymbolKind::LocalFunction, SymbolAccessibility::Local, &modifiers, name, rename.as_ref());
+        parameters
+    }
+
+    /// The innermost type when `--fix-naming` can rename its private members.
+    fn renamable_type(&self) -> Option<&TypeContext<'a>> {
+        self.types.last().filter(|t| {
+            self.collect_renames && !t.is_partial && t.node.kind() != SyntaxKind::InterfaceDeclaration
+        })
+    }
+
+    fn member_rename(
+        &self,
+        kind: SymbolKind,
+        accessibility: SymbolAccessibility,
+        modifiers: &[SymbolModifier],
+        header: &MemberHeader<'_>,
+        name: &SyntaxToken,
+    ) -> Option<RenameCandidate<'a>> {
+        let ty = self.renamable_type()?;
+        if accessibility != SymbolAccessibility::Private
+            || kind == SymbolKind::Event
+            || ["virtual", "override", "abstract", "partial", "extern"].iter().any(|m| header.has(m))
+            || header.has("static") && name.text == "Main"
         {
             return None;
         }
         Some(RenameCandidate {
-            kind: RenameKind::PrivateMember { is_static },
-            scope_node: tc.node,
-            enclosing_type_range: Some(tc.node.range()),
-            enclosing_type_name: tc.name,
+            kind: RenameKind::PrivateMember { is_static: modifiers.contains(&SymbolModifier::Static) },
+            scope_node: ty.node,
+            enclosing_type_range: Some(ty.node.range()),
+            enclosing_type_name: ty.name,
             named_arg_check_node: None,
             outer_scopes: Vec::new(),
         })
     }
 
-    fn constructor_param_owner(
+    /// The parameters of private methods and constructors can be renamed.
+    fn member_parameter_rename(
         &self,
         node: &'a SyntaxNode,
-        container: ContainerKind,
+        accessibility: SymbolAccessibility,
+        header: &MemberHeader<'_>,
     ) -> Option<RenameCandidate<'a>> {
-        if !self.collect_renames {
-            return None;
-        }
-        let tc = self.enclosing_type?;
-        if tc.is_partial
-            || !matches!(
-                tc.kind,
-                SyntaxKind::ClassDeclaration
-                    | SyntaxKind::StructDeclaration
-                    | SyntaxKind::RecordDeclaration
-            )
-        {
-            return None;
-        }
-        if !has_callable_body(node) {
-            return None;
-        }
-        let children = node.children();
-        let mut idx = skip_attribute_lists(children, 0);
-        let mut mod_tokens = Vec::new();
-        while let Some(SyntaxElement::Token(tok)) = children.get(idx) {
-            if is_member_modifier(tok) {
-                mod_tokens.push(tok);
-                idx += 1;
-            } else {
-                break;
+        let ty = self.renamable_type()?;
+        let excluded: &[&str] = match node.kind() {
+            SyntaxKind::MethodDeclaration if matches!(header.name, Some(MemberName::Simple(_))) => {
+                &["virtual", "override", "abstract", "partial", "extern"]
             }
-        }
-        if has_any_keyword(&mod_tokens, &["extern", "static"]) {
-            return None;
-        }
-        let (acc, _) = extract_modifiers(&mod_tokens, container.default_member_accessibility());
-        if acc != SymbolAccessibility::Private {
+            SyntaxKind::ConstructorDeclaration => &["extern", "static"],
+            _ => return None,
+        };
+        if accessibility != SymbolAccessibility::Private
+            || !has_callable_body(node)
+            || excluded.iter().any(|m| header.has(m))
+        {
             return None;
         }
         Some(RenameCandidate {
             kind: RenameKind::Parameter,
             scope_node: node,
-            enclosing_type_range: Some(tc.node.range()),
-            enclosing_type_name: tc.name,
-            named_arg_check_node: Some(tc.node),
+            enclosing_type_range: Some(ty.node.range()),
+            enclosing_type_name: ty.name,
+            named_arg_check_node: Some(ty.node),
             outer_scopes: Vec::new(),
         })
     }
 
     fn lambda_param_owner(&self, node: &'a SyntaxNode) -> Option<RenameCandidate<'a>> {
-        if !self.collect_renames {
-            return None;
-        }
-        Some(RenameCandidate {
+        self.collect_renames.then(|| RenameCandidate {
             kind: RenameKind::Parameter,
             scope_node: node,
-            enclosing_type_range: self.enclosing_type.map(|tc| tc.node.range()),
-            enclosing_type_name: self.enclosing_type.and_then(|tc| tc.name),
+            enclosing_type_range: self.types.last().map(|t| t.node.range()),
+            enclosing_type_name: self.types.last().and_then(|t| t.name),
             named_arg_check_node: None,
             outer_scopes: self.current_outer_scopes(),
         })
     }
 
-    fn check_simple_type(
-        &mut self,
-        node: &'a SyntaxNode,
-        sym_kind: SymbolKind,
-        decl_keyword: &str,
-        container: ContainerKind,
-    ) -> (Option<&'a str>, bool) {
-        let children = node.children();
-        let mut idx = skip_attribute_lists(children, 0);
-        let mut mod_tokens = Vec::new();
-        let mut found_kw = false;
-        while let Some(SyntaxElement::Token(tok)) = children.get(idx) {
-            if tok.is_keyword(decl_keyword) {
-                idx += 1;
-                found_kw = true;
-                break;
-            }
-            mod_tokens.push(tok);
-            idx += 1;
-        }
-        let is_partial = has_any_keyword(&mod_tokens, &["partial"]);
-        if !found_kw {
-            return (None, is_partial);
-        }
-        let Some(SyntaxElement::Token(name_tok)) = children.get(idx) else {
-            return (None, is_partial);
-        };
-        if !is_ident_like(name_tok) {
-            return (None, is_partial);
-        }
-        let (acc, mods) = extract_modifiers(&mod_tokens, container.default_type_accessibility());
-        self.check_symbol(sym_kind, acc, &mods, name_tok, None);
-        (Some(name_tok.text.as_str()), is_partial)
-    }
-
-    fn check_record_type(
-        &mut self,
-        node: &'a SyntaxNode,
-        container: ContainerKind,
-    ) -> (Option<&'a str>, bool) {
-        let children = node.children();
-        let mut idx = skip_attribute_lists(children, 0);
-        let mut mod_tokens = Vec::new();
-        let mut found_kw = false;
-        while let Some(SyntaxElement::Token(tok)) = children.get(idx) {
-            if tok.is_keyword("record") {
-                idx += 1;
-                found_kw = true;
-                break;
-            }
-            mod_tokens.push(tok);
-            idx += 1;
-        }
-        let is_partial = has_any_keyword(&mod_tokens, &["partial"]);
-        if !found_kw {
-            return (None, is_partial);
-        }
-
-        let mut sym_kind = SymbolKind::Class;
-        if let Some(SyntaxElement::Token(tok)) = children.get(idx) {
-            if tok.is_keyword("struct") {
-                sym_kind = SymbolKind::Struct;
-                idx += 1;
-            } else if tok.is_keyword("class") {
-                idx += 1;
-            }
-        }
-
-        let Some(SyntaxElement::Token(name_tok)) = children.get(idx) else {
-            return (None, is_partial);
-        };
-        if !is_ident_like(name_tok) {
-            return (None, is_partial);
-        }
-        let (acc, mods) = extract_modifiers(&mod_tokens, container.default_type_accessibility());
-        self.check_symbol(sym_kind, acc, &mods, name_tok, None);
-        (Some(name_tok.text.as_str()), is_partial)
-    }
-
-    fn check_delegate(&mut self, node: &'a SyntaxNode, container: ContainerKind) {
-        let children = node.children();
-        let mut idx = skip_attribute_lists(children, 0);
-        let mut mod_tokens = Vec::new();
-        let mut found_kw = false;
-        while let Some(SyntaxElement::Token(tok)) = children.get(idx) {
-            if tok.is_keyword("delegate") {
-                idx += 1;
-                found_kw = true;
-                break;
-            }
-            mod_tokens.push(tok);
-            idx += 1;
-        }
-        if !found_kw {
-            return;
-        }
-
-        // Optional `ref` / `ref readonly` return modifier.
-        if let Some(SyntaxElement::Token(tok)) = children.get(idx)
-            && tok.is_keyword("ref")
-        {
-            idx += 1;
-            if let Some(SyntaxElement::Token(ro)) = children.get(idx)
-                && ro.is_keyword("readonly")
-            {
-                idx += 1;
-            }
-        }
-
-        // Skip the single return-type element.
-        if idx >= children.len() {
-            return;
-        }
-        idx += 1;
-
-        let Some(SyntaxElement::Token(name_tok)) = children.get(idx) else {
-            return;
-        };
-        if !is_ident_like(name_tok) {
-            return;
-        }
-        let (acc, mods) = extract_modifiers(&mod_tokens, container.default_type_accessibility());
-        self.check_symbol(SymbolKind::Delegate, acc, &mods, name_tok, None);
-    }
-
-    fn check_method_or_property(
-        &mut self,
-        node: &'a SyntaxNode,
-        sym_kind: SymbolKind,
-        container: ContainerKind,
-    ) -> Option<RenameCandidate<'a>> {
-        let children = node.children();
-        let mut idx = skip_attribute_lists(children, 0);
-        let mut mod_tokens = Vec::new();
-        while let Some(SyntaxElement::Token(tok)) = children.get(idx) {
-            if is_member_modifier(tok) {
-                mod_tokens.push(tok);
-                idx += 1;
-            } else {
-                break;
-            }
-        }
-
-        // Skip the single member type element.
-        if idx >= children.len() {
-            return None;
-        }
-        idx += 1;
-
-        // If the member name element is a `QualifiedName` node (e.g. `IDisposable.Dispose`),
-        // it is an explicit interface implementation and must be excluded.
-        let Some(SyntaxElement::Token(name_tok)) = children.get(idx) else {
-            return None;
-        };
-        if !is_ident_like(name_tok) {
-            return None;
-        }
-
-        let (acc, mods) = extract_modifiers(&mod_tokens, container.default_member_accessibility());
-        let has_unsafe_mod = has_any_keyword(
-            &mod_tokens,
-            &["virtual", "override", "abstract", "partial", "extern"],
-        );
-        let is_static = mods.contains(&SymbolModifier::Static);
-        let is_entry_point =
-            sym_kind == SymbolKind::Method && is_static && name_tok.text == "Main";
-
-        let member_candidate = if acc == SymbolAccessibility::Private
-            && !has_unsafe_mod
-            && !is_entry_point
-        {
-            self.private_member_candidate(is_static)
-        } else {
-            None
-        };
-
-        self.check_symbol(sym_kind, acc, &mods, name_tok, member_candidate.as_ref());
-
-        if sym_kind == SymbolKind::Method
-            && self.collect_renames
-            && acc == SymbolAccessibility::Private
-            && !has_unsafe_mod
-            && has_callable_body(node)
-            && let Some(tc) = self.enclosing_type
-            && !tc.is_partial
-            && matches!(
-                tc.kind,
-                SyntaxKind::ClassDeclaration
-                    | SyntaxKind::StructDeclaration
-                    | SyntaxKind::RecordDeclaration
-            )
-        {
-            Some(RenameCandidate {
-                kind: RenameKind::Parameter,
-                scope_node: node,
-                enclosing_type_range: Some(tc.node.range()),
-                enclosing_type_name: tc.name,
-                named_arg_check_node: Some(tc.node),
-                outer_scopes: Vec::new(),
-            })
-        } else {
-            None
-        }
-    }
-
-    fn check_field(&mut self, node: &'a SyntaxNode, container: ContainerKind) {
-        let children = node.children();
-        let mut idx = skip_attribute_lists(children, 0);
-        let mut mod_tokens = Vec::new();
-        while let Some(SyntaxElement::Token(tok)) = children.get(idx) {
-            if is_member_modifier(tok) {
-                mod_tokens.push(tok);
-                idx += 1;
-            } else {
-                break;
-            }
-        }
-
-        // Skip the single field type element.
-        if idx >= children.len() {
-            return;
-        }
-        idx += 1;
-
-        let (acc, mods) = extract_modifiers(&mod_tokens, container.default_member_accessibility());
-        let is_static = mods.contains(&SymbolModifier::Static);
-        let field_candidate = if acc == SymbolAccessibility::Private
-            && !has_any_keyword(&mod_tokens, &["extern"])
-        {
-            self.private_member_candidate(is_static)
-        } else {
-            None
-        };
-
-        // First declarator name.
-        if let Some(SyntaxElement::Token(name_tok)) = children.get(idx)
-            && is_ident_like(name_tok)
-        {
-            self.check_symbol(
-                SymbolKind::Field,
-                acc,
-                &mods,
-                name_tok,
-                field_candidate.as_ref(),
-            );
-            idx += 1;
-        }
-
-        // Additional comma-separated declarators: `int a = 1, b = 2, c;`
-        while idx < children.len() {
-            if let SyntaxElement::Token(tok) = &children[idx]
-                && tok.kind == SyntaxKind::Comma
-                && let Some(SyntaxElement::Token(name_tok)) = children.get(idx + 1)
-                && is_ident_like(name_tok)
-            {
-                self.check_symbol(
-                    SymbolKind::Field,
-                    acc,
-                    &mods,
-                    name_tok,
-                    field_candidate.as_ref(),
-                );
-                idx += 2;
-                continue;
-            }
-            idx += 1;
-        }
-    }
-
-    fn check_event(&mut self, node: &'a SyntaxNode, container: ContainerKind) {
-        let children = node.children();
-        let mut idx = skip_attribute_lists(children, 0);
-        let mut mod_tokens = Vec::new();
-        let mut found_kw = false;
-        while let Some(SyntaxElement::Token(tok)) = children.get(idx) {
-            if tok.is_keyword("event") {
-                idx += 1;
-                found_kw = true;
-                break;
-            }
-            mod_tokens.push(tok);
-            idx += 1;
-        }
-        if !found_kw {
-            return;
-        }
-
-        // Skip the single event delegate type element.
-        if idx >= children.len() {
-            return;
-        }
-        idx += 1;
-
-        // Explicit interface event (`event Action IFoo.Changed { ... }`) has a `QualifiedName`
-        // node here and is excluded.
-        let Some(SyntaxElement::Token(first_name)) = children.get(idx) else {
-            return;
-        };
-        if !is_ident_like(first_name) {
-            return;
-        }
-
-        let (acc, mods) = extract_modifiers(&mod_tokens, container.default_member_accessibility());
-        self.check_symbol(SymbolKind::Event, acc, &mods, first_name, None);
-        idx += 1;
-
-        // Additional comma-separated field-like event declarators: `event Action Started, Stopped;`
-        while idx < children.len() {
-            if let SyntaxElement::Token(tok) = &children[idx]
-                && tok.kind == SyntaxKind::Comma
-                && let Some(SyntaxElement::Token(name_tok)) = children.get(idx + 1)
-                && is_ident_like(name_tok)
-            {
-                self.check_symbol(SymbolKind::Event, acc, &mods, name_tok, None);
-                idx += 2;
-                continue;
-            }
-            idx += 1;
-        }
-    }
-
-    fn check_local_function(&mut self, node: &'a SyntaxNode) -> Option<RenameCandidate<'a>> {
-        let children = node.children();
-        let mut idx = skip_attribute_lists(children, 0);
-        let mut mod_tokens = Vec::new();
-        while let Some(SyntaxElement::Token(tok)) = children.get(idx) {
-            if is_local_function_modifier(tok) {
-                mod_tokens.push(tok);
-                idx += 1;
-            } else {
-                break;
-            }
-        }
-
-        // Skip the single return-type element.
-        if idx >= children.len() {
-            return None;
-        }
-        idx += 1;
-
-        let Some(SyntaxElement::Token(name_tok)) = children.get(idx) else {
-            return None;
-        };
-        if !is_ident_like(name_tok) {
-            return None;
-        }
-        let (_, mods) = extract_modifiers(&mod_tokens, SymbolAccessibility::Local);
-        let is_extern = has_any_keyword(&mod_tokens, &["extern"]);
-
-        let local_fn_candidate = if self.collect_renames && !is_extern {
-            self.block_stack.last().copied().map(|block_node| {
-                RenameCandidate {
-                    kind: RenameKind::LocalFunction,
-                    scope_node: block_node,
-                    enclosing_type_range: self.enclosing_type.map(|tc| tc.node.range()),
-                    enclosing_type_name: self.enclosing_type.and_then(|tc| tc.name),
-                    named_arg_check_node: None,
-                    outer_scopes: self.current_outer_scopes(),
-                }
-            })
-        } else {
-            None
-        };
-
-        self.check_symbol(
-            SymbolKind::LocalFunction,
-            SymbolAccessibility::Local,
-            &mods,
-            name_tok,
-            local_fn_candidate.as_ref(),
-        );
-
-        if self.collect_renames && !is_extern && has_callable_body(node) {
-            Some(RenameCandidate {
-                kind: RenameKind::Parameter,
-                scope_node: node,
-                enclosing_type_range: self.enclosing_type.map(|tc| tc.node.range()),
-                enclosing_type_name: self.enclosing_type.and_then(|tc| tc.name),
-                named_arg_check_node: self.block_stack.last().copied(),
-                outer_scopes: self.current_outer_scopes(),
-            })
-        } else {
-            None
-        }
-    }
-
+    /// Reports the symbol `token` names if the first rule that applies to it rejects its name.
     fn check_symbol(
         &mut self,
         kind: SymbolKind,
         accessibility: SymbolAccessibility,
         modifiers: &[SymbolModifier],
-        name_tok: &SyntaxToken,
+        token: &'a SyntaxToken,
         rename_candidate: Option<&RenameCandidate<'a>>,
     ) {
-        let ident = name_tok.text.as_str();
-        if is_discard_identifier(ident) {
-            return;
-        }
+        self.check_name(kind, accessibility, modifiers, &symbol_name(token), token, rename_candidate);
+    }
 
-        let Some(rule) = self
-            .rules
-            .iter()
-            .copied()
-            .find(|r| r.symbols.matches_symbol(kind, accessibility, modifiers))
-        else {
+    /// Top-level statements declare an internal class `Program`, located at the first one.
+    fn check_implicit_program(&mut self, root: &'a SyntaxNode) {
+        const PROGRAM: &str = "Program";
+        let statement = root.child_nodes().find(|n| {
+            !matches!(
+                n.kind(),
+                SyntaxKind::UsingDirective
+                    | SyntaxKind::ExternAliasDirective
+                    | SyntaxKind::AttributeList
+                    | SyntaxKind::NamespaceDeclaration
+                    | SyntaxKind::FileScopedNamespaceDeclaration
+                    | SyntaxKind::DelegateDeclaration
+                    | SyntaxKind::UnionDeclaration
+                    | SyntaxKind::ExtensionDeclaration
+                    | SyntaxKind::IncompleteMember
+                    | SyntaxKind::Error
+            ) && type_header(n).is_none()
+        });
+        let Some(token) = statement.and_then(SyntaxNode::first_token) else {
             return;
         };
+        let rejected = self.rules.iter().any(|r| r.style.failure_reason(PROGRAM).is_some());
+        // A `partial class Program` is reported where it is declared.
+        if rejected && !self.project().0.declares_type(PROGRAM) {
+            self.check_name(SymbolKind::Class, SymbolAccessibility::Internal, &[], PROGRAM, token, None);
+        }
+    }
 
-        let Some(severity) = map_severity(rule.severity) else {
-            return;
-        };
-
-        if rule.style.matches(ident) {
+    fn check_name(
+        &mut self,
+        kind: SymbolKind,
+        accessibility: SymbolAccessibility,
+        modifiers: &[SymbolModifier],
+        name: &str,
+        token: &'a SyntaxToken,
+        rename_candidate: Option<&RenameCandidate<'a>>,
+    ) {
+        if is_special_discard_name(name) {
             return;
         }
-
-        let (line, column) = self.line_index.line_col_one_based(name_tok.range.start);
-        if self.suppressions.is_suppressed(
-            NAMING_RULE_ID,
-            NAMING_RULE_NAME,
-            name_tok.range.start,
-            line,
-        ) {
+        let Some(rule) = self.rules.iter().find(|r| r.symbols.matches_symbol(kind, accessibility, modifiers)) else {
+            return;
+        };
+        if rule.severity == Severity::None {
             return;
         }
-
-        // Roslyn's message ("Naming rule violation: {reason}"); csfmt's own where Roslyn's
-        // check would pass but csfmt's stricter one does not.
-        let suggestion = rule.style.suggest(ident);
-        let message = if let Some(reason) = rule.style.failure_reason(ident) {
-            format!("Naming rule violation: {reason}")
-        } else if suggestion != ident {
-            format!(
-                "Naming rule violation ({}): '{}' should be '{}'",
-                rule.name, ident, suggestion
-            )
-        } else {
-            format!(
-                "Naming rule violation ({}): '{}' does not match style '{}'",
-                rule.name, ident, rule.style.name
-            )
+        let severity = match self.configured_severity.unwrap_or(rule.severity) {
+            Severity::Error => LintSeverity::Error,
+            Severity::Warning => LintSeverity::Warning,
+            Severity::Suggestion => LintSeverity::Info,
+            Severity::Silent | Severity::None => return,
         };
+        let Some(reason) = rule.style.failure_reason(name) else {
+            return;
+        };
+        let start = token.range.start;
+        let (line, byte_column) = self.line_index.line_col_one_based(start);
+        if self.suppressions.is_suppressed(NAMING_RULE_ID, NAMING_RULE_NAME, start, line)
+            || self.is_suppressed_by_attribute()
+        {
+            return;
+        }
+        let line_start = start + 1 - byte_column;
+        let before = self.source[line_start..start].trim_start_matches('\u{feff}');
+        let column = before.encode_utf16().count() + 1;
 
         let diag_idx = self.diagnostics.len();
         self.diagnostics.push(LintDiagnostic {
             rule_id: NAMING_RULE_ID,
             severity,
-            message,
-            range: name_tok.range,
+            message: format!("Naming rule violation: {reason}"),
+            range: token.range,
             line,
             column,
             fix: None,
         });
 
+        let suggestion = rule.style.suggest(&token.text);
         if let Some(cand) = rename_candidate
-            && suggestion != ident
-            && !ident.starts_with('@')
+            && suggestion != token.text
+            && !token.text.starts_with('@')
             && is_valid_csharp_identifier(&suggestion)
             && !SyntaxKind::is_reserved_keyword(&suggestion)
-            && rule.style.matches(&suggestion)
+            && rule.style.failure_reason(&suggestion).is_none()
         {
             self.pending_renames.push(PendingRename {
                 diag_idx,
                 kind: cand.kind,
-                old_name: ident.to_string(),
+                old_name: token.text.clone(),
                 new_name: suggestion,
-                decl_range: name_tok.range,
+                decl_range: token.range,
                 scope_node: cand.scope_node,
                 enclosing_type_range: cand.enclosing_type_range,
                 enclosing_type_name: cand.enclosing_type_name,
@@ -1085,12 +905,78 @@ impl<'a> NamingChecker<'a> {
             });
         }
     }
+
+    /// A `[SuppressMessage]` on a declaration around the symbol, on another part of an
+    /// enclosing type, or on the assembly.
+    fn is_suppressed_by_attribute(&self) -> bool {
+        if self.suppressed > 0 {
+            return true;
+        }
+        let project = &self.project().0;
+        let types = self.types.iter().rev();
+        if types.clone().any(|t| t.is_partial && project.is_type_suppressed(&t.key)) {
+            return true;
+        }
+        if let (Some(ty), Some(member)) = (self.types.last(), self.members.last())
+            && project.is_member_suppressed(&ty.key, member)
+        {
+            return true;
+        }
+        let mut symbols: Vec<SymbolId> = self.members.iter().rev().cloned().collect();
+        symbols.extend(types.map(|t| SymbolId { name: t.key.clone(), parameters: None }));
+        project.is_globally_suppressed(&symbols, &self.namespace)
+    }
 }
 
-fn has_any_keyword(tokens: &[&SyntaxToken], keywords: &[&str]) -> bool {
-    tokens
-        .iter()
-        .any(|tok| tok.kind.is_keyword() && keywords.contains(&tok.text.as_str()))
+/// The modifiers Roslyn's symbol has, as far as naming rules ask for them.
+fn member_modifiers(
+    node: &SyntaxNode,
+    kind: SymbolKind,
+    header: &MemberHeader<'_>,
+    container: ContainerKind,
+) -> Vec<SymbolModifier> {
+    let mut modifiers = Vec::new();
+    if header.has("static") || header.has("const") {
+        modifiers.push(SymbolModifier::Static);
+    }
+    if header.has("const") {
+        modifiers.push(SymbolModifier::Const);
+    }
+    if kind == SymbolKind::Field && header.is_readonly() {
+        modifiers.push(SymbolModifier::ReadOnly);
+    }
+    if kind == SymbolKind::Method && header.has("async") {
+        modifiers.push(SymbolModifier::Async);
+    }
+    let without_body = container == ContainerKind::Interface
+        && kind != SymbolKind::Field
+        && !header.has("static")
+        && !has_implementation(node);
+    if header.has("abstract") || without_body {
+        modifiers.push(SymbolModifier::Abstract);
+    }
+    modifiers
+}
+
+/// `static void|int|Task|Task<T> Main`.
+fn is_entry_point(header: &MemberHeader<'_>, name: &SyntaxToken) -> bool {
+    let returns = match header.ty {
+        Some(SyntaxElement::Token(t)) => t.text.as_str(),
+        Some(SyntaxElement::Node(n)) if n.kind() == SyntaxKind::QualifiedName || n.kind() == SyntaxKind::GenericName => n
+            .descendants()
+            .filter(|d| d.kind() == SyntaxKind::GenericName)
+            .find_map(|g| g.child_tokens().next())
+            .or_else(|| n.last_token())
+            .map_or("", |t| t.text.as_str()),
+        _ => "",
+    };
+    symbol_name(name) == "Main" && header.has("static") && matches!(returns, "void" | "int" | "Task")
+}
+
+/// `_`, `__`, `_1`: Roslyn reads them as discards wherever they appear.
+fn is_special_discard_name(name: &str) -> bool {
+    name.strip_prefix('_')
+        .is_some_and(|rest| rest.bytes().all(|b| b == b'_') || rest.parse::<u32>().is_ok())
 }
 
 fn has_callable_body(node: &SyntaxNode) -> bool {
@@ -1114,172 +1000,9 @@ fn is_valid_csharp_identifier(ident: &str) -> bool {
         && chars.all(|c| c.is_alphanumeric() || c == '_')
 }
 
-fn map_severity(severity: Severity) -> Option<LintSeverity> {
-    match severity {
-        Severity::None => None,
-        Severity::Error => Some(LintSeverity::Error),
-        Severity::Warning => Some(LintSeverity::Warning),
-        Severity::Suggestion | Severity::Silent => Some(LintSeverity::Info),
-    }
-}
-
-fn skip_attribute_lists(children: &[SyntaxElement], mut idx: usize) -> usize {
-    while let Some(SyntaxElement::Node(n)) = children.get(idx) {
-        if n.kind() == SyntaxKind::AttributeList {
-            idx += 1;
-        } else {
-            break;
-        }
-    }
-    idx
-}
-
-fn is_ident_like(tok: &SyntaxToken) -> bool {
-    matches!(tok.kind, SyntaxKind::Identifier | SyntaxKind::ContextualKeyword)
-}
-
 fn is_discard_identifier(ident: &str) -> bool {
     let bare = ident.strip_prefix('@').unwrap_or(ident);
     bare == "_"
-}
-
-fn is_member_modifier(tok: &SyntaxToken) -> bool {
-    tok.kind.is_keyword()
-        && matches!(
-            tok.text.as_str(),
-            "public"
-                | "private"
-                | "protected"
-                | "internal"
-                | "static"
-                | "abstract"
-                | "sealed"
-                | "partial"
-                | "unsafe"
-                | "new"
-                | "readonly"
-                | "ref"
-                | "file"
-                | "extern"
-                | "virtual"
-                | "override"
-                | "volatile"
-                | "async"
-                | "const"
-                | "required"
-                | "scoped"
-                | "fixed"
-        )
-}
-
-fn is_local_function_modifier(tok: &SyntaxToken) -> bool {
-    tok.kind.is_keyword()
-        && matches!(
-            tok.text.as_str(),
-            "static" | "async" | "unsafe" | "extern" | "ref" | "readonly"
-        )
-}
-
-fn is_parameter_modifier(tok: &SyntaxToken) -> bool {
-    tok.kind.is_keyword()
-        && matches!(
-            tok.text.as_str(),
-            "this" | "params" | "ref" | "out" | "in" | "scoped" | "readonly"
-        )
-}
-
-fn extract_modifiers(
-    tokens: &[&SyntaxToken],
-    default_acc: SymbolAccessibility,
-) -> (SymbolAccessibility, Vec<SymbolModifier>) {
-    let mut has_public = false;
-    let mut has_internal = false;
-    let mut has_protected = false;
-    let mut has_private = false;
-    let mut has_file = false;
-    let mut modifiers = Vec::new();
-
-    for tok in tokens {
-        if !tok.kind.is_keyword() {
-            continue;
-        }
-        match tok.text.as_str() {
-            "public" => has_public = true,
-            "internal" => has_internal = true,
-            "protected" => has_protected = true,
-            "private" => has_private = true,
-            "file" => has_file = true,
-            "static" => push_unique(&mut modifiers, SymbolModifier::Static),
-            "readonly" => push_unique(&mut modifiers, SymbolModifier::ReadOnly),
-            "const" => {
-                // In C# / Roslyn, `const` fields are implicitly `static`.
-                push_unique(&mut modifiers, SymbolModifier::Const);
-                push_unique(&mut modifiers, SymbolModifier::Static);
-            }
-            "abstract" => push_unique(&mut modifiers, SymbolModifier::Abstract),
-            "async" => push_unique(&mut modifiers, SymbolModifier::Async),
-            _ => {}
-        }
-    }
-
-    let acc = if has_protected && has_internal {
-        SymbolAccessibility::ProtectedInternal
-    } else if has_private && has_protected {
-        SymbolAccessibility::PrivateProtected
-    } else if has_public {
-        SymbolAccessibility::Public
-    } else if has_internal {
-        SymbolAccessibility::Internal
-    } else if has_protected {
-        SymbolAccessibility::Protected
-    } else if has_private {
-        SymbolAccessibility::Private
-    } else if has_file {
-        SymbolAccessibility::Internal
-    } else {
-        default_acc
-    };
-
-    (acc, modifiers)
-}
-
-fn push_unique<T: Copy + PartialEq>(vec: &mut Vec<T>, val: T) {
-    if !vec.contains(&val) {
-        vec.push(val);
-    }
-}
-
-fn extract_parameter_name(param: &SyntaxNode) -> Option<&SyntaxToken> {
-    let children = param.children();
-    let mut idx = skip_attribute_lists(children, 0);
-    while let Some(SyntaxElement::Token(tok)) = children.get(idx) {
-        if is_parameter_modifier(tok) {
-            idx += 1;
-        } else {
-            break;
-        }
-    }
-
-    // Collect elements before optional default value `= <expr>`.
-    let mut end = idx;
-    while end < children.len() {
-        if let SyntaxElement::Token(tok) = &children[end]
-            && tok.kind == SyntaxKind::Operator
-            && tok.text == "="
-        {
-            break;
-        }
-        end += 1;
-    }
-
-    let header = &children[idx..end];
-    match header.len() {
-        // Untyped lambda parameter: `(x, y) => ...`
-        1 => header[0].as_token().filter(|tok| is_ident_like(tok)),
-        // Typed parameter: `(int x = 0)`
-        n if n >= 2 => header[n - 1].as_token().filter(|tok| is_ident_like(tok)),
-        _ => None,
-    }
 }
 
 // =============================================================================
@@ -1819,7 +1542,7 @@ fn extract_local_function_name_token(node: &SyntaxNode) -> Option<&SyntaxToken> 
     let children = node.children();
     let mut idx = skip_attribute_lists(children, 0);
     while let Some(SyntaxElement::Token(tok)) = children.get(idx) {
-        if is_local_function_modifier(tok) {
+        if is_member_modifier(tok) {
             idx += 1;
         } else {
             break;
@@ -1831,16 +1554,6 @@ fn extract_local_function_name_token(node: &SyntaxNode) -> Option<&SyntaxToken> 
         .get(idx)
         .and_then(SyntaxElement::as_token)
         .filter(|t| is_ident_like(t))
-}
-
-fn extract_type_parameter_tokens(tp_list: &SyntaxNode) -> Vec<&SyntaxToken> {
-    let mut out = Vec::new();
-    for tok in tp_list.child_tokens() {
-        if is_ident_like(tok) {
-            out.push(tok);
-        }
-    }
-    out
 }
 
 fn extract_lambda_param_tokens(lambda: &SyntaxNode) -> Vec<&SyntaxToken> {
@@ -2077,8 +1790,20 @@ fn extract_foreach_var_tokens(foreach_node: &SyntaxNode) -> Vec<&SyntaxToken> {
         && tuple_ty.kind() == SyntaxKind::TupleType
     {
         collect_tuple_type_element_names(tuple_ty, &mut out);
+    } else if let Some(SyntaxElement::Node(tuple)) = rest.first()
+        && tuple.kind() == SyntaxKind::TupleExpression
+    {
+        collect_nested_deconstruction_tokens(tuple, &mut out);
     }
     out
+}
+
+/// The names in `(int a, var (b, c))`, whose nodes nest like the parentheses.
+fn collect_nested_deconstruction_tokens<'a>(node: &'a SyntaxNode, out: &mut Vec<&'a SyntaxToken>) {
+    collect_deconstruction_var_tokens(node, out);
+    for child in node.child_nodes() {
+        collect_nested_deconstruction_tokens(child, out);
+    }
 }
 
 fn collect_var_tuple_names<'a>(node: &'a SyntaxNode, out: &mut Vec<&'a SyntaxToken>) {
@@ -2103,6 +1828,13 @@ fn collect_var_tuple_names<'a>(node: &'a SyntaxNode, out: &mut Vec<&'a SyntaxTok
 fn collect_tuple_type_element_names<'a>(tuple_ty: &'a SyntaxNode, out: &mut Vec<&'a SyntaxToken>) {
     let children = tuple_ty.children();
     for (idx, child) in children.iter().enumerate() {
+        // `(int a, (int b, var c))`: a nested deconstruction, unless a name follows its type.
+        if let SyntaxElement::Node(nested) = child
+            && nested.kind() == SyntaxKind::TupleType
+            && !matches!(children.get(idx + 1), Some(SyntaxElement::Token(next)) if is_ident_like(next))
+        {
+            collect_tuple_type_element_names(nested, out);
+        }
         if let SyntaxElement::Token(tok) = child
             && is_ident_like(tok)
             && !is_discard_identifier(&tok.text)
@@ -4236,7 +3968,7 @@ class Outer {
     public interface IGoodNested {}
 }
 "#;
-        let diags = lint_naming(src, &opts);
+        let diags = lint_naming(src, &opts, None);
         assert_eq!(diags.len(), 3, "diagnostics: {diags:?}");
 
         assert_eq!(diags[0].rule_id, "IDE1006");
@@ -4293,7 +4025,7 @@ dotnet_naming_style.underscore_camel.capitalization = camel_case
     protected int ProtectedIgnored;
 }
 "#;
-        let diags = lint_naming(src, &opts);
+        let diags = lint_naming(src, &opts, None);
         assert_eq!(diags.len(), 4, "diagnostics: {diags:?}");
 
         assert_eq!(&src[diags[0].range.start..diags[0].range.end], "BadArray");
@@ -4368,7 +4100,7 @@ dotnet_naming_style.static_prefix_style.capitalization = pascal_case
     private int BadInstance;
 }
 "#;
-        let diags = lint_naming(src, &opts);
+        let diags = lint_naming(src, &opts, None);
         assert_eq!(diags.len(), 5, "diagnostics: {diags:?}");
 
         assert_eq!(
@@ -4435,7 +4167,7 @@ dotnet_naming_style.end_in_async.capitalization = pascal_case
     }
 }
 "#;
-        let diags = lint_naming(src, &opts);
+        let diags = lint_naming(src, &opts, None);
         assert_eq!(diags.len(), 2, "diagnostics: {diags:?}");
 
         assert_eq!(diags[0].severity, LintSeverity::Info);
@@ -4490,7 +4222,7 @@ dotnet_naming_style.all_upper_snake.word_separator = _
     private static int BadStatic = 0;
 }
 "#;
-        let diags = lint_naming(src, &upper_opts);
+        let diags = lint_naming(src, &upper_opts, None);
         assert_eq!(diags.len(), 2, "diagnostics: {diags:?}");
 
         assert_eq!(diags[0].severity, LintSeverity::Error);
@@ -4520,7 +4252,7 @@ dotnet_naming_style.pascal.capitalization = pascal_case
 "#,
         );
         let src2 = "class C { const int GoodConst = 1; const int bad_const = 2; }\n";
-        let diags2 = lint_naming(src2, &pascal_opts);
+        let diags2 = lint_naming(src2, &pascal_opts, None);
         assert_eq!(diags2.len(), 1);
         assert_eq!(
             diags2[0].message,
@@ -4542,7 +4274,7 @@ dotnet_naming_rule.parameters_camel.severity = warning
 dotnet_naming_rule.parameters_camel.symbols = params
 dotnet_naming_rule.parameters_camel.style = camel
 dotnet_naming_symbols.params.applicable_kinds = parameter
-dotnet_naming_symbols.params.applicable_accessibilities = local
+dotnet_naming_symbols.params.applicable_accessibilities = *
 dotnet_naming_style.camel.capitalization = camel_case
 
 dotnet_naming_rule.public_properties_pascal.severity = warning
@@ -4566,7 +4298,7 @@ public class Service(int BadPrimaryParam) {
     public static Service operator +(Service Left, Service right) => right;
 }
 "#;
-        let diags = lint_naming(src, &opts);
+        let diags = lint_naming(src, &opts, None);
         let flagged: Vec<&str> = diags
             .iter()
             .map(|d| &src[d.range.start..d.range.end])
@@ -4649,7 +4381,7 @@ public interface IService {
     private void BadExplicitPrivateInInterface() {}
 }
 "#;
-        let diags = lint_naming(src, &opts);
+        let diags = lint_naming(src, &opts, None);
         let summary: Vec<(&str, LintSeverity)> = diags
             .iter()
             .map(|d| (&src[d.range.start..d.range.end], d.severity))
@@ -4703,10 +4435,10 @@ dotnet_naming_style.pascal.capitalization = pascal_case
     event Action IFoo.lowerEvent { add {} remove {} }
     private int _ = 0;
     public void GoodMethod(int _) {}
-    public event Action GoodEvent, badSecondEvent;
+    internal event Action GoodEvent, badSecondEvent;
 }
 "#;
-        let diags = lint_naming(src, &opts);
+        let diags = lint_naming(src, &opts, None);
         assert_eq!(diags.len(), 1, "diagnostics: {diags:?}");
         assert_eq!(
             &src[diags[0].range.start..diags[0].range.end],
@@ -4733,7 +4465,7 @@ dotnet_naming_symbols.static_fields.required_modifiers = static
 dotnet_naming_symbols.static_fields.applicable_accessibilities = *
 dotnet_naming_style.pascal.capitalization = pascal_case
 
-# General rule with silent -> LintSeverity::Info
+# General rule with silent: hidden, never reported
 dotnet_naming_rule.other_fields.severity = silent
 dotnet_naming_rule.other_fields.symbols = all_fields
 dotnet_naming_rule.other_fields.style = pascal
@@ -4747,7 +4479,12 @@ dotnet_naming_symbols.all_fields.applicable_accessibilities = *
     private int bad_instance;
 }
 "#;
-        let diags = lint_naming(src, &opts);
+        assert!(lint_naming(src, &opts, None).is_empty());
+
+        // `dotnet_diagnostic.IDE1006.severity` replaces the severity of the rules but `none`.
+        let mut opts = opts;
+        opts.apply_property("dotnet_diagnostic.IDE1006.severity", "suggestion");
+        let diags = lint_naming(src, &opts, None);
         assert_eq!(diags.len(), 1, "diagnostics: {diags:?}");
         assert_eq!(diags[0].severity, LintSeverity::Info);
         assert_eq!(
@@ -4758,7 +4495,7 @@ dotnet_naming_symbols.all_fields.applicable_accessibilities = *
         // Global IDE1006 disablement via dotnet_diagnostic.IDE1006.severity = none
         let mut disabled_opts = opts;
         disabled_opts.apply_property("dotnet_diagnostic.IDE1006.severity", "none");
-        assert!(lint_naming(src, &disabled_opts).is_empty());
+        assert!(lint_naming(src, &disabled_opts, None).is_empty());
     }
 
     // =========================================================================
@@ -4796,7 +4533,7 @@ class badSeven {}
 #pragma warning restore all
 class badEight {}
 "#;
-        let diags = lint_naming(src, &opts);
+        let diags = lint_naming(src, &opts, None);
         let names: Vec<(&str, usize)> = diags
             .iter()
             .map(|d| (&src[d.range.start..d.range.end], d.line))
@@ -4809,7 +4546,7 @@ class badEight {}
 
         // <auto-generated> skips naming checks completely
         let auto_gen = "// <auto-generated>\n// Generated code\n// </auto-generated>\nclass badGen {}\n";
-        assert!(lint_naming(auto_gen, &opts).is_empty());
+        assert!(lint_naming(auto_gen, &opts, None).is_empty());
     }
 
     // =========================================================================
@@ -4893,7 +4630,20 @@ dotnet_naming_style.prefix_i.capitalization = pascal_case
     #[test]
     fn naming_linter_is_resilient_on_empty_default_and_malformed_inputs() {
         let default_opts = FormatOptions::default();
-        assert!(lint_naming("class bad {}", &default_opts).is_empty());
+        // Without naming rules Roslyn's default ones apply, as suggestions (dotnet format,
+        // SDK 10.0.401, `--severity info`).
+        let found: Vec<(String, LintSeverity)> = lint_naming("interface Foo { } class bad { int f; void m() { } }", &default_opts, None)
+            .into_iter()
+            .map(|d| (d.message, d.severity))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("Naming rule violation: Missing prefix: 'I'".to_string(), LintSeverity::Info),
+                ("Naming rule violation: These words must begin with upper case characters: bad".to_string(), LintSeverity::Info),
+                ("Naming rule violation: These words must begin with upper case characters: m".to_string(), LintSeverity::Info),
+            ]
+        );
 
         let opts = options_from_editorconfig(
             r#"
@@ -4915,7 +4665,7 @@ dotnet_naming_style.pascal.capitalization = pascal_case
             "delegate ; event ; record ;",
             "void M(int, string =) {}",
         ] {
-            let _ = lint_naming(input, &opts);
+            let _ = lint_naming(input, &opts, None);
         }
     }
 
@@ -4947,7 +4697,7 @@ dotnet_naming_rule.parameters_camel.severity = warning
 dotnet_naming_rule.parameters_camel.symbols = params
 dotnet_naming_rule.parameters_camel.style = camel
 dotnet_naming_symbols.params.applicable_kinds = parameter
-dotnet_naming_symbols.params.applicable_accessibilities = local
+dotnet_naming_symbols.params.applicable_accessibilities = *
 dotnet_naming_style.camel.capitalization = camel_case
 "#,
         )
@@ -5315,7 +5065,7 @@ dotnet_naming_rule.params_camel.severity = warning
 dotnet_naming_rule.params_camel.symbols = params
 dotnet_naming_rule.params_camel.style = camel
 dotnet_naming_symbols.params.applicable_kinds = parameter
-dotnet_naming_symbols.params.applicable_accessibilities = local
+dotnet_naming_symbols.params.applicable_accessibilities = *
 dotnet_naming_style.camel.capitalization = camel_case
 "#,
         );

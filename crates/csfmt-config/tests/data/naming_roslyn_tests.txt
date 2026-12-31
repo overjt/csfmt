@@ -1,0 +1,1051 @@
+### config
+# TestPascalCaseRule
+root = true
+[*.cs]
+dotnet_naming_rule.methods_and_properties_must_be_pascal_case.severity = warning
+dotnet_naming_rule.methods_and_properties_must_be_pascal_case.symbols = method_and_property_symbols
+dotnet_naming_rule.methods_and_properties_must_be_pascal_case.style = pascal_case_style
+dotnet_naming_symbols.method_and_property_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.method_and_property_symbols.applicable_accessibilities = *
+dotnet_naming_style.pascal_case_style.capitalization = pascal_case
+### rules
+method_and_property_symbols|pascal_case_style|Warning|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+### config
+# TestPascalCaseRuleWithKeyCapitalization
+root = true
+[*.cs]
+dotnet_naming_rule.methods_and_properties_must_be_pascal_case.severity = warning
+dotnet_naming_rule.methods_and_properties_must_be_pascal_case.symbols = Method_and_Property_symbols
+dotnet_naming_rule.methods_and_properties_must_be_pascal_case.style = Pascal_Case_style
+dotnet_naming_symbols.method_and_property_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.method_and_property_symbols.applicable_accessibilities = *
+dotnet_naming_style.pascal_case_style.capitalization = pascal_case
+### rules
+Method_and_Property_symbols|Pascal_Case_style|Warning|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+### config
+# TestAsyncMethodsAndLocalFunctionsRule
+root = true
+[*.cs]
+dotnet_naming_rule.async_methods_must_end_with_async.severity = error
+dotnet_naming_rule.async_methods_must_end_with_async.symbols = method_symbols
+dotnet_naming_rule.async_methods_must_end_with_async.style = end_in_async_style
+dotnet_naming_symbols.method_symbols.applicable_kinds = method,local_function
+dotnet_naming_symbols.method_symbols.required_modifiers = async
+dotnet_naming_style.end_in_async_style.capitalization  = pascal_case
+dotnet_naming_style.end_in_async_style.required_suffix = Async
+### rules
+method_symbols|end_in_async_style|Error|Method,LocalFunction|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|Async||Async||PascalCase
+### config
+# TestRuleWithoutCapitalization
+root = true
+[*.cs]
+dotnet_naming_rule.async_methods_must_end_with_async.symbols = any_async_methods
+dotnet_naming_rule.async_methods_must_end_with_async.style = end_in_async
+dotnet_naming_rule.async_methods_must_end_with_async.severity = suggestion
+dotnet_naming_symbols.any_async_methods.applicable_kinds = method
+dotnet_naming_symbols.any_async_methods.applicable_accessibilities = *
+dotnet_naming_symbols.any_async_methods.required_modifiers = async
+dotnet_naming_style.end_in_async.required_suffix = Async
+### rules
+### config
+# TestPublicMembersCapitalizedRule
+root = true
+[*.cs]
+dotnet_naming_rule.public_members_must_be_capitalized.severity = suggestion
+dotnet_naming_rule.public_members_must_be_capitalized.symbols = public_symbols
+dotnet_naming_rule.public_members_must_be_capitalized.style = first_word_upper_case_style
+dotnet_naming_symbols.public_symbols.applicable_kinds = property,method,field,event,delegate
+dotnet_naming_symbols.public_symbols.applicable_accessibilities = public,internal,protected,protected_internal
+dotnet_naming_style.first_word_upper_case_style.capitalization = first_word_upper
+### rules
+public_symbols|first_word_upper_case_style|Suggestion|Property,Method,Field,Event,Delegate|Public,Internal,Protected,ProtectedInternal|||||FirstWordUpper
+### config
+# TestNonPublicMembersLowerCaseRule
+root = true
+[*.cs]
+dotnet_naming_rule.non_public_members_must_be_lower_case.severity = incorrect
+dotnet_naming_rule.non_public_members_must_be_lower_case.symbols  = non_public_symbols
+dotnet_naming_rule.non_public_members_must_be_lower_case.style    = all_lower_case_style
+dotnet_naming_symbols.non_public_symbols.applicable_kinds   = property,method,field,event,delegate
+dotnet_naming_symbols.non_public_symbols.applicable_accessibilities = private
+dotnet_naming_style.all_lower_case_style.capitalization = all_lower
+### rules
+non_public_symbols|all_lower_case_style|Silent|Property,Method,Field,Event,Delegate|Private|||||AllLower
+### config
+# TestParametersAndLocalsAreCamelCaseRule
+root = true
+[*.cs]
+dotnet_naming_rule.parameters_and_locals_are_camel_case.severity = suggestion
+dotnet_naming_rule.parameters_and_locals_are_camel_case.symbols = parameters_and_locals
+dotnet_naming_rule.parameters_and_locals_are_camel_case.style = camel_case_style
+dotnet_naming_symbols.parameters_and_locals.applicable_kinds = parameter,local
+dotnet_naming_style.camel_case_style.capitalization = camel_case
+### rules
+parameters_and_locals|camel_case_style|Suggestion|Parameter,Local|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||CamelCase
+### config
+# TestLocalFunctionsAreCamelCaseRule
+root = true
+[*.cs]
+dotnet_naming_rule.local_functions_are_camel_case.severity = suggestion
+dotnet_naming_rule.local_functions_are_camel_case.symbols = local_functions
+dotnet_naming_rule.local_functions_are_camel_case.style = camel_case_style
+dotnet_naming_symbols.local_functions.applicable_kinds = local_function
+dotnet_naming_style.camel_case_style.capitalization = camel_case
+### rules
+local_functions|camel_case_style|Suggestion|LocalFunction|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||CamelCase
+### config
+# TestNoRulesAreReturned
+root = true
+[*.cs]
+dotnet_naming_symbols.non_public_symbols.applicable_kinds   = property,method,field,event,delegate
+dotnet_naming_symbols.non_public_symbols.applicable_accessibilities = private
+dotnet_naming_style.all_lower_case_style.capitalization = all_lower
+### rules
+### config
+# TestApplicableKindsParse_1
+root = true
+[*.cs]
+dotnet_naming_rule.kinds_parse.severity = error
+dotnet_naming_rule.kinds_parse.symbols = kinds
+dotnet_naming_rule.kinds_parse.style = pascal_case
+dotnet_naming_style.pascal_case.capitalization  = pascal_case
+dotnet_naming_symbols.kinds.applicable_kinds = property,method
+### rules
+kinds|pascal_case|Error|Property,Method|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+### config
+# TestApplicableKindsParse_2
+root = true
+[*.cs]
+dotnet_naming_rule.kinds_parse.severity = error
+dotnet_naming_rule.kinds_parse.symbols = kinds
+dotnet_naming_rule.kinds_parse.style = pascal_case
+dotnet_naming_style.pascal_case.capitalization  = pascal_case
+dotnet_naming_symbols.kinds.applicable_kinds = namespace
+### rules
+kinds|pascal_case|Error|Namespace|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+### config
+# TestApplicableKindsParse_3
+root = true
+[*.cs]
+dotnet_naming_rule.kinds_parse.severity = error
+dotnet_naming_rule.kinds_parse.symbols = kinds
+dotnet_naming_rule.kinds_parse.style = pascal_case
+dotnet_naming_style.pascal_case.capitalization  = pascal_case
+dotnet_naming_symbols.kinds.applicable_kinds = type_parameter
+### rules
+kinds|pascal_case|Error|TypeParameter|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+### config
+# TestApplicableKindsParse_4
+root = true
+[*.cs]
+dotnet_naming_rule.kinds_parse.severity = error
+dotnet_naming_rule.kinds_parse.symbols = kinds
+dotnet_naming_rule.kinds_parse.style = pascal_case
+dotnet_naming_style.pascal_case.capitalization  = pascal_case
+dotnet_naming_symbols.kinds.applicable_kinds = interface
+### rules
+kinds|pascal_case|Error|Interface|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+### config
+# TestApplicableKindsParse_5
+root = true
+[*.cs]
+dotnet_naming_rule.kinds_parse.severity = error
+dotnet_naming_rule.kinds_parse.symbols = kinds
+dotnet_naming_rule.kinds_parse.style = pascal_case
+dotnet_naming_style.pascal_case.capitalization  = pascal_case
+dotnet_naming_symbols.kinds.applicable_kinds = *
+### rules
+kinds|pascal_case|Error|Namespace,Class,Struct,Interface,Enum,Property,Method,LocalFunction,Field,Event,Delegate,Parameter,TypeParameter,Local|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+### config
+# TestApplicableKindsParse_6
+root = true
+[*.cs]
+dotnet_naming_rule.kinds_parse.severity = error
+dotnet_naming_rule.kinds_parse.symbols = kinds
+dotnet_naming_rule.kinds_parse.style = pascal_case
+dotnet_naming_style.pascal_case.capitalization  = pascal_case
+### rules
+kinds|pascal_case|Error|Namespace,Class,Struct,Interface,Enum,Property,Method,LocalFunction,Field,Event,Delegate,Parameter,TypeParameter,Local|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+### config
+# TestApplicableKindsParse_7
+root = true
+[*.cs]
+dotnet_naming_rule.kinds_parse.severity = error
+dotnet_naming_rule.kinds_parse.symbols = kinds
+dotnet_naming_rule.kinds_parse.style = pascal_case
+dotnet_naming_style.pascal_case.capitalization  = pascal_case
+dotnet_naming_symbols.kinds.applicable_kinds = property,method,invalid
+### rules
+kinds|pascal_case|Error|Property,Method|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+### config
+# TestApplicableKindsParse_8
+root = true
+[*.cs]
+dotnet_naming_rule.kinds_parse.severity = error
+dotnet_naming_rule.kinds_parse.symbols = kinds
+dotnet_naming_rule.kinds_parse.style = pascal_case
+dotnet_naming_style.pascal_case.capitalization  = pascal_case
+dotnet_naming_symbols.kinds.applicable_kinds = invalid
+### rules
+kinds|pascal_case|Error||Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+### config
+# TestApplicableKindsParse_9
+root = true
+[*.cs]
+dotnet_naming_rule.kinds_parse.severity = error
+dotnet_naming_rule.kinds_parse.symbols = kinds
+dotnet_naming_rule.kinds_parse.style = pascal_case
+dotnet_naming_style.pascal_case.capitalization  = pascal_case
+dotnet_naming_symbols.kinds.applicable_kinds = 
+### rules
+kinds|pascal_case|Error||Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+### config
+# TestApplicableAccessibilitiesParse_1
+root = true
+[*.cs]
+dotnet_naming_rule.accessibilities_parse.severity = error
+dotnet_naming_rule.accessibilities_parse.symbols = accessibilities
+dotnet_naming_rule.accessibilities_parse.style = pascal_case
+dotnet_naming_style.pascal_case.capitalization  = pascal_case
+dotnet_naming_symbols.accessibilities.applicable_accessibilities = internal,protected_internal
+### rules
+accessibilities|pascal_case|Error|Namespace,Class,Struct,Interface,Enum,Property,Method,LocalFunction,Field,Event,Delegate,Parameter,TypeParameter,Local|Internal,ProtectedInternal|||||PascalCase
+### config
+# TestApplicableAccessibilitiesParse_2
+root = true
+[*.cs]
+dotnet_naming_rule.accessibilities_parse.severity = error
+dotnet_naming_rule.accessibilities_parse.symbols = accessibilities
+dotnet_naming_rule.accessibilities_parse.style = pascal_case
+dotnet_naming_style.pascal_case.capitalization  = pascal_case
+dotnet_naming_symbols.accessibilities.applicable_accessibilities = friend,protected_friend
+### rules
+accessibilities|pascal_case|Error|Namespace,Class,Struct,Interface,Enum,Property,Method,LocalFunction,Field,Event,Delegate,Parameter,TypeParameter,Local|Internal,ProtectedInternal|||||PascalCase
+### config
+# TestApplicableAccessibilitiesParse_3
+root = true
+[*.cs]
+dotnet_naming_rule.accessibilities_parse.severity = error
+dotnet_naming_rule.accessibilities_parse.symbols = accessibilities
+dotnet_naming_rule.accessibilities_parse.style = pascal_case
+dotnet_naming_style.pascal_case.capitalization  = pascal_case
+dotnet_naming_symbols.accessibilities.applicable_accessibilities = private_protected
+### rules
+accessibilities|pascal_case|Error|Namespace,Class,Struct,Interface,Enum,Property,Method,LocalFunction,Field,Event,Delegate,Parameter,TypeParameter,Local|PrivateProtected|||||PascalCase
+### config
+# TestApplicableAccessibilitiesParse_4
+root = true
+[*.cs]
+dotnet_naming_rule.accessibilities_parse.severity = error
+dotnet_naming_rule.accessibilities_parse.symbols = accessibilities
+dotnet_naming_rule.accessibilities_parse.style = pascal_case
+dotnet_naming_style.pascal_case.capitalization  = pascal_case
+dotnet_naming_symbols.accessibilities.applicable_accessibilities = local
+### rules
+accessibilities|pascal_case|Error|Namespace,Class,Struct,Interface,Enum,Property,Method,LocalFunction,Field,Event,Delegate,Parameter,TypeParameter,Local|Local|||||PascalCase
+### config
+# TestApplicableAccessibilitiesParse_5
+root = true
+[*.cs]
+dotnet_naming_rule.accessibilities_parse.severity = error
+dotnet_naming_rule.accessibilities_parse.symbols = accessibilities
+dotnet_naming_rule.accessibilities_parse.style = pascal_case
+dotnet_naming_style.pascal_case.capitalization  = pascal_case
+dotnet_naming_symbols.accessibilities.applicable_accessibilities = *
+### rules
+accessibilities|pascal_case|Error|Namespace,Class,Struct,Interface,Enum,Property,Method,LocalFunction,Field,Event,Delegate,Parameter,TypeParameter,Local|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+### config
+# TestApplicableAccessibilitiesParse_6
+root = true
+[*.cs]
+dotnet_naming_rule.accessibilities_parse.severity = error
+dotnet_naming_rule.accessibilities_parse.symbols = accessibilities
+dotnet_naming_rule.accessibilities_parse.style = pascal_case
+dotnet_naming_style.pascal_case.capitalization  = pascal_case
+### rules
+accessibilities|pascal_case|Error|Namespace,Class,Struct,Interface,Enum,Property,Method,LocalFunction,Field,Event,Delegate,Parameter,TypeParameter,Local|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+### config
+# TestApplicableAccessibilitiesParse_7
+root = true
+[*.cs]
+dotnet_naming_rule.accessibilities_parse.severity = error
+dotnet_naming_rule.accessibilities_parse.symbols = accessibilities
+dotnet_naming_rule.accessibilities_parse.style = pascal_case
+dotnet_naming_style.pascal_case.capitalization  = pascal_case
+dotnet_naming_symbols.accessibilities.applicable_accessibilities = internal,protected,invalid
+### rules
+accessibilities|pascal_case|Error|Namespace,Class,Struct,Interface,Enum,Property,Method,LocalFunction,Field,Event,Delegate,Parameter,TypeParameter,Local|Internal,Protected|||||PascalCase
+### config
+# TestApplicableAccessibilitiesParse_8
+root = true
+[*.cs]
+dotnet_naming_rule.accessibilities_parse.severity = error
+dotnet_naming_rule.accessibilities_parse.symbols = accessibilities
+dotnet_naming_rule.accessibilities_parse.style = pascal_case
+dotnet_naming_style.pascal_case.capitalization  = pascal_case
+dotnet_naming_symbols.accessibilities.applicable_accessibilities = invalid
+### rules
+accessibilities|pascal_case|Error|Namespace,Class,Struct,Interface,Enum,Property,Method,LocalFunction,Field,Event,Delegate,Parameter,TypeParameter,Local||||||PascalCase
+### config
+# TestApplicableAccessibilitiesParse_9
+root = true
+[*.cs]
+dotnet_naming_rule.accessibilities_parse.severity = error
+dotnet_naming_rule.accessibilities_parse.symbols = accessibilities
+dotnet_naming_rule.accessibilities_parse.style = pascal_case
+dotnet_naming_style.pascal_case.capitalization  = pascal_case
+dotnet_naming_symbols.accessibilities.applicable_accessibilities = 
+### rules
+accessibilities|pascal_case|Error|Namespace,Class,Struct,Interface,Enum,Property,Method,LocalFunction,Field,Event,Delegate,Parameter,TypeParameter,Local||||||PascalCase
+### config
+# TestRequiredModifiersParse
+root = true
+[*.cs]
+dotnet_naming_rule.modifiers_parse.severity = error
+dotnet_naming_rule.modifiers_parse.symbols = modifiers
+dotnet_naming_rule.modifiers_parse.style = pascal_case
+dotnet_naming_symbols.modifiers.required_modifiers = abstract,static
+dotnet_naming_style.pascal_case.capitalization  = pascal_case
+dotnet_naming_rule.modifiers_parse.severity = error
+dotnet_naming_rule.modifiers_parse.symbols = modifiers
+dotnet_naming_rule.modifiers_parse.style = pascal_case
+dotnet_naming_symbols.modifiers.required_modifiers = must_inherit,shared
+dotnet_naming_style.pascal_case.capitalization  = pascal_case
+### rules
+modifiers|pascal_case|Error|Namespace,Class,Struct,Interface,Enum,Property,Method,LocalFunction,Field,Event,Delegate,Parameter,TypeParameter,Local|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|Abstract,Static||||PascalCase
+### config
+# TestPrefixParse
+root = true
+[*.cs]
+dotnet_naming_style.pascal_case_and_prefix_style.required_prefix = I
+dotnet_naming_style.pascal_case_and_prefix_style.capitalization = pascal_case
+dotnet_naming_symbols.symbols.applicable_kinds = interface
+dotnet_naming_symbols.symbols.applicable_accessibilities = *
+dotnet_naming_rule.must_be_pascal_cased_and_prefixed.symbols = symbols
+dotnet_naming_rule.must_be_pascal_cased_and_prefixed.style = pascal_case_and_prefix_style
+dotnet_naming_rule.must_be_pascal_cased_and_prefixed.severity = warning
+### rules
+symbols|pascal_case_and_prefix_style|Warning|Interface|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal||I|||PascalCase
+### config
+# TestEditorConfigParseForApplicableSymbolKinds
+root = true
+[*.cs]
+### rules
+### config
+# TestOrderedByAccessibilityBeforeName_1
+root = true
+[*.cs]
+dotnet_naming_rule.a.severity = error
+dotnet_naming_rule.a.symbols = first_symbols
+dotnet_naming_rule.a.style = a_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.first_symbols.applicable_accessibilities = public
+dotnet_naming_style.a_style.capitalization = pascal_case
+dotnet_naming_style.b_style.capitalization = camel_case
+dotnet_naming_rule.b.severity = error
+dotnet_naming_rule.b.symbols = second_symbols
+dotnet_naming_rule.b.style = b_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.second_symbols.applicable_accessibilities = public, private
+### rules
+first_symbols|a_style|Error|Method,Property|Public|||||PascalCase
+second_symbols|b_style|Error|Method,Property|Public,Private|||||CamelCase
+### config
+# TestOrderedByAccessibilityBeforeName_2
+root = true
+[*.cs]
+dotnet_naming_rule.b.severity = error
+dotnet_naming_rule.b.symbols = first_symbols
+dotnet_naming_rule.b.style = b_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.first_symbols.applicable_accessibilities = public, private
+dotnet_naming_style.b_style.capitalization = pascal_case
+dotnet_naming_style.a_style.capitalization = camel_case
+dotnet_naming_rule.a.severity = error
+dotnet_naming_rule.a.symbols = second_symbols
+dotnet_naming_rule.a.style = a_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.second_symbols.applicable_accessibilities = public
+### rules
+second_symbols|a_style|Error|Method,Property|Public|||||CamelCase
+first_symbols|b_style|Error|Method,Property|Public,Private|||||PascalCase
+### config
+# TestOrderedByAccessibilityBeforeName_3
+root = true
+[*.cs]
+dotnet_naming_rule.b.severity = error
+dotnet_naming_rule.b.symbols = first_symbols
+dotnet_naming_rule.b.style = b_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.first_symbols.applicable_accessibilities = public
+dotnet_naming_style.b_style.capitalization = pascal_case
+dotnet_naming_style.a_style.capitalization = camel_case
+dotnet_naming_rule.a.severity = error
+dotnet_naming_rule.a.symbols = second_symbols
+dotnet_naming_rule.a.style = a_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.second_symbols.applicable_accessibilities = public, private
+### rules
+first_symbols|b_style|Error|Method,Property|Public|||||PascalCase
+second_symbols|a_style|Error|Method,Property|Public,Private|||||CamelCase
+### config
+# TestOrderedByAccessibilityBeforeName_4
+root = true
+[*.cs]
+dotnet_naming_rule.a.severity = error
+dotnet_naming_rule.a.symbols = first_symbols
+dotnet_naming_rule.a.style = a_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.first_symbols.applicable_accessibilities = public, private
+dotnet_naming_style.a_style.capitalization = pascal_case
+dotnet_naming_style.b_style.capitalization = camel_case
+dotnet_naming_rule.b.severity = error
+dotnet_naming_rule.b.symbols = second_symbols
+dotnet_naming_rule.b.style = b_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.second_symbols.applicable_accessibilities = public
+### rules
+second_symbols|b_style|Error|Method,Property|Public|||||CamelCase
+first_symbols|a_style|Error|Method,Property|Public,Private|||||PascalCase
+### config
+# TestOrderedByAccessibilityBeforeName_5
+root = true
+[*.cs]
+dotnet_naming_rule.a.severity = error
+dotnet_naming_rule.a.symbols = first_symbols
+dotnet_naming_rule.a.style = a_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.first_symbols.applicable_accessibilities = *
+dotnet_naming_style.a_style.capitalization = pascal_case
+dotnet_naming_style.b_style.capitalization = camel_case
+dotnet_naming_rule.b.severity = error
+dotnet_naming_rule.b.symbols = second_symbols
+dotnet_naming_rule.b.style = b_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.second_symbols.applicable_accessibilities = *
+### rules
+first_symbols|a_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+second_symbols|b_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||CamelCase
+### config
+# TestOrderedByAccessibilityBeforeName_6
+root = true
+[*.cs]
+dotnet_naming_rule.b.severity = error
+dotnet_naming_rule.b.symbols = first_symbols
+dotnet_naming_rule.b.style = b_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.first_symbols.applicable_accessibilities = *
+dotnet_naming_style.b_style.capitalization = pascal_case
+dotnet_naming_style.a_style.capitalization = camel_case
+dotnet_naming_rule.a.severity = error
+dotnet_naming_rule.a.symbols = second_symbols
+dotnet_naming_rule.a.style = a_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.second_symbols.applicable_accessibilities = *
+### rules
+second_symbols|a_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||CamelCase
+first_symbols|b_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+### config
+# TestOrderedByAccessibilityBeforeName_7
+root = true
+[*.cs]
+dotnet_naming_rule.A.severity = error
+dotnet_naming_rule.A.symbols = first_symbols
+dotnet_naming_rule.A.style = A_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.first_symbols.applicable_accessibilities = *
+dotnet_naming_style.A_style.capitalization = pascal_case
+dotnet_naming_style.b_style.capitalization = camel_case
+dotnet_naming_rule.b.severity = error
+dotnet_naming_rule.b.symbols = second_symbols
+dotnet_naming_rule.b.style = b_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.second_symbols.applicable_accessibilities = *
+### rules
+first_symbols|A_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+second_symbols|b_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||CamelCase
+### config
+# TestOrderedByAccessibilityBeforeName_8
+root = true
+[*.cs]
+dotnet_naming_rule.b.severity = error
+dotnet_naming_rule.b.symbols = first_symbols
+dotnet_naming_rule.b.style = b_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.first_symbols.applicable_accessibilities = *
+dotnet_naming_style.b_style.capitalization = pascal_case
+dotnet_naming_style.A_style.capitalization = camel_case
+dotnet_naming_rule.A.severity = error
+dotnet_naming_rule.A.symbols = second_symbols
+dotnet_naming_rule.A.style = A_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.second_symbols.applicable_accessibilities = *
+### rules
+second_symbols|A_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||CamelCase
+first_symbols|b_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+### config
+# TestOrderedByAccessibilityBeforeName_9
+root = true
+[*.cs]
+dotnet_naming_rule.a.severity = error
+dotnet_naming_rule.a.symbols = first_symbols
+dotnet_naming_rule.a.style = a_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.first_symbols.applicable_accessibilities = *
+dotnet_naming_style.a_style.capitalization = pascal_case
+dotnet_naming_style.B_style.capitalization = camel_case
+dotnet_naming_rule.B.severity = error
+dotnet_naming_rule.B.symbols = second_symbols
+dotnet_naming_rule.B.style = B_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.second_symbols.applicable_accessibilities = *
+### rules
+first_symbols|a_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+second_symbols|B_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||CamelCase
+### config
+# TestOrderedByAccessibilityBeforeName_10
+root = true
+[*.cs]
+dotnet_naming_rule.B.severity = error
+dotnet_naming_rule.B.symbols = first_symbols
+dotnet_naming_rule.B.style = B_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.first_symbols.applicable_accessibilities = *
+dotnet_naming_style.B_style.capitalization = pascal_case
+dotnet_naming_style.a_style.capitalization = camel_case
+dotnet_naming_rule.a.severity = error
+dotnet_naming_rule.a.symbols = second_symbols
+dotnet_naming_rule.a.style = a_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.second_symbols.applicable_accessibilities = *
+### rules
+second_symbols|a_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||CamelCase
+first_symbols|B_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+### config
+# TestOrderedByAccessibilityBeforeName_11
+root = true
+[*.cs]
+dotnet_naming_rule.A.severity = error
+dotnet_naming_rule.A.symbols = first_symbols
+dotnet_naming_rule.A.style = A_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.first_symbols.applicable_accessibilities = *
+dotnet_naming_style.A_style.capitalization = pascal_case
+dotnet_naming_style.B_style.capitalization = camel_case
+dotnet_naming_rule.B.severity = error
+dotnet_naming_rule.B.symbols = second_symbols
+dotnet_naming_rule.B.style = B_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.second_symbols.applicable_accessibilities = *
+### rules
+first_symbols|A_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+second_symbols|B_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||CamelCase
+### config
+# TestOrderedByAccessibilityBeforeName_12
+root = true
+[*.cs]
+dotnet_naming_rule.B.severity = error
+dotnet_naming_rule.B.symbols = first_symbols
+dotnet_naming_rule.B.style = B_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.first_symbols.applicable_accessibilities = *
+dotnet_naming_style.B_style.capitalization = pascal_case
+dotnet_naming_style.A_style.capitalization = camel_case
+dotnet_naming_rule.A.severity = error
+dotnet_naming_rule.A.symbols = second_symbols
+dotnet_naming_rule.A.style = A_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.second_symbols.applicable_accessibilities = *
+### rules
+second_symbols|A_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||CamelCase
+first_symbols|B_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+### config
+# TestOrderedByModifiersBeforeName_1
+root = true
+[*.cs]
+dotnet_naming_rule.a.severity = error
+dotnet_naming_rule.a.symbols = first_symbols
+dotnet_naming_rule.a.style = a_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.first_symbols.required_modifiers = static, readonly
+dotnet_naming_style.a_style.capitalization = pascal_case
+dotnet_naming_style.b_style.capitalization = camel_case
+dotnet_naming_rule.b.severity = error
+dotnet_naming_rule.b.symbols = second_symbols
+dotnet_naming_rule.b.style = b_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.second_symbols.required_modifiers = static
+### rules
+first_symbols|a_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|Static,ReadOnly||||PascalCase
+second_symbols|b_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|Static||||CamelCase
+### config
+# TestOrderedByModifiersBeforeName_2
+root = true
+[*.cs]
+dotnet_naming_rule.b.severity = error
+dotnet_naming_rule.b.symbols = first_symbols
+dotnet_naming_rule.b.style = b_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.first_symbols.required_modifiers = static
+dotnet_naming_style.b_style.capitalization = pascal_case
+dotnet_naming_style.a_style.capitalization = camel_case
+dotnet_naming_rule.a.severity = error
+dotnet_naming_rule.a.symbols = second_symbols
+dotnet_naming_rule.a.style = a_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.second_symbols.required_modifiers = static, readonly
+### rules
+second_symbols|a_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|Static,ReadOnly||||CamelCase
+first_symbols|b_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|Static||||PascalCase
+### config
+# TestOrderedByModifiersBeforeName_3
+root = true
+[*.cs]
+dotnet_naming_rule.b.severity = error
+dotnet_naming_rule.b.symbols = first_symbols
+dotnet_naming_rule.b.style = b_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.first_symbols.required_modifiers = static, readonly
+dotnet_naming_style.b_style.capitalization = pascal_case
+dotnet_naming_style.a_style.capitalization = camel_case
+dotnet_naming_rule.a.severity = error
+dotnet_naming_rule.a.symbols = second_symbols
+dotnet_naming_rule.a.style = a_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.second_symbols.required_modifiers = static
+### rules
+first_symbols|b_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|Static,ReadOnly||||PascalCase
+second_symbols|a_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|Static||||CamelCase
+### config
+# TestOrderedByModifiersBeforeName_4
+root = true
+[*.cs]
+dotnet_naming_rule.a.severity = error
+dotnet_naming_rule.a.symbols = first_symbols
+dotnet_naming_rule.a.style = a_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.first_symbols.required_modifiers = static
+dotnet_naming_style.a_style.capitalization = pascal_case
+dotnet_naming_style.b_style.capitalization = camel_case
+dotnet_naming_rule.b.severity = error
+dotnet_naming_rule.b.symbols = second_symbols
+dotnet_naming_rule.b.style = b_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.second_symbols.required_modifiers = static, readonly
+### rules
+second_symbols|b_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|Static,ReadOnly||||CamelCase
+first_symbols|a_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|Static||||PascalCase
+### config
+# TestOrderedByModifiersBeforeName_5
+root = true
+[*.cs]
+dotnet_naming_rule.a.severity = error
+dotnet_naming_rule.a.symbols = first_symbols
+dotnet_naming_rule.a.style = a_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.first_symbols.required_modifiers = 
+dotnet_naming_style.a_style.capitalization = pascal_case
+dotnet_naming_style.b_style.capitalization = camel_case
+dotnet_naming_rule.b.severity = error
+dotnet_naming_rule.b.symbols = second_symbols
+dotnet_naming_rule.b.style = b_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.second_symbols.required_modifiers = 
+### rules
+first_symbols|a_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+second_symbols|b_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||CamelCase
+### config
+# TestOrderedByModifiersBeforeName_6
+root = true
+[*.cs]
+dotnet_naming_rule.b.severity = error
+dotnet_naming_rule.b.symbols = first_symbols
+dotnet_naming_rule.b.style = b_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.first_symbols.required_modifiers = 
+dotnet_naming_style.b_style.capitalization = pascal_case
+dotnet_naming_style.a_style.capitalization = camel_case
+dotnet_naming_rule.a.severity = error
+dotnet_naming_rule.a.symbols = second_symbols
+dotnet_naming_rule.a.style = a_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.second_symbols.required_modifiers = 
+### rules
+second_symbols|a_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||CamelCase
+first_symbols|b_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+### config
+# TestOrderedByModifiersBeforeName_7
+root = true
+[*.cs]
+dotnet_naming_rule.A.severity = error
+dotnet_naming_rule.A.symbols = first_symbols
+dotnet_naming_rule.A.style = A_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.first_symbols.required_modifiers = 
+dotnet_naming_style.A_style.capitalization = pascal_case
+dotnet_naming_style.b_style.capitalization = camel_case
+dotnet_naming_rule.b.severity = error
+dotnet_naming_rule.b.symbols = second_symbols
+dotnet_naming_rule.b.style = b_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.second_symbols.required_modifiers = 
+### rules
+first_symbols|A_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+second_symbols|b_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||CamelCase
+### config
+# TestOrderedByModifiersBeforeName_8
+root = true
+[*.cs]
+dotnet_naming_rule.b.severity = error
+dotnet_naming_rule.b.symbols = first_symbols
+dotnet_naming_rule.b.style = b_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.first_symbols.required_modifiers = 
+dotnet_naming_style.b_style.capitalization = pascal_case
+dotnet_naming_style.A_style.capitalization = camel_case
+dotnet_naming_rule.A.severity = error
+dotnet_naming_rule.A.symbols = second_symbols
+dotnet_naming_rule.A.style = A_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.second_symbols.required_modifiers = 
+### rules
+second_symbols|A_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||CamelCase
+first_symbols|b_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+### config
+# TestOrderedByModifiersBeforeName_9
+root = true
+[*.cs]
+dotnet_naming_rule.a.severity = error
+dotnet_naming_rule.a.symbols = first_symbols
+dotnet_naming_rule.a.style = a_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.first_symbols.required_modifiers = 
+dotnet_naming_style.a_style.capitalization = pascal_case
+dotnet_naming_style.B_style.capitalization = camel_case
+dotnet_naming_rule.B.severity = error
+dotnet_naming_rule.B.symbols = second_symbols
+dotnet_naming_rule.B.style = B_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.second_symbols.required_modifiers = 
+### rules
+first_symbols|a_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+second_symbols|B_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||CamelCase
+### config
+# TestOrderedByModifiersBeforeName_10
+root = true
+[*.cs]
+dotnet_naming_rule.B.severity = error
+dotnet_naming_rule.B.symbols = first_symbols
+dotnet_naming_rule.B.style = B_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.first_symbols.required_modifiers = 
+dotnet_naming_style.B_style.capitalization = pascal_case
+dotnet_naming_style.a_style.capitalization = camel_case
+dotnet_naming_rule.a.severity = error
+dotnet_naming_rule.a.symbols = second_symbols
+dotnet_naming_rule.a.style = a_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.second_symbols.required_modifiers = 
+### rules
+second_symbols|a_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||CamelCase
+first_symbols|B_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+### config
+# TestOrderedByModifiersBeforeName_11
+root = true
+[*.cs]
+dotnet_naming_rule.A.severity = error
+dotnet_naming_rule.A.symbols = first_symbols
+dotnet_naming_rule.A.style = A_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.first_symbols.required_modifiers = 
+dotnet_naming_style.A_style.capitalization = pascal_case
+dotnet_naming_style.B_style.capitalization = camel_case
+dotnet_naming_rule.B.severity = error
+dotnet_naming_rule.B.symbols = second_symbols
+dotnet_naming_rule.B.style = B_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.second_symbols.required_modifiers = 
+### rules
+first_symbols|A_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+second_symbols|B_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||CamelCase
+### config
+# TestOrderedByModifiersBeforeName_12
+root = true
+[*.cs]
+dotnet_naming_rule.B.severity = error
+dotnet_naming_rule.B.symbols = first_symbols
+dotnet_naming_rule.B.style = B_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.first_symbols.required_modifiers = 
+dotnet_naming_style.B_style.capitalization = pascal_case
+dotnet_naming_style.A_style.capitalization = camel_case
+dotnet_naming_rule.A.severity = error
+dotnet_naming_rule.A.symbols = second_symbols
+dotnet_naming_rule.A.style = A_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = method,property
+dotnet_naming_symbols.second_symbols.required_modifiers = 
+### rules
+second_symbols|A_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||CamelCase
+first_symbols|B_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+### config
+# TestOrderedBySymbolsBeforeName_1
+root = true
+[*.cs]
+dotnet_naming_rule.a.severity = error
+dotnet_naming_rule.a.symbols = first_symbols
+dotnet_naming_rule.a.style = a_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = method
+dotnet_naming_style.a_style.capitalization = pascal_case
+dotnet_naming_style.b_style.capitalization = camel_case
+dotnet_naming_rule.b.severity = error
+dotnet_naming_rule.b.symbols = second_symbols
+dotnet_naming_rule.b.style = b_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = method, property
+### rules
+first_symbols|a_style|Error|Method|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+second_symbols|b_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||CamelCase
+### config
+# TestOrderedBySymbolsBeforeName_2
+root = true
+[*.cs]
+dotnet_naming_rule.b.severity = error
+dotnet_naming_rule.b.symbols = first_symbols
+dotnet_naming_rule.b.style = b_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = method, property
+dotnet_naming_style.b_style.capitalization = pascal_case
+dotnet_naming_style.a_style.capitalization = camel_case
+dotnet_naming_rule.a.severity = error
+dotnet_naming_rule.a.symbols = second_symbols
+dotnet_naming_rule.a.style = a_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = method
+### rules
+second_symbols|a_style|Error|Method|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||CamelCase
+first_symbols|b_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+### config
+# TestOrderedBySymbolsBeforeName_3
+root = true
+[*.cs]
+dotnet_naming_rule.b.severity = error
+dotnet_naming_rule.b.symbols = first_symbols
+dotnet_naming_rule.b.style = b_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = method
+dotnet_naming_style.b_style.capitalization = pascal_case
+dotnet_naming_style.a_style.capitalization = camel_case
+dotnet_naming_rule.a.severity = error
+dotnet_naming_rule.a.symbols = second_symbols
+dotnet_naming_rule.a.style = a_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = method, property
+### rules
+first_symbols|b_style|Error|Method|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+second_symbols|a_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||CamelCase
+### config
+# TestOrderedBySymbolsBeforeName_4
+root = true
+[*.cs]
+dotnet_naming_rule.a.severity = error
+dotnet_naming_rule.a.symbols = first_symbols
+dotnet_naming_rule.a.style = a_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = method, property
+dotnet_naming_style.a_style.capitalization = pascal_case
+dotnet_naming_style.b_style.capitalization = camel_case
+dotnet_naming_rule.b.severity = error
+dotnet_naming_rule.b.symbols = second_symbols
+dotnet_naming_rule.b.style = b_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = method
+### rules
+second_symbols|b_style|Error|Method|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||CamelCase
+first_symbols|a_style|Error|Method,Property|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+### config
+# TestOrderedBySymbolsBeforeName_5
+root = true
+[*.cs]
+dotnet_naming_rule.a.severity = error
+dotnet_naming_rule.a.symbols = first_symbols
+dotnet_naming_rule.a.style = a_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = *
+dotnet_naming_style.a_style.capitalization = pascal_case
+dotnet_naming_style.b_style.capitalization = camel_case
+dotnet_naming_rule.b.severity = error
+dotnet_naming_rule.b.symbols = second_symbols
+dotnet_naming_rule.b.style = b_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = *
+### rules
+first_symbols|a_style|Error|Namespace,Class,Struct,Interface,Enum,Property,Method,LocalFunction,Field,Event,Delegate,Parameter,TypeParameter,Local|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+second_symbols|b_style|Error|Namespace,Class,Struct,Interface,Enum,Property,Method,LocalFunction,Field,Event,Delegate,Parameter,TypeParameter,Local|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||CamelCase
+### config
+# TestOrderedBySymbolsBeforeName_6
+root = true
+[*.cs]
+dotnet_naming_rule.b.severity = error
+dotnet_naming_rule.b.symbols = first_symbols
+dotnet_naming_rule.b.style = b_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = *
+dotnet_naming_style.b_style.capitalization = pascal_case
+dotnet_naming_style.a_style.capitalization = camel_case
+dotnet_naming_rule.a.severity = error
+dotnet_naming_rule.a.symbols = second_symbols
+dotnet_naming_rule.a.style = a_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = *
+### rules
+second_symbols|a_style|Error|Namespace,Class,Struct,Interface,Enum,Property,Method,LocalFunction,Field,Event,Delegate,Parameter,TypeParameter,Local|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||CamelCase
+first_symbols|b_style|Error|Namespace,Class,Struct,Interface,Enum,Property,Method,LocalFunction,Field,Event,Delegate,Parameter,TypeParameter,Local|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+### config
+# TestOrderedBySymbolsBeforeName_7
+root = true
+[*.cs]
+dotnet_naming_rule.A.severity = error
+dotnet_naming_rule.A.symbols = first_symbols
+dotnet_naming_rule.A.style = A_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = *
+dotnet_naming_style.A_style.capitalization = pascal_case
+dotnet_naming_style.b_style.capitalization = camel_case
+dotnet_naming_rule.b.severity = error
+dotnet_naming_rule.b.symbols = second_symbols
+dotnet_naming_rule.b.style = b_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = *
+### rules
+first_symbols|A_style|Error|Namespace,Class,Struct,Interface,Enum,Property,Method,LocalFunction,Field,Event,Delegate,Parameter,TypeParameter,Local|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+second_symbols|b_style|Error|Namespace,Class,Struct,Interface,Enum,Property,Method,LocalFunction,Field,Event,Delegate,Parameter,TypeParameter,Local|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||CamelCase
+### config
+# TestOrderedBySymbolsBeforeName_8
+root = true
+[*.cs]
+dotnet_naming_rule.b.severity = error
+dotnet_naming_rule.b.symbols = first_symbols
+dotnet_naming_rule.b.style = b_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = *
+dotnet_naming_style.b_style.capitalization = pascal_case
+dotnet_naming_style.A_style.capitalization = camel_case
+dotnet_naming_rule.A.severity = error
+dotnet_naming_rule.A.symbols = second_symbols
+dotnet_naming_rule.A.style = A_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = *
+### rules
+second_symbols|A_style|Error|Namespace,Class,Struct,Interface,Enum,Property,Method,LocalFunction,Field,Event,Delegate,Parameter,TypeParameter,Local|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||CamelCase
+first_symbols|b_style|Error|Namespace,Class,Struct,Interface,Enum,Property,Method,LocalFunction,Field,Event,Delegate,Parameter,TypeParameter,Local|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+### config
+# TestOrderedBySymbolsBeforeName_9
+root = true
+[*.cs]
+dotnet_naming_rule.a.severity = error
+dotnet_naming_rule.a.symbols = first_symbols
+dotnet_naming_rule.a.style = a_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = *
+dotnet_naming_style.a_style.capitalization = pascal_case
+dotnet_naming_style.B_style.capitalization = camel_case
+dotnet_naming_rule.B.severity = error
+dotnet_naming_rule.B.symbols = second_symbols
+dotnet_naming_rule.B.style = B_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = *
+### rules
+first_symbols|a_style|Error|Namespace,Class,Struct,Interface,Enum,Property,Method,LocalFunction,Field,Event,Delegate,Parameter,TypeParameter,Local|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+second_symbols|B_style|Error|Namespace,Class,Struct,Interface,Enum,Property,Method,LocalFunction,Field,Event,Delegate,Parameter,TypeParameter,Local|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||CamelCase
+### config
+# TestOrderedBySymbolsBeforeName_10
+root = true
+[*.cs]
+dotnet_naming_rule.B.severity = error
+dotnet_naming_rule.B.symbols = first_symbols
+dotnet_naming_rule.B.style = B_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = *
+dotnet_naming_style.B_style.capitalization = pascal_case
+dotnet_naming_style.a_style.capitalization = camel_case
+dotnet_naming_rule.a.severity = error
+dotnet_naming_rule.a.symbols = second_symbols
+dotnet_naming_rule.a.style = a_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = *
+### rules
+second_symbols|a_style|Error|Namespace,Class,Struct,Interface,Enum,Property,Method,LocalFunction,Field,Event,Delegate,Parameter,TypeParameter,Local|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||CamelCase
+first_symbols|B_style|Error|Namespace,Class,Struct,Interface,Enum,Property,Method,LocalFunction,Field,Event,Delegate,Parameter,TypeParameter,Local|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+### config
+# TestOrderedBySymbolsBeforeName_11
+root = true
+[*.cs]
+dotnet_naming_rule.A.severity = error
+dotnet_naming_rule.A.symbols = first_symbols
+dotnet_naming_rule.A.style = A_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = *
+dotnet_naming_style.A_style.capitalization = pascal_case
+dotnet_naming_style.B_style.capitalization = camel_case
+dotnet_naming_rule.B.severity = error
+dotnet_naming_rule.B.symbols = second_symbols
+dotnet_naming_rule.B.style = B_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = *
+### rules
+first_symbols|A_style|Error|Namespace,Class,Struct,Interface,Enum,Property,Method,LocalFunction,Field,Event,Delegate,Parameter,TypeParameter,Local|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+second_symbols|B_style|Error|Namespace,Class,Struct,Interface,Enum,Property,Method,LocalFunction,Field,Event,Delegate,Parameter,TypeParameter,Local|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||CamelCase
+### config
+# TestOrderedBySymbolsBeforeName_12
+root = true
+[*.cs]
+dotnet_naming_rule.B.severity = error
+dotnet_naming_rule.B.symbols = first_symbols
+dotnet_naming_rule.B.style = B_style
+dotnet_naming_symbols.first_symbols.applicable_kinds = *
+dotnet_naming_style.B_style.capitalization = pascal_case
+dotnet_naming_style.A_style.capitalization = camel_case
+dotnet_naming_rule.A.severity = error
+dotnet_naming_rule.A.symbols = second_symbols
+dotnet_naming_rule.A.style = A_style
+dotnet_naming_symbols.second_symbols.applicable_kinds = *
+### rules
+second_symbols|A_style|Error|Namespace,Class,Struct,Interface,Enum,Property,Method,LocalFunction,Field,Event,Delegate,Parameter,TypeParameter,Local|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||CamelCase
+first_symbols|B_style|Error|Namespace,Class,Struct,Interface,Enum,Property,Method,LocalFunction,Field,Event,Delegate,Parameter,TypeParameter,Local|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+### config
+# DuplicateRuleKeys
+root = true
+[*.cs]
+dotnet_naming_rule.R1.severity = warning
+dotnet_naming_rule.R1.symbols = SYMBOLS
+dotnet_naming_rule.R1.style = STYLE
+dotnet_naming_rule.R1.priority = 0
+dotnet_naming_rule.R2.severity = warning
+dotnet_naming_rule.R2.symbols = SYMBOLS
+dotnet_naming_rule.R2.style = STYLE
+dotnet_naming_rule.R2.priority = 1
+dotnet_naming_symbols.SYMBOLS.applicable_kinds = method
+dotnet_naming_symbols.SYMBOLS.applicable_accessibilities = *
+dotnet_naming_style.STYLE.capitalization = pascal_case
+### rules
+SYMBOLS|STYLE|Warning|Method|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+SYMBOLS|STYLE|Warning|Method|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+### config
+# Priorities
+root = true
+[*.cs]
+dotnet_naming_rule.R1.severity = warning
+dotnet_naming_rule.R1.symbols = SYMBOLS1
+dotnet_naming_rule.R1.style = STYLE1
+dotnet_naming_rule.R2.severity = error
+dotnet_naming_rule.R2.symbols = SYMBOLS2
+dotnet_naming_rule.R2.style = STYLE2
+dotnet_naming_symbols.SYMBOLS1.applicable_kinds = method
+dotnet_naming_symbols.SYMBOLS1.applicable_accessibilities = *
+dotnet_naming_style.STYLE1.capitalization = pascal_case
+dotnet_naming_symbols.SYMBOLS2.applicable_kinds = method, field
+dotnet_naming_symbols.SYMBOLS2.applicable_accessibilities = *
+dotnet_naming_style.STYLE2.capitalization = pascal_case
+### rules
+SYMBOLS1|STYLE1|Warning|Method|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+SYMBOLS2|STYLE2|Error|Method,Field|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+### config
+# Priorities_added
+root = true
+[*.cs]
+dotnet_naming_rule.R1.severity = warning
+dotnet_naming_rule.R1.symbols = SYMBOLS1
+dotnet_naming_rule.R1.style = STYLE1
+dotnet_naming_rule.R2.severity = error
+dotnet_naming_rule.R2.symbols = SYMBOLS2
+dotnet_naming_rule.R2.style = STYLE2
+dotnet_naming_symbols.SYMBOLS1.applicable_kinds = method
+dotnet_naming_symbols.SYMBOLS1.applicable_accessibilities = *
+dotnet_naming_style.STYLE1.capitalization = pascal_case
+dotnet_naming_symbols.SYMBOLS2.applicable_kinds = method, field
+dotnet_naming_symbols.SYMBOLS2.applicable_accessibilities = *
+dotnet_naming_style.STYLE2.capitalization = pascal_case
+dotnet_naming_rule.R2.priority = 0
+dotnet_naming_rule.R1.priority = 1
+### rules
+SYMBOLS2|STYLE2|Error|Method,Field|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase
+SYMBOLS1|STYLE1|Warning|Method|Local,Public,Internal,Private,Protected,PrivateProtected,ProtectedInternal|||||PascalCase

@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::path::Path;
 
-use crate::metadata::{CodedIndex, MetadataRoot, TableId, TablesStream};
+use crate::metadata::{CodedIndex, MetadataRoot, TableId, TablesStream, read_compressed_uint};
 use crate::pe::PeFile;
 
 /// Errors returned while parsing a PE/CLI `.dll` assembly.
@@ -136,6 +136,8 @@ pub struct TypeInfo {
     pub is_nested: bool,
     pub methods: Vec<MethodInfo>,
     pub fields: Vec<FieldInfo>,
+    /// The interfaces the type declares: simple name and generic arity.
+    pub interfaces: Vec<(String, u16)>,
 }
 
 /// Metadata for a method definition (`MethodDef`).
@@ -145,6 +147,7 @@ pub struct MethodInfo {
     pub is_public: bool,
     pub is_static: bool,
     pub is_extension: bool,
+    pub parameter_count: u32,
 }
 
 /// Metadata for a field definition (`Field`).
@@ -289,6 +292,15 @@ fn extract_assembly_metadata(
         }
     }
 
+    let mut interfaces: HashMap<u32, Vec<(String, u16)>> = HashMap::new();
+    for row in 1..=tables.row_count(TableId::InterfaceImpl) {
+        if let Some(implementation) = tables.read_interface_impl(row)
+            && let Some(name) = type_name(root, tables, implementation.interface)?
+        {
+            interfaces.entry(implementation.class).or_default().push(name);
+        }
+    }
+
     let has_field_ptr = tables.row_count(TableId::FieldPtr) > 0;
     let field_list_max = if has_field_ptr {
         tables.row_count(TableId::FieldPtr)
@@ -407,6 +419,7 @@ fn extract_assembly_metadata(
                         is_public: (m.flags & MEMBER_ACCESS_MASK) == MEMBER_PUBLIC,
                         is_static: (m.flags & MEMBER_STATIC) != 0,
                         is_extension: false,
+                        parameter_count: parameter_count(root.get_blob(m.signature)?),
                     });
                 }
             }
@@ -428,6 +441,7 @@ fn extract_assembly_metadata(
             is_nested,
             methods,
             fields,
+            interfaces: interfaces.remove(&typedef_row).unwrap_or_default(),
         });
     }
 
@@ -482,6 +496,52 @@ fn extract_assembly_metadata(
         namespaces: namespace_set.into_iter().collect(),
         extension_methods: extension_set.into_iter().collect(),
     })
+}
+
+/// The parameter count of a method signature (ECMA-335 II.23.2.1).
+fn parameter_count(signature: &[u8]) -> u32 {
+    const GENERIC: u8 = 0x10;
+    let count = |mut rest: &[u8]| {
+        if signature.first()? & GENERIC != 0 {
+            rest = &rest[read_compressed_uint(rest)?.1..];
+        }
+        read_compressed_uint(rest).map(|(count, _)| count)
+    };
+    signature.get(1..).and_then(count).unwrap_or(0)
+}
+
+/// The simple name and arity of a `TypeDefOrRef`; of the generic type for an instantiation.
+fn type_name(
+    root: &MetadataRoot<'_>,
+    tables: &TablesStream<'_>,
+    coded: u32,
+) -> Result<Option<(String, u16)>, MetadataError> {
+    const GENERIC_INSTANCE: u8 = 0x15;
+    const TYPE_SPEC: u8 = 2;
+    let (mut tag, mut row) = CodedIndex::TypeDefOrRef.decode(coded);
+    if tag == TYPE_SPEC {
+        let Some(blob) = tables.read_type_spec(row) else {
+            return Ok(None);
+        };
+        // GENERICINST (CLASS | VALUETYPE) TypeDefOrRefEncoded ...
+        let [GENERIC_INSTANCE, _, rest @ ..] = root.get_blob(blob)? else {
+            return Ok(None);
+        };
+        let Some((encoded, _)) = read_compressed_uint(rest) else {
+            return Ok(None);
+        };
+        (tag, row) = CodedIndex::TypeDefOrRef.decode(encoded);
+    }
+    let name = match tag {
+        0 => tables.read_type_def(row).map(|t| t.name),
+        1 => tables.read_type_ref(row).map(|t| t.name),
+        _ => None,
+    };
+    let Some(name) = name else {
+        return Ok(None);
+    };
+    let (name, arity) = split_generic_name(root.get_string(name)?);
+    Ok(Some((name.to_owned(), arity)))
 }
 
 /// Splits a metadata type name like `"Dictionary`2"` into `("Dictionary", 2)`.

@@ -3261,6 +3261,27 @@ impl Parser {
         }
     }
 
+    /// `(int a, var (b, c))`: no tuple type has `var (` in it.
+    fn at_nested_var_deconstruction(&self) -> bool {
+        let mut depth = 0;
+        for n in 0.. {
+            if self.at_n(n, SyntaxKind::OpenParen) {
+                if n > 0 && self.peek(n - 1).is_some_and(|t| t.text == "var") {
+                    return true;
+                }
+                depth += 1;
+            } else if self.at_n(n, SyntaxKind::CloseParen) {
+                depth -= 1;
+            } else if self.peek(n).is_none() || self.at_n(n, SyntaxKind::Semicolon) {
+                return false;
+            }
+            if depth == 0 {
+                return false;
+            }
+        }
+        false
+    }
+
     fn parse_foreach_statement(&mut self) -> SyntaxNode {
         let mut children = Vec::new();
         if self.at_kw("await") {
@@ -3277,6 +3298,8 @@ impl Parser {
         // `foreach (var (a, b) in items)` or `foreach ((int a, int b) in items)` or `foreach (var x in items)`
         if self.at_kw("var") && self.at_n(1, SyntaxKind::OpenParen) {
             self.bump_into(&mut children);
+            children.push(SyntaxElement::Node(self.parse_tuple_or_paren_expr()));
+        } else if self.at_nested_var_deconstruction() {
             children.push(SyntaxElement::Node(self.parse_tuple_or_paren_expr()));
         } else if !self.at_kw("in") && !self.at(SyntaxKind::CloseParen) && !self.at_eof() {
             let ty = self.parse_type();

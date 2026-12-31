@@ -1,0 +1,2600 @@
+### style x_y|_t|ab|AllUpper
+HTTPs__t|Missing prefix: 'x_y'
+x_y𐐀HTTPıtest_|Missing suffix: '_t'
+x_yé_t|These words cannot contain lower case characters: é
+x_y𐐀abǅ_t|These words cannot contain lower case characters: ǅ
+ªéÉ_t|Missing prefix: 'x_y'
+x_yx_t|These words cannot contain lower case characters: x
+Iabİ|Missing prefix: 'x_y'
+x_yab__m_é_t|These words cannot contain lower case characters: __m_é
+x_yAsyncß_t|These words cannot contain lower case characters: Asyncß
+x_yßǅ|Missing suffix: '_t'
+x_yx_yª|Missing suffix: '_t'
+x_yI_t|
+### style _|Async|x|CamelCase
+1|Missing prefix: '_'
+_éAsync|
+__1I|Missing suffix: 'Async'
+_Barx_yñu𐐀|Missing suffix: 'Async'
+_你ıéñu|Missing suffix: 'Async'
+_Éé2a|Missing suffix: 'Async'
+ñuAsync|Missing prefix: '_'
+_HTTPÉAsync|The first word, 'HTTPÉ', must begin with a lower case character
+é|Missing prefix: '_'
+_ª|Missing suffix: 'Async'
+_s_ßAsync|Prefix 's_' does not match expected prefix '_'
+_fooÉAsync|
+### style |s_|x|AllLower
+İ__test_s_s_|These words cannot contain upper case characters: İ__test_s_
+__x_yŉs_|Prefix '__' is not expected
+1你|Missing suffix: 's_'
+É__és_|These words cannot contain upper case characters: É__é
+Barééés_|These words cannot contain upper case characters: Barééé
+s_Is_|Prefix 's_' is not expected
+És_x_yªs_|These words cannot contain upper case characters: És_
+I𐐀Bars_|These words cannot contain upper case characters: I𐐀Bar
+éfoo你s_|
+ab|Missing suffix: 's_'
+ß|Missing suffix: 's_'
+És_s_|These words cannot contain upper case characters: És_
+### style Async|x_y|__|PascalCase
+Async1ªx_y|
+AsyncñuÉx_y|These words must begin with upper case characters: ñuÉ
+Asyncßx_y|
+你T_ñux_y|Missing prefix: 'Async'
+ababtest_ßx_y|Missing prefix: 'Async'
+AsyncAsync__ßx_y|
+Asyncªé𐐀|Missing suffix: 'x_y'
+AsyncabŉT_x_y|These words must begin with upper case characters: abŉT_
+Async1|Missing suffix: 'x_y'
+Asyncǅx_y|These words must begin with upper case characters: ǅ
+Async__s_|Missing suffix: 'x_y'
+Async𐐀ŉx_y|
+### style s_|ab||AllUpper
+İfooab|Missing prefix: 's_'
+s_ǅÉÉab|These words cannot contain lower case characters: ǅÉÉ
+s_test_HTTPab|These words cannot contain lower case characters: test_HTTP
+你ßab|Missing prefix: 's_'
+s_fooab|These words cannot contain lower case characters: foo
+s_ßab|
+s_test_ab|These words cannot contain lower case characters: test_
+s_ǅab|These words cannot contain lower case characters: ǅ
+ªab|Missing prefix: 's_'
+s_foos_BarT_|Missing suffix: 'ab'
+s__abab|Prefix '_' does not match expected prefix 's_'
+ñuª_tab|Missing prefix: 's_'
+### style Async|__|ab|PascalCase
+Async1éAsync|Missing suffix: '__'
+ß|Missing prefix: 'Async'
+Asyncéab1ª|Missing suffix: '__'
+_|Missing prefix: 'Async'
+Async_AsyncT___|Prefix '_' does not match expected prefix 'Async'
+x_yéI__|Missing prefix: 'Async'
+Async_Bar1|Missing suffix: '__'
+__ǅab__|Missing prefix: 'Async'
+AsyncÉT_𐐀_t|Missing suffix: '__'
+AsyncHTTP__|
+T_2aab__|Missing prefix: 'Async'
+Asyncé|Missing suffix: '__'
+### style x_y|__|__|AllUpper
+x_y__ª__|Prefix '__' does not match expected prefix 'x_y'
+x_yİxAsyncm___|These words cannot contain lower case characters: İxAsyncm
+x_yBarǅI|Missing suffix: '__'
+x_yHTTP__|
+x_y你m_1s___|These words cannot contain lower case characters: 你m_1s
+x_yHTTPs_m___|These words cannot contain lower case characters: HTTPs_m
+x_yIfoo__|These words cannot contain lower case characters: Ifoo
+foo2aIª|Missing prefix: 'x_y'
+x_ym_x__s_|Missing suffix: '__'
+m___|Missing prefix: 'x_y'
+test___|Missing prefix: 'x_y'
+éBarİ2a|Missing prefix: 'x_y'
+### style _t|ab|ab|FirstWordUpper
+_t你𐐀你Iab|
+_tıfoo|Missing suffix: 'ab'
+ñu|Missing prefix: '_t'
+İ你|Missing prefix: '_t'
+_t你ñux_yÉab|
+AsyncAsync|Missing prefix: '_t'
+_tİÉ你|Missing suffix: 'ab'
+_|Missing prefix: '_t'
+_tm_ab|Prefix 'm_' does not match expected prefix '_t'
+_tx_y__Asyncabab|The first word, 'x_y__Async', must begin with an upper case character
+_tx_yab|The first word, 'x_y', must begin with an upper case character
+_t_tıñum_|Missing suffix: 'ab'
+### style _t||__|PascalCase
+_t1|
+_tfoo|These words must begin with upper case characters: foo
+I𐐀|Missing prefix: '_t'
+_tǅ|These words must begin with upper case characters: ǅ
+_t__x|Prefix '__' does not match expected prefix '_t'
+_txAsyncfoo|These words must begin with upper case characters: xAsyncfoo
+_ttest_|These words must begin with upper case characters: test_
+_t_|
+HTTP|Missing prefix: '_t'
+_t__|Prefix '_' does not match expected prefix '_t'
+_tab|These words must begin with upper case characters: ab
+_t_ñu__|Prefix '_' does not match expected prefix '_t'
+### style __|x_y|_|FirstWordUpper
+__I你T_x_y|
+__ǅx_y|The first word, 'ǅ', must begin with an upper case character
+__xx_y|The first word, 'x', must begin with an upper case character
+_test_x_y|Missing prefix: '__'
+___tab你İx_y|Prefix '_' does not match expected prefix '__'
+__ǅı|Missing suffix: 'x_y'
+ßª|Missing prefix: '__'
+ǅAsyncx_y|Missing prefix: '__'
+__T_2am_x_y|Prefix 'T' does not match expected prefix '__'
+__abx_y|The first word, 'ab', must begin with an upper case character
+__abŉŉ_x_y|The first word, 'abŉŉ', must begin with an upper case character
+ñuT_|Missing prefix: '__'
+### style ab|__|__|CamelCase
+ª2aT_|Missing prefix: 'ab'
+ab𐐀abT_|Missing suffix: '__'
+abÉßtest___|The first word, 'Éßtest', must begin with a lower case character
+Async_t__|Missing prefix: 'ab'
+ab你_t__|
+ßİı|Missing prefix: 'ab'
+ñufoo__|Missing prefix: 'ab'
+abAsync1__|The first word, 'Async1', must begin with a lower case character
+abHTTPıs___|The first word, 'HTTPıs', must begin with a lower case character
+abBarm_ßBar__|The first word, 'Barm_ßBar', must begin with a lower case character
+ab_t__|Prefix '_t_' does not match expected prefix 'ab'
+abHTTP_t2a__|The first word, 'HTTP_t2a', must begin with a lower case character
+### style test_|x_y|__|AllUpper
+test_İx_y|
+test_ıßBarx_yx_y|These words cannot contain lower case characters: ıßBarx_y
+test__ıtest__t|Missing suffix: 'x_y'
+test_Éab|Missing suffix: 'x_y'
+test_ǅx_y|These words cannot contain lower case characters: ǅ
+ÉÉx_y|Missing prefix: 'test_'
+test_İx_y|
+test__tHTTPx_y|Prefix '_' does not match expected prefix 'test_'
+HTTPHTTPfoo|Missing prefix: 'test_'
+test_1ab_|Missing suffix: 'x_y'
+test_11foo|Missing suffix: 'x_y'
+test__t|Missing suffix: 'x_y'
+### style _|x_y|x|PascalCase
+_ß|Missing suffix: 'x_y'
+_s___x_y|Prefix 's___' does not match expected prefix '_'
+_İß|Missing suffix: 'x_y'
+ñu|Missing prefix: '_'
+_Async你test_|Missing suffix: 'x_y'
+____|Missing suffix: 'x_y'
+𐐀x|Missing prefix: '_'
+你ŉx_y|Missing prefix: '_'
+𐐀x_y|Missing prefix: '_'
+_ª_|Missing suffix: 'x_y'
+_你abx_yfoox_y|
+_1|Missing suffix: 'x_y'
+### style s_|_||FirstWordUpper
+s_ÉHTTP|Missing suffix: '_'
+s_éß1_|The first word, 'éß1', must begin with an upper case character
+你ñuab|Missing prefix: 's_'
+___|Missing prefix: 's_'
+s_𐐀x_|
+s_AsyncAsync|Missing suffix: '_'
+Async_|Missing prefix: 's_'
+s__tÉabé|Missing suffix: '_'
+s_ab_|The first word, 'ab', must begin with an upper case character
+x_y_|Missing prefix: 's_'
+s_1Async_|
+s_İ|Missing suffix: '_'
+### style _|||PascalCase
+_你Éé|
+_ŉétest_x|
+_ŉ_t|
+2aIß|Missing prefix: '_'
+_2a|
+__t|Prefix '_' does not match expected prefix '_'
+_m_Éªé|Prefix 'm_' does not match expected prefix '_'
+foo|Missing prefix: '_'
+2a|Missing prefix: '_'
+_ǅT_|These words must begin with upper case characters: ǅT_
+__test_İ|Prefix '_' does not match expected prefix '_'
+Asyncs__t|Missing prefix: '_'
+### style x_y|_|__|PascalCase
+x_yHTTPab𐐀|Missing suffix: '_'
+ñuİ你_|Missing prefix: 'x_y'
+你Async_|Missing prefix: 'x_y'
+x_yfoo__ñu1|Missing suffix: '_'
+x_ym__|Prefix 'm_' does not match expected prefix 'x_y'
+x_yfoox_|These words must begin with upper case characters: foox
+x_yx_y|Missing suffix: '_'
+你m_Bar|Missing prefix: 'x_y'
+x_ym_2am__|Prefix 'm' does not match expected prefix 'x_y'
+ǅm_ß_|Missing prefix: 'x_y'
+x_yß_|
+x_yAsyncı|Missing suffix: '_'
+### style Async|||AllUpper
+ım_m_|Missing prefix: 'Async'
+Async__É|Prefix '__' does not match expected prefix 'Async'
+fooabfoo|Missing prefix: 'Async'
+ßÉs_|Missing prefix: 'Async'
+AsyncabÉ_ß|These words cannot contain lower case characters: abÉ_ß
+I|Missing prefix: 'Async'
+İ_|Missing prefix: 'Async'
+_t|Missing prefix: 'Async'
+Asyncé|These words cannot contain lower case characters: é
+xBarHTTPx_y|Missing prefix: 'Async'
+AsyncÉ|
+Asyncs___test_|Prefix 's___' does not match expected prefix 'Async'
+### style |test_||FirstWordUpper
+ªŉŉ1|Missing suffix: 'test_'
+Barm_test_|
+ß|Missing suffix: 'test_'
+_ttest_|Prefix '_' is not expected
+Iªßtest_|
+__m_m_|Missing suffix: 'test_'
+éıBartest_|The first word, 'éıBar', must begin with an upper case character
+ǅ_İxtest_|The first word, 'ǅ_İx', must begin with an upper case character
+ǅab|Missing suffix: 'test_'
+𐐀Étest_m_|Missing suffix: 'test_'
+İAsync|Missing suffix: 'test_'
+ŉŉªfootest_|
+### style s_|||FirstWordUpper
+s_Barı|
+s_2a|
+s_ñu|The first word, 'ñu', must begin with an upper case character
+éñutest_|Missing prefix: 's_'
+s_İ|
+s_2a|
+xxfoo|Missing prefix: 's_'
+ǅ|Missing prefix: 's_'
+s_test_𐐀|The first word, 'test_𐐀', must begin with an upper case character
+s_x你__|The first word, 'x你__', must begin with an upper case character
+s_|
+_tIBar|Missing prefix: 's_'
+### style I|test_|_|AllLower
+Ix2aß𐐀test_|
+Iñuŉtest_É|Missing suffix: 'test_'
+IÉtest_|These words cannot contain upper case characters: É
+Iª_tx_yHTTPtest_|These words cannot contain upper case characters: yHTTP
+İAsynctest_|Missing prefix: 'I'
+𐐀|Missing prefix: 'I'
+Im_ªtest_|Prefix 'm_' does not match expected prefix 'I'
+你|Missing prefix: 'I'
+Is_|Missing suffix: 'test_'
+__test_|Missing prefix: 'I'
+I你𐐀test_|
+foo__1test_|Missing prefix: 'I'
+### style test_|test_||AllLower
+Asynctest_|Missing prefix: 'test_'
+test_HTTPBars_|Missing suffix: 'test_'
+test___|Missing suffix: 'test_'
+test_s_ŉs_test_|Prefix 's_' does not match expected prefix 'test_'
+T_|Missing prefix: 'test_'
+test_ßtest_|
+test_s_你_test_|Prefix 's_' does not match expected prefix 'test_'
+test_fooñutest_|
+ǅtest_|Missing prefix: 'test_'
+test_ab|Missing suffix: 'test_'
+s_test_|Missing prefix: 'test_'
+test_test___test_|
+### style |_t||FirstWordUpper
+__HTTPñu|Missing suffix: '_t'
+ŉ_t|
+__t|Prefix '__' is not expected
+ßs_HTTP𐐀_t|
+xabHTTP_t|The first word, 'xabHTTP', must begin with an upper case character
+ªm__t|
+test_𐐀test__t|The first word, 'test_𐐀test_', must begin with an upper case character
+İHTTP你𐐀_t|
+Bar你|Missing suffix: '_t'
+Éabfoo_t|
+test__t|The first word, 'test_', must begin with an upper case character
+Bar|Missing suffix: '_t'
+### style __|_||PascalCase
+2a|Missing prefix: '__'
+__ı___|These words must begin with upper case characters: ı__
+I_|Missing prefix: '__'
+__T_s__|Prefix 'T_s_' does not match expected prefix '__'
+Ißªs__|Missing prefix: '__'
+__ǅ|Missing suffix: '_'
+ñuHTTP𐐀_|Missing prefix: '__'
+__İǅñux_y|Missing suffix: '_'
+1你_|Missing prefix: '__'
+ŉ你s_x_y_|Missing prefix: '__'
+__2a_|
+__test_|These words must begin with upper case characters: test
+### style I|ab||AllUpper
+IéabBars_ab|These words cannot contain lower case characters: éabBars_
+I__ǅm_|Missing suffix: 'ab'
+II|Missing suffix: 'ab'
+IAsyncI|Missing suffix: 'ab'
+I__m_ÉÉ|Missing suffix: 'ab'
+I_x_yab|Prefix '_' does not match expected prefix 'I'
+Iŉab你Asyncab|These words cannot contain lower case characters: ŉab你Async
+2aŉab|Missing prefix: 'I'
+IIab|
+IÉabǅtest_ab|These words cannot contain lower case characters: Éabǅtest_
+Iß2a|Missing suffix: 'ab'
+ñuǅßtest_ab|Missing prefix: 'I'
+### style Async|s_|_|AllLower
+𐐀ǅBarİ|Missing prefix: 'Async'
+Async2aIT_Bars_|These words cannot contain upper case characters: 2aIT, Bar
+1|Missing prefix: 'Async'
+ªs_|Missing prefix: 'Async'
+Barªxs_|Missing prefix: 'Async'
+AsyncÉé|Missing suffix: 's_'
+1s_|Missing prefix: 'Async'
+Async你xs_|
+1ß你s_|Missing prefix: 'Async'
+1s_|Missing prefix: 'Async'
+İß_T_s_|Missing prefix: 'Async'
+2as_|Missing prefix: 'Async'
+### style x_y|ab|_|FirstWordUpper
+x_yabBar1ß|Missing suffix: 'ab'
+T_2aab|Missing prefix: 'x_y'
+T__tIıab|Missing prefix: 'x_y'
+x_y_t|Missing suffix: 'ab'
+x_y你|Missing suffix: 'ab'
+x_yx_yab|The first word, 'x', must begin with an upper case character
+x_ym_test_I|Missing suffix: 'ab'
+x_yI|Missing suffix: 'ab'
+test_|Missing prefix: 'x_y'
+ŉ2aAsyncab|Missing prefix: 'x_y'
+x_yT_ab|Prefix 'T_' does not match expected prefix 'x_y'
+ªT_ab|Missing prefix: 'x_y'
+### style __|x_y||AllLower
+Éx_y|Missing prefix: '__'
+𐐀ı|Missing prefix: '__'
+__ǅx_y|These words cannot contain upper case characters: ǅ
+__T_Asyncª|Missing suffix: 'x_y'
+éx_y|Missing prefix: '__'
+I|Missing prefix: '__'
+Asynctest_x_y|Missing prefix: '__'
+İx_y|Missing prefix: '__'
+__ñuı1_|Missing suffix: 'x_y'
+𐐀éfooxx_y|Missing prefix: '__'
+__x_yŉª1x_y|
+Asyncǅéx_y|Missing prefix: '__'
+### style test_|_|_|AllUpper
+ñux_ytest_|Missing prefix: 'test_'
+𐐀x_yß_|Missing prefix: 'test_'
+test_m_x_y_|Prefix 'm_' does not match expected prefix 'test_'
+test_foo_|These words cannot contain lower case characters: foo
+éx_|Missing prefix: 'test_'
+test__I你|Missing suffix: '_'
+test_HTTP|Missing suffix: '_'
+test_ßHTTP|Missing suffix: '_'
+test_ıx_y|Missing suffix: '_'
+test_Async|Missing suffix: '_'
+你_|Missing prefix: 'test_'
+test_foo|Missing suffix: '_'
+### style |ab|__|AllLower
+ŉǅab|These words cannot contain upper case characters: ŉǅ
+Async_x_ym_ab|These words cannot contain upper case characters: Async_x_ym_
+ªab|
+étest_ab|
+_é|Missing suffix: 'ab'
+1ab|
+_t|Missing suffix: 'ab'
+_tBarm__tab|Prefix '_' is not expected
+ı你ñuAsyncab|These words cannot contain upper case characters: ı你ñuAsync
+ñuab|
+É|Missing suffix: 'ab'
+I__s_x_yab|These words cannot contain upper case characters: I
+### style ab|__|__|AllUpper
+HTTP|Missing prefix: 'ab'
+ªx_y__|Missing prefix: 'ab'
+1__|Missing prefix: 'ab'
+你ªİ__|Missing prefix: 'ab'
+abñuAsyncǅı|Missing suffix: '__'
+ª__|Missing prefix: 'ab'
+abHTTP|Missing suffix: '__'
+abß__|
+test___|Missing prefix: 'ab'
+abßfoo__|These words cannot contain lower case characters: ßfoo
+abİé|Missing suffix: '__'
+é__|Missing prefix: 'ab'
+### style _t|s_||AllUpper
+_ts_Asyncxñu|Missing suffix: 's_'
+ǅab_tHTTPs_|Missing prefix: '_t'
+_tIm_test_És_|These words cannot contain lower case characters: Im_test_É
+_tés_|These words cannot contain lower case characters: é
+_tAsyncs_|These words cannot contain lower case characters: Async
+abñu|Missing prefix: '_t'
+_t𐐀|Missing suffix: 's_'
+_t1s_|
+_t_tİéHTTPs_|Prefix '_' does not match expected prefix '_t'
+__ǅ|Missing prefix: '_t'
+m_s_ı|Missing prefix: '_t'
+HTTPs_|Missing prefix: '_t'
+### style x_y|Async|x|FirstWordUpper
+ñuéI你Async|Missing prefix: 'x_y'
+x_yß|Missing suffix: 'Async'
+x_y𐐀ıAsync|
+x_y12a你Async|
+__abx_yAsync|Missing prefix: 'x_y'
+HTTPs_Async|Missing prefix: 'x_y'
+x_yBarAsync|
+x_yİßT_Async|
+x_yñuAsync|The first word, 'ñu', must begin with an upper case character
+x_yHTTPßfoo_tAsync|
+x_ym_ŉßªAsync|Prefix 'm_' does not match expected prefix 'x_y'
+x_yx|Missing suffix: 'Async'
+### style x_y|_||PascalCase
+x_y_|
+x_y你_|
+Éß|Missing prefix: 'x_y'
+x_yI_|
+x_y_xT_|Prefix '_' does not match expected prefix 'x_y'
+x_yßs_x_y_|
+x_yab_|These words must begin with upper case characters: ab
+Bar|Missing prefix: 'x_y'
+éª_|Missing prefix: 'x_y'
+x_y|Missing suffix: '_'
+x_y2a|Missing suffix: '_'
+x_y你abß|Missing suffix: '_'
+### style I|I||CamelCase
+Iñu_éI|
+Iabé_tI|
+_tİ__t|Missing prefix: 'I'
+Is_|Missing suffix: 'I'
+Iñum_ab|Missing suffix: 'I'
+T_I|Missing prefix: 'I'
+I_|Missing suffix: 'I'
+IªI|
+Bar|Missing prefix: 'I'
+x_yI|Missing prefix: 'I'
+_ÉBarI|Missing prefix: 'I'
+IfooÉx|Missing suffix: 'I'
+### style ||ab|AllUpper
+1|
+ı|These words cannot contain lower case characters: ı
+_tabab|Prefix '_' is not expected
+s_ÉAsync|Prefix 's_' is not expected
+T_|
+T_|
+_tÉ__HTTP|Prefix '_' is not expected
+abab|
+HTTPab你|
+ß|
+ıHTTPİx|These words cannot contain lower case characters: ıHTTPİx
+ÉÉHTTPñu|These words cannot contain lower case characters: ÉÉHTTPñu
+### style test_|Async|_|CamelCase
+é2aAsync|Missing prefix: 'test_'
+test_T_x|Missing suffix: 'Async'
+test_m_abªBarAsync|Prefix 'm_' does not match expected prefix 'test_'
+_tx_y|Missing prefix: 'test_'
+test_ıAsync|
+ab|Missing prefix: 'test_'
+test_2a|Missing suffix: 'Async'
+test__t2atest_Async|Prefix '_' does not match expected prefix 'test_'
+test_ªAsync|
+__Async|Missing prefix: 'test_'
+İBarx_y|Missing prefix: 'test_'
+test_é|Missing suffix: 'Async'
+### style s_|_||FirstWordUpper
+__|Missing prefix: 's_'
+ñu|Missing prefix: 's_'
+s_HTTPm_|
+s_m__|Prefix 'm_' does not match expected prefix 's_'
+你_|Missing prefix: 's_'
+x|Missing prefix: 's_'
+s_Bar_|
+s_xtest_m__|The first word, 'xtest_m_', must begin with an upper case character
+s_éé_|The first word, 'éé', must begin with an upper case character
+s_test_T_|The first word, 'test_T', must begin with an upper case character
+s_T_foofoo_|Prefix 'T_' does not match expected prefix 's_'
+ñuÉ|Missing prefix: 's_'
+### style ab|I|_|PascalCase
+abǅtest_x_yfoo|Missing suffix: 'I'
+ab𐐀|Missing suffix: 'I'
+abÉI|
+abs_HTTP12a|Missing suffix: 'I'
+ǅıs_|Missing prefix: 'ab'
+s_ÉIT_I|Missing prefix: 'ab'
+é你m_|Missing prefix: 'ab'
+ıéªI|Missing prefix: 'ab'
+ıI|Missing prefix: 'ab'
+abßm__t|Missing suffix: 'I'
+abªI__tI|These words must begin with upper case characters: t
+abŉ|Missing suffix: 'I'
+### style Async|s_||AllUpper
+你test_HTTPs_|Missing prefix: 'Async'
+Bars_|Missing prefix: 'Async'
+HTTPs_|Missing prefix: 'Async'
+ªs_|Missing prefix: 'Async'
+AsyncHTTP|Missing suffix: 's_'
+Asyncs_|
+Asyncñu|Missing suffix: 's_'
+Asyncs_|
+𐐀_és_|Missing prefix: 'Async'
+Async2as_Barñus_|These words cannot contain lower case characters: 2as_Barñu
+ıªHTTP|Missing prefix: 'Async'
+ñus_|Missing prefix: 'Async'
+### style __|Async|_|CamelCase
+fooAsync|Missing prefix: '__'
+11_tx_yAsync|Missing prefix: '__'
+__ab_tAsync|These non-leading words must begin with an upper case letter: t
+__1|Missing suffix: 'Async'
+__x_y|Missing suffix: 'Async'
+__test_1ŉñuAsync|
+__ab_Async|
+Im_ªm_|Missing prefix: '__'
+___|Missing suffix: 'Async'
+__T_İŉHTTP|Missing suffix: 'Async'
+____ªİ|Missing suffix: 'Async'
+2aAsync|Missing prefix: '__'
+### style Async|__||CamelCase
+ŉñux_yİ__|Missing prefix: 'Async'
+Asyncé|Missing suffix: '__'
+ª|Missing prefix: 'Async'
+Asyncßababx|Missing suffix: '__'
+HTTP你__|Missing prefix: 'Async'
+ß__m__t|Missing prefix: 'Async'
+Asyncfootest___|
+Async_tab|Missing suffix: '__'
+Asyncİ__|The first word, 'İ', must begin with a lower case character
+AsyncAsync__|The first word, 'Async', must begin with a lower case character
+Asyncx_y𐐀__|
+s_m__T___|Missing prefix: 'Async'
+### style __|ab||CamelCase
+___tHTTPªBar|Missing suffix: 'ab'
+ı|Missing prefix: '__'
+x_y𐐀Iab|Missing prefix: '__'
+___tªBarab|Prefix '_' does not match expected prefix '__'
+__Async|Missing suffix: 'ab'
+_t2a__2aab|Missing prefix: '__'
+__1ab|
+__ßab|
+test_x_yab|Missing prefix: '__'
+éab|Missing prefix: '__'
+___É___|Missing suffix: 'ab'
+__Éab|The first word, 'É', must begin with a lower case character
+### style x_y|_||FirstWordUpper
+x_yßªŉx_y_|
+éHTTPéǅ|Missing prefix: 'x_y'
+foo|Missing prefix: 'x_y'
+x_yÉ1_|
+你Asyncm__|Missing prefix: 'x_y'
+x_y__|Prefix '_' does not match expected prefix 'x_y'
+x_yß_|
+x_ytest_|The first word, 'test', must begin with an upper case character
+x_y1_|
+1_|Missing prefix: 'x_y'
+x_y你Asyncı|Missing suffix: '_'
+x_yŉıİm__|
+### style I|ab|__|PascalCase
+ǅab|Missing prefix: 'I'
+Iéab|These words must begin with upper case characters: é
+ǅŉé|Missing prefix: 'I'
+II|Missing suffix: 'ab'
+IıIm_|Missing suffix: 'ab'
+Ix_x|Missing suffix: 'ab'
+m_2aab|Missing prefix: 'I'
+I__|Missing suffix: 'ab'
+Iªŉ|Missing suffix: 'ab'
+x|Missing prefix: 'I'
+ßab|Missing prefix: 'I'
+Iab|
+### style test_|__||CamelCase
+T_éª__|Missing prefix: 'test_'
+test_É_ß__|The first word, 'É_ß', must begin with a lower case character
+Async|Missing prefix: 'test_'
+test_abab__m_|Missing suffix: '__'
+test_2a|Missing suffix: '__'
+test_xx_y__|
+test_m_ÉxÉ__|Prefix 'm_' does not match expected prefix 'test_'
+test_𐐀ǅ__|
+test_ǅIÉfoo__|The first word, 'ǅIÉfoo', must begin with a lower case character
+test_xI__|
+İ__|Missing prefix: 'test_'
+test__HTTP|Missing suffix: '__'
+### style test_|_||PascalCase
+test__t𐐀HTTPBar_|Prefix '_' does not match expected prefix 'test_'
+test_T_İtest_你|Missing suffix: '_'
+test____|Prefix '__' does not match expected prefix 'test_'
+1_|Missing prefix: 'test_'
+ñuıé|Missing prefix: 'test_'
+test_1é___|
+test_ª_|
+test_ǅß_|These words must begin with upper case characters: ǅß
+test_Bar|Missing suffix: '_'
+test_ǅ_ab_|These words must begin with upper case characters: ǅ_ab
+test_test_𐐀_|These words must begin with upper case characters: test_𐐀
+test_1test_|
+### style Async|__|ab|AllLower
+AsyncHTTP__|These words cannot contain upper case characters: HTTP
+Async_t|Missing suffix: '__'
+_fooII__|Missing prefix: 'Async'
+Asyncétest_|Missing suffix: '__'
+AsyncİİÉ|Missing suffix: '__'
+Asyncǅ你abab__|These words cannot contain upper case characters: ǅ你
+__|Missing prefix: 'Async'
+Async_té𐐀|Missing suffix: '__'
+AsyncİǅAsyncfoo|Missing suffix: '__'
+AsyncéAsyncß|Missing suffix: '__'
+x_yBar_t|Missing prefix: 'Async'
+AsyncÉ|Missing suffix: '__'
+### style ab|Async||FirstWordUpper
+abxAsync|The first word, 'x', must begin with an upper case character
+abHTTPÉÉñuAsync|
+abÉx_y|Missing suffix: 'Async'
+abİm_éé|Missing suffix: 'Async'
+abıxtest_Async|The first word, 'ıxtest_', must begin with an upper case character
+abıtest_T_Async|The first word, 'ıtest_T_', must begin with an upper case character
+abI2aHTTP|Missing suffix: 'Async'
+ab_Async|Prefix '_' does not match expected prefix 'ab'
+abx_y|Missing suffix: 'Async'
+ab你Async|
+Async𐐀İßAsync|Missing prefix: 'ab'
+İñu_|Missing prefix: 'ab'
+### style ab|Async|ab|PascalCase
+abı_é_|Missing suffix: 'Async'
+ab2a|Missing suffix: 'Async'
+abx_yAsync|These words must begin with upper case characters: x_y
+abs_ªAsync|Prefix 's_' does not match expected prefix 'ab'
+abßHTTPñu__|Missing suffix: 'Async'
+abs_Async|Prefix 's_' does not match expected prefix 'ab'
+ab_tAsync|Prefix '_' does not match expected prefix 'ab'
+abñu|Missing suffix: 'Async'
+_tAsyncéAsync|Missing prefix: 'ab'
+ab你Async|
+abİAsync|
+__Async|Missing prefix: 'ab'
+### style x_y||__|AllUpper
+é_Bar|Missing prefix: 'x_y'
+x_yxªHTTP|These words cannot contain lower case characters: xªHTTP
+_ım_É|Missing prefix: 'x_y'
+x_y2a|These words cannot contain lower case characters: 2a
+x_yŉé|These words cannot contain lower case characters: ŉé
+x_yabñus_|These words cannot contain lower case characters: abñus_
+x_y2as_2a|These words cannot contain lower case characters: 2as_2a
+x_yıÉǅ|These words cannot contain lower case characters: ıÉǅ
+s_|Missing prefix: 'x_y'
+ß|Missing prefix: 'x_y'
+ß|Missing prefix: 'x_y'
+ñuI|Missing prefix: 'x_y'
+### style ab|||PascalCase
+ab_2a__|
+ab_tI|Prefix '_' does not match expected prefix 'ab'
+abI_tBar|
+abñu|These words must begin with upper case characters: ñu
+abBarab|
+abHTTPm_ª|
+abª|
+1|Missing prefix: 'ab'
+abm_ñu|Prefix 'm_' does not match expected prefix 'ab'
+abŉñu𐐀|
+ab1𐐀T_|
+_t_你|Missing prefix: 'ab'
+### style I|_t|_|PascalCase
+Iŉŉab|Missing suffix: '_t'
+T__İ|Missing prefix: 'I'
+Ifooªtest_É_t|These words must begin with upper case characters: fooªtest
+ß_t|Missing prefix: 'I'
+Im_|Missing suffix: '_t'
+ıñu_t|Missing prefix: 'I'
+Is_1|Missing suffix: '_t'
+Async__t|Missing prefix: 'I'
+I2a1_t|
+ñu|Missing prefix: 'I'
+IBarHTTPİ_t|
+I_fooT_T_|Missing suffix: '_t'
+### style x_y|ab|__|PascalCase
+x_yBar_t__ñuab|These words must begin with upper case characters: ñu
+x_yém_ab|These words must begin with upper case characters: ém_
+x_y𐐀_tŉab|
+x_yÉ2a你|Missing suffix: 'ab'
+T_Iab|Missing prefix: 'x_y'
+x_yxx|Missing suffix: 'ab'
+x_y你|Missing suffix: 'ab'
+x_yŉab|
+T_2añuab|Missing prefix: 'x_y'
+x_y你你ñuñu|Missing suffix: 'ab'
+x_y𐐀|Missing suffix: 'ab'
+x_yabT_ab|These words must begin with upper case characters: abT_
+### style test_||_|AllLower
+test_你|
+test_Ém_|These words cannot contain upper case characters: Ém
+test_İ𐐀ª__|These words cannot contain upper case characters: İ𐐀ª
+test_İHTTPŉT_|These words cannot contain upper case characters: İHTTPŉT
+你|Missing prefix: 'test_'
+ßfoom_x_y|Missing prefix: 'test_'
+test_T_|These words cannot contain upper case characters: T
+test_ŉǅªfoo|These words cannot contain upper case characters: ŉǅªfoo
+test_İ|These words cannot contain upper case characters: İ
+test_s___|Prefix 's__' does not match expected prefix 'test_'
+ÉBar_ª|Missing prefix: 'test_'
+test_test_s_foo|
+### style _|__|x|AllLower
+éİHTTP__|Missing prefix: '_'
+_ªéfooI__|These words cannot contain upper case characters: ªéfooI
+ŉ1İ|Missing prefix: '_'
+_𐐀__|
+Barab__|Missing prefix: '_'
+_𐐀ǅ|Missing suffix: '__'
+fooéİ__|Missing prefix: '_'
+_2a__|
+_𐐀_|Missing suffix: '__'
+____|Prefix '__' does not match expected prefix '_'
+s_|Missing prefix: '_'
+_x_y|Missing suffix: '__'
+### style test_|s_|_|AllLower
+test_Asyncs_HTTP|Missing suffix: 's_'
+test_ñu𐐀__ªs_|
+T_x_y|Missing prefix: 'test_'
+test_x_ys_|
+ß|Missing prefix: 'test_'
+_s_1s_|Missing prefix: 'test_'
+test_I|Missing suffix: 's_'
+test_x|Missing suffix: 's_'
+Async𐐀I__s_|Missing prefix: 'test_'
+test_1|Missing suffix: 's_'
+test_ǅß2as_|These words cannot contain upper case characters: ǅß2a
+ßBar_ts_|Missing prefix: 'test_'
+### style ab|__|__|PascalCase
+İ__|Missing prefix: 'ab'
+ŉéII__|Missing prefix: 'ab'
+É__|Missing prefix: 'ab'
+abT_ß𐐀x__|Prefix 'T_' does not match expected prefix 'ab'
+abñuIHTTP__|These words must begin with upper case characters: ñuIHTTP
+BarAsyncñu|Missing prefix: 'ab'
+é|Missing prefix: 'ab'
+1__|Missing prefix: 'ab'
+T___|Missing prefix: 'ab'
+ŉ__|Missing prefix: 'ab'
+abm___|Prefix 'm__' does not match expected prefix 'ab'
+abª__|
+### style _|||AllUpper
+_HTTP|
+test_m_s_|Missing prefix: '_'
+_1T_𐐀1|
+_ı|These words cannot contain lower case characters: ı
+_xŉ1|These words cannot contain lower case characters: xŉ1
+I|Missing prefix: '_'
+_HTTP|
+你İ1|Missing prefix: '_'
+_你|
+__|
+___|Prefix '_' does not match expected prefix '_'
+Async_t𐐀你|Missing prefix: '_'
+### style I|||CamelCase
+IfooAsyncx2a|
+Itest_ß|
+Iǅ2a|The first word, 'ǅ2a', must begin with a lower case character
+Bar|Missing prefix: 'I'
+foo|Missing prefix: 'I'
+2a|Missing prefix: 'I'
+IßÉ你|
+IÉ|The first word, 'É', must begin with a lower case character
+É|Missing prefix: 'I'
+IT_Bar|Prefix 'T_' does not match expected prefix 'I'
+IBar|The first word, 'Bar', must begin with a lower case character
+Iß|
+### style |||FirstWordUpper
+ŉ2aAsyncǅ|
+你ǅfooı|
+2a|
+ñux_yfoo|The first word, 'ñux_yfoo', must begin with an upper case character
+foo|The first word, 'foo', must begin with an upper case character
+_x_y你x_y|Prefix '_' is not expected
+ñuİx_y|The first word, 'ñuİx_y', must begin with an upper case character
+ıT_T_x|The first word, 'ıT_T_x', must begin with an upper case character
+é|The first word, 'é', must begin with an upper case character
+É|
+ª|
+ŉI|
+### style I|x_y|__|AllUpper
+𐐀|Missing prefix: 'I'
+IHTTPx_y|
+Is_1ß|Missing suffix: 'x_y'
+Is_x_y|Prefix 's_' does not match expected prefix 'I'
+ŉx_yx_y_x_y|Missing prefix: 'I'
+Iß𐐀Ix_yx_y|These words cannot contain lower case characters: ß𐐀Ix_y
+I__x_y|Prefix '__' does not match expected prefix 'I'
+I𐐀x_y|
+Ifoox_y|These words cannot contain lower case characters: foo
+Iǅx_y|These words cannot contain lower case characters: ǅ
+_tAsyncabŉ|Missing prefix: 'I'
+test_xx_y|Missing prefix: 'I'
+### style __|test_||CamelCase
+__foo_|Missing suffix: 'test_'
+İT_你ñutest_|Missing prefix: '__'
+__𐐀|Missing suffix: 'test_'
+T_s_test_|Missing prefix: '__'
+___2aÉ|Missing suffix: 'test_'
+foo|Missing prefix: '__'
+__test_|
+__|Missing suffix: 'test_'
+x2aª_ttest_|Missing prefix: '__'
+AsyncIx|Missing prefix: '__'
+__2aItest_|
+你ª|Missing prefix: '__'
+### style |test_||CamelCase
+ªBartest_|
+ǅHTTPtest_|The first word, 'ǅHTTP', must begin with a lower case character
+2a__T_1test_|
+ßßT_|Missing suffix: 'test_'
+test_T_你İtest_|
+É_ttest_|The first word, 'É_t', must begin with a lower case character
+Asynctest_|The first word, 'Async', must begin with a lower case character
+é_|Missing suffix: 'test_'
+ŉfooı_ttest_|
+你|Missing suffix: 'test_'
+İª|Missing suffix: 'test_'
+éabIx_ytest_|
+### style Async||x|CamelCase
+ªı|Missing prefix: 'Async'
+Asyncab|
+Async_m_|Prefix '_' does not match expected prefix 'Async'
+ß|Missing prefix: 'Async'
+Asyncǅ|The first word, 'ǅ', must begin with a lower case character
+T_m_É|Missing prefix: 'Async'
+Asyncm_2aİ|Prefix 'm' does not match expected prefix 'Async'
+Async_|
+Async|
+Async_tßm_|Prefix '_' does not match expected prefix 'Async'
+Asyncx_yñuª_t|
+AsyncBar|The first word, 'Bar', must begin with a lower case character
+### style |_t||FirstWordUpper
+Async_t|
+AsyncHTTPİ_t|
+__t|Prefix '__' is not expected
+ı_t|The first word, 'ı', must begin with an upper case character
+ǅ_t|The first word, 'ǅ', must begin with an upper case character
+___Async|Missing suffix: '_t'
+m__t|Prefix 'm__' is not expected
+ıx_y1|Missing suffix: '_t'
+ª2a|Missing suffix: '_t'
+Iıŉé_t|
+x_yÉİ|Missing suffix: '_t'
+x|Missing suffix: '_t'
+### style _t|__|__|AllUpper
+HTTP|Missing prefix: '_t'
+_t_1ñu__|These words cannot contain lower case characters: _1ñu
+_tm_|Missing suffix: '__'
+éBarBar__|Missing prefix: '_t'
+ı|Missing prefix: '_t'
+___t__|Missing prefix: '_t'
+_tñu|Missing suffix: '__'
+_tŉÉª__|
+_t𐐀foo|Missing suffix: '__'
+fooıfoo__|Missing prefix: '_t'
+𐐀test_Bar|Missing prefix: '_t'
+_t__|
+### style ab||ab|FirstWordUpper
+ab_|
+abx_y|The first word, 'x_y', must begin with an upper case character
+ı|Missing prefix: 'ab'
+_téx_y|Missing prefix: 'ab'
+İ_ñuBar|Missing prefix: 'ab'
+İ|Missing prefix: 'ab'
+ab1|
+İ|Missing prefix: 'ab'
+abs_|The first word, 's_', must begin with an upper case character
+𐐀|Missing prefix: 'ab'
+Asyncŉ|Missing prefix: 'ab'
+x_y|Missing prefix: 'ab'
+### style I|s_|_|AllUpper
+I_tñu__ßs_|Prefix '_' does not match expected prefix 'I'
+2as_|Missing prefix: 'I'
+Is___ıÉ|Missing suffix: 's_'
+2afooAsync_s_|Missing prefix: 'I'
+É𐐀HTTPxs_|Missing prefix: 'I'
+I2aT_ıs_|These words cannot contain lower case characters: 2aT, ı
+IÉtest_x|Missing suffix: 's_'
+IÉs_|
+IHTTPs_|
+IÉs_|
+I_|Missing suffix: 's_'
+I你s_|
+### style _t||_|AllLower
+İ|Missing prefix: '_t'
+é|Missing prefix: '_t'
+_tx_yǅBar|These words cannot contain upper case characters: yǅBar
+_t𐐀ŉx|
+_tßßm__|
+_tfoo|
+I|Missing prefix: '_t'
+_tª|
+AsyncHTTPT__|Missing prefix: '_t'
+_tx_yñuŉ|
+_t_|
+É|Missing prefix: '_t'
+### style test_|I|ab|PascalCase
+test_1test_fooI|
+test_s_éI|Prefix 's_' does not match expected prefix 'test_'
+Asyncǅ|Missing prefix: 'test_'
+test_ñuªI|These words must begin with upper case characters: ñuª
+test_ßI|
+ŉtest_ª|Missing prefix: 'test_'
+test_Async_|Missing suffix: 'I'
+ÉI|Missing prefix: 'test_'
+test__tI|Prefix '_' does not match expected prefix 'test_'
+test_𐐀I|
+test_éI|These words must begin with upper case characters: é
+ŉI|Missing prefix: 'test_'
+### style test_|_||AllUpper
+test_HTTP|Missing suffix: '_'
+HTTP_|Missing prefix: 'test_'
+test__t|Missing suffix: '_'
+ñu_|Missing prefix: 'test_'
+ñum_Async|Missing prefix: 'test_'
+test_s_𐐀_|Prefix 's_' does not match expected prefix 'test_'
+__|Missing prefix: 'test_'
+s_𐐀T_|Missing prefix: 'test_'
+test_ÉI_|
+Asyncé2aab_|Missing prefix: 'test_'
+AsyncBaré_|Missing prefix: 'test_'
+你你𐐀你_|Missing prefix: 'test_'
+### style Async|Async|x|FirstWordUpper
+Async2axBar|Missing suffix: 'Async'
+2aAsync|Missing prefix: 'Async'
+É|Missing prefix: 'Async'
+Asyncǅŉıx_yAsync|The first word, 'ǅŉı', must begin with an upper case character
+Async_Async|Prefix '_' does not match expected prefix 'Async'
+Asyncß|Missing suffix: 'Async'
+AsyncHTTP2aéªAsync|
+Asyncs_Async|Prefix 's_' does not match expected prefix 'Async'
+Async𐐀Barŉ𐐀|Missing suffix: 'Async'
+AsyncAsyncBar_2a|Missing suffix: 'Async'
+Asyncfoo|Missing suffix: 'Async'
+ñu𐐀你|Missing prefix: 'Async'
+### style I|_t|ab|PascalCase
+Is_ñuHTTPÉ_t|Prefix 's_' does not match expected prefix 'I'
+I|Missing suffix: '_t'
+IÉı_1|Missing suffix: '_t'
+I1___t|
+IÉ_t|
+ß|Missing prefix: 'I'
+__T__t|Missing prefix: 'I'
+Ixab_2a_t|These words must begin with upper case characters: x
+Iß2a__t|
+IǅİÉ你_t|These words must begin with upper case characters: ǅİÉ你
+__t|Missing prefix: 'I'
+IIÉ𐐀_t|
+### style _t|ab||FirstWordUpper
+_tHTTPİT_abab|
+_tİİ|Missing suffix: 'ab'
+_tm_ab|Prefix 'm_' does not match expected prefix '_t'
+_t你𐐀__ab|
+s_ab|Missing prefix: '_t'
+_tT_Asyncab|Prefix 'T_' does not match expected prefix '_t'
+ßñu|Missing prefix: '_t'
+𐐀İétest_ab|Missing prefix: '_t'
+Iab|Missing prefix: '_t'
+1Éabıab|Missing prefix: '_t'
+_tT_|Missing suffix: 'ab'
+test_ı|Missing prefix: '_t'
+### style ab|__||CamelCase
+xBartest_ab__|Missing prefix: 'ab'
+ıñux_y__|Missing prefix: 'ab'
+Baré__|Missing prefix: 'ab'
+abAsync|Missing suffix: '__'
+ab__|
+abééñu___|
+ab你ı__|
+ab_t2a2aª|Missing suffix: '__'
+ı__|Missing prefix: 'ab'
+m_xtest_ı__|Missing prefix: 'ab'
+m_1fooab__|Missing prefix: 'ab'
+abBarm_İ__|The first word, 'Barm_İ', must begin with a lower case character
+### style s_|ab|__|FirstWordUpper
+s_m_ab|Prefix 'm_' does not match expected prefix 's_'
+s_İab|
+s_Async|Missing suffix: 'ab'
+s_ab|
+HTTPabab|Missing prefix: 's_'
+_tab|Missing prefix: 's_'
+s_ŉIéab|
+s_1ab|
+s_HTTPab|
+s_ßab|
+s_ı|Missing suffix: 'ab'
+2aab|Missing prefix: 's_'
+### style |_||PascalCase
+_1ab__|
+_t_t_|Prefix '_t_' is not expected
+2a_|
+é|Missing suffix: '_'
+ª2a|Missing suffix: '_'
+İ_|
+_HTTP_|Prefix '_' is not expected
+ab_|These words must begin with upper case characters: ab
+ı_|These words must begin with upper case characters: ı
+test_你ñu|Missing suffix: '_'
+test_ñu_|These words must begin with upper case characters: test_ñu
+É你_|
+### style __|x_y|_|PascalCase
+__test_|Missing suffix: 'x_y'
+__ı|Missing suffix: 'x_y'
+__test_test__|Missing suffix: 'x_y'
+T_É|Missing prefix: '__'
+__s_|Missing suffix: 'x_y'
+12a|Missing prefix: '__'
+É|Missing prefix: '__'
+xx_y|Missing prefix: '__'
+Ix_y|Missing prefix: '__'
+__你_tx_y|These words must begin with upper case characters: t
+__x_y|
+__𐐀|Missing suffix: 'x_y'
+### style s_|I||FirstWordUpper
+HTTP|Missing prefix: 's_'
+é_𐐀I|Missing prefix: 's_'
+2aI|Missing prefix: 's_'
+s_abŉ1I|The first word, 'abŉ1', must begin with an upper case character
+s_İéI|
+s_2a2aǅI|
+s_fooI|The first word, 'foo', must begin with an upper case character
+1ªI|Missing prefix: 's_'
+s_BarfooŉI|
+s_ababéI|The first word, 'ababé', must begin with an upper case character
+s_I_t|Missing suffix: 'I'
+s_BarI|
+### style __|ab|x|CamelCase
+__T_|Missing suffix: 'ab'
+__𐐀x_ytest_ab|
+你2aab|Missing prefix: '__'
+__xm_Barab|
+Barxab|Missing prefix: '__'
+__ÉIT_ab|The first word, 'ÉIT_', must begin with a lower case character
+__ab你ŉÉab|
+__É|Missing suffix: 'ab'
+__HTTPé|Missing suffix: 'ab'
+__𐐀ñu|Missing suffix: 'ab'
+__I|Missing suffix: 'ab'
+ß2axab|Missing prefix: '__'
+### style |_t|_|PascalCase
+ǅŉ_t|These words must begin with upper case characters: ǅŉ
+ñu__t|These words must begin with upper case characters: ñu
+s_ßBar_t|Prefix 's_' is not expected
+Bar|Missing suffix: '_t'
+x_y_t|These words must begin with upper case characters: x, y
+ıÉªBar|Missing suffix: '_t'
+foo|Missing suffix: '_t'
+2a|Missing suffix: '_t'
+fooıİ1_t|These words must begin with upper case characters: fooıİ1
+Async|Missing suffix: '_t'
+ñuñu_t|These words must begin with upper case characters: ñuñu
+éAsyncß𐐀_t|These words must begin with upper case characters: éAsyncß𐐀
+### style |__|_|AllUpper
+ßI__|
+Async__|These words cannot contain lower case characters: Async
+x_yHTTP__|These words cannot contain lower case characters: x, yHTTP
+éI你é__|These words cannot contain lower case characters: éI你é
+ß__|
+x|Missing suffix: '__'
+foo|Missing suffix: '__'
+ıŉ____|These words cannot contain lower case characters: ıŉ
+İÉÉ__|
+test_|Missing suffix: '__'
+İñum_|Missing suffix: '__'
+_s_|Missing suffix: '__'
+### style ab|test_|__|PascalCase
+abT_test_|Prefix 'T_' does not match expected prefix 'ab'
+abñum_你|Missing suffix: 'test_'
+footest_|Missing prefix: 'ab'
+abfoo你x_y𐐀|Missing suffix: 'test_'
+abªñuı|Missing suffix: 'test_'
+你test_|Missing prefix: 'ab'
+abfoos___m_test_|These words must begin with upper case characters: foos
+𐐀ñuHTTPT_test_|Missing prefix: 'ab'
+abªHTTPtest_|
+ab你ǅ|Missing suffix: 'test_'
+m_x_y|Missing prefix: 'ab'
+abı_ttest_|These words must begin with upper case characters: ı_t
+### style I|__||AllLower
+Iŉs___|
+AsyncAsyncñuBar__|Missing prefix: 'I'
+I𐐀__|
+I2a|Missing suffix: '__'
+Bar|Missing prefix: 'I'
+__Asyncm___|Missing prefix: 'I'
+II你ǅm___|These words cannot contain upper case characters: I你ǅm_
+2aItest_ı__|Missing prefix: 'I'
+IIıtest___|These words cannot contain upper case characters: Iıtest_
+ñu|Missing prefix: 'I'
+1__|Missing prefix: 'I'
+ǅıı__|Missing prefix: 'I'
+### style Async|s_|x|AllLower
+Asyncŉabßs_|
+Asyncxs_|
+Asyncfoos_|
+1|Missing prefix: 'Async'
+Asyncñus_|
+Asyncı|Missing suffix: 's_'
+foos_|Missing prefix: 'Async'
+Async2a|Missing suffix: 's_'
+Async2aé你ªs_|
+Async1_HTTP|Missing suffix: 's_'
+Asyncm_1s_|Prefix 'm' does not match expected prefix 'Async'
+Asyncabs_|
+### style __|x_y|_|FirstWordUpper
+HTTPT_|Missing prefix: '__'
+__m_ªm_Asyncx_y|Prefix 'm_' does not match expected prefix '__'
+__Asyncx_y_t2a|Missing suffix: 'x_y'
+__ǅs_1x_y|The first word, 'ǅs', must begin with an upper case character
+__x_yÉI|Missing suffix: 'x_y'
+éé__x_y|Missing prefix: '__'
+Async|Missing prefix: '__'
+Éx_y|Missing prefix: '__'
+____|Missing suffix: 'x_y'
+__ıx_y|The first word, 'ı', must begin with an upper case character
+𐐀|Missing prefix: '__'
+2a_tªx_y|Missing prefix: '__'
+### style s_|x_y|ab|PascalCase
+s_1x_y|
+ªx_y|Missing prefix: 's_'
+s_1x_y|
+s____ª|Missing suffix: 'x_y'
+éT_x_y|Missing prefix: 's_'
+abx_y|Missing prefix: 's_'
+2ax_yßx_y|Missing prefix: 's_'
+s__ªs_|Missing suffix: 'x_y'
+İ|Missing prefix: 's_'
+s_x_yBar𐐀x_y|These words must begin with upper case characters: x_yBar𐐀
+x_yfooabs_x_y|Missing prefix: 's_'
+s_ªabfoox_y|These words must begin with upper case characters: foo
+### style __|_||FirstWordUpper
+你ab_|Missing prefix: '__'
+ŉ2axı|Missing prefix: '__'
+__m__|Prefix 'm_' does not match expected prefix '__'
+__ab_|The first word, 'ab', must begin with an upper case character
+__Asyncß你_|
+__你_|
+xx_y|Missing prefix: '__'
+__test_1_|The first word, 'test_1', must begin with an upper case character
+ǅ_t|Missing prefix: '__'
+𐐀ñux_y_|Missing prefix: '__'
+_test_Async|Missing prefix: '__'
+Bar_|Missing prefix: '__'
+### style test_|__|__|PascalCase
+test_ñu|Missing suffix: '__'
+test_ǅ1__|These words must begin with upper case characters: ǅ1
+test_HTTPBar__|
+test_ab__|These words must begin with upper case characters: ab
+éª|Missing prefix: 'test_'
+test_ªT_É__|
+test_ǅI__|These words must begin with upper case characters: ǅI
+test_ÉAsyncs_ı__|
+test_ñué__|These words must begin with upper case characters: ñué
+test_test___|These words must begin with upper case characters: test
+BarT___|Missing prefix: 'test_'
+test_Async__|
+### style __|x_y|__|CamelCase
+_x_y|Missing prefix: '__'
+___tx_y|Prefix '_' does not match expected prefix '__'
+__你IT_x_y|
+HTTPx_y|Missing prefix: '__'
+foox_y|Missing prefix: '__'
+__ªx_y|
+x_yǅ_tBar|Missing prefix: '__'
+__𐐀|Missing suffix: 'x_y'
+____|Missing suffix: 'x_y'
+___x_y|Prefix '_' does not match expected prefix '__'
+__1I__x_y|
+éAsync𐐀x_y|Missing prefix: '__'
+### style _t||__|AllLower
+_tǅ|These words cannot contain upper case characters: ǅ
+_t_t|Prefix '_' does not match expected prefix '_t'
+_tx_yx_yT_2a|These words cannot contain upper case characters: x_yx_yT_2a
+m__ǅ𐐀|Missing prefix: '_t'
+_tx|
+_tabm__tBar|These words cannot contain upper case characters: tBar
+_t_tx_y你|Prefix '_' does not match expected prefix '_t'
+ıHTTPÉß|Missing prefix: '_t'
+_tİfoo|These words cannot contain upper case characters: İfoo
+_tAsyncİı|These words cannot contain upper case characters: Asyncİı
+abfoo|Missing prefix: '_t'
+_tx|
+### style ab|s_|ab|AllUpper
+abÉ|Missing suffix: 's_'
+abß|Missing suffix: 's_'
+abÉ|Missing suffix: 's_'
+abÉ𐐀s_|
+abªBar2as_|These words cannot contain lower case characters: ªBar2a
+abs_ŉés_|Prefix 's_' does not match expected prefix 'ab'
+abAsync|Missing suffix: 's_'
+ñuT__s_|Missing prefix: 'ab'
+abıxÉs_|These words cannot contain lower case characters: ıxÉ
+foos_|Missing prefix: 'ab'
+abs_x_ym_test_s_|Prefix 's_' does not match expected prefix 'ab'
+abBars_|These words cannot contain lower case characters: Bar
+### style test_|s_||PascalCase
+test_test__t|Missing suffix: 's_'
+你|Missing prefix: 'test_'
+test_T_Asyncé你s_|Prefix 'T_' does not match expected prefix 'test_'
+ıs_|Missing prefix: 'test_'
+test_foo1s_|These words must begin with upper case characters: foo1
+test_ß𐐀|Missing suffix: 's_'
+_ts_|Missing prefix: 'test_'
+test_x_y_tÉs_|These words must begin with upper case characters: x_y_tÉ
+𐐀s_|Missing prefix: 'test_'
+test_x_y_ts_|These words must begin with upper case characters: x_y_t
+test_BarİT_Async|Missing suffix: 's_'
+test_abBars_|These words must begin with upper case characters: abBar
+### style I|ab||FirstWordUpper
+ŉı2aab|Missing prefix: 'I'
+fooß__s_|Missing prefix: 'I'
+ǅab|Missing prefix: 'I'
+IT_1ab|Prefix 'T' does not match expected prefix 'I'
+ıBarß|Missing prefix: 'I'
+ab|Missing prefix: 'I'
+I𐐀|Missing suffix: 'ab'
+IBarªs_ıab|
+I1|Missing suffix: 'ab'
+ém_你ab|Missing prefix: 'I'
+test_s_İ|Missing prefix: 'I'
+xtest_ab|Missing prefix: 'I'
+### style x_y|__|ab|AllUpper
+x_yß1__|
+É__|Missing prefix: 'x_y'
+x_y1_ª__|
+x_y__ıǅ__|Prefix '__' does not match expected prefix 'x_y'
+x_yIİ__|
+ß2a_|Missing prefix: 'x_y'
+x_yab|Missing suffix: '__'
+__|Missing prefix: 'x_y'
+x_yıñuñu|Missing suffix: '__'
+ß__|Missing prefix: 'x_y'
+1|Missing prefix: 'x_y'
+x_y_t__|Prefix '_t_' does not match expected prefix 'x_y'
+### style _|_t||FirstWordUpper
+_ı你x_y你_t|The first word, 'ı你x_y你', must begin with an upper case character
+ǅabfooÉ_t|Missing prefix: '_'
+_ª_tT_2a_t|
+foo|Missing prefix: '_'
+__t_t|Prefix '_t_' does not match expected prefix '_'
+x_t|Missing prefix: '_'
+_m_ß|Missing suffix: '_t'
+_ßÉ|Missing suffix: '_t'
+Asyncª_tAsync_t|Missing prefix: '_'
+_x_y1_t|The first word, 'x_y1', must begin with an upper case character
+_你|Missing suffix: '_t'
+_ı_t|The first word, 'ı', must begin with an upper case character
+### style Async|ab|ab|CamelCase
+ñu|Missing prefix: 'Async'
+2añu|Missing prefix: 'Async'
+AsyncHTTPHTTP_t_t|Missing suffix: 'ab'
+Asyncabab|
+AsyncHTTPHTTP|Missing suffix: 'ab'
+AsyncT_ab|Prefix 'T_' does not match expected prefix 'Async'
+AsyncBar你|Missing suffix: 'ab'
+Async2aabª|Missing suffix: 'ab'
+Asyncñuñuñufooab|
+你|Missing prefix: 'Async'
+x_y_ab|Missing prefix: 'Async'
+AsyncİT____ab|The first word, 'İT____', must begin with a lower case character
+### style s_|x_y||AllLower
+__HTTPßx_yx_y|Missing prefix: 's_'
+s_test_x_y|
+1x_y|Missing prefix: 's_'
+s_test_𐐀Async|Missing suffix: 'x_y'
+_x_y|Missing prefix: 's_'
+s_m_|Missing suffix: 'x_y'
+s_ǅ|Missing suffix: 'x_y'
+s_ı|Missing suffix: 'x_y'
+s_éBar|Missing suffix: 'x_y'
+__2a2a𐐀x_y|Missing prefix: 's_'
+s_𐐀__Barİx_y|These words cannot contain upper case characters: 𐐀__Barİ
+s_ŉx_y|
+### style ||_|CamelCase
+foo|
+abéx_y|These non-leading words must begin with an upper case letter: y
+HTTPm_ŉ|The first word, 'HTTPm', must begin with a lower case character
+x_y你s_ǅ|These non-leading words must begin with an upper case letter: y你s, ǅ
+2aßtest_m_|These non-leading words must begin with an upper case letter: m
+_|
+2aBartest_|
+你x|
+ªéT_ab|These non-leading words must begin with an upper case letter: ab
+s_|
+ªIª|
+xıǅT_|
+### style I|_|x|AllUpper
+I_tñuéfoo|Missing suffix: '_'
+II__𐐀É|Missing suffix: '_'
+Iñu_|These words cannot contain lower case characters: ñu
+s_|Missing prefix: 'I'
+Iß_|
+1_|Missing prefix: 'I'
+Ix_|
+Itest_|These words cannot contain lower case characters: test
+test_|Missing prefix: 'I'
+I__𐐀test_ǅ_|Prefix '__' does not match expected prefix 'I'
+__T_x1_|Missing prefix: 'I'
+_t你|Missing prefix: 'I'
+### style _|I|_|AllUpper
+_ǅ|Missing suffix: 'I'
+_ßabǅI|These words cannot contain lower case characters: ßabǅ
+İI|Missing prefix: '_'
+1I|Missing prefix: '_'
+_ÉHTTPI|
+_ı_abß|Missing suffix: 'I'
+T_x_yI|Missing prefix: '_'
+_m_İ|Missing suffix: 'I'
+_1ÉŉI|
+_𐐀|Missing suffix: 'I'
+_2a2aßß|Missing suffix: 'I'
+_ǅI|These words cannot contain lower case characters: ǅ
+### style test_|ab||CamelCase
+test_test_Asyncx|Missing suffix: 'ab'
+s_T_xfoo|Missing prefix: 'test_'
+_tab|Missing prefix: 'test_'
+xI|Missing prefix: 'test_'
+I2afooab|Missing prefix: 'test_'
+test_İ|Missing suffix: 'ab'
+test_1ŉab|
+x|Missing prefix: 'test_'
+test_fooab|
+Barİ_你ab|Missing prefix: 'test_'
+_ªéab|Missing prefix: 'test_'
+test___s_T_ab|Prefix '__s_T_' does not match expected prefix 'test_'
+### style x_y|_||FirstWordUpper
+abÉfooHTTP|Missing prefix: 'x_y'
+_1I__|Missing prefix: 'x_y'
+x_yI_|
+x_yfooBarAsync_|The first word, 'fooBarAsync', must begin with an upper case character
+ß|Missing prefix: 'x_y'
+x_yab_|The first word, 'ab', must begin with an upper case character
+x_yŉ_|
+test_Bar2a_|Missing prefix: 'x_y'
+É|Missing prefix: 'x_y'
+x_yI_|
+İ_|Missing prefix: 'x_y'
+x_y2aabı|Missing suffix: '_'
+### style x_y|Async|x|AllUpper
+x_yAsync|
+x_yŉAsync|
+𐐀__Async|Missing prefix: 'x_y'
+x_ys_x_yÉHTTP|Missing suffix: 'Async'
+abAsync|Missing prefix: 'x_y'
+x_y1|Missing suffix: 'Async'
+_Async|Missing prefix: 'x_y'
+x_ym_你IñuAsync|Prefix 'm_' does not match expected prefix 'x_y'
+1|Missing prefix: 'x_y'
+1éAsync|Missing prefix: 'x_y'
+x_yT_Async|Prefix 'T_' does not match expected prefix 'x_y'
+_fooßBarAsync|Missing prefix: 'x_y'
+### style ab|__|_|PascalCase
+ab𐐀|Missing suffix: '__'
+abtest___|These words must begin with upper case characters: test
+abŉBar__|
+I|Missing prefix: 'ab'
+𐐀__|Missing prefix: 'ab'
+ıß你1__|Missing prefix: 'ab'
+abñu____|These words must begin with upper case characters: ñu
+abx_____|These words must begin with upper case characters: x
+abı|Missing suffix: '__'
+abm_HTTP|Missing suffix: '__'
+ñu|Missing prefix: 'ab'
+___|Missing prefix: 'ab'
+### style __|_t|x|FirstWordUpper
+__2aéT_|Missing suffix: '_t'
+_abm_你|Missing prefix: '__'
+__ǅT_1_t|The first word, 'ǅT_1', must begin with an upper case character
+𐐀|Missing prefix: '__'
+__É|Missing suffix: '_t'
+___tß|Missing suffix: '_t'
+__ªª|Missing suffix: '_t'
+__foo𐐀|Missing suffix: '_t'
+__ŉ_t|
+__ım__t|The first word, 'ım_', must begin with an upper case character
+abm_fooǅ_t|Missing prefix: '__'
+__I|Missing suffix: '_t'
+### style |_|ab|CamelCase
+ǅ_|The first word, 'ǅ', must begin with a lower case character
+İ2a_|The first word, 'İ2a', must begin with a lower case character
+2aıAsync_|
+İHTTP2a|Missing suffix: '_'
+abÉ__test__|The first word, 'É__test_', must begin with a lower case character
+foo_|
+ßǅ_|
+BarHTTPAsync|Missing suffix: '_'
+1HTTP_|
+Barx_yß_|The first word, 'Barx_yß', must begin with a lower case character
+ßT_s__|
+x_y1|Missing suffix: '_'
+### style __|__||PascalCase
+__HTTP__|
+x_yabI1__|Missing prefix: '__'
+__x_y__|These words must begin with upper case characters: x_y
+__s___|Prefix 's__' does not match expected prefix '__'
+ǅx_y|Missing prefix: '__'
+HTTP__|Missing prefix: '__'
+__fooßBar__|These words must begin with upper case characters: fooßBar
+__𐐀__|
+m_x_y|Missing prefix: '__'
+__ab你ab|Missing suffix: '__'
+étest___|Missing prefix: '__'
+__你𐐀ñu|Missing suffix: '__'
+### style s_|__|ab|FirstWordUpper
+s____|Prefix '__' does not match expected prefix 's_'
+T___|Missing prefix: 's_'
+s_xİ|Missing suffix: '__'
+s_İ|Missing suffix: '__'
+2aAsyncabm_|Missing prefix: 's_'
+s_x_y1|Missing suffix: '__'
+s_𐐀Asyncs_|Missing suffix: '__'
+s_ß2a|Missing suffix: '__'
+s_abǅª|Missing suffix: '__'
+s_İ2a|Missing suffix: '__'
+x_y__|Missing prefix: 's_'
+s_éab__|The first word, 'é', must begin with an upper case character
+### style x_y|Async|x|CamelCase
+ǅÉAsyncAsync|Missing prefix: 'x_y'
+x_yx_yAsync|
+ı|Missing prefix: 'x_y'
+x_yBarİñuAsync|The first word, 'Barİñu', must begin with a lower case character
+x_yabx_yT_ªAsync|
+x_y你__1BarAsync|
+x_ym_HTTP__éAsync|Prefix 'm_' does not match expected prefix 'x_y'
+x_yT_Async|Prefix 'T_' does not match expected prefix 'x_y'
+x_yHTTP|Missing suffix: 'Async'
+HTTPIŉI|Missing prefix: 'x_y'
+x_yÉs_Async|The first word, 'És_', must begin with a lower case character
+x_yAsynctest_|Missing suffix: 'Async'
+### style I|_t||PascalCase
+Async_t|Missing prefix: 'I'
+T_|Missing prefix: 'I'
+IǅAsyncBar_t|These words must begin with upper case characters: ǅAsyncBar
+I__你你1_t|Prefix '__' does not match expected prefix 'I'
+Im_|Missing suffix: '_t'
+___t|Missing prefix: 'I'
+Bar_t|Missing prefix: 'I'
+I_ts____t|Prefix '_' does not match expected prefix 'I'
+I___t|Prefix '___' does not match expected prefix 'I'
+Iŉ|Missing suffix: '_t'
+Iı_t|These words must begin with upper case characters: ı
+Iǅ_t1_t|These words must begin with upper case characters: ǅ_t1
+### style |x_y||PascalCase
+ñuAsyncx_y|These words must begin with upper case characters: ñuAsync
+foo𐐀Asyncx_y|These words must begin with upper case characters: foo𐐀Async
+abfooT_Barx_y|These words must begin with upper case characters: abfooT_Bar
+_tx_y|Prefix '_' is not expected
+2aÉŉ|Missing suffix: 'x_y'
+xǅx_y_x_y|These words must begin with upper case characters: xǅx_y_
+ıx_y|These words must begin with upper case characters: ı
+𐐀ǅabİ|Missing suffix: 'x_y'
+IİIıx_y|
+HTTPx_y|
+İÉßİ|Missing suffix: 'x_y'
+Ix_y|
+### style s_|_t|x|AllLower
+xÉ|Missing prefix: 's_'
+s_ªıǅx_y_t|These words cannot contain upper case characters: ªıǅ
+T_test__t_t|Missing prefix: 's_'
+s_ıİ你_t|These words cannot contain upper case characters: ıİ你
+___t|Missing prefix: 's_'
+s_BarT__t|These words cannot contain upper case characters: BarT_
+s_ñuıBar你_t|These words cannot contain upper case characters: ñuıBar你
+s_ŉ___|Missing suffix: '_t'
+s_test_你ǅ_t|These words cannot contain upper case characters: test_你ǅ
+s_𐐀|Missing suffix: '_t'
+test_|Missing prefix: 's_'
+你T_I_t|Missing prefix: 's_'
+### style s_|s_|ab|AllUpper
+2aªª1|Missing prefix: 's_'
+s_abfooBarŉs_|These words cannot contain lower case characters: fooBarŉ
+s_ßs_|
+s_x𐐀é|Missing suffix: 's_'
+s_é|Missing suffix: 's_'
+s_1Asyncx_ys_|These words cannot contain lower case characters: 1Asyncx_y
+2as_|Missing prefix: 's_'
+s_m_|Missing suffix: 's_'
+ß|Missing prefix: 's_'
+s_T_|Missing suffix: 's_'
+s_𐐀|Missing suffix: 's_'
+s_T_|Missing suffix: 's_'
+### style _t|__|__|CamelCase
+1ª__|Missing prefix: '_t'
+İ_|Missing prefix: '_t'
+_tab|Missing suffix: '__'
+你__|Missing prefix: '_t'
+ab__|Missing prefix: '_t'
+1ıxŉ|Missing prefix: '_t'
+_tÉab|Missing suffix: '__'
+m_|Missing prefix: '_t'
+_t你__|
+_tİ__|The first word, 'İ', must begin with a lower case character
+_tŉI|Missing suffix: '__'
+_t_tBar__|Prefix '_' does not match expected prefix '_t'
+### style |ab|x|AllUpper
+_tab|Prefix '_' is not expected
+ªBar|Missing suffix: 'ab'
+abab|These words cannot contain lower case characters: ab
+İab|
+__|Missing suffix: 'ab'
+ñu_1Iab|These words cannot contain lower case characters: ñu_1I
+你|Missing suffix: 'ab'
+ª1ŉ2aab|These words cannot contain lower case characters: ª1ŉ2a
+2a_|Missing suffix: 'ab'
+Async2a_|Missing suffix: 'ab'
+İİ__ßab|
+ab你m_ab|These words cannot contain lower case characters: ab你m_
+### style __|x_y|__|CamelCase
+____Async|Missing suffix: 'x_y'
+Asyncñuİ|Missing prefix: '__'
+__BarT_abx_y|The first word, 'BarT_ab', must begin with a lower case character
+__T_x_y|Prefix 'T_' does not match expected prefix '__'
+__|Missing suffix: 'x_y'
+__你2ax_y|
+__𐐀Éx_y|
+___tx_y|Prefix '_' does not match expected prefix '__'
+___abÉx_y|Prefix '_' does not match expected prefix '__'
+_𐐀T_x_y|Missing prefix: '__'
+ßBarx_y|Missing prefix: '__'
+Ém_foox|Missing prefix: '__'
+### style |test_||AllLower
+HTTPabT_|Missing suffix: 'test_'
+test_test_|
+AsyncT_xİtest_|These words cannot contain upper case characters: AsyncT_xİ
+__test_|Prefix '__' is not expected
+T__m_test_|Prefix 'T__m_' is not expected
+test_test_|
+_xxİtest_|Prefix '_' is not expected
+𐐀test_|
+𐐀ǅ2aT_test_|These words cannot contain upper case characters: 𐐀ǅ2aT_
+test_|
+__xHTTP__test_|Prefix '__' is not expected
+x1ŉ_test_|
+### style |_|ab|AllUpper
+test_1foo|Missing suffix: '_'
+s__|Prefix 's_' is not expected
+𐐀__|
+éx_|These words cannot contain lower case characters: éx
+x_ym__|These words cannot contain lower case characters: x_ym_
+1_tIm__|These words cannot contain lower case characters: 1_tIm_
+I_|
+ŉIHTTP|Missing suffix: '_'
+ñu|Missing suffix: '_'
+T_fooª_|Prefix 'T_' is not expected
+Async|Missing suffix: '_'
+T_ñu|Missing suffix: '_'
+### style |Async|_|AllLower
+m_xAsyncAsync|Prefix 'm_' is not expected
+ŉm_|Missing suffix: 'Async'
+ªxAsync|
+ab|Missing suffix: 'Async'
+éééx_yAsync|
+fooAsync|
+Bar|Missing suffix: 'Async'
+m_ıx_ytest_Async|Prefix 'm_' is not expected
+İ1Asyncx_yAsync|These words cannot contain upper case characters: İ1Asyncx
+𐐀AsyncÉs_Async|These words cannot contain upper case characters: 𐐀AsyncÉs
+ñux_yÉAsync|These words cannot contain upper case characters: yÉ
+ŉ1Éİ|Missing suffix: 'Async'
+### style _t|x_y||FirstWordUpper
+_tHTTPİ你foox_y|
+_tñuéT_|Missing suffix: 'x_y'
+_tfoo|Missing suffix: 'x_y'
+xBarBarx_y|Missing prefix: '_t'
+_tx_yBarıÉ|Missing suffix: 'x_y'
+Async|Missing prefix: '_t'
+_tÉT_ñuª|Missing suffix: 'x_y'
+test_|Missing prefix: '_t'
+𐐀Asyncx_yx_y|Missing prefix: '_t'
+IÉ𐐀x_y|Missing prefix: '_t'
+_tǅ|Missing suffix: 'x_y'
+ǅBar你Asyncx_y|Missing prefix: '_t'
+### style |||PascalCase
+ÉT_|
+I_t|
+ıAsync|These words must begin with upper case characters: ıAsync
+foo|These words must begin with upper case characters: foo
+I|
+ñu_t|These words must begin with upper case characters: ñu_t
+éß|These words must begin with upper case characters: éß
+_té|Prefix '_' is not expected
+Éfoo|
+İabx_yx_y|
+ñuI2a|These words must begin with upper case characters: ñuI2a
+Ém_ª|
+### style ||ab|AllLower
+x|
+T_|These words cannot contain upper case characters: T_
+ǅBar|These words cannot contain upper case characters: ǅBar
+test__tÉ|These words cannot contain upper case characters: test__tÉ
+𐐀2a__é|
+𐐀|
+HTTP_t𐐀|These words cannot contain upper case characters: HTTP_t𐐀
+ı|
+xé|
+xÉ|These words cannot contain upper case characters: xÉ
+xŉ|
+ab|
+### style test_||x|AllLower
+test_Barİ|These words cannot contain upper case characters: Barİ
+test_m_|
+你|Missing prefix: 'test_'
+test_s_|
+ab|Missing prefix: 'test_'
+test_ñu|
+test_éBarÉ_|These words cannot contain upper case characters: éBarÉ_
+x_y|Missing prefix: 'test_'
+2aİŉ1|Missing prefix: 'test_'
+footest_|Missing prefix: 'test_'
+test_ŉ|
+s_|Missing prefix: 'test_'
+### style Async|ab|ab|PascalCase
+ǅx_y__ñu|Missing prefix: 'Async'
+Async1Éab|
+AsyncT_ab|Prefix 'T_' does not match expected prefix 'Async'
+ǅfoox|Missing prefix: 'Async'
+Asyncñu|Missing suffix: 'ab'
+éab|Missing prefix: 'Async'
+x|Missing prefix: 'Async'
+AsyncªfooIBar|Missing suffix: 'ab'
+Asyncx_yxab|These words must begin with upper case characters: x_yx
+É|Missing prefix: 'Async'
+Asyncñuxab|These words must begin with upper case characters: ñux
+Éab|Missing prefix: 'Async'
+### style Async|x_y|x|FirstWordUpper
+Async𐐀x_y|
+Async__ǅ|Missing suffix: 'x_y'
+Asyncé|Missing suffix: 'x_y'
+ababx_yAsyncx_y|Missing prefix: 'Async'
+x_yAsyncÉ|Missing prefix: 'Async'
+Async2axtest_s_x_y|
+Asyncªİ|Missing suffix: 'x_y'
+ŉx_y|Missing prefix: 'Async'
+AsyncHTTP|Missing suffix: 'x_y'
+m__x_y|Missing prefix: 'Async'
+Asyncǅx_y|The first word, 'ǅ', must begin with an upper case character
+ıx_y|Missing prefix: 'Async'
+### style _|_t|_|PascalCase
+é|Missing prefix: '_'
+_Async_t|
+_s_xǅ_t|Prefix 's_' does not match expected prefix '_'
+_AsyncxT_|Missing suffix: '_t'
+x_y_t|Missing prefix: '_'
+_ŉ|Missing suffix: '_t'
+_你1T_I|Missing suffix: '_t'
+_你ıǅ_t|
+__t|
+_abŉ_t|These words must begin with upper case characters: abŉ
+x_yÉñu_t|Missing prefix: '_'
+__t_t|Prefix '_t_' does not match expected prefix '_'
+### style _|Async||AllUpper
+_x_y|Missing suffix: 'Async'
+ŉAsync|Missing prefix: '_'
+HTTPǅ|Missing prefix: '_'
+Asyncs_Async|Missing prefix: '_'
+x_yŉǅabAsync|Missing prefix: '_'
+你|Missing prefix: '_'
+_ıs_BarAsync|These words cannot contain lower case characters: ıs_Bar
+Bartest_test_x_y|Missing prefix: '_'
+_AsyncAsync|These words cannot contain lower case characters: Async
+_x_y𐐀Async|These words cannot contain lower case characters: x_y𐐀
+𐐀Bar1Async|Missing prefix: '_'
+_İAsync|
+### style |ab|_|PascalCase
+T_1ab|Prefix 'T' is not expected
+s_ab|Prefix 's_' is not expected
+1ab|
+fooBarab|These words must begin with upper case characters: fooBar
+ªAsync|Missing suffix: 'ab'
+Iab|
+Barab|
+ñu|Missing suffix: 'ab'
+fooab|These words must begin with upper case characters: foo
+你IT_|Missing suffix: 'ab'
+ıT_|Missing suffix: 'ab'
+xİ|Missing suffix: 'ab'
+### style Async|||AllUpper
+AsyncAsync1|These words cannot contain lower case characters: Async1
+Async𐐀m_你𐐀|These words cannot contain lower case characters: 𐐀m_你𐐀
+Asyncm_x__|Prefix 'm_' does not match expected prefix 'Async'
+__ǅab1|Missing prefix: 'Async'
+Async1|
+test_x_y你Async|Missing prefix: 'Async'
+2ax_y1|Missing prefix: 'Async'
+x_ym_|Missing prefix: 'Async'
+AsyncAsyncs_2a_t|These words cannot contain lower case characters: Asyncs_2a_t
+ǅ|Missing prefix: 'Async'
+Asyncx_y|These words cannot contain lower case characters: x_y
+2a|Missing prefix: 'Async'
+### style __|x_y||AllUpper
+HTTPx_y|Missing prefix: '__'
+foox_y|Missing prefix: '__'
+__s_BarxIx_y|Prefix 's_' does not match expected prefix '__'
+__x_yx_y|These words cannot contain lower case characters: x_y
+foo你éıx_y|Missing prefix: '__'
+ǅŉªİ|Missing prefix: '__'
+__ıx_y|These words cannot contain lower case characters: ı
+__1Asyncñufoo|Missing suffix: 'x_y'
+你ab|Missing prefix: '__'
+2aAsyncm_x_y|Missing prefix: '__'
+__ıßx_y|These words cannot contain lower case characters: ıß
+__É_test_|Missing suffix: 'x_y'
+### style _t|s_|__|AllUpper
+_tñu|Missing suffix: 's_'
+_t_xAsyncs_|Prefix '_' does not match expected prefix '_t'
+_ttest_|Missing suffix: 's_'
+_tfoos_|These words cannot contain lower case characters: foo
+_t2a|Missing suffix: 's_'
+Éñutest_T_s_|Missing prefix: '_t'
+_tŉıx|Missing suffix: 's_'
+_tıs_|These words cannot contain lower case characters: ı
+_tHTTP1Asyncs_|These words cannot contain lower case characters: HTTP1Async
+_tT_test_ŉs_|Prefix 'T_' does not match expected prefix '_t'
+_tHTTPHTTPs_|
+_tx_ys_|These words cannot contain lower case characters: x_y
+### style _t|Async|x|AllUpper
+_té__HTTP|Missing suffix: 'Async'
+_tŉñu|Missing suffix: 'Async'
+_t_HTTP你éAsync|Prefix '_' does not match expected prefix '_t'
+𐐀Async|Missing prefix: '_t'
+_tT_Async|Prefix 'T_' does not match expected prefix '_t'
+_tß|Missing suffix: 'Async'
+_tAsyncBar__Bar|Missing suffix: 'Async'
+ıfoo1ab|Missing prefix: '_t'
+_t__1_tÉ|Missing suffix: 'Async'
+_tI2aAsync|These words cannot contain lower case characters: I2a
+ŉab|Missing prefix: '_t'
+_t你éIß|Missing suffix: 'Async'
+### style _|x_y|x|PascalCase
+_İªª1x_y|
+_T_x_y|Prefix 'T_' does not match expected prefix '_'
+HTTPx_y|Missing prefix: '_'
+__tm_x_y|Prefix '_' does not match expected prefix '_'
+2aab你x_y|Missing prefix: '_'
+ı你1|Missing prefix: '_'
+HTTPx_y|Missing prefix: '_'
+Éx_y|Missing prefix: '_'
+ıİx_y|Missing prefix: '_'
+abm_xx_y|Missing prefix: '_'
+2aİx_y|Missing prefix: '_'
+_ß|Missing suffix: 'x_y'
+### style |I|__|AllUpper
+ÉÉ2aI|These words cannot contain lower case characters: ÉÉ2a
+__|Missing suffix: 'I'
+__I|Prefix '__' is not expected
+s_T_1I|Prefix 's_T' is not expected
+ßÉBarx|Missing suffix: 'I'
+xıI|These words cannot contain lower case characters: xı
+x_yŉß|Missing suffix: 'I'
+Itest_I|These words cannot contain lower case characters: Itest_
+2a|Missing suffix: 'I'
+ßéT_I|These words cannot contain lower case characters: ßéT_
+ŉ1I|
+ıxHTTP|Missing suffix: 'I'
+### style |I||AllUpper
+ßI|
+_tI|Prefix '_' is not expected
+xǅfooI|These words cannot contain lower case characters: xǅfoo
+__I|Prefix '__' is not expected
+T_ñußß|Missing suffix: 'I'
+𐐀éT_I|These words cannot contain lower case characters: 𐐀éT_
+1HTTPI|
+s_Asyncı1I|Prefix 's_' is not expected
+𐐀I|
+T__tI|Prefix 'T__' is not expected
+Asyncñu|Missing suffix: 'I'
+HTTP|Missing suffix: 'I'
+### style s_|__|_|AllLower
+s_你__|
+s_ñuxAsyncñu|Missing suffix: '__'
+s_xx𐐀__|
+s_I_ß__|These words cannot contain upper case characters: I
+𐐀ñuıx_y__|Missing prefix: 's_'
+x__|Missing prefix: 's_'
+s_ıªab|Missing suffix: '__'
+test_|Missing prefix: 's_'
+ǅ__|Missing prefix: 's_'
+s_IT_|Missing suffix: '__'
+m_foo|Missing prefix: 's_'
+s__tfoo_t__|Prefix '_' does not match expected prefix 's_'
+### style ab|test_|_|CamelCase
+abtest_İBar你test_|
+İtest_|Missing prefix: 'ab'
+abHTTP|Missing suffix: 'test_'
+abm_|Missing suffix: 'test_'
+abT_test_|Prefix 'T_' does not match expected prefix 'ab'
+abǅ_|Missing suffix: 'test_'
+x_yBarHTTP|Missing prefix: 'ab'
+abñuİ__test_|
+1test_|Missing prefix: 'ab'
+___test_|Missing prefix: 'ab'
+T_|Missing prefix: 'ab'
+abŉtest_|
+### style |I|__|FirstWordUpper
+ñuBar|Missing suffix: 'I'
+s_İHTTPÉI|Prefix 's_' is not expected
+x_yI|The first word, 'x_y', must begin with an upper case character
+ab|Missing suffix: 'I'
+İ|Missing suffix: 'I'
+footest___ñu|Missing suffix: 'I'
+Im_|Missing suffix: 'I'
+ßI|
+1|Missing suffix: 'I'
+ñu𐐀ŉ𐐀|Missing suffix: 'I'
+__|Missing suffix: 'I'
+ıÉtest_|Missing suffix: 'I'
+### style s_|ab|__|AllUpper
+ŉHTTPİ|Missing prefix: 's_'
+2aI_test_|Missing prefix: 's_'
+Éab|Missing prefix: 's_'
+s_HTTPx|Missing suffix: 'ab'
+ª你__|Missing prefix: 's_'
+s_ªab|
+s_s_|Missing suffix: 'ab'
+abab|Missing prefix: 's_'
+s_2a𐐀ıİab|These words cannot contain lower case characters: 2a𐐀ıİ
+m_fooBarHTTP|Missing prefix: 's_'
+s_xab|These words cannot contain lower case characters: x
+s_ǅs_s__|Missing suffix: 'ab'
+### style s_|ab||AllLower
+s_1ab|
+s_12a2aı|Missing suffix: 'ab'
+s___𐐀T_ıab|Prefix '__' does not match expected prefix 's_'
+ıÉ2aab|Missing prefix: 's_'
+s_AsyncÉHTTPT_|Missing suffix: 'ab'
+s_é2a|Missing suffix: 'ab'
+ªab|Missing prefix: 's_'
+s_fooab|
+s_ŉ2aAsyncBar|Missing suffix: 'ab'
+s_𐐀ab|
+s_éǅ|Missing suffix: 'ab'
+éabab|Missing prefix: 's_'
+### style Async|s_||CamelCase
+Async_ǅé|Missing suffix: 's_'
+Async1s_|
+AsyncıIm_s_s_|
+AsyncHTTP1___|Missing suffix: 's_'
+Async_x_y|Missing suffix: 's_'
+Async𐐀1ßs_|
+AsyncİabI2as_|The first word, 'İabI2a', must begin with a lower case character
+Async2aªAsyncs_|
+AsyncT_|Missing suffix: 's_'
+ab|Missing prefix: 'Async'
+2as_|Missing prefix: 'Async'
+É|Missing prefix: 'Async'
+### style s_|x_y||FirstWordUpper
+s_T_1|Missing suffix: 'x_y'
+abŉİx_y|Missing prefix: 's_'
+s_2ax_y|
+test_x_y|Missing prefix: 's_'
+ab你|Missing prefix: 's_'
+s_abŉİx_y|The first word, 'abŉİ', must begin with an upper case character
+Iabx_y|Missing prefix: 's_'
+test_x_y|Missing prefix: 's_'
+s__1ǅs_|Missing suffix: 'x_y'
+Ix_y|Missing prefix: 's_'
+s_ı|Missing suffix: 'x_y'
+s___Ix_y|Prefix '__' does not match expected prefix 's_'
+### style |__||PascalCase
+ÉT___|
+HTTPém_|Missing suffix: '__'
+2a你é__|
+ŉAsyncfooHTTP__|
+x_y1T_ª|Missing suffix: '__'
+1éÉ__|
+test___|These words must begin with upper case characters: test_
+ñutest_s_|Missing suffix: '__'
+test_1__|These words must begin with upper case characters: test_1
+ǅ__|These words must begin with upper case characters: ǅ
+Async1ñu__|
+𐐀HTTPm_|Missing suffix: '__'
+### style x_y|_||AllUpper
+m_|Missing prefix: 'x_y'
+x_yß_t_|These words cannot contain lower case characters: ß_t
+x_yI_|
+x_yıtest_|These words cannot contain lower case characters: ıtest
+m_xéŉ_|Missing prefix: 'x_y'
+x_yBarñu|Missing suffix: '_'
+x_yab_|These words cannot contain lower case characters: ab
+x_yª|Missing suffix: '_'
+x_yª_|
+x_y1|Missing suffix: '_'
+T_|Missing prefix: 'x_y'
+x_yHTTPIs_ǅ|Missing suffix: '_'
+### style x_y||__|AllLower
+x_yÉñuǅª|These words cannot contain upper case characters: Éñuǅª
+x_yBar|These words cannot contain upper case characters: Bar
+test_|Missing prefix: 'x_y'
+x_y_t_t|Prefix '_t_' does not match expected prefix 'x_y'
+s_𐐀|Missing prefix: 'x_y'
+ñuab|Missing prefix: 'x_y'
+x_yBar|These words cannot contain upper case characters: Bar
+ßñum_|Missing prefix: 'x_y'
+x_yé𐐀x_yñu|
+x_y2aıŉİ|These words cannot contain upper case characters: 2aıŉİ
+ı|Missing prefix: 'x_y'
+xAsync|Missing prefix: 'x_y'
+### style I|||FirstWordUpper
+ǅ|Missing prefix: 'I'
+Ix_yBar|The first word, 'x_yBar', must begin with an upper case character
+II_t_|
+Itest_ª|The first word, 'test_ª', must begin with an upper case character
+__ßBarx|Missing prefix: 'I'
+IfooÉ__|The first word, 'fooÉ__', must begin with an upper case character
+x|Missing prefix: 'I'
+Iñuª|The first word, 'ñuª', must begin with an upper case character
+Ié|The first word, 'é', must begin with an upper case character
+İfoo|Missing prefix: 'I'
+Iñu|The first word, 'ñu', must begin with an upper case character
+I_t2a|Prefix '_' does not match expected prefix 'I'
+### style ab|__|x|AllLower
+abÉm_|Missing suffix: '__'
+abs_abI____|Prefix 's_' does not match expected prefix 'ab'
+ababT____|These words cannot contain upper case characters: abT__
+ñuHTTP____|Missing prefix: 'ab'
+ab_你Asyncǅ|Missing suffix: '__'
+abx_y1__|
+xx_y你__|Missing prefix: 'ab'
+ab_t_tAsyncx__|Prefix '_t_' does not match expected prefix 'ab'
+ab__İAsyncŉ__|Prefix '__' does not match expected prefix 'ab'
+abm_你_tİ|Missing suffix: '__'
+abªé|Missing suffix: '__'
+abx_y2aI__|These words cannot contain upper case characters: _y2aI
+### style ab|x_y|x|AllLower
+ab__x_y|Prefix '__' does not match expected prefix 'ab'
+ab_tT_T_x|Missing suffix: 'x_y'
+ab2ax_y|
+abAsync1|Missing suffix: 'x_y'
+ab_t_t1T_x_y|Prefix '_t_' does not match expected prefix 'ab'
+ab2a你ßs_x_y|
+2aAsyncAsyncªx_y|Missing prefix: 'ab'
+abtest_İx_y|These words cannot contain upper case characters: test_İ
+abs_İx_y|Prefix 's_' does not match expected prefix 'ab'
+T_x_y|Missing prefix: 'ab'
+ab__x_y|Prefix '__' does not match expected prefix 'ab'
+x_y__ß|Missing prefix: 'ab'
+### style ab||_|AllLower
+_tabñuAsync|Missing prefix: 'ab'
+abfoo𐐀|
+ab_x_y|Prefix '_' does not match expected prefix 'ab'
+abıÉ𐐀|These words cannot contain upper case characters: ıÉ𐐀
+xǅBarT_|Missing prefix: 'ab'
+abx|
+abm_|
+2aab|Missing prefix: 'ab'
+abAsyncǅBar|These words cannot contain upper case characters: AsyncǅBar
+abItest_x|These words cannot contain upper case characters: Itest
+abª|
+abAsync|These words cannot contain upper case characters: Async
+### style Async|__||FirstWordUpper
+ñuİx_yx_y__|Missing prefix: 'Async'
+AsyncÉs_HTTP__|
+Async你__|
+Asyncǅ你ß|Missing suffix: '__'
+你İñu__|Missing prefix: 'Async'
+AsyncÉ|Missing suffix: '__'
+éIªǅ__|Missing prefix: 'Async'
+Asyncİ|Missing suffix: '__'
+AsyncI__|
+Asyncǅ__|The first word, 'ǅ', must begin with an upper case character
+Asyncé|Missing suffix: '__'
+foo|Missing prefix: 'Async'
+### style test_|_t|_|AllLower
+test_test_s__t|
+ß_t|Missing prefix: 'test_'
+test_s_m_ßß_t|Prefix 's_m_' does not match expected prefix 'test_'
+test_ß_t|
+test_2aÉ|Missing suffix: '_t'
+T_|Missing prefix: 'test_'
+test_ß2a_t|
+test_ª_t|
+abßIs_|Missing prefix: 'test_'
+test_I_t|These words cannot contain upper case characters: I
+你İ2a|Missing prefix: 'test_'
+test_T_ǅ_|Missing suffix: '_t'
+### style x_y|I|ab|AllUpper
+m_2aBar𐐀|Missing prefix: 'x_y'
+x_y你ǅI|These words cannot contain lower case characters: 你ǅ
+x_y__|Missing suffix: 'I'
+x_y__T_m_|Missing suffix: 'I'
+x_yabñuI|These words cannot contain lower case characters: ñu
+x_yAsyncŉT_x_yI|These words cannot contain lower case characters: AsyncŉT_x_y
+x_yT_AsyncfooII|Prefix 'T_' does not match expected prefix 'x_y'
+x_yªxx|Missing suffix: 'I'
+ªHTTPI|Missing prefix: 'x_y'
+ŉ_I|Missing prefix: 'x_y'
+x_yab2aII|These words cannot contain lower case characters: 2aI
+x_yªI|
+### style ab|s_|__|AllUpper
+abªs_|
+m_I_tés_|Missing prefix: 'ab'
+abǅ|Missing suffix: 's_'
+HTTPAsyncs_|Missing prefix: 'ab'
+Bars_|Missing prefix: 'ab'
+Barm_|Missing prefix: 'ab'
+abéI|Missing suffix: 's_'
+T_s_|Missing prefix: 'ab'
+ñum_ª|Missing prefix: 'ab'
+test_éés_|Missing prefix: 'ab'
+__|Missing prefix: 'ab'
+Is_|Missing prefix: 'ab'
+### style |Async||FirstWordUpper
+2aéx_y|Missing suffix: 'Async'
+ŉBarxé|Missing suffix: 'Async'
+Éx|Missing suffix: 'Async'
+abAsync|The first word, 'ab', must begin with an upper case character
+fooAsync|The first word, 'foo', must begin with an upper case character
+I𐐀Async|
+ŉªm_|Missing suffix: 'Async'
+éǅAsync|The first word, 'éǅ', must begin with an upper case character
+T_IAsync|Prefix 'T_' is not expected
+𐐀é|Missing suffix: 'Async'
+HTTPé1|Missing suffix: 'Async'
+1|Missing suffix: 'Async'
+### style I|Async||AllUpper
+m_ñuT_Async|Missing prefix: 'I'
+IAsync你İ|Missing suffix: 'Async'
+s___|Missing prefix: 'I'
+Ix|Missing suffix: 'Async'
+Iŉ_|Missing suffix: 'Async'
+Ix𐐀x_yx_yAsync|These words cannot contain lower case characters: x𐐀x_yx_y
+T_x_yǅm_Async|Missing prefix: 'I'
+Iŉtest___HTTP|Missing suffix: 'Async'
+I__test_𐐀Async|Prefix '__' does not match expected prefix 'I'
+Itest_|Missing suffix: 'Async'
+m_ñuAsync|Missing prefix: 'I'
+IñuAsync|These words cannot contain lower case characters: ñu
+### style _|Async|ab|AllLower
+_ŉtest_Async|
+_𐐀Async|
+_AsyncAsync|These words cannot contain upper case characters: Async
+ÉxßBar|Missing prefix: '_'
+fooAsync|Missing prefix: '_'
+ŉAsync|Missing prefix: '_'
+T_1é_Async|Missing prefix: '_'
+ŉß𐐀Async|Missing prefix: '_'
+_test_Async|
+İÉ|Missing prefix: '_'
+BarIŉAsync|Missing prefix: '_'
+_ı__İAsync|These words cannot contain upper case characters: ı__İ
+### style test_|__||AllLower
+x___|Missing prefix: 'test_'
+2aª__|Missing prefix: 'test_'
+test_m_s_ñué__|Prefix 'm_s_' does not match expected prefix 'test_'
+test_BarBar__|These words cannot contain upper case characters: BarBar
+test_ñu2a|Missing suffix: '__'
+İİtest_ı|Missing prefix: 'test_'
+test_test_éÉ2a|Missing suffix: '__'
+test_m___|Prefix 'm__' does not match expected prefix 'test_'
+test_foo_你é|Missing suffix: '__'
+test_ı|Missing suffix: '__'
+ª__|Missing prefix: 'test_'
+ǅ|Missing prefix: 'test_'
+### style x_y|__|_|AllLower
+fooé__ª|Missing prefix: 'x_y'
+foox_y__|Missing prefix: 'x_y'
+foo__|Missing prefix: 'x_y'
+ªs_é__|Missing prefix: 'x_y'
+abs_|Missing prefix: 'x_y'
+x_yI__|These words cannot contain upper case characters: I
+ñuñu__|Missing prefix: 'x_y'
+x_yıİ你m_|Missing suffix: '__'
+x_ym_xs_Bar|Missing suffix: '__'
+x_y𐐀|Missing suffix: '__'
+m_I|Missing prefix: 'x_y'
+x_ytest_ªǅŉ__|These words cannot contain upper case characters: ªǅŉ
+### style test_|s_||FirstWordUpper
+test_m_s_|Prefix 'm_' does not match expected prefix 'test_'
+1fooÉ1|Missing prefix: 'test_'
+m_s_|Missing prefix: 'test_'
+test_ıI|Missing suffix: 's_'
+test_ab|Missing suffix: 's_'
+test__ñu|Missing suffix: 's_'
+test_éxs_|The first word, 'éx', must begin with an upper case character
+test__ts_|Prefix '_' does not match expected prefix 'test_'
+_ñu|Missing prefix: 'test_'
+x_ytest_|Missing prefix: 'test_'
+s_xs_s_|Missing prefix: 'test_'
+Asyncs_|Missing prefix: 'test_'
+### style _|||CamelCase
+_x你ß|
+你É|Missing prefix: '_'
+_ıİ|
+Bar|Missing prefix: '_'
+_x_y|
+__tfootest_ñu|Prefix '_' does not match expected prefix '_'
+_12aIfoo|
+ab|Missing prefix: '_'
+_foo你x_yab|
+_x_yñuT_|
+HTTPIİ|Missing prefix: '_'
+_2a2aéAsync|
+### style ||x|FirstWordUpper
+HTTP|
+ŉÉ|
+Bar|
+HTTPm_𐐀|
+é_t|The first word, 'é_t', must begin with an upper case character
+ŉs_你|
+xßs_|
+Bar|
+你|
+abAsyncs_|The first word, 'abAsyncs_', must begin with an upper case character
+ŉx_y|
+É|
+### style s_|Async|x|PascalCase
+s_IAsync|
+s_x_yAsync|
+test_|Missing prefix: 's_'
+s__tÉ|Missing suffix: 'Async'
+s__Async|Prefix '_' does not match expected prefix 's_'
+s_1Async|
+m_|Missing prefix: 's_'
+s_é|Missing suffix: 'Async'
+abŉAsync|Missing prefix: 's_'
+s_s_ıAsync|Prefix 's_' does not match expected prefix 's_'
+s_IAsync|
+1AsyncAsync|Missing prefix: 's_'
+### style _|||CamelCase
+Bar𐐀|Missing prefix: '_'
+_2a|
+1|Missing prefix: '_'
+_BarI1|The first word, 'BarI1', must begin with a lower case character
+_ŉ|
+_你|
+IÉŉx_y|Missing prefix: '_'
+__t|Prefix '_' does not match expected prefix '_'
+_x|
+_1m_ñu_|
+HTTP|Missing prefix: '_'
+_1BarT_|
+### style _t|I||FirstWordUpper
+_tT_é__I|Prefix 'T_' does not match expected prefix '_t'
+_tıHTTPñuI|The first word, 'ıHTTPñu', must begin with an upper case character
+abAsyncx_yI|Missing prefix: '_t'
+_t1I|
+ŉI|Missing prefix: '_t'
+_tx_y__|Missing suffix: 'I'
+ßs_ı|Missing prefix: '_t'
+foo你abfooI|Missing prefix: '_t'
+_tfooI|The first word, 'foo', must begin with an upper case character
+_tAsyncßI|
+_tAsyncI|
+_tBars_|Missing suffix: 'I'
+### style x_y||x|FirstWordUpper
+2a2a|Missing prefix: 'x_y'
+x_yBarHTTPx1|
+éT_|Missing prefix: 'x_y'
+ª|Missing prefix: 'x_y'
+x_y_tT_|Prefix '_' does not match expected prefix 'x_y'
+x_yñus_|The first word, 'ñus_', must begin with an upper case character
+foo|Missing prefix: 'x_y'
+ıßs_|Missing prefix: 'x_y'
+foo|Missing prefix: 'x_y'
+1HTTP2a|Missing prefix: 'x_y'
+ǅm_İ|Missing prefix: 'x_y'
+x_y你Bar|
+### style s_|Async|_|FirstWordUpper
+s__Async|Prefix '_' does not match expected prefix 's_'
+s_ÉIAsync|
+_IİİAsync|Missing prefix: 's_'
+__ñu你|Missing prefix: 's_'
+s_m_Async|Prefix 'm_' does not match expected prefix 's_'
+s_İAsyncǅAsync|
+s_1ñuBarñu|Missing suffix: 'Async'
+ab|Missing prefix: 's_'
+你|Missing prefix: 's_'
+m_|Missing prefix: 's_'
+ñuªAsyncx_yAsync|Missing prefix: 's_'
+s_x_yT_HTTP__Async|The first word, 'x', must begin with an upper case character\nThese non-leading words must begin with a lowercase letter: HTTP
+### style |_t|__|AllUpper
+ª|Missing suffix: '_t'
+ǅ_t|These words cannot contain lower case characters: ǅ
+HTTP_t|
+HTTPª|Missing suffix: '_t'
+test__t|These words cannot contain lower case characters: test
+1|Missing suffix: '_t'
+__ªBar__t|Prefix '__' is not expected
+𐐀ß_t|
+Éǅ|Missing suffix: '_t'
+HTTP1ŉ_t|
+m_ßİm__t|Prefix 'm_' is not expected
+你ǅ_t|These words cannot contain lower case characters: 你ǅ
+### style _t|_||FirstWordUpper
+_ts_ñu你_|Prefix 's_' does not match expected prefix '_t'
+_tBarx_y__test_|
+_t__T_ab2a|Missing suffix: '_'
+_t𐐀fooİ_|
+_ts_test_|Prefix 's_' does not match expected prefix '_t'
+你你é|Missing prefix: '_t'
+I|Missing prefix: '_t'
+_tŉ_|
+Éx|Missing prefix: '_t'
+Async_|Missing prefix: '_t'
+_txŉ_|The first word, 'xŉ', must begin with an upper case character
+_t你_t_|
+### style ab||__|AllUpper
+ab_t|Prefix '_' does not match expected prefix 'ab'
+abßßım_|These words cannot contain lower case characters: ßßım_
+ab1|
+ab𐐀s_Iǅ|These words cannot contain lower case characters: 𐐀s_Iǅ
+2a_tŉ_t|Missing prefix: 'ab'
+你ı2a|Missing prefix: 'ab'
+abHTTP2ax_y|These words cannot contain lower case characters: HTTP2ax_y
+fooé|Missing prefix: 'ab'
+abx你x|These words cannot contain lower case characters: x你x
+ab1|
+s__ñu|Missing prefix: 'ab'
+_t|Missing prefix: 'ab'
+### style __||__|AllUpper
+1m_|Missing prefix: '__'
+___tǅAsync|Prefix '_' does not match expected prefix '__'
+__footest_s_T_|These words cannot contain lower case characters: footest_s_T_
+2a|Missing prefix: '__'
+__ßª𐐀|
+__ß|
+__x_yT__t_t|These words cannot contain lower case characters: x_yT, t_t
+__Asyncª|These words cannot contain lower case characters: Asyncª
+__|
+HTTP__x_y|Missing prefix: '__'
+__ªx_yHTTP|These words cannot contain lower case characters: ªx_yHTTP
+ÉBarHTTPI|Missing prefix: '__'
+### style I|Async||AllUpper
+Ifoo|Missing suffix: 'Async'
+𐐀abAsync|Missing prefix: 'I'
+ñutest_|Missing prefix: 'I'
+HTTPm_|Missing prefix: 'I'
+ŉ1|Missing prefix: 'I'
+IñuñußI|Missing suffix: 'Async'
+_|Missing prefix: 'I'
+IAsync|
+Ifoo你|Missing suffix: 'Async'
+I_s_|Missing suffix: 'Async'
+Is_2as_Async|Prefix 's' does not match expected prefix 'I'
+Iǅ𐐀İAsync|These words cannot contain lower case characters: ǅ𐐀İ
+### style ab|_t|_|AllLower
+abßǅŉǅ_t|These words cannot contain upper case characters: ßǅŉǅ
+T_HTTP_t|Missing prefix: 'ab'
+abÉ|Missing suffix: '_t'
+___t|Missing prefix: 'ab'
+ab|Missing suffix: '_t'
+ŉǅT_|Missing prefix: 'ab'
+ab2aı|Missing suffix: '_t'
+abtest_你_t|
+abBar|Missing suffix: '_t'
+abǅ_t|These words cannot contain upper case characters: ǅ
+ñuñufoo你|Missing prefix: 'ab'
+_tBarİ_t|Missing prefix: 'ab'
+### style _|_t|ab|FirstWordUpper
+_|Missing suffix: '_t'
+_é你|Missing suffix: '_t'
+__foo_t|Prefix '_' does not match expected prefix '_'
+__x_yÉ|Missing suffix: '_t'
+É|Missing prefix: '_'
+_你x_y_t|
+_ǅ_t|The first word, 'ǅ', must begin with an upper case character
+_x_t|The first word, 'x', must begin with an upper case character
+x_y_t|Missing prefix: '_'
+1IHTTP|Missing prefix: '_'
+_2axm_Async|Missing suffix: '_t'
+_İx_yÉ_t|
+### style s_|I||PascalCase
+I_tı|Missing prefix: 's_'
+s_ŉI|
+s_test_abǅfooI|These words must begin with upper case characters: test_abǅfoo
+s_Bar_t1|Missing suffix: 'I'
+你Bar_2aI|Missing prefix: 's_'
+s_ß|Missing suffix: 'I'
+BarİfooxI|Missing prefix: 's_'
+s_ǅ|Missing suffix: 'I'
+s_BarI|
+s_2aİ|Missing suffix: 'I'
+s_ǅ2aI|These words must begin with upper case characters: ǅ2a
+____𐐀_t|Missing prefix: 's_'
+### style |x_y||AllLower
+T_x_yHTTPx_y|Prefix 'T_' is not expected
+Asyncéª|Missing suffix: 'x_y'
+ªabs_|Missing suffix: 'x_y'
+m_ßab|Missing suffix: 'x_y'
+İHTTPx_y|These words cannot contain upper case characters: İHTTP
+İ|Missing suffix: 'x_y'
+footest_2ax_y|
+x_yß|Missing suffix: 'x_y'
+T_x_y|Prefix 'T_' is not expected
+ıx|Missing suffix: 'x_y'
+İİtest_x_y|These words cannot contain upper case characters: İİtest_
+test_xHTTP1x_y|These words cannot contain upper case characters: test_xHTTP1
+### style test_|_|__|AllLower
+Éım__|Missing prefix: 'test_'
+x_yx_yT_foo_|Missing prefix: 'test_'
+__İBar_|Missing prefix: 'test_'
+test_ñu|Missing suffix: '_'
+1_|Missing prefix: 'test_'
+test_abAsync_t|Missing suffix: '_'
+ßñu_|Missing prefix: 'test_'
+test_2a你|Missing suffix: '_'
+test_𐐀_|
+test_x_y|Missing suffix: '_'
+test_É_|These words cannot contain upper case characters: É
+ß_|Missing prefix: 'test_'
+### style _||x|FirstWordUpper
+_ı__|The first word, 'ı__', must begin with an upper case character
+1|Missing prefix: '_'
+_éǅ|The first word, 'éǅ', must begin with an upper case character
+_Barm_m_|
+2afooAsync|Missing prefix: '_'
+test_xfoo|Missing prefix: '_'
+_𐐀é|
+_I_你|
+fooBar_|Missing prefix: '_'
+_|
+BarT_Bar|Missing prefix: '_'
+_m_|The first word, 'm_', must begin with an upper case character
+### style ab|test_|x|PascalCase
+abªBarT___test_|
+abm_𐐀|Missing suffix: 'test_'
+_İtest_|Missing prefix: 'ab'
+abI你|Missing suffix: 'test_'
+abıx_ytest_|These words must begin with upper case characters: ı
+abHTTPm_ª|Missing suffix: 'test_'
+abx2afooıtest_|
+ababm___test_|These words must begin with upper case characters: abm___
+abfootest_|These words must begin with upper case characters: foo
+abß你test_|
+abHTTP|Missing suffix: 'test_'
+ab2aǅtest_|
+### style |__|__|FirstWordUpper
+ª__|
+2a2a__|
+ı__|The first word, 'ı', must begin with an upper case character
+2aéÉ__|
+ŉ_txAsync__|
+_2a__|
+1|Missing suffix: '__'
+Ifooé|Missing suffix: '__'
+____|Prefix '___' is not expected
+étest__|The first word, 'étest', must begin with an upper case character
+foo你____|The first word, 'foo你', must begin with an upper case character
+ı__|The first word, 'ı', must begin with an upper case character
+### style |ab|_|AllUpper
+ñuñuT_ıab|These words cannot contain lower case characters: ñuñuT, ı
+m_ab|Prefix 'm_' is not expected
+_tab|Prefix '_' is not expected
+2aİß|Missing suffix: 'ab'
+_|Missing suffix: 'ab'
+test__tBarab|These words cannot contain lower case characters: test, tBar
+_tÉab|Prefix '_' is not expected
+_|Missing suffix: 'ab'
+Éab|
+éab|These words cannot contain lower case characters: é
+İBarß1ab|These words cannot contain lower case characters: İBarß1
+ǅs_|Missing suffix: 'ab'
+### style Async|I||CamelCase
+Is_ªtest_I|Missing prefix: 'Async'
+m_I|Missing prefix: 'Async'
+AsyncªHTTPI|
+Asyncǅ_tI|The first word, 'ǅ_t', must begin with a lower case character
+Async你I|
+Async2afooI|
+test_I|Missing prefix: 'Async'
+ßab|Missing prefix: 'Async'
+Asyncß2aßI|
+Asyncs_|Missing suffix: 'I'
+Asynctest_|Missing suffix: 'I'
+Async𐐀I|
+### style _|s_|_|PascalCase
+_x_yñus_|These words must begin with upper case characters: x, yñu
+_ǅ你|Missing suffix: 's_'
+__t|Missing suffix: 's_'
+_ǅs_|These words must begin with upper case characters: ǅ
+xAsyncabs_|Missing prefix: '_'
+__tİI|Missing suffix: 's_'
+_2a|Missing suffix: 's_'
+_ǅIñuHTTP|Missing suffix: 's_'
+ǅs_|Missing prefix: '_'
+_é_ts_|These words must begin with upper case characters: é, t
+_test_2as_|These words must begin with upper case characters: test
+_ßs_|
+### style _|test_||AllUpper
+_é𐐀_|Missing suffix: 'test_'
+_x_y|Missing suffix: 'test_'
+ÉabxÉ|Missing prefix: '_'
+你abfoos_test_|Missing prefix: '_'
+_x_y|Missing suffix: 'test_'
+_s_test_|Prefix 's_' does not match expected prefix '_'
+_ª你test_|
+__tm__|Missing suffix: 'test_'
+___1|Missing suffix: 'test_'
+x_ys_test_|Missing prefix: '_'
+__t_|Missing suffix: 'test_'
+T_I你|Missing prefix: '_'
+### style |ab||AllLower
+_tab|Prefix '_' is not expected
+Barß1|Missing suffix: 'ab'
+éab|
+T_你foo|Missing suffix: 'ab'
+ñu|Missing suffix: 'ab'
+ñuǅs_Éab|These words cannot contain upper case characters: ñuǅs_É
+s_|Missing suffix: 'ab'
+Éab|These words cannot contain upper case characters: É
+_tñuAsync|Missing suffix: 'ab'
+s_|Missing suffix: 'ab'
+11ı__ab|
+2atest_ab|
+### style Async|_t|ab|CamelCase
+İBar𐐀İ|Missing prefix: 'Async'
+AsyncñuİǅHTTP_t|
+Asyncßfoo_t|
+AsyncHTTPHTTP|Missing suffix: '_t'
+__éab|Missing prefix: 'Async'
+Asyncıİ_t|
+_té你ß_t|Missing prefix: 'Async'
+Async2a_t|
+AsyncHTTPs__tab|Missing suffix: '_t'
+Async1𐐀ıI_t|
+AsyncHTTPm__t|The first word, 'HTTPm_', must begin with a lower case character
+𐐀_t|Missing prefix: 'Async'
+### style Async|test_|_|PascalCase
+Asyncabs_x_ys_|Missing suffix: 'test_'
+Asyncİ2aé|Missing suffix: 'test_'
+Asyncıtest_test_|These words must begin with upper case characters: ıtest
+Asyncŉ|Missing suffix: 'test_'
+Async1test_|
+___ªxtest_|Missing prefix: 'Async'
+Asyncx_ys_test_|These words must begin with upper case characters: x, ys
+footest__ttest_|Missing prefix: 'Async'
+Asyncs_|Missing suffix: 'test_'
+AsyncAsyncs_Asyncfootest_|
+foo|Missing prefix: 'Async'
+Asyncǅŉ_1test_|These words must begin with upper case characters: ǅŉ
+### style _t||_|FirstWordUpper
+_té|The first word, 'é', must begin with an upper case character
+_tŉ𐐀_t|
+ab|Missing prefix: '_t'
+_t__|Prefix '_' does not match expected prefix '_t'
+_tétest_test_ª|The first word, 'étest', must begin with an upper case character
+𐐀1|Missing prefix: '_t'
+_ttest_ß|The first word, 'test', must begin with an upper case character
+_tAsync|
+_tBar|
+_tT_|
+_tÉİ|
+test_|Missing prefix: '_t'
+### style _|s_||FirstWordUpper
+_ǅßs_|The first word, 'ǅß', must begin with an upper case character
+Asyncs_|Missing prefix: '_'
+_T_ß1|Missing suffix: 's_'
+_İI|Missing suffix: 's_'
+2aß1s_|Missing prefix: '_'
+xs_|Missing prefix: '_'
+_HTTPIŉs_|
+_test_İ|Missing suffix: 's_'
+m_foox_yªs_|Missing prefix: '_'
+_Asyncs_s_|
+ıxs_|Missing prefix: '_'
+_ßabx_y|Missing suffix: 's_'
+### style test_|Async||CamelCase
+test_Async|
+test_I|Missing suffix: 'Async'
+test_ñuAsyncAsync|
+test____Async|Prefix '___' does not match expected prefix 'test_'
+T_Async|Missing prefix: 'test_'
+x_yAsyncAsync|Missing prefix: 'test_'
+test_ŉıǅAsync|
+test_ǅAsync|The first word, 'ǅ', must begin with a lower case character
+test_HTTPfooǅHTTPAsync|The first word, 'HTTPfooǅHTTP', must begin with a lower case character
+x_y|Missing prefix: 'test_'
+test_T__tAsync|Prefix 'T__' does not match expected prefix 'test_'
+ŉı2aAsync|Missing prefix: 'test_'
+### style __|__|x|FirstWordUpper
+1T__t__|Missing prefix: '__'
+É_t__|Missing prefix: '__'
+__𐐀_İŉ|Missing suffix: '__'
+__xx_yfoo|Missing suffix: '__'
+__É__|
+foo__|Missing prefix: '__'
+__test_T_test_x__|The first word, 'test_T_test_', must begin with an upper case character
+x_y__|Missing prefix: '__'
+__|
+__HTTPT_|Missing suffix: '__'
+m_ǅ|Missing prefix: '__'
+__é_|Missing suffix: '__'
+### style Async|I|_|PascalCase
+Asyncİ|Missing suffix: 'I'
+AsyncéI|These words must begin with upper case characters: é
+Async你I|
+İ你I|Missing prefix: 'Async'
+Async1I|
+xİ|Missing prefix: 'Async'
+Async你I|
+x_yx_yI|Missing prefix: 'Async'
+Bar|Missing prefix: 'Async'
+ÉI|Missing prefix: 'Async'
+m_HTTPI|Missing prefix: 'Async'
+Async_xéfooI|Prefix '_' does not match expected prefix 'Async'
+### style |x_y|ab|FirstWordUpper
+__x_y|Prefix '__' is not expected
+1foox_y|
+ǅı|Missing suffix: 'x_y'
+_s_x_y|Prefix '_s_' is not expected
+s_ŉx_y|Prefix 's_' is not expected
+m_x_y|Prefix 'm_' is not expected
+Barm_Barx_y|
+é你ıx_y|The first word, 'é你ı', must begin with an upper case character
+x_yém_x_y|The first word, 'x_yém_', must begin with an upper case character
+s_|Missing suffix: 'x_y'
+ª|Missing suffix: 'x_y'
+ñux_y|The first word, 'ñu', must begin with an upper case character
+### style test_|I|__|CamelCase
+_|Missing prefix: 'test_'
+_I|Missing prefix: 'test_'
+test_2aab|Missing suffix: 'I'
+test_ñuŉÉéI|
+test_ǅI|The first word, 'ǅ', must begin with a lower case character
+_T_m_I|Missing prefix: 'test_'
+test_abs_test_s_|Missing suffix: 'I'
+test___|Missing suffix: 'I'
+ñuI|Missing prefix: 'test_'
+test_é2aİm_I|
+ßǅ|Missing prefix: 'test_'
+_ñuI|Missing prefix: 'test_'
+### style ab|ab|__|PascalCase
+_t|Missing prefix: 'ab'
+ab_tab|Prefix '_' does not match expected prefix 'ab'
+abés_ab|These words must begin with upper case characters: és_
+abx_yÉ|Missing suffix: 'ab'
+ab𐐀ab|
+abß_ab|
+Asyncm_s_1|Missing prefix: 'ab'
+2aab|Missing prefix: 'ab'
+abxab|These words must begin with upper case characters: x
+abéHTTP___ab|These words must begin with upper case characters: éHTTP
+ab𐐀xab|
+ǅ𐐀ab|Missing prefix: 'ab'
+### style |test_|x|AllUpper
+T_T_Asyncŉ|Missing suffix: 'test_'
+étest_|These words cannot contain lower case characters: é
+m_1ıfootest_|Prefix 'm' is not expected
+étest_|These words cannot contain lower case characters: é
+étest_|These words cannot contain lower case characters: é
+abBartest_|These words cannot contain lower case characters: abBar
+test_|
+T_Ifootest_|Prefix 'T_' is not expected
+Bartest_|These words cannot contain lower case characters: Bar
+étest_|These words cannot contain lower case characters: é
+ñuªtest_|These words cannot contain lower case characters: ñuª
+HTTPtest_|
+### style _|I||PascalCase
+_abI|These words must begin with upper case characters: ab
+ªxŉñu|Missing prefix: '_'
+_ßm_ǅtest_I|
+_ab|Missing suffix: 'I'
+__I|Prefix '_' does not match expected prefix '_'
+2aıxI|Missing prefix: '_'
+_Asyncfoo1ŉI|
+HTTPñuabI|Missing prefix: '_'
+Éx_yªI|Missing prefix: '_'
+_ßÉtest_I|
+_t|Missing suffix: 'I'
+m_Async|Missing prefix: '_'
+### style _t||__|AllLower
+你|Missing prefix: '_t'
+m_HTTP2aé|Missing prefix: '_t'
+_tǅŉ|These words cannot contain upper case characters: ǅŉ
+ñutest_Barǅ|Missing prefix: '_t'
+_tı|
+_t𐐀|
+Bars_ªñu|Missing prefix: '_t'
+___|Missing prefix: '_t'
+_ts_|
+ab_İ_|Missing prefix: '_t'
+xıǅ__|Missing prefix: '_t'
+I_tß|Missing prefix: '_t'
+### style _||ab|AllLower
+__test_ªtest_|Prefix '_' does not match expected prefix '_'
+_ª|
+_x_y1|
+_Bar|These words cannot contain upper case characters: Bar
+_HTTP|These words cannot contain upper case characters: HTTP
+_ab|
+__t|Prefix '_' does not match expected prefix '_'
+_ıım_|
+_x_y|
+___tx|Prefix '__' does not match expected prefix '_'
+ıªabª|Missing prefix: '_'
+_ǅ|These words cannot contain upper case characters: ǅ
+### style s_|__||PascalCase
+1ǅBar__|Missing prefix: 's_'
+AsyncT__é__|Missing prefix: 's_'
+s_𐐀__|
+s_I|Missing suffix: '__'
+s__|
+s___2a__|Prefix '_' does not match expected prefix 's_'
+s_foo1__|These words must begin with upper case characters: foo1
+ŉ|Missing prefix: 's_'
+I__|Missing prefix: 's_'
+s_ª__|
+s_____|Prefix '___' does not match expected prefix 's_'
+𐐀ab2a__|Missing prefix: 's_'
