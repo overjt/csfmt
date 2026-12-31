@@ -16929,3 +16929,1159 @@ fn code_style_tab_comment_gaps_inside_an_initializer_are_left_as_written() {
         "indent_style = tab\nend_of_line = crlf\ncsharp_style_expression_bodied_methods = false:warning",
     );
 }
+
+/// `csharp_space_around_declaration_statements = ignore`: a `{` (or `else`, `..`) that an option
+/// would join to the line before stays on its own line inside a declaration, as the join is a
+/// space operation (`ForceSpaces`) and `SuppressVariableDeclaration` suppresses spacing there. It
+/// keeps its column; an initializer's contents go one level past the line of `new`. Statements
+/// that are no declarations still join. Comments of a collection expression stay as written.
+/// Verified with `dotnet format whitespace` (SDK 10.0.401).
+#[test]
+fn declaration_statements_ignore_keeps_braces_no_option_puts_on_a_new_line() {
+    let mut options = test_options();
+    options.indent_size = 2;
+    options.space_around_declaration_statements = DeclarationStatementSpacing::Ignore;
+    options.new_line_before_open_brace = NewLineBeforeOpenBrace {
+        types: true,
+        methods: true,
+        properties: true,
+        ..NewLineBeforeOpenBrace::none()
+    };
+    assert_ws(
+        r#"class C
+{
+    P f = new P
+    {
+        A = 1,
+    };
+    event Action E = delegate
+      {
+          N();
+      };
+    static readonly HashSet<string> S =
+    [
+        // first
+        "a",
+    ];
+
+    void M()
+    {
+        var p = new P
+          {
+            A = 1,
+              B = new Q
+              {
+                  C = 2,
+              },
+          };
+        var b = new
+        {
+            X = 1,
+        };
+        Action l = () =>
+          {
+              if (x)
+              {
+                  N( 1,2 );
+              }
+              else
+              {
+                  p = new P
+                  {
+                      A = 1,
+                  };
+              }
+          };
+        var s = (x as A)?[1] switch
+        {
+            1 => 2,
+        };
+        var ok = p is
+          {
+              A: 1,
+          };
+        var r = a
+            ..
+            b;
+        p = new P
+        {
+            A = 1,
+        };
+        F(new P
+        {
+            A = 1,
+        });
+    }
+}
+"#,
+        r#"class C
+{
+  P f = new P
+    {
+    A = 1,
+  };
+  event Action E = delegate
+      {
+        N();
+      };
+  static readonly HashSet<string> S =
+    [
+        // first
+        "a",
+    ];
+
+  void M()
+  {
+    var p = new P
+          {
+      A = 1,
+      B = new Q
+              {
+        C = 2,
+      },
+    };
+    var b = new
+        {
+      X = 1,
+    };
+    Action l = () =>
+          {
+            if (x)
+              {
+              N( 1,2 );
+            }
+            else
+              {
+              p = new P
+                  {
+                A = 1,
+              };
+            }
+          };
+    var s = (x as A)?[1] switch
+        {
+          1 => 2,
+        };
+    var ok = p is
+          {
+            A: 1,
+          };
+    var r = a
+            ..
+            b;
+    p = new P {
+      A = 1,
+    };
+    F(new P {
+      A = 1,
+    });
+  }
+}
+"#,
+        &options,
+    );
+}
+
+/// The braces of a collection initializer whose `new` is on the first line of a switch expression
+/// arm stay where they are: the arm gets a line operation, so no anchor moved the line of `new`.
+/// An array's `{` still moves with its anchor, and only an `ArrayCreationExpression`'s `}` with it.
+/// Verified with `dotnet format whitespace` (SDK 10.0.401).
+#[test]
+fn collection_initializer_braces_in_a_switch_arm_stay() {
+    let mut options = test_options();
+    options.indent_size = 2;
+    options.indent_braces = true;
+    assert_ws(
+        r#"class C
+{
+    static T Tags(I c) => c switch
+    {
+        S s => new TagList
+        {
+            { A, 1 },
+        },
+        { A: 1 } => new List<int>()
+        {
+            1,
+        },
+        X => new[]
+        {
+            1,
+        },
+        Y => new int[]
+        {
+            1,
+        },
+        Z => stackalloc int[]
+        {
+            1,
+        },
+        W =>
+            new List<int>
+            {
+                1,
+            },
+        _ => new TagList()
+    };
+}
+"#,
+        r#"class C
+  {
+  static T Tags(I c) => c switch
+    {
+      S s => new TagList
+        {
+            { A, 1 },
+        },
+        { A: 1 } => new List<int>()
+        {
+            1,
+        },
+      X => new[]
+      {
+            1,
+        },
+      Y => new int[]
+      {
+            1,
+      },
+      Z => stackalloc int[]
+      {
+            1,
+        },
+      W =>
+          new List<int>
+          {
+                1,
+          },
+      _ => new TagList()
+      };
+  }
+"#,
+        &options,
+    );
+}
+
+/// What follows a closing delimiter on its line (`}, items:\n[`, `), new List<int>\n{`) is an
+/// indent block relative to that delimiter, and takes the shift `previousChangesMap` holds for it.
+/// Verified with `dotnet format whitespace` (SDK 10.0.401).
+#[test]
+fn constructs_after_a_shifted_closing_delimiter_take_its_shift() {
+    let mut options = test_options();
+    options.indent_size = 2;
+    assert_ws(
+        r#"class C
+{
+    void M()
+    {
+        Package(dir =>
+        {
+            N();
+        }, quests:
+        [
+            new Q(5001, 12,
+                [new O(0, 3)]),
+        ], items: [new I(1)]);
+    }
+
+    static readonly S s = new(
+        new Dictionary<uint, D>
+        {
+            [1] = new(1),
+        },
+        [
+            new T(1, 1),
+            new T(2, 2),
+        ],
+        c: 1);
+}
+"#,
+        r#"class C
+{
+  void M()
+  {
+    Package(dir =>
+    {
+      N();
+    }, quests:
+    [
+        new Q(5001, 12,
+                [new O(0, 3)]),
+    ], items: [new I(1)]);
+  }
+
+  static readonly S s = new(
+      new Dictionary<uint, D>
+      {
+        [1] = new(1),
+      },
+      [
+          new T(1, 1),
+            new T(2, 2),
+      ],
+      c: 1);
+}
+"#,
+        &options,
+    );
+}
+
+/// The same after each kind of closing delimiter, with `csharp_indent_braces`. (dotnet format is
+/// not idempotent here.)
+/// Verified with `dotnet format whitespace` (SDK 10.0.401).
+#[test]
+fn constructs_after_every_closing_delimiter_with_indented_braces() {
+    let mut options = test_options();
+    options.indent_size = 2;
+    options.indent_braces = true;
+    assert_ws_twice(
+        r#"class C
+{
+    void M()
+    {
+        F(d =>
+        {
+            N();
+        }, q:
+        [
+            1,
+        ]);
+        F(d =>
+        {
+            N();
+        }, new List<int>
+        {
+            1,
+        });
+        F(d =>
+        {
+            N();
+        }, new int[]
+        {
+            1,
+        });
+        F(d =>
+        {
+            N();
+        }, new[]
+        {
+            1,
+        });
+        F(d =>
+        {
+            N();
+        }, e =>
+        {
+            N();
+        });
+        F(delegate
+        {
+            N();
+        }, q:
+        [
+            1,
+        ]);
+        F(delegate
+        {
+            N();
+        }, e =>
+        {
+            N();
+        });
+        F(x switch
+        {
+            _ => 1,
+        }, q:
+        [
+            1,
+        ]);
+        F(x switch
+        {
+            _ => 1,
+        }, new List<int>
+        {
+            1,
+        });
+        F(x switch
+        {
+            _ => 1,
+        }, new[]
+        {
+            1,
+        });
+        F(new int[]
+        {
+            1,
+        }, q:
+        [
+            1,
+        ]);
+        F(new int[]
+        {
+            1,
+        }, new List<int>
+        {
+            1,
+        });
+        F(new int[]
+        {
+            1,
+        }, new int[]
+        {
+            1,
+        });
+        F(new int[]
+        {
+            1,
+        }, new[]
+        {
+            1,
+        });
+        F(new int[]
+        {
+            1,
+        }, e =>
+        {
+            N();
+        });
+        F(new[]
+        {
+            1,
+        }, q:
+        [
+            1,
+        ]);
+        F(new[]
+        {
+            1,
+        }, new List<int>
+        {
+            1,
+        });
+        F(new[]
+        {
+            1,
+        }, new[]
+        {
+            1,
+        });
+        F(G(
+            1
+        ), q:
+        [
+            1,
+        ]);
+        F(G(
+            1
+        ), new List<int>
+        {
+            1,
+        });
+        F(G(
+            1
+        ), new[]
+        {
+            1,
+        });
+        F([
+            1,
+        ], q:
+        [
+            1,
+        ]);
+        F([
+            1,
+        ], new List<int>
+        {
+            1,
+        });
+        F([
+            1,
+        ], new[]
+        {
+            1,
+        });
+    }
+}
+"#,
+        r#"class C
+  {
+  void M()
+    {
+    F(d =>
+    {
+      N();
+    }, q:
+    [
+        1,
+    ]);
+    F(d =>
+    {
+      N();
+    }, new List<int>
+    {
+            1,
+    });
+    F(d =>
+    {
+      N();
+    }, new int[]
+    {
+            1,
+    });
+    F(d =>
+    {
+      N();
+    }, new[]
+    {
+            1,
+    });
+    F(d =>
+    {
+      N();
+    }, e =>
+    {
+      N();
+    });
+    F(delegate
+    {
+      N();
+      }, q:
+    [
+        1,
+    ]);
+    F(delegate
+    {
+      N();
+      }, e =>
+          {
+      N();
+    });
+    F(x switch
+      {
+        _ => 1,
+        }, q:
+    [
+        1,
+        ]);
+    F(x switch
+      {
+        _ => 1,
+        }, new List<int>
+        {
+            1,
+        });
+    F(x switch
+      {
+        _ => 1,
+        }, new[]
+    {
+            1,
+        });
+    F(new int[]
+    {
+            1,
+    }, q:
+    [
+        1,
+    ]);
+    F(new int[]
+    {
+            1,
+    }, new List<int>
+    {
+            1,
+    });
+    F(new int[]
+    {
+            1,
+    }, new int[]
+    {
+            1,
+    });
+    F(new int[]
+    {
+            1,
+    }, new[]
+    {
+            1,
+    });
+    F(new int[]
+    {
+            1,
+    }, e =>
+    {
+      N();
+    });
+    F(new[]
+    {
+            1,
+        }, q:
+    [
+        1,
+        ]);
+    F(new[]
+    {
+            1,
+        }, new List<int>
+        {
+            1,
+        });
+    F(new[]
+    {
+            1,
+        }, new[]
+    {
+            1,
+        });
+    F(G(
+        1
+    ), q:
+    [
+        1,
+    ]);
+    F(G(
+        1
+    ), new List<int>
+    {
+            1,
+    });
+    F(G(
+        1
+    ), new[]
+    {
+            1,
+    });
+    F([
+        1,
+        ], q:
+    [
+        1,
+        ]);
+    F([
+        1,
+        ], new List<int>
+        {
+            1,
+        });
+    F([
+        1,
+        ], new[]
+    {
+            1,
+        });
+    }
+  }
+"#,
+        r#"class C
+  {
+  void M()
+    {
+    F(d =>
+    {
+      N();
+    }, q:
+    [
+        1,
+    ]);
+    F(d =>
+    {
+      N();
+    }, new List<int>
+    {
+            1,
+    });
+    F(d =>
+    {
+      N();
+    }, new int[]
+    {
+            1,
+    });
+    F(d =>
+    {
+      N();
+    }, new[]
+    {
+            1,
+    });
+    F(d =>
+    {
+      N();
+    }, e =>
+    {
+      N();
+    });
+    F(delegate
+    {
+      N();
+      }, q:
+    [
+        1,
+    ]);
+    F(delegate
+    {
+      N();
+      }, e =>
+          {
+            N();
+          });
+    F(x switch
+      {
+        _ => 1,
+        }, q:
+    [
+        1,
+        ]);
+    F(x switch
+      {
+        _ => 1,
+        }, new List<int>
+        {
+            1,
+        });
+    F(x switch
+      {
+        _ => 1,
+        }, new[]
+    {
+            1,
+        });
+    F(new int[]
+    {
+            1,
+    }, q:
+    [
+        1,
+    ]);
+    F(new int[]
+    {
+            1,
+    }, new List<int>
+    {
+            1,
+    });
+    F(new int[]
+    {
+            1,
+    }, new int[]
+    {
+            1,
+    });
+    F(new int[]
+    {
+            1,
+    }, new[]
+    {
+            1,
+    });
+    F(new int[]
+    {
+            1,
+    }, e =>
+    {
+      N();
+    });
+    F(new[]
+    {
+            1,
+        }, q:
+    [
+        1,
+        ]);
+    F(new[]
+    {
+            1,
+        }, new List<int>
+        {
+            1,
+        });
+    F(new[]
+    {
+            1,
+        }, new[]
+    {
+            1,
+        });
+    F(G(
+        1
+    ), q:
+    [
+        1,
+    ]);
+    F(G(
+        1
+    ), new List<int>
+    {
+            1,
+    });
+    F(G(
+        1
+    ), new[]
+    {
+            1,
+    });
+    F([
+        1,
+        ], q:
+    [
+        1,
+        ]);
+    F([
+        1,
+        ], new List<int>
+        {
+            1,
+        });
+    F([
+        1,
+        ], new[]
+    {
+            1,
+        });
+    }
+  }
+"#,
+        &options,
+    );
+}
+
+/// The members of an initializer whose `{` was joined to a continuation line (`: new P(3) {`) are
+/// placed from the original column of that line and then shifted with the lambda body around it,
+/// like the `}`, not with the anchor delta of the line. (dotnet format is not idempotent here.)
+/// Verified with `dotnet format whitespace` (SDK 10.0.401).
+#[test]
+fn joined_initializer_contents_in_a_moved_lambda_body() {
+    let mut options = test_options();
+    options.indent_size = 8;
+    options.new_line_before_open_brace = NewLineBeforeOpenBrace {
+        control_blocks: true,
+        lambdas: true,
+        ..NewLineBeforeOpenBrace::none()
+    };
+    assert_ws_twice(
+        r#"class C
+{
+    void M()
+    {
+        // stmt
+        return r == 1
+            ? new P(2)
+            : new P(3)
+            {
+                A = 1,
+            };
+        // lam
+        F(d =>
+        {
+            return r == 1
+                ? new P(2)
+                : new P(3)
+                {
+                    A = 1,
+                };
+        });
+        // lamcoll
+        F(d =>
+        {
+            return r == 1
+                ? new P(2)
+                : new
+                {
+                    A = 1,
+                };
+        });
+        // lam2
+        F(d =>
+            {
+                return r == 1
+                    ? new P(2)
+                    : new P(3)
+                    {
+                        A = 1,
+                    };
+            });
+        // with
+        F(d =>
+            {
+                return r == 1
+                    ? new P(2)
+                    : p with
+                    {
+                        A = 1,
+                    };
+            });
+        // sw
+        F(d =>
+            {
+                return r == 1
+                    ? new P(2)
+                    : p switch
+                    {
+                        1 => 1,
+                    };
+            });
+        // chain
+        x
+            .F(d => new P
+            {
+                A = 1,
+            })
+            .G(d =>
+            {
+                N(d
+                    .F(d => new P
+                    {
+                        A = 1,
+                    }));
+            });
+    }
+}
+"#,
+        r#"class C {
+        void M() {
+                // stmt
+                return r == 1
+                    ? new P(2)
+                    : new P(3) {
+                            A = 1,
+                    };
+                // lam
+                F(d =>
+                {
+                        return r == 1
+                    ? new P(2)
+                    : new P(3) {
+                                A = 1,
+                        };
+                });
+                // lamcoll
+                F(d =>
+                {
+                        return r == 1
+                    ? new P(2)
+                    : new {
+                                A = 1,
+                        };
+                });
+                // lam2
+                F(d =>
+                    {
+                            return r == 1
+                        ? new P(2)
+                        : new P(3) {
+                                    A = 1,
+                            };
+                    });
+                // with
+                F(d =>
+                    {
+                            return r == 1
+                        ? new P(2)
+                        : p with {
+                                    A = 1,
+                            };
+                    });
+                // sw
+                F(d =>
+                    {
+                            return r == 1
+                        ? new P(2)
+                        : p switch {
+                                    1 => 1,
+                            };
+                    });
+                // chain
+                x
+                    .F(d => new P {
+                            A = 1,
+                    })
+                    .G(d =>
+                    {
+                            N(d
+                        .F(d => new P {
+                                    A = 1,
+                            }));
+                    });
+        }
+}
+"#,
+        r#"class C {
+        void M() {
+                // stmt
+                return r == 1
+                    ? new P(2)
+                    : new P(3) {
+                            A = 1,
+                    };
+                // lam
+                F(d =>
+                {
+                        return r == 1
+                    ? new P(2)
+                    : new P(3) {
+                            A = 1,
+                    };
+                });
+                // lamcoll
+                F(d =>
+                {
+                        return r == 1
+                    ? new P(2)
+                    : new {
+                            A = 1,
+                    };
+                });
+                // lam2
+                F(d =>
+                    {
+                            return r == 1
+                        ? new P(2)
+                        : new P(3) {
+                                A = 1,
+                        };
+                    });
+                // with
+                F(d =>
+                    {
+                            return r == 1
+                        ? new P(2)
+                        : p with {
+                                A = 1,
+                        };
+                    });
+                // sw
+                F(d =>
+                    {
+                            return r == 1
+                        ? new P(2)
+                        : p switch {
+                                1 => 1,
+                        };
+                    });
+                // chain
+                x
+                    .F(d => new P {
+                            A = 1,
+                    })
+                    .G(d =>
+                    {
+                            N(d
+                        .F(d => new P {
+                                A = 1,
+                        }));
+                    });
+        }
+}
+"#,
+        &options,
+    );
+}
+
+/// Roslyn never breaks lines between the `=` and the `}` of a member's or declaration's own
+/// initializer (`IsInitializerForArrayOrCollectionCreationExpression`), whatever
+/// `csharp_preserve_single_line_blocks` says (issue #13, `Converters = { new J() }`).
+#[test]
+fn assigned_initializers_are_never_wrapped() {
+    let source = r#"class C
+{
+    static readonly S Options = new()
+    {
+        WriteIndented = true,
+        Converters = { new J() }, Map = { ["a"] = { 1, 2 } }, Nested = { A = 1, B = { 3 } }, None = { },
+        Actions = { () => { F(); G(); }, delegate { F(); } },
+        Split = { 1,
+            2, 3 },
+    };
+    S copy = p with
+    {
+        Inner = new() { L = { 1, 2 } },
+    };
+    int[] Items { get; } = { 1, 2 };
+    void M()
+    {
+        F(new()
+        {
+            L = { 1, 2 },
+        }, new() { L = { 1 } });
+    }
+}
+"#;
+    let mut options = test_options();
+    options.preserve_single_line_blocks = false;
+    assert_ws(
+        source,
+        r#"class C
+{
+    static readonly S Options = new()
+    {
+        WriteIndented = true,
+        Converters = { new J() },
+        Map = { ["a"] = { 1, 2 } },
+        Nested = { A = 1, B = { 3 } },
+        None = { },
+        Actions = { () => { F(); G(); }, delegate { F(); } },
+        Split = { 1,
+            2, 3 },
+    };
+    S copy = p with
+    {
+        Inner = new()
+        {
+            L = { 1, 2 }
+        },
+    };
+    int[] Items { get; } = { 1, 2 };
+    void M()
+    {
+        F(new()
+        {
+            L = { 1, 2 },
+        }, new()
+        {
+            L = { 1 }
+        });
+    }
+}
+"#,
+        &options,
+    );
+    options.new_line_before_open_brace = NewLineBeforeOpenBrace {
+        types: true,
+        methods: true,
+        properties: true,
+        ..NewLineBeforeOpenBrace::none()
+    };
+    assert_ws(
+        source,
+        r#"class C
+{
+    static readonly S Options = new() {
+        WriteIndented = true,
+        Converters = { new J() },
+        Map = { ["a"] = { 1, 2 } },
+        Nested = { A = 1, B = { 3 } },
+        None = { },
+        Actions = { () => { F(); G(); }, delegate { F(); } },
+        Split = { 1,
+            2, 3 },
+    };
+    S copy = p with {
+        Inner = new() {
+            L = { 1, 2 }
+        },
+    };
+    int[] Items { get; } = { 1, 2 };
+    void M()
+    {
+        F(new() {
+            L = { 1, 2 },
+        }, new() {
+            L = { 1 }
+        });
+    }
+}
+"#,
+        &options,
+    );
+}
