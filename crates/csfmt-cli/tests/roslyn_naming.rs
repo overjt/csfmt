@@ -66,11 +66,12 @@ fn run(cases: &BTreeMap<String, BTreeMap<String, String>>, dir: &Path) -> BTreeM
     let text = String::from_utf8(output.stdout).unwrap() + &String::from_utf8(output.stderr).unwrap();
     assert_eq!(output.status.code(), Some(2), "{text}");
     let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let root = format!("{}/", dir.display());
+    // Windows writes the same folder in several ways; its name is unique.
+    let root = format!("{}/", dir.file_name().unwrap().to_string_lossy());
     for line in text.lines().filter(|l| l.contains(" IDE1006: ")) {
         // path(line,column): severity IDE1006: message [project]
         let line = line.replace('\\', "/");
-        let line = line.strip_prefix(root.replace('\\', "/").as_str()).unwrap_or(&line);
+        let line = line.split_once(&root).unwrap().1;
         let (location, rest) = line.split_once("): ").unwrap();
         let (path, position) = location.rsplit_once('(').unwrap();
         let (case, file) = path.split_once('/').unwrap();
@@ -94,7 +95,6 @@ fn naming_diagnostics_match_dotnet_format() {
         .collect();
     let dir = std::env::temp_dir().join(format!("csfmt_roslyn_naming_{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
-    let dir = dir.canonicalize().unwrap();
     let found = run(&cases, &dir);
     let _ = fs::remove_dir_all(&dir);
 
