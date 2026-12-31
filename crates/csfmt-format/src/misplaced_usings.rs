@@ -23,15 +23,16 @@
 //! names): a name a using binds inside `namespace A.B` (`A.B.X`, then `A.X`, then `X`)
 //! is qualified when moved out, and a name that would bind to something else inside the
 //! namespace gets `global::` when moved in. csfmt knows the namespaces and types the file
-//! itself declares (other files and referenced assemblies are not seen). Moving out, a name
-//! csfmt can neither find in the file nor tell is global (`using Internal;` for
-//! `N.Internal` declared in another file) may stop resolving: the file's usings stay.
+//! itself declares. Moving out, a name csfmt can neither find in the file nor tell is global
+//! (`using Internal;` for `N.Internal` declared in another file) is looked up in what the
+//! project declares and references ([`FormatOptions::project_names`]); when that is not known
+//! or does not settle it, the name may stop resolving: the file's usings stay.
 //!
 //! The moved directives carry `Formatter.Annotation`: the cleanup formats them, from the
 //! token before the first one to the token after each one. Nothing else is formatted, and no
 //! trivia is elastic.
 
-use csfmt_config::{FormatOptions, UsingDirectivePlacement};
+use csfmt_config::{FormatOptions, NameBinding, ProjectNames, UsingDirectivePlacement};
 use std::collections::HashSet;
 
 use csfmt_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, SyntaxTrivia};
@@ -49,7 +50,7 @@ pub(crate) fn move_misplaced_usings(source: &str, options: &FormatOptions) -> Op
         return None;
     }
     let root = parse.syntax();
-    let mut doc = Doc::new(source, root)?;
+    let mut doc = Doc::new(source, root, options.project_names.as_deref())?;
     match options.using_directive_placement {
         UsingDirectivePlacement::Preserve => return None,
         UsingDirectivePlacement::OutsideNamespace => doc.move_outside(false)?,
@@ -69,6 +70,53 @@ pub(crate) fn move_misplaced_usings(source: &str, options: &FormatOptions) -> Op
         range.1 = starts.get(next).map_or(text.len() + 1, |&s| s + 1);
     }
     Some((text, ranges))
+}
+
+/// Whether IDE0065 would move usings of `source` out of a namespace but for a name the file does
+/// not explain, so that it needs [`FormatOptions::project_names`].
+pub(crate) fn needs_project_names(source: &str, options: &FormatOptions) -> bool {
+    let ignoring_aliases = match options.using_directive_placement {
+        UsingDirectivePlacement::OutsideNamespace => false,
+        UsingDirectivePlacement::OutsideNamespaceIgnoringAliases => true,
+        UsingDirectivePlacement::Preserve | UsingDirectivePlacement::InsideNamespace => return false,
+    };
+    if options.is_rule_disabled("IDE0065", Some("csharp_using_directive_placement"))
+        || !source.find("namespace").is_some_and(|at| source[at..].contains("using"))
+    {
+        return false;
+    }
+    let parse = parse_source(source, options);
+    if !parse.ok() {
+        return false;
+    }
+    let Some(mut doc) = Doc::new(source, parse.syntax(), None) else {
+        return false;
+    };
+    let collected = doc.take_usings_from_namespaces(ignoring_aliases);
+    collected.iter().any(|(u, from)| !doc.resolves_outside(u, from))
+}
+
+/// Adds the namespaces and namespace-level types `source` declares to `names`: as the project's
+/// own, or as those of a referenced project. `None` when the source has syntax errors.
+pub(crate) fn add_declared_names(source: &str, options: &FormatOptions, own: bool, names: &mut ProjectNames) -> Option<()> {
+    let parse = parse_source(source, options);
+    if !parse.ok() {
+        return None;
+    }
+    visit_declarations(parse.syntax(), "", &mut |name, node| {
+        let visible = node.is_none_or(|node| {
+            let has = |text: &str| node.child_tokens().any(|t| t.text == text);
+            let generic = node.child_nodes().any(|n| n.kind() == SyntaxKind::TypeParameterList);
+            !generic && if own { !has("file") } else { has("public") }
+        });
+        let set = match (visible, own) {
+            (false, _) => &mut names.uncertain,
+            (true, true) => &mut names.own,
+            (true, false) => &mut names.referenced,
+        };
+        set.insert(name);
+    });
+    Some(())
 }
 
 fn is_namespace(node: &SyntaxNode) -> bool {
@@ -135,16 +183,22 @@ struct Doc<'a> {
     /// using (bound at the top level), the root of each top-level namespace declaration,
     /// and `System` and `Microsoft`, which the BCL declares in every compilation.
     global_roots: HashSet<String>,
+    /// What the project declares and references.
+    project: Option<&'a ProjectNames>,
 }
 
 impl<'a> Doc<'a> {
-    fn new(src: &'a str, root: &'a SyntaxNode) -> Option<Self> {
+    fn new(src: &'a str, root: &'a SyntaxNode, project: Option<&'a ProjectNames>) -> Option<Self> {
         let first = root.tokens().next()?;
         let kinds: Vec<SyntaxKind> = first.leading_trivia.iter().map(|t| t.kind).collect();
         let count = crate::organize_imports::match_file_banner(&kinds, 0).unwrap_or(0);
         let banner_end = if count == 0 { 0 } else { first.leading_trivia[count - 1].range.end };
         let mut declared = HashSet::new();
-        collect_declared(root, "", &mut declared);
+        visit_declarations(root, "", &mut |name, node| {
+            if node.is_none() || name.contains('.') {
+                declared.insert(name);
+            }
+        });
         let mut global_roots: HashSet<String> = ["System", "Microsoft"].map(str::to_string).into();
         for u in usings(root) {
             let tokens: Vec<&SyntaxToken> = u.tokens().collect();
@@ -156,22 +210,38 @@ impl<'a> Doc<'a> {
             let name = namespace_name(ns);
             global_roots.insert(name.split('.').next().unwrap_or_default().to_string());
         }
-        Some(Doc { src, root, banner_end, edits: Vec::new(), declared, global_roots })
+        Some(Doc { src, root, banner_end, edits: Vec::new(), declared, global_roots, project })
+    }
+
+    /// What `name`, used inside namespace `from`, binds to.
+    fn bind(&self, name: &str, from: &str) -> NameBinding {
+        let binding = match self.project {
+            Some(project) => project.bind(name, from),
+            None => prefixes(from)
+                .find(|p| self.declared.contains(&format!("{p}.{name}")))
+                .map_or(NameBinding::Unknown, |p| NameBinding::Within(p.to_string())),
+        };
+        let uncertain = |p: &str| self.project.is_some_and(|project| {
+            let full = format!("{p}.{name}");
+            project.uncertain.contains(&full) || project.referenced.contains(&full)
+        });
+        if binding == NameBinding::Unknown && self.global_roots.contains(name) && !prefixes(from).any(uncertain) {
+            return NameBinding::Global;
+        }
+        binding
     }
 
     /// Whether csfmt can tell what each name of `using` binds to once it is moved out of
-    /// namespace `from`: the first identifier is declared under a prefix of `from` in this
-    /// file (and gets qualified) or is a global name; every other name that starts in the
-    /// target (generic arguments, tuple elements) is a global name not declared under a
-    /// prefix. Anything else may be declared in another file or assembly under the
-    /// namespace (`using Internal;` inside `namespace FluentValidation`), or bind through
-    /// the compilation unit's usings (an alias' `List<int>`), and Roslyn would write it
-    /// another way, which csfmt cannot know.
+    /// namespace `from`: the first identifier is declared under a prefix of `from` (and gets
+    /// qualified) or is a global name; every other name that starts in the target (generic
+    /// arguments, tuple elements) is a global name not declared under a prefix. Anything else
+    /// may be declared under the namespace where csfmt does not see it (`using Internal;`
+    /// inside `namespace FluentValidation`), or bind through the compilation unit's usings (an
+    /// alias' `List<int>`), and Roslyn would write it another way, which csfmt cannot know.
     fn resolves_outside(&self, using: &SyntaxNode, from: &str) -> bool {
         let tokens: Vec<&SyntaxToken> = using.tokens().collect();
         let Some(start) = name_start(&tokens) else { return true };
         let head = name_head(&tokens);
-        let under_prefix = |name: &str| prefixes(from).any(|p| self.declared.contains(&format!("{p}.{name}")));
         tokens.iter().enumerate().skip(start).all(|(i, t)| {
             let starts_name = t.kind == SyntaxKind::Identifier
                 && !matches!(tokens[i - 1].text.as_str(), "." | "::")
@@ -179,10 +249,11 @@ impl<'a> Doc<'a> {
             if !starts_name {
                 return true;
             }
-            if under_prefix(&t.text) {
-                return head == Some(i);
+            match self.bind(&t.text, from) {
+                NameBinding::Within(_) => head == Some(i),
+                NameBinding::Global => true,
+                NameBinding::Unknown => false,
             }
-            self.global_roots.contains(&t.text)
         })
     }
 
@@ -199,9 +270,10 @@ impl<'a> Doc<'a> {
         if let Some(i) = name_head(&tokens) {
             let head = &tokens[i];
             let replacement = match (from, into) {
-                (Some(from), _) => prefixes(from)
-                    .find(|p| self.declared.contains(&format!("{p}.{}", head.text)))
-                    .map(|p| format!("{p}.{}", head.text)),
+                (Some(from), _) => match self.bind(&head.text, from) {
+                    NameBinding::Within(p) => Some(format!("{p}.{}", head.text)),
+                    NameBinding::Global | NameBinding::Unknown => None,
+                },
                 (_, Some(into)) => prefixes(into)
                     .any(|p| self.declared.contains(&format!("{p}.{}", head.text)))
                     .then(|| format!("global::{}", head.text)),
@@ -262,14 +334,19 @@ impl<'a> Doc<'a> {
         member.range().start.max(if member.range().start == 0 { self.banner_end } else { 0 })
     }
 
+    /// Removes the usings of every namespace; returns them, each with its namespace.
+    fn take_usings_from_namespaces(&mut self, ignoring_aliases: bool) -> Vec<(&'a SyntaxNode, String)> {
+        let mut collected = Vec::new();
+        for ns in self.root.child_nodes().filter(|n| is_namespace(n)) {
+            self.remove_usings_from_namespace(ns, "", ignoring_aliases, &mut collected);
+        }
+        collected
+    }
+
     /// `MoveUsingsOutsideNamespaces`; with `ignoring_aliases`, the using aliases stay.
     fn move_outside(&mut self, ignoring_aliases: bool) -> Option<()> {
         let root = self.root;
-        let namespaces: Vec<&SyntaxNode> = root.child_nodes().filter(|n| is_namespace(n)).collect();
-        let mut collected: Vec<(&SyntaxNode, String)> = Vec::new();
-        for ns in &namespaces {
-            self.remove_usings_from_namespace(ns, "", ignoring_aliases, &mut collected);
-        }
+        let collected = self.take_usings_from_namespaces(ignoring_aliases);
         if collected.is_empty() {
             return None;
         }
@@ -497,18 +574,18 @@ fn prefixes(name: &str) -> impl Iterator<Item = &str> {
     std::iter::successors(Some(name), |n| n.rfind('.').map(|i| &n[..i])).filter(|n| !n.is_empty())
 }
 
-/// The namespaces the file declares (each with its prefixes) and the types declared
-/// directly in a namespace, by full name.
-fn collect_declared(container: &SyntaxNode, outer: &str, out: &mut HashSet<String>) {
+/// Calls `visit` with the full name of each namespace the file declares (and its prefixes), and
+/// with that of each type outside other types and its declaration.
+fn visit_declarations(container: &SyntaxNode, outer: &str, visit: &mut impl FnMut(String, Option<&SyntaxNode>)) {
     for node in container.child_nodes() {
         if is_namespace(node) {
             let name = join_name(outer, &namespace_name(node));
-            out.extend(prefixes(&name).map(str::to_string));
-            collect_declared(node, &name, out);
-        } else if !outer.is_empty()
-            && let Some(name) = declared_type_name(node)
-        {
-            out.insert(format!("{outer}.{name}"));
+            for prefix in prefixes(&name) {
+                visit(prefix.to_string(), None);
+            }
+            visit_declarations(node, &name, visit);
+        } else if let Some(name) = declared_type_name(node) {
+            visit(join_name(outer, name), Some(node));
         }
     }
 }
