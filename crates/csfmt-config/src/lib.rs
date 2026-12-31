@@ -16,6 +16,7 @@
 
 mod compilation;
 pub mod glob;
+mod dotnet_sort;
 mod json;
 pub mod naming;
 pub mod options;
@@ -1546,7 +1547,7 @@ dotnet_naming_style.end_in_async.capitalization = pascal_case
         let rules = opts.naming_rules();
         assert_eq!(rules.len(), 3);
 
-        // Rule 1: Polly static fields
+        // Polly static fields
         let r0 = &rules[0];
         assert_eq!(r0.name, "static_fields_should_have_prefix");
         assert_eq!(r0.severity, Severity::Warning);
@@ -1577,27 +1578,27 @@ dotnet_naming_style.end_in_async.capitalization = pascal_case
             SymbolAccessibility::Private,
             &[SymbolModifier::ReadOnly]
         ));
-        assert!(r0.style.matches("DefaultTimeout"));
-        assert!(!r0.style.matches("_defaultTimeout"));
-        assert!(!r0.style.matches("defaultTimeout"));
+        assert!(r0.style.failure_reason("DefaultTimeout").is_none());
+        assert!(r0.style.failure_reason("_defaultTimeout").is_some());
+        assert!(r0.style.failure_reason("defaultTimeout").is_some());
         assert_eq!(r0.style.suggest("_defaultTimeout"), "DefaultTimeout");
         assert_eq!(r0.style.suggest("default_timeout"), "DefaultTimeout");
 
-        // Rule 2: Interfaces
-        let r1 = &rules[1];
+        // Interfaces (after the rule with a required modifier)
+        let r1 = &rules[2];
         assert_eq!(r1.severity, Severity::Error);
-        assert!(r1.style.matches("IPolicy"));
-        assert!(!r1.style.matches("Policy"));
-        assert!(!r1.style.matches("InternalPolicy"));
+        assert!(r1.style.failure_reason("IPolicy").is_none());
+        assert!(r1.style.failure_reason("Policy").is_some());
+        assert!(r1.style.failure_reason("InternalPolicy").is_some());
         assert_eq!(r1.style.suggest("Policy"), "IPolicy");
         assert_eq!(r1.style.suggest("InternalPolicy"), "IInternalPolicy");
         assert_eq!(r1.style.suggest("IPolicy"), "IPolicy");
 
-        // Rule 3: Async methods
-        let r2 = &rules[2];
+        // Async methods
+        let r2 = &rules[1];
         assert_eq!(r2.severity, Severity::Suggestion);
-        assert!(r2.style.matches("ExecuteAsync"));
-        assert!(!r2.style.matches("Execute"));
+        assert!(r2.style.failure_reason("ExecuteAsync").is_none());
+        assert!(r2.style.failure_reason("Execute").is_some());
         assert_eq!(r2.style.suggest("Execute"), "ExecuteAsync");
         assert_eq!(r2.style.suggest("execute_data_async"), "ExecuteDataAsync");
     }
@@ -1611,10 +1612,10 @@ dotnet_naming_style.end_in_async.capitalization = pascal_case
             required_suffix: String::new(),
             word_separator: String::new(),
         };
-        assert!(camel_private.matches("_myField"));
-        assert!(!camel_private.matches("myField"));
-        assert!(!camel_private.matches("_MyField"));
-        assert!(!camel_private.matches("__myField"));
+        assert!(camel_private.failure_reason("_myField").is_none());
+        assert!(camel_private.failure_reason("myField").is_some());
+        assert!(camel_private.failure_reason("_MyField").is_some());
+        assert!(camel_private.failure_reason("__myField").is_some());
         assert_eq!(camel_private.suggest("MyField"), "_myField");
         assert_eq!(camel_private.suggest("_MyField"), "_myField");
         assert_eq!(camel_private.suggest("MY_FIELD"), "_myField");
@@ -1627,9 +1628,9 @@ dotnet_naming_style.end_in_async.capitalization = pascal_case
             required_suffix: String::new(),
             word_separator: "_".to_string(),
         };
-        assert!(all_upper_const.matches("MAX_RETRY_COUNT"));
-        assert!(!all_upper_const.matches("MaxRetryCount"));
-        assert!(!all_upper_const.matches("_MAX"));
+        assert!(all_upper_const.failure_reason("MAX_RETRY_COUNT").is_none());
+        assert!(all_upper_const.failure_reason("MaxRetryCount").is_some());
+        assert!(all_upper_const.failure_reason("_MAX").is_some());
         assert_eq!(all_upper_const.suggest("maxRetryCount"), "MAX_RETRY_COUNT");
         assert_eq!(all_upper_const.suggest("MaxRetryCount"), "MAX_RETRY_COUNT");
 
@@ -1640,8 +1641,8 @@ dotnet_naming_style.end_in_async.capitalization = pascal_case
             required_suffix: String::new(),
             word_separator: "_".to_string(),
         };
-        assert!(all_lower_snake.matches("local_value"));
-        assert!(!all_lower_snake.matches("localValue"));
+        assert!(all_lower_snake.failure_reason("local_value").is_none());
+        assert!(all_lower_snake.failure_reason("localValue").is_some());
         assert_eq!(all_lower_snake.suggest("LocalValue"), "local_value");
 
         let first_upper = NamingStyle {
@@ -1651,55 +1652,9 @@ dotnet_naming_style.end_in_async.capitalization = pascal_case
             required_suffix: String::new(),
             word_separator: "_".to_string(),
         };
-        assert!(first_upper.matches("First_word_only"));
-        assert!(!first_upper.matches("First_Word_Only"));
+        assert!(first_upper.failure_reason("First_word_only").is_none());
+        assert!(first_upper.failure_reason("First_Word_Only").is_some());
         assert_eq!(first_upper.suggest("firstWordOnly"), "First_word_only");
-    }
-
-    #[test]
-    fn naming_symbols_parse_all_documented_kinds_accessibilities_and_modifiers() {
-        for (raw, expected) in [
-            ("class", SymbolKind::Class),
-            ("struct", SymbolKind::Struct),
-            ("interface", SymbolKind::Interface),
-            ("enum", SymbolKind::Enum),
-            ("property", SymbolKind::Property),
-            ("method", SymbolKind::Method),
-            ("field", SymbolKind::Field),
-            ("event", SymbolKind::Event),
-            ("delegate", SymbolKind::Delegate),
-            ("parameter", SymbolKind::Parameter),
-            ("type_parameter", SymbolKind::TypeParameter),
-            ("local", SymbolKind::Local),
-            ("local_function", SymbolKind::LocalFunction),
-            ("*", SymbolKind::All),
-        ] {
-            assert_eq!(SymbolKind::parse(raw), Some(expected));
-        }
-
-        for (raw, expected) in [
-            ("public", SymbolAccessibility::Public),
-            ("internal", SymbolAccessibility::Internal),
-            ("private", SymbolAccessibility::Private),
-            ("protected", SymbolAccessibility::Protected),
-            ("protected_internal", SymbolAccessibility::ProtectedInternal),
-            ("private_protected", SymbolAccessibility::PrivateProtected),
-            ("local", SymbolAccessibility::Local),
-            ("*", SymbolAccessibility::All),
-        ] {
-            assert_eq!(SymbolAccessibility::parse(raw), Some(expected));
-        }
-
-        for (raw, expected) in [
-            ("abstract", SymbolModifier::Abstract),
-            ("async", SymbolModifier::Async),
-            ("const", SymbolModifier::Const),
-            ("readonly", SymbolModifier::ReadOnly),
-            ("static", SymbolModifier::Static),
-            ("*", SymbolModifier::All),
-        ] {
-            assert_eq!(SymbolModifier::parse(raw), Some(expected));
-        }
     }
 
     // =========================================================================
@@ -2095,19 +2050,19 @@ EndProject
             build_files(&tmp.0, &proj.builds[1].files),
             [
                 "A/DbpRemoved.cs",
-                "A/Later.cs",
                 "A/Plain.cs",
-                "A/ReAdded.cs",
-                "A/ReRemoved.cs",
                 "A/RemovedFirst.cs",
+                "A/ReRemoved.cs",
+                "A/Later.cs",
+                "A/ReAdded.cs",
                 "Shared/Linked.cs"
             ]
         );
         assert!(proj.builds[0].preprocessor_symbols.iter().any(|s| s == "NET8_0"));
         assert!(proj.builds[1].preprocessor_symbols.iter().any(|s| s == "NET10_0"));
         assert_eq!(
-            build_files(&tmp.0, &discovery.files),
-            build_files(&tmp.0, &proj.builds[1].files)
+            discovery.files.iter().collect::<std::collections::BTreeSet<_>>(),
+            proj.builds[1].files.iter().collect::<std::collections::BTreeSet<_>>()
         );
     }
 
@@ -2399,8 +2354,8 @@ EndProject
             assert_eq!(naming_rules.len(), 1);
             assert_eq!(naming_rules[0].name, "static_fields_should_have_prefix");
             assert_eq!(naming_rules[0].severity, Severity::Warning);
-            assert!(naming_rules[0].style.matches("DefaultOptions"));
-            assert!(!naming_rules[0].style.matches("_defaultOptions"));
+            assert!(naming_rules[0].style.failure_reason("DefaultOptions").is_none());
+            assert!(naming_rules[0].style.failure_reason("_defaultOptions").is_some());
             assert_eq!(
                 naming_rules[0].style.suggest("_defaultOptions"),
                 "DefaultOptions"

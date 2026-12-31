@@ -86,7 +86,11 @@ flowchart LR
      for `--report` and `--verify-no-changes`.
    - Razor: formats `@code`/`@functions` blocks and keeps the markup byte for byte.
 4. **`csfmt-lint`** — 15 syntactic rules (`CSL001`–`CSL015`) with suppressions and fixes, and the
-   `dotnet_naming_rule.*` engine (`IDE1006`) with safe file-local renames. Fixes are never
+   `dotnet_naming_rule.*` engine (`IDE1006`) with safe file-local renames. `naming.rs` walks the
+   declarations of a file; only when a name breaks a rule does it ask `NamingWorkspace` for the
+   rest of the project (other parts of a type, interfaces, `GlobalSuppressions.cs`), which
+   `csfmt-cli/src/naming_projects.rs` indexes on demand from the build's files, the referenced
+   projects and the restored assemblies. Fixes are never
    applied to files with syntax errors; fixes that change behavior (`CSL006`) are offered only
    as editor code actions.
 5. **`csfmt-metadata`** — PE32/PE32+ ECMA-335 reader for referenced assemblies.

@@ -666,6 +666,22 @@ impl FormatOptions {
         self.severities.get(&key).copied()
     }
 
+    /// The severity `dotnet_diagnostic.<RULE>.severity` or, without it,
+    /// `dotnet_analyzer_diagnostic` sets for a code-style rule.
+    pub fn configured_severity(&self, rule_id: &str) -> Option<Severity> {
+        self.diagnostic_severity(rule_id)
+            .or_else(|| self.severities.get("dotnet_analyzer_diagnostic.category-style.severity").copied())
+            .or_else(|| self.severities.get("dotnet_analyzer_diagnostic.severity").copied())
+    }
+
+    /// `--diagnostics`, `--exclude-diagnostics` or `<NoWarn>` leave the rule out.
+    pub fn is_diagnostic_filtered_out(&self, rule_id: &str) -> bool {
+        let named = |ids: &[String]| ids.iter().any(|id| id.eq_ignore_ascii_case(rule_id));
+        (!self.fix_only_diagnostics.is_empty() && !named(&self.fix_only_diagnostics))
+            || named(&self.fix_excluded_diagnostics)
+            || named(&self.suppressed_diagnostics)
+    }
+
     /// Resolves the effective severity of a code-style rule the same way Roslyn does:
     ///
     /// 1. `dotnet_diagnostic.<RULE>.severity`
@@ -700,20 +716,7 @@ impl FormatOptions {
     /// `dotnet format style --severity <info|warn|error>`. A severity of `none` always
     /// disables the rule.
     pub fn is_rule_disabled(&self, rule_id: &str, option_key: Option<&str>) -> bool {
-        if !self.fix_only_diagnostics.is_empty()
-            && !self
-                .fix_only_diagnostics
-                .iter()
-                .any(|id| id.eq_ignore_ascii_case(rule_id))
-        {
-            return true;
-        }
-        if self
-            .fix_excluded_diagnostics
-            .iter()
-            .chain(&self.suppressed_diagnostics)
-            .any(|id| id.eq_ignore_ascii_case(rule_id))
-        {
+        if self.is_diagnostic_filtered_out(rule_id) {
             return true;
         }
         let effective = self.effective_rule_severity(rule_id, option_key);
@@ -869,8 +872,8 @@ impl FormatOptions {
         o
     }
 
-    /// Assembles all resolved `dotnet_naming_rule.*` rules in definition order
-    /// by joining each rule with its symbol specification and naming style.
+    /// The `dotnet_naming_rule.*` rules in the order Roslyn evaluates them; its default rules
+    /// when none is configured.
     pub fn naming_rules(&self) -> Vec<NamingRule> {
         self.naming.resolve_rules()
     }
@@ -886,7 +889,7 @@ impl FormatOptions {
             || key.starts_with("dotnet_naming_symbols.")
             || key.starts_with("dotnet_naming_style.")
         {
-            let _ = self.naming.apply_property(&key, value);
+            self.naming.apply_property(&key, value);
             return;
         }
 

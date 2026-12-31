@@ -2148,3 +2148,43 @@ fn ide0005_keeps_usings_of_implicitly_called_extension_methods() {
         assert_eq!(fs::read_to_string(&file).unwrap(), source, "{statement}");
     }
 }
+
+/// The members of an interface decide whether IDE1006 looks at a public member: one in the .NET
+/// reference assemblies, and one in a referenced project under its own `#if` symbols.
+#[test]
+fn ide1006_reads_the_interfaces_of_the_project_references() {
+    let Some(tfm) = framework_with_aspnetcore_pack() else {
+        return;
+    };
+    let dir = TempDir::new("ide1006_interfaces");
+    dir.write(
+        ".editorconfig",
+        "root = true\n[*.cs]\n\
+         dotnet_naming_rule.r.severity = warning\ndotnet_naming_rule.r.symbols = s\ndotnet_naming_rule.r.style = t\n\
+         dotnet_naming_symbols.s.applicable_kinds = method\ndotnet_naming_style.t.capitalization = all_lower\n",
+    );
+    dir.write("Lib/Lib.csproj", &sdk_project("Microsoft.NET.Sdk", &tfm, ""));
+    dir.write("Lib/I.cs", "#if NET\npublic interface IThing { void One(int a); }\n#endif\n");
+    dir.write(
+        "App/App.csproj",
+        &sdk_project("Microsoft.NET.Sdk", &tfm, "<ProjectReference Include=\"../Lib/Lib.csproj\" />"),
+    );
+    dir.write(
+        "App/A.cs",
+        "class A : System.IDisposable, IThing\n{\n    public void Dispose() { }\n    public void Dispose(int a) { }\n    \
+         public void One(int a) { }\n    public void Two() { }\n}\n",
+    );
+    let output = csfmt_cmd()
+        .args(["style", "App/App.csproj", "--verify-no-changes", "--diagnostics", "IDE1006"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr);
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|l| l.contains("IDE1006:"))
+        .filter_map(|l| l.split_once("A.cs(")?.1.split_once(','))
+        .map(|(line, _)| line)
+        .collect();
+    assert_eq!(lines, ["4", "6"], "{text}");
+}

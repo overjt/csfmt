@@ -75,7 +75,7 @@ pub fn discover_auto_refs(
     let mut unresolved_projects = BTreeMap::new();
     let mut absorb = |found: ReferenceDiscovery, out: &mut AutoDiscoveredRefs| {
         out.dll_paths.extend(found.dll_paths);
-        out.other_sources.extend(found.referenced_sources);
+        out.other_sources.extend(found.referenced_projects.into_iter().flat_map(|p| p.files));
         out.unresolved_files.extend(found.unresolved_files);
         out.razor_project_files.extend(found.razor_project_files);
         out.razor_components.extend(found.razor_components);
