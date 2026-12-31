@@ -1,17 +1,19 @@
 //! Shared helper utilities across `csfmt-cli` subcommands.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use csfmt_config::{
-    ReferenceDiscovery, WorkspaceDiscovery, WorkspaceKind, discover_project_references,
+    ReferenceDiscovery, WorkspaceDiscovery, WorkspaceKind, WorkspaceTarget, discover_project_references,
     discover_workspace_references, normalize_path,
 };
 use csfmt_metadata::{AssemblyMetadata, MetadataError};
+use csfmt_sema::WorkspaceIndex;
 
 use crate::args::Verbosity;
 use crate::parallel::parallel_map;
+use crate::source_io::read_source;
 
 /// Resolves `path` to an absolute path suitable for hierarchical `.editorconfig` lookup
 /// and `--report` JSON output.
@@ -47,82 +49,73 @@ pub fn json_escape(input: &str) -> String {
     out
 }
 
-/// Summary of automatically discovered `.NET` SDK and NuGet (`obj/project.assets.json`)
-/// reference `.dll` files.
+/// What the compilations of the given files see besides the files themselves.
 #[derive(Debug, Clone, Default)]
 pub struct AutoDiscoveredRefs {
-    pub dll_paths: Vec<PathBuf>,
-    pub sdk_dll_count: usize,
-    pub assets_dll_count: usize,
-    pub ref_pack_dirs: Vec<PathBuf>,
-    pub assets_files: Vec<PathBuf>,
+    pub dll_paths: BTreeSet<PathBuf>,
+    /// Sources of the same compilations that are not among the given files.
+    pub other_sources: BTreeSet<PathBuf>,
+    /// Files with references csfmt does not know: their unused `using`s cannot be told.
+    pub unresolved_files: BTreeSet<PathBuf>,
+    pub razor_project_files: BTreeSet<PathBuf>,
+    pub razor_components: BTreeSet<(String, String)>,
+    pub global_usings: BTreeSet<String>,
 }
 
-/// Discovers `.NET` SDK and NuGet (`obj/project.assets.json`) reference `.dll`s for the
-/// given workspace discoveries (or falls back to single-file parent `.csproj` / installed SDK
-/// discovery when individual `.cs` files or `--stdin` are passed).
+/// Finds the references of the given workspaces, or of the project around each loose file
+/// (`loose_files`), or else the installed SDK's.
 pub fn discover_auto_refs(
     discoveries: &[WorkspaceDiscovery],
-    fallback_paths: &[PathBuf],
+    loose_files: &[PathBuf],
     verbosity: Verbosity,
 ) -> AutoDiscoveredRefs {
-    let mut dlls = BTreeSet::new();
-    let mut sdk_dlls = BTreeSet::new();
-    let mut assets_dlls = BTreeSet::new();
-    let mut ref_pack_dirs = BTreeSet::new();
+    let mut out = AutoDiscoveredRefs::default();
     let mut assets_files = BTreeSet::new();
-
-    let mut absorb = |disc: ReferenceDiscovery| {
-        let ref_pack_dir = disc.ref_pack_dir.clone();
-        let sdk_root = disc.sdk_root.clone();
-        if let Some(dir) = &ref_pack_dir {
-            ref_pack_dirs.insert(dir.clone());
-        }
-        for assets in disc.assets_files {
-            assets_files.insert(assets);
-        }
-        for dll in disc.dll_paths {
-            let is_sdk = ref_pack_dir
-                .as_ref()
-                .is_some_and(|dir| dll.starts_with(dir))
-                || sdk_root
-                    .as_ref()
-                    .is_some_and(|root| dll.starts_with(root));
-            if is_sdk {
-                sdk_dlls.insert(dll.clone());
-            } else {
-                assets_dlls.insert(dll.clone());
-            }
-            dlls.insert(dll);
-        }
+    let mut ref_pack_dirs = BTreeSet::new();
+    let mut unresolved_projects = BTreeMap::new();
+    let mut absorb = |found: ReferenceDiscovery, out: &mut AutoDiscoveredRefs| {
+        out.dll_paths.extend(found.dll_paths);
+        out.other_sources.extend(found.referenced_sources);
+        out.unresolved_files.extend(found.unresolved_files);
+        out.razor_project_files.extend(found.razor_project_files);
+        out.razor_components.extend(found.razor_components);
+        out.global_usings.extend(found.global_usings);
+        assets_files.extend(found.assets_files);
+        ref_pack_dirs.extend(found.ref_pack_dir);
+        unresolved_projects.extend(found.unresolved_projects);
     };
 
-    if !discoveries.is_empty() {
-        for discovery in discoveries {
-            absorb(discover_workspace_references(discovery));
-        }
-    } else {
-        let mut found_csproj = false;
-        let mut checked_dirs = HashSet::new();
-        for path in fallback_paths {
-            let Some(parent) = path.parent() else {
-                continue;
-            };
-            let dir = if parent.as_os_str().is_empty() {
-                Path::new(".")
-            } else {
-                parent
-            };
-            if !checked_dirs.insert(dir.to_path_buf()) {
-                continue;
-            }
-            if let Some(csproj) = find_single_csproj_in_dir(dir) {
-                found_csproj = true;
-                absorb(discover_project_references(&csproj));
+    for discovery in discoveries {
+        absorb(discover_workspace_references(discovery), &mut out);
+        // `--include` / `--exclude` leave files out that the others need.
+        out.other_sources.extend(discovery.files.iter().cloned());
+        out.other_sources
+            .extend(discovery.projects.iter().flat_map(|p| &p.builds).flat_map(|b| b.package_files.iter().cloned()));
+    }
+    if discoveries.is_empty() {
+        let mut projects: BTreeMap<PathBuf, Vec<&PathBuf>> = BTreeMap::new();
+        for file in loose_files {
+            if let Some(csproj) = find_project_of(file) {
+                projects.entry(csproj).or_default().push(file);
             }
         }
-        if !found_csproj {
-            let empty_folder = WorkspaceDiscovery {
+        for (csproj, files) in &projects {
+            let found = discover_project_references(csproj);
+            // The same files, as they were given.
+            if !found.unresolved_projects.is_empty() {
+                out.unresolved_files.extend(files.iter().map(|f| f.to_path_buf()));
+            }
+            if !found.razor_project_files.is_empty() {
+                out.razor_project_files.extend(files.iter().map(|f| f.to_path_buf()));
+            }
+            if let Ok(discovery) = WorkspaceTarget::discover(csproj) {
+                let given: HashSet<PathBuf> = files.iter().map(|f| dedup_key(f)).collect();
+                out.other_sources.extend(discovery.files.into_iter().filter(|f| !given.contains(&dedup_key(f))));
+            }
+            absorb(found, &mut out);
+        }
+        if projects.is_empty() {
+            let folder = WorkspaceDiscovery {
                 kind: WorkspaceKind::Folder,
                 root: PathBuf::new(),
                 projects: Vec::new(),
@@ -130,68 +123,115 @@ pub fn discover_auto_refs(
                 global_configs: Vec::new(),
                 warnings: Vec::new(),
             };
-            absorb(discover_workspace_references(&empty_folder));
+            absorb(discover_workspace_references(&folder), &mut out);
         }
     }
 
-    let summary = AutoDiscoveredRefs {
-        dll_paths: dlls.into_iter().collect(),
-        sdk_dll_count: sdk_dlls.len(),
-        assets_dll_count: assets_dlls.len(),
-        ref_pack_dirs: ref_pack_dirs.into_iter().collect(),
-        assets_files: assets_files.into_iter().collect(),
-    };
-
     if verbosity.is_detailed() {
         eprintln!(
-            "auto-discovered {} reference DLL(s) ({} SDK, {} from {} project.assets.json file(s))",
-            summary.dll_paths.len(),
-            summary.sdk_dll_count,
-            summary.assets_dll_count,
-            summary.assets_files.len(),
+            "auto-discovered {} reference DLL(s), {} project.assets.json file(s)",
+            out.dll_paths.len(),
+            assets_files.len(),
         );
+        for (project, reason) in &unresolved_projects {
+            eprintln!("unused usings of {} are not removed: {reason}", project.display());
+        }
         if verbosity.is_diagnostic() {
-            for dir in &summary.ref_pack_dirs {
+            for dir in &ref_pack_dirs {
                 eprintln!("diagnostic: auto-ref SDK dir -> {}", dir.display());
             }
-            for assets in &summary.assets_files {
+            for assets in &assets_files {
                 eprintln!("diagnostic: auto-ref assets -> {}", assets.display());
             }
         }
     }
+    out
+}
 
-    summary
+/// The project a loose file belongs to: the only `.csproj` of the nearest directory above it that
+/// has one.
+fn find_project_of(file: &Path) -> Option<PathBuf> {
+    let file = std::path::absolute(file).ok()?;
+    file.ancestors().skip(1).find_map(find_single_csproj_in_dir)
+}
+
+/// Where the references of a semantic index come from.
+pub struct IndexOptions<'a> {
+    pub refs: &'a [PathBuf],
+    pub ref_dirs: &'a [PathBuf],
+    pub auto_refs: bool,
+    pub jobs: usize,
+    pub verbosity: Verbosity,
+}
+
+/// Builds the semantic index of `sources` (path and text), which come from `discoveries` or are
+/// loose files.
+pub fn build_index(
+    sources: Vec<(PathBuf, String)>,
+    discoveries: &[WorkspaceDiscovery],
+    options: &IndexOptions<'_>,
+) -> Result<(WorkspaceIndex, usize), String> {
+    let uri = |path: &Path| path.to_string_lossy().to_string();
+    let auto = if options.auto_refs {
+        let loose: Vec<PathBuf> = sources.iter().map(|(path, _)| path.clone()).collect();
+        discover_auto_refs(discoveries, &loose, options.verbosity)
+    } else {
+        AutoDiscoveredRefs::default()
+    };
+    let auto_dlls: Vec<PathBuf> = auto.dll_paths.iter().cloned().collect();
+    let loaded =
+        load_assemblies(options.refs, options.ref_dirs, &auto_dlls, options.jobs, options.verbosity)?;
+
+    let mut index = WorkspaceIndex::new();
+    for assembly in loaded.assemblies {
+        index.add_assembly(assembly);
+    }
+    for (namespace, name) in &auto.razor_components {
+        index.add_generated_type(namespace, name);
+    }
+    for namespace in auto.global_usings {
+        index.add_project_using(namespace);
+    }
+    for file in &auto.unresolved_files {
+        index.mark_unresolved(uri(file));
+    }
+    for file in &auto.razor_project_files {
+        index.mark_hidden_global_usages(uri(file));
+    }
+    if loaded.incomplete {
+        for (path, _) in &sources {
+            index.mark_unresolved(uri(path));
+        }
+    }
+
+    let given: HashSet<&PathBuf> = sources.iter().map(|(path, _)| path).collect();
+    let others: Vec<PathBuf> = auto.other_sources.into_iter().filter(|path| !given.contains(path)).collect();
+    let others = parallel_map(&others, options.jobs, |path| read_source(path).ok().map(|s| (uri(path), s.text)));
+    index.add_source_files(
+        others.into_iter().flatten().chain(sources.into_iter().map(|(path, text)| (uri(&path), text))),
+    );
+    Ok((index, loaded.skipped_native_dlls))
 }
 
 fn find_single_csproj_in_dir(dir: &Path) -> Option<PathBuf> {
-    let entries = fs::read_dir(dir).ok()?;
-    let mut found: Option<PathBuf> = None;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_file()
-            && path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("csproj"))
-        {
-            if found.is_some() {
-                return None;
-            }
-            found = Some(path);
-        }
-    }
-    found
+    let mut projects = fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|path| {
+        path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("csproj")) && path.is_file()
+    });
+    let found = projects.next()?;
+    projects.next().is_none().then_some(found)
 }
 
 /// Result of loading explicit (`--ref`, `--ref-dir`) and auto-discovered `.NET` assemblies.
-pub struct LoadedAssemblies {
+struct LoadedAssemblies {
     pub assemblies: Vec<AssemblyMetadata>,
     pub skipped_native_dlls: usize,
+    /// A .NET assembly could not be read.
+    pub incomplete: bool,
 }
 
 /// Loads explicit `--ref` DLLs (errors are fatal), `--ref-dir` DLLs, and auto-discovered
 /// SDK/NuGet DLLs (non-CLI native DLLs are gracefully skipped) in parallel with deduplication.
-pub fn load_assemblies(
+fn load_assemblies(
     refs: &[PathBuf],
     ref_dirs: &[PathBuf],
     auto_dlls: &[PathBuf],
@@ -252,6 +292,7 @@ pub fn load_assemblies(
         });
 
     let mut skipped_native_dlls = 0usize;
+    let mut incomplete = false;
     for (path, is_auto, res) in extra_assemblies {
         match res {
             Ok(meta) => assemblies.push(meta),
@@ -262,6 +303,7 @@ pub fn load_assemblies(
                 }
             }
             Err(err) => {
+                incomplete = true;
                 if !is_auto || verbosity.is_detailed() {
                     let origin = if is_auto { "auto-refs" } else { "--ref-dir" };
                     eprintln!(
@@ -276,6 +318,7 @@ pub fn load_assemblies(
     Ok(LoadedAssemblies {
         assemblies,
         skipped_native_dlls,
+        incomplete,
     })
 }
 

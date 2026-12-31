@@ -75,8 +75,27 @@ pub struct ProjectBuild {
     /// outside the project: only `format` commands handle them, like `dotnet format`.
     pub package_files: Vec<PathBuf>,
     /// The build's properties, for item conditions.
-    props: BTreeMap<String, String>,
+    pub(crate) props: BTreeMap<String, String>,
 }
+
+/// An item that adds references or `using`s to the compilation (see [`crate::references`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReferenceItem {
+    /// `Reference`, `PackageReference`, ... in lower case.
+    pub tag: String,
+    /// The `Include`, unexpanded.
+    pub include: String,
+    pub hint_path: Option<String>,
+    pub conditions: Vec<String>,
+    /// Directory of the file it is in.
+    pub dir: PathBuf,
+}
+
+/// The item types collected as [`ReferenceItem`]s.
+const REFERENCE_ITEMS: [&str; 7] = [
+    "reference", "comreference", "packagereference", "globalpackagereference", "projectreference",
+    "frameworkreference", "using",
+];
 
 /// Parsed metadata and discovered C# source files for a single `.csproj`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,9 +126,12 @@ pub struct ProjectInfo {
     /// Index in `compile_steps` where the packages' `.targets` items go.
     package_targets_at: usize,
     /// `$(MSBuildProjectExtensionsPath)`: holds the files `dotnet restore` generates.
-    extensions_dir: PathBuf,
+    pub(crate) extensions_dir: PathBuf,
     /// The builds `dotnet format` opens, in target framework order.
     pub builds: Vec<ProjectBuild>,
+    /// The `Sdk` of the project (`Microsoft.NET.Sdk.Web`); empty for an old-style project.
+    pub(crate) sdk: String,
+    pub(crate) reference_items: Vec<ReferenceItem>,
     /// Union of the builds' files.
     pub files: Vec<PathBuf>,
 }
@@ -349,6 +371,8 @@ struct ProjectEvaluator {
     path: PathBuf,
     dir: PathBuf,
     sdk_style: bool,
+    sdk: String,
+    reference_items: Vec<ReferenceItem>,
     enable_default_compile_items: Option<bool>,
     target_frameworks: Vec<String>,
     nullable: Option<String>,
@@ -404,6 +428,8 @@ impl ProjectEvaluator {
             path: normalized_path,
             dir,
             sdk_style: false,
+            sdk: String::new(),
+            reference_items: Vec::new(),
             enable_default_compile_items: None,
             target_frameworks: Vec::new(),
             nullable: None,
@@ -450,6 +476,15 @@ impl ProjectEvaluator {
             }
         }
         self.dir.join("obj")
+    }
+
+    /// Keeps the first SDK's name (`Name/1.0` pins a version; `;` separates several).
+    fn set_sdk(&mut self, attrs: &[(String, String)]) {
+        if self.sdk.is_empty()
+            && let Some(sdk) = find_attr(attrs, "Sdk").or_else(|| find_attr(attrs, "Name"))
+        {
+            self.sdk = sdk.split('/').next().unwrap_or_default().trim().to_string();
+        }
     }
 
     fn evaluate_imported_file(&mut self, path: &Path) {
@@ -517,6 +552,7 @@ impl ProjectEvaluator {
                             || (tag.eq_ignore_ascii_case("Sdk") && tag_stack.len() == 1))
                     {
                         self.sdk_style = true;
+                        self.set_sdk(&attrs);
                     }
 
                     let in_target = tag_stack.iter().any(|t| t.eq_ignore_ascii_case("Target"));
@@ -573,6 +609,7 @@ impl ProjectEvaluator {
                             || (tag.eq_ignore_ascii_case("Sdk") && tag_stack.len() == 1))
                     {
                         self.sdk_style = true;
+                        self.set_sdk(&attrs);
                     }
 
                     let in_target = tag_stack.iter().any(|t| t.eq_ignore_ascii_case("Target"));
@@ -618,6 +655,14 @@ impl ProjectEvaluator {
                             dir: file_dir.clone(),
                         });
                         self.apply_property_tag(&tag, value, &file_dir);
+                    }
+
+                    if !in_target
+                        && tag.eq_ignore_ascii_case("HintPath")
+                        && tag_stack.iter().rev().nth(1).is_some_and(|p| p.eq_ignore_ascii_case("Reference"))
+                        && let Some(item) = self.reference_items.last_mut()
+                    {
+                        item.hint_path = Some(value.to_string());
                     }
 
                     // Pop matching tag (tolerant to minor nesting issues).
@@ -772,6 +817,17 @@ impl ProjectEvaluator {
                 let expanded_update = expand_item_pattern(update, file_dir, &self.dir, &self.props);
                 self.compile_updates.push(expanded_update);
             }
+        } else if REFERENCE_ITEMS.iter().any(|t| tag.eq_ignore_ascii_case(t)) {
+            if let Some(include) = find_attr(attrs, "Include") {
+                let own = find_attr(attrs, "Condition").filter(|c| !c.trim().is_empty());
+                self.reference_items.push(ReferenceItem {
+                    tag: tag.to_ascii_lowercase(),
+                    include: include.to_string(),
+                    hint_path: find_attr(attrs, "HintPath").map(str::to_string),
+                    conditions: outer_conditions.iter().cloned().chain(own.map(str::to_string)).collect(),
+                    dir: file_dir.to_path_buf(),
+                });
+            }
         } else if tag.eq_ignore_ascii_case("GlobalAnalyzerConfigFiles") {
             if let Some(include) = find_attr(attrs, "Include") {
                 self.collect_global_config_paths(include, file_dir, false);
@@ -921,6 +977,8 @@ impl ProjectEvaluator {
             path: self.path,
             dir: self.dir,
             sdk_style: self.sdk_style,
+            sdk: self.sdk,
+            reference_items: self.reference_items,
             enable_default_compile_items: self
                 .enable_default_compile_items
                 .unwrap_or(self.sdk_style),
@@ -1406,7 +1464,7 @@ fn project_load_warning(path: &Path, err: &ProjectError) -> String {
     )
 }
 
-fn discover_single_csproj(csproj_path: &Path) -> Result<WorkspaceDiscovery, ProjectError> {
+pub(crate) fn discover_single_csproj(csproj_path: &Path) -> Result<WorkspaceDiscovery, ProjectError> {
     let mut info = match load_csproj(csproj_path) {
         Ok(info) => info,
         // An existing project that cannot be loaded: a warning, nothing to format.

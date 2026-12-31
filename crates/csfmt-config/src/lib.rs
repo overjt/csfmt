@@ -14,7 +14,9 @@
 //!   folder workspaces with zero external dependencies.
 //! - Zero external dependencies and `#![forbid(unsafe_code)]` via workspace lints.
 
+mod compilation;
 pub mod glob;
+mod json;
 pub mod naming;
 pub mod options;
 mod package_sources;
@@ -50,7 +52,7 @@ pub use symbols::{
 pub use roslyn_rules::{ROSLYN_RULES, RoslynRule};
 pub use references::{
     ReferenceDiscovery, discover_dotnet_sdk_dlls, discover_project_references,
-    discover_workspace_references, find_dotnet_sdk_root, is_managed_dll, parse_project_assets_json,
+    discover_workspace_references, find_dotnet_sdk_root, is_managed_dll,
 };
 
 /// Parsed representation of a single `.editorconfig` or `.globalconfig` file.
@@ -2878,108 +2880,6 @@ tab_width = 2
     }
 
     #[test]
-    fn parses_synthetic_project_assets_json_with_multiple_folders_and_targets() {
-        let tmp = TempDirGuard::new("assets_json");
-
-        let pkg1_dll = tmp.write(
-            "nuget1/newtonsoft.json/13.0.3/lib/net6.0/Newtonsoft.Json.dll",
-            "fake-dll",
-        );
-        let pkg2_ref_dll = tmp.write(
-            "nuget2/system.text.json/8.0.0/ref/net8.0/System.Text.Json.dll",
-            "fake-ref-dll",
-        );
-        let pkg3_dll = tmp.write(
-            "nuget2/mycustom.pkg/2.1.0/lib/net10.0/MyCustom.Pkg.dll",
-            "fake-custom-dll",
-        );
-
-        let folder1_str = tmp
-            .0
-            .join("nuget1")
-            .to_string_lossy()
-            .replace('\\', "/")
-            + "/";
-        // Use Windows-style backslashes for the second folder key to test normalization.
-        let folder2_str = tmp
-            .0
-            .join("nuget2")
-            .to_string_lossy()
-            .replace('/', "\\")
-            + "\\";
-
-        let json_folder1 = folder1_str.replace('\\', "\\\\");
-        let json_folder2 = folder2_str.replace('\\', "\\\\");
-
-        let assets_json = format!(
-            r#"{{
-  "version": 3,
-  "targets": {{
-    "net8.0": {{
-      "Newtonsoft.Json/13.0.3": {{
-        "type": "package",
-        "compile": {{
-          "lib/net6.0/Newtonsoft.Json.dll": {{}}
-        }}
-      }},
-      "System.Text.Json/8.0.0": {{
-        "type": "package",
-        "compile": {{
-          "ref\\net8.0\\System.Text.Json.dll": {{}},
-          "lib/net8.0/_._": {{}}
-        }}
-      }},
-      "Missing.Pkg/1.0.0": {{
-        "type": "package",
-        "compile": {{
-          "lib/net8.0/Missing.Pkg.dll": {{}}
-        }}
-      }}
-    }},
-    "net10.0": {{
-      "Newtonsoft.Json/13.0.3": {{
-        "type": "package",
-        "compile": {{
-          "lib/net6.0/Newtonsoft.Json.dll": {{}}
-        }}
-      }},
-      "MyCustom.Pkg/2.1.0": {{
-        "type": "package",
-        "compile": {{
-          "lib/net10.0/MyCustom.Pkg.dll": {{}}
-        }}
-      }}
-    }}
-  }},
-  "libraries": {{
-    "Newtonsoft.Json/13.0.3": {{
-      "type": "package",
-      "path": "newtonsoft.json/13.0.3"
-    }},
-    "System.Text.Json/8.0.0": {{
-      "type": "package",
-      "path": "system.text.json/8.0.0"
-    }}
-  }},
-  "packageFolders": {{
-    "C:\\NonExistent\\.nuget\\packages\\": {{}},
-    "{json_folder1}": {{}},
-    "{json_folder2}": {{}}
-  }}
-}}"#
-        );
-
-        let dlls = parse_project_assets_json(&assets_json);
-        let mut expected = vec![
-            normalize_path(&pkg1_dll),
-            normalize_path(&pkg2_ref_dll),
-            normalize_path(&pkg3_dll),
-        ];
-        expected.sort();
-        assert_eq!(dlls, expected);
-    }
-
-    #[test]
     fn sdk_discovery_prefers_ref_pack_matches_tfm_and_falls_back_to_managed_shared_dlls() {
         let tmp = TempDirGuard::new("synthetic_sdk");
         let sdk_root = tmp.0.join("dotnet_full");
@@ -3048,7 +2948,10 @@ tab_width = 2
       }}
     }}
   }},
-  "packageFolders": {{ "{nuget_dir}/": {{}} }}
+  "packageFolders": {{ "{nuget_dir}/": {{}} }},
+  "project": {{ "frameworks": {{ "net10.0": {{
+    "frameworkReferences": {{ "Microsoft.NETCore.App": {{}} }}
+  }} }} }}
 }}"#
             ),
         );

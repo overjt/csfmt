@@ -31,7 +31,7 @@ const PLATFORM_NEWLINE: &str = if cfg!(windows) { "\r\n" } else { "\n" };
 
 use crate::parallel::{catch_panic, effective_jobs, parallel_map};
 use crate::source_io::{SourceText, encode, read_source, target_encoding, write_atomic};
-use crate::util::{absolutize_for_config, discover_auto_refs, load_assemblies};
+use crate::util::{IndexOptions, absolutize_for_config, build_index};
 use crate::walker::{DiscoveredFile, ProjectBuildFiles, discover_format_files, is_razor_file};
 use crate::workspace;
 
@@ -391,54 +391,43 @@ pub fn run(mut args: FormatArgs) -> ExitCode {
     // Optional semantic index for unused using removal.
     let (work_items, sema_index): (Vec<WorkItem>, Option<Arc<WorkspaceIndex>>) =
         if args.remove_unused_usings || ide0005_enabled {
-            let auto_dlls = if args.auto_refs {
-                discover_auto_refs(&scan.discoveries, &workspace.paths, args.verbosity).dll_paths
-            } else {
-                Vec::new()
-            };
-            let loaded = match load_assemblies(
-                &args.refs,
-                &args.ref_dirs,
-                &auto_dlls,
+            let read_results: Vec<Result<SourceText, String>> =
+                parallel_map(&scan.files, jobs, |f| read_source(&f.path));
+            let sources = scan
+                .files
+                .iter()
+                .zip(&read_results)
+                .filter(|(file, _)| !is_razor_file(&file.path))
+                .filter_map(|(file, res)| Some((file.path.clone(), res.as_ref().ok()?.text.clone())))
+                .collect();
+            let options = IndexOptions {
+                refs: &args.refs,
+                ref_dirs: &args.ref_dirs,
+                auto_refs: args.auto_refs,
                 jobs,
-                args.verbosity,
-            ) {
-                Ok(l) => l,
+                verbosity: args.verbosity,
+            };
+            let (index, skipped_native_dlls) = match build_index(sources, &scan.discoveries, &options) {
+                Ok(built) => built,
                 Err(err) => {
                     eprintln!("error: {err}");
                     return ExitCode::from(1);
                 }
             };
-
-            let mut index = WorkspaceIndex::new();
-            for meta in loaded.assemblies {
-                index.add_assembly(meta);
+            if args.verbosity.is_detailed() && skipped_native_dlls > 0 {
+                eprintln!("skipped {skipped_native_dlls} non-CLI native DLL(s)");
             }
-            if args.verbosity.is_detailed() && loaded.skipped_native_dlls > 0 {
-                eprintln!(
-                    "skipped {} non-CLI native DLL(s)",
-                    loaded.skipped_native_dlls
-                );
-            }
-
-            let read_results: Vec<Result<SourceText, String>> =
-                parallel_map(&scan.files, jobs, |f| read_source(&f.path));
-
-            let mut items = Vec::with_capacity(scan.files.len());
-            for (file, res) in scan.files.into_iter().zip(read_results) {
-                let uri = file.path.to_string_lossy().to_string();
-                if !is_razor_file(&file.path)
-                    && let Ok(ref src) = res
-                {
-                    index.add_source_file(uri.clone(), src.text.as_str());
-                }
-                items.push(WorkItem {
+            let items = scan
+                .files
+                .into_iter()
+                .zip(read_results)
+                .map(|(file, res)| WorkItem {
+                    uri: file.path.to_string_lossy().to_string(),
                     file,
                     preloaded: Some(res),
-                    uri,
                     partial_types: None,
-                });
-            }
+                })
+                .collect();
 
             (items, Some(Arc::new(index)))
         } else {
@@ -803,31 +792,21 @@ fn run_stdin(args: &FormatArgs, mode: FormatMode, whitespace_first: bool) -> Exi
 
     let working = if !is_razor && args.remove_unused_usings && !has_auto_generated_header(&input) {
         let jobs = effective_jobs(args.jobs);
-        let auto_dlls = if args.auto_refs {
-            let fallback = vec![resolve_target.clone()];
-            discover_auto_refs(&[], &fallback, args.verbosity).dll_paths
-        } else {
-            Vec::new()
-        };
-        let loaded = match load_assemblies(
-            &args.refs,
-            &args.ref_dirs,
-            &auto_dlls,
+        let options = IndexOptions {
+            refs: &args.refs,
+            ref_dirs: &args.ref_dirs,
+            auto_refs: args.auto_refs,
             jobs,
-            args.verbosity,
-        ) {
-            Ok(l) => l,
+            verbosity: args.verbosity,
+        };
+        let index = match build_index(vec![(resolve_target.clone(), input.clone())], &[], &options) {
+            Ok((index, _)) => index,
             Err(err) => {
                 eprintln!("error: {err}");
                 return ExitCode::from(1);
             }
         };
-        let mut index = WorkspaceIndex::new();
-        for meta in loaded.assemblies {
-            index.add_assembly(meta);
-        }
-        let uri = target_path.to_string_lossy().to_string();
-        index.add_source_file(uri.clone(), input.as_str());
+        let uri = resolve_target.to_string_lossy().to_string();
         index
             .remove_unused_usings(&uri)
             .map_or_else(|| input.clone(), |(updated, _)| updated)

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **`IDE0005` no longer removes `using`s that are needed.** csfmt now reads what the compiler sees:
+  the framework references of the project's SDK, packages and `<FrameworkReference>`s
+  (ASP.NET Core, Windows Desktop), for each target framework, .NET Framework and .NET Standard
+  reference assemblies, projects outside the solution and Razor components. When a reference is
+  missing, or a name in the file is not declared anywhere csfmt can see, the file's `using`s stay
+  (`-v detailed` says which reference is missing).
+- `IDE0005` counts extension methods the compiler calls by itself (`foreach`, `await`,
+  deconstruction, collection initializers, `fixed`) and the members of C# 14 `extension` blocks.
+- `IDE0005` keeps comments and blank lines around removed `using`s like `dotnet format`.
 - **IDE0011** leaves exactly one blank line after a new `}` where the source had more, like `dotnet
   format`, and keeps the line endings of the gaps next to new braces that need no change.
 - **IDE0074** (`if (x == null) x = y;` -> `x ??= y;`) also applies in top-level statements, to nullable

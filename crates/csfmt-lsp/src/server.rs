@@ -323,15 +323,13 @@ impl LspServer {
         }
 
         cs_files.sort();
-        for path in cs_files {
-            let uri = path_to_file_uri(&path);
-            if self.open_documents.contains(&uri) || self.workspace.source_text(&uri).is_some() {
-                continue;
-            }
-            if let Ok(content) = fs::read_to_string(&path) {
-                self.workspace.add_source_file(uri, content);
-            }
-        }
+        let sources: Vec<(String, String)> = cs_files
+            .iter()
+            .map(|path| (path_to_file_uri(path), path))
+            .filter(|(uri, _)| !self.open_documents.contains(uri) && self.workspace.source_text(uri).is_none())
+            .filter_map(|(uri, path)| Some((uri, fs::read_to_string(path).ok()?)))
+            .collect();
+        self.workspace.add_source_files(sources);
     }
 
     fn load_auto_references(&mut self, root: &Path) {
@@ -340,7 +338,26 @@ impl LspServer {
         else {
             return;
         };
-        let mut dll_paths = discover_workspace_references(&discovery).dll_paths;
+        let references = discover_workspace_references(&discovery);
+        for (namespace, name) in &references.razor_components {
+            self.workspace.add_generated_type(namespace, name);
+        }
+        for namespace in references.global_usings {
+            self.workspace.add_project_using(namespace);
+        }
+        for file in &references.unresolved_files {
+            self.workspace.mark_unresolved(path_to_file_uri(file));
+        }
+        for file in &references.razor_project_files {
+            self.workspace.mark_hidden_global_usages(path_to_file_uri(file));
+        }
+        let outside = references.referenced_sources.iter().filter_map(|path| {
+            let uri = path_to_file_uri(path);
+            (self.workspace.source_text(&uri).is_none()).then_some((uri, fs::read_to_string(path).ok()?))
+        });
+        let outside: Vec<(String, String)> = outside.collect();
+        self.workspace.add_source_files(outside);
+        let mut dll_paths = references.dll_paths;
         // Load primary/shallower BCL assemblies (e.g. `System.Linq.dll`, `System.Runtime.dll`)
         // before specialized extension assemblies (e.g. `System.Collections.Immutable.dll`) so
         // hover queries resolve canonical types like `System.Linq.Enumerable.Where` first.
