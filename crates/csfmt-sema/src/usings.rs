@@ -1,10 +1,10 @@
 use std::collections::HashSet;
 
-use csfmt_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, TextRange, parse};
+use csfmt_syntax::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, SyntaxTrivia, TextRange, parse};
 
 use crate::index::{
-    SourceFile, UsingDirectiveInfo, UsingKind, WorkspaceIndex, is_ident_like_token,
-    simplify_type_name, strip_verbatim_prefix,
+    EXTENSION_OPERATOR, SourceFile, SymbolKind, UsingDirectiveInfo, UsingKind, WorkspaceIndex, is_ident_like_token,
+    member_name, simplify_type_name, strip_verbatim_prefix,
 };
 
 const MAX_INTERPOLATION_PARSE_DEPTH: usize = 4;
@@ -29,10 +29,18 @@ pub struct UnusedUsing {
 struct FileUsages {
     /// Identifiers that can resolve via `using` / `using static` / alias (not RHS of `.`, not declaration names).
     standalone_identifiers: HashSet<String>,
+    /// Contextual keywords, which can also be the names of types and aliases.
+    contextual_keywords: HashSet<String>,
     /// Attribute names (both raw `Foo` and `FooAttribute`).
     attribute_names: HashSet<String>,
     /// Member names appearing on the RHS of `.`, `?.`, or `->` (for extension method detection).
     member_access_names: HashSet<String>,
+    /// Names used where only a type can be: base lists, `new`, type arguments, attributes, the type
+    /// of a declaration.
+    type_names: HashSet<String>,
+    /// Extension methods the compiler calls for a construct that does not name them (`foreach`,
+    /// `await`, deconstruction, collection initializers, `fixed`).
+    implicit_calls: HashSet<&'static str>,
     /// Leftmost identifiers of qualified names or member accesses (for sub-namespace qualification detection).
     qualified_prefixes: HashSet<String>,
 }
@@ -43,6 +51,9 @@ impl FileUsages {
             .extend(other.standalone_identifiers);
         self.attribute_names.extend(other.attribute_names);
         self.member_access_names.extend(other.member_access_names);
+        self.contextual_keywords.extend(other.contextual_keywords);
+        self.type_names.extend(other.type_names);
+        self.implicit_calls.extend(other.implicit_calls);
         self.qualified_prefixes.extend(other.qualified_prefixes);
     }
 }
@@ -72,6 +83,17 @@ impl WorkspaceIndex {
             None
         };
 
+        // A name nothing in the index explains comes from a reference or a generated source that csfmt
+        // does not have: any `using` of the file could be the one that brings it.
+        let resolved = !self.unresolved_files.contains(uri) && self.explains_names(file, &file_usages);
+        let globals_resolved = resolved
+            && !self.hidden_global_usages.contains(uri)
+            && workspace_usages.is_some()
+            && self
+                .files
+                .values()
+                .all(|f| !self.unresolved_files.contains(&f.uri) && self.explains_names(f, &collect_file_usages(f)));
+
         let mut seen_directives: HashSet<(String, String, bool)> = HashSet::new();
         let mut unused = Vec::new();
 
@@ -94,7 +116,7 @@ impl WorkspaceIndex {
                     line: directive.line,
                     column: directive.column,
                     directive_text: directive.directive_text.clone(),
-                    confident: true,
+                    confident: !shares_line(file, directive),
                 });
                 continue;
             }
@@ -105,8 +127,12 @@ impl WorkspaceIndex {
                 &file_usages
             };
 
-            let (is_used, confident) = self.evaluate_using_directive(directive, usages);
+            let (is_used, known) = self.evaluate_using_directive(directive, usages);
             if !is_used {
+                let is_alias = matches!(directive.kind, UsingKind::Alias { .. });
+                let confident = known
+                    && !shares_line(file, directive)
+                    && if directive.is_global { globals_resolved } else { resolved || is_alias };
                 unused.push(UnusedUsing {
                     namespace: directive.target.clone(),
                     range: directive.range,
@@ -121,93 +147,29 @@ impl WorkspaceIndex {
         unused
     }
 
-    /// Safely removes unused `using` directives from `uri`, returning `(updated_source, removed_count)`.
+    /// Removes the unused `using` directives of `uri` that [`Self::unused_usings`] is confident of.
     ///
-    /// Returns `None` if `uri` is not indexed. Otherwise returns `Some((new_source, count))` removing
-    /// ONLY directives where `confident == true` and that are NOT inside `#if`/`#else`/`#endif` blocks.
-    /// Removes whole lines cleanly without leaving extra double blank lines or deleting file header comments.
+    /// Returns the new source and how many it removed; `None` if `uri` is not indexed. Comments and
+    /// blank lines are handled like Roslyn's `CSharpRemoveUnnecessaryImportsService.Rewriter` does.
     pub fn remove_unused_usings(&self, uri: &str) -> Option<(String, usize)> {
         let file = self.files.get(uri)?;
-        let removable: Vec<UnusedUsing> = self
-            .unused_usings(uri)
-            .into_iter()
-            .filter(|u| u.confident && !file.is_in_conditional_block(u.range))
-            .collect();
-
-        if removable.is_empty() {
+        let unused: HashSet<TextRange> =
+            self.unused_usings(uri).into_iter().filter(|u| u.confident).map(|u| u.range).collect();
+        if unused.is_empty() {
             return Some((file.source.clone(), 0));
         }
-
-        let removed_count = removable.len();
-        let source = file.source.as_str();
-        let line_index = &file.line_index;
-        let total_lines = line_index.line_count();
-
-        let mut deleted_lines: HashSet<usize> = HashSet::new();
-        let mut inline_removals: Vec<(usize, TextRange)> = Vec::new();
-
-        for item in &removable {
-            let start_line = line_index.line_col(item.range.start).line;
-            let end_offset = item.range.end.saturating_sub(1).max(item.range.start);
-            let end_line = line_index.line_col(end_offset).line;
-
-            if can_delete_whole_lines(source, line_index, start_line, end_line, item.range) {
-                for line_idx in start_line..=end_line {
-                    deleted_lines.insert(line_idx);
-                }
-            } else {
-                inline_removals.push((start_line, item.range));
-            }
+        let mut edits = Vec::new();
+        rewrite_usings(file.parse.syntax(), &file.source, &unused, &mut edits);
+        edits.sort_by_key(|(range, _): &(TextRange, String)| range.start);
+        let mut out = String::with_capacity(file.source.len());
+        let mut end = 0;
+        for (range, text) in &edits {
+            out.push_str(&file.source[end..range.start]);
+            out.push_str(text);
+            end = range.end;
         }
-
-        // Clean up extra blank lines adjacent to contiguous deleted-line runs.
-        if !deleted_lines.is_empty() {
-            cleanup_adjacent_blank_lines(source, line_index, total_lines, &mut deleted_lines);
-        }
-
-        let mut out = String::with_capacity(source.len());
-        let had_bom = source.starts_with('\u{FEFF}');
-        if had_bom && deleted_lines.contains(&0) {
-            out.push('\u{FEFF}');
-        }
-
-        for line_idx in 0..total_lines {
-            if deleted_lines.contains(&line_idx) {
-                continue;
-            }
-            let Some(line_range) = line_index.line_range(line_idx) else {
-                continue;
-            };
-            if line_range.is_empty() {
-                continue;
-            }
-
-            let mut line_spans: Vec<TextRange> = inline_removals
-                .iter()
-                .filter(|(l, _)| *l == line_idx)
-                .map(|(_, r)| *r)
-                .collect();
-
-            if line_spans.is_empty() {
-                out.push_str(&source[line_range.start..line_range.end]);
-            } else {
-                line_spans.sort_by_key(|r| r.start);
-                let mut cursor = line_range.start;
-                for span in line_spans {
-                    let s = span.start.clamp(cursor, line_range.end);
-                    let mut e = span.end.clamp(s, line_range.end);
-                    // Swallow a single trailing space when removing an inline directive sharing a line.
-                    if e < line_range.end && source.as_bytes()[e] == b' ' {
-                        e += 1;
-                    }
-                    out.push_str(&source[cursor..s]);
-                    cursor = e;
-                }
-                out.push_str(&source[cursor..line_range.end]);
-            }
-        }
-
-        Some((out, removed_count))
+        out.push_str(&file.source[end..]);
+        Some((out, unused.len()))
     }
 
     /// Evaluates `(is_used, confident)` for a single `UsingDirectiveInfo`.
@@ -220,6 +182,7 @@ impl WorkspaceIndex {
             UsingKind::Alias { alias } => {
                 let normalized = strip_verbatim_prefix(alias);
                 let used = usages.standalone_identifiers.contains(normalized)
+                    || usages.contextual_keywords.contains(normalized)
                     || usages.attribute_names.contains(normalized);
                 (used, true)
             }
@@ -246,8 +209,9 @@ impl WorkspaceIndex {
                         continue;
                     }
                     for member in self.members_of_type(container_qname) {
-                        if (member.is_static || member.kind.is_type())
-                            && is_identifier_used(&member.name, usages)
+                        if ((member.is_static || member.kind.is_type() || member.kind == SymbolKind::EnumMember)
+                            && is_identifier_used(&member.name, usages))
+                            || (member.is_extension && is_extension_used(&member.name, usages))
                         {
                             return (true, true);
                         }
@@ -261,7 +225,11 @@ impl WorkspaceIndex {
             if let Some(ty) = asm.find_type(&target_full) {
                 found_type = true;
                 for m in &ty.methods {
-                    if m.is_static && is_identifier_used(&m.name, usages) {
+                    // An extension method is only imported as one.
+                    if m.is_static
+                        && (is_identifier_used(member_name(&m.name), usages)
+                            || (m.is_extension && is_extension_used(&m.name, usages)))
+                    {
                         return (true, true);
                     }
                 }
@@ -297,7 +265,7 @@ impl WorkspaceIndex {
 
         // 2. Any extension method exported in `namespace` (from `.cs` or `.dll`) invoked/accessed via `.Method`.
         for ext in self.extension_methods_in_namespace(namespace) {
-            if usages.member_access_names.contains(&ext.method_name) {
+            if is_extension_used(&ext.method_name, usages) {
                 return (true, true);
             }
         }
@@ -311,153 +279,217 @@ impl WorkspaceIndex {
 
         (false, is_indexed)
     }
+
+    /// Whether the index explains every name `file` uses: a type has to be in a namespace the file
+    /// can see (or nested in another type), and any other name declared somewhere. `usages` are the
+    /// file's own.
+    fn explains_names(&self, file: &SourceFile, usages: &FileUsages) -> bool {
+        let mut visible: HashSet<&str> = HashSet::from([""]);
+        visible.extend(self.project_usings.iter().map(String::as_str));
+        let mut aliases: HashSet<&str> = HashSet::new();
+        for directive in file.usings.iter().chain(self.global_usings()) {
+            match &directive.kind {
+                UsingKind::Namespace => {
+                    visible.insert(&directive.target);
+                }
+                UsingKind::Alias { alias } => {
+                    aliases.insert(strip_verbatim_prefix(alias));
+                }
+                UsingKind::Static => {}
+            }
+        }
+        for namespace in &file.namespaces {
+            let mut namespace = namespace.as_str();
+            visible.insert(namespace);
+            while let Some((parent, _)) = namespace.rsplit_once('.') {
+                visible.insert(parent);
+                namespace = parent;
+            }
+        }
+        // A `using` inside a namespace can name a namespace relative to it.
+        let relative: Vec<String> = file
+            .usings
+            .iter()
+            .filter(|u| !u.enclosing_namespace.is_empty())
+            .flat_map(|u| {
+                let mut parents = vec![u.enclosing_namespace.as_str()];
+                while let Some((parent, _)) = parents[parents.len() - 1].rsplit_once('.') {
+                    parents.push(parent);
+                }
+                parents.into_iter().map(|p| format!("{p}.{}", u.target)).collect::<Vec<_>>()
+            })
+            .collect();
+        visible.extend(relative.iter().map(String::as_str));
+
+        let mut types: HashSet<&str> = aliases;
+        for namespace in visible {
+            types.extend(self.types_in_namespace(namespace).iter().map(|t| strip_verbatim_prefix(&t.name)));
+        }
+        let explains_type = |name: &str| {
+            types.contains(name)
+                || self.dll_nested_types.contains(name)
+                || self.source_nested_types.contains(name)
+                || file.type_parameters.contains(name)
+        };
+        let explains_name =
+            |name: &str| self.source_names.contains(name) || self.dll_names.contains(name) || explains_type(name);
+        usages.type_names.iter().all(|n| explains_type(n))
+            && usages.attributes().all(|n| explains_type(n) || explains_type(&format!("{n}Attribute")))
+            && usages.standalone_identifiers.iter().all(|n| {
+                // No type or generated member is expected to start in lower case: it is a local
+                // declared in a form `declared_names` does not see.
+                !n.starts_with(char::is_uppercase) || usages.attribute_names.contains(n) || explains_name(n)
+            })
+            && usages.member_access_names.iter().all(|n| explains_name(n))
+    }
+}
+
+impl FileUsages {
+    /// The attributes as written.
+    fn attributes(&self) -> impl Iterator<Item = &String> {
+        self.attribute_names.iter().filter(|n| {
+            // `insert_attr_variants` adds both spellings.
+            !n.strip_suffix("Attribute").is_some_and(|short| self.attribute_names.contains(short))
+        })
+    }
 }
 
 // =============================================================================
-// Line-removal & blank-line cleanup helpers
+// Removal (Roslyn's `CSharpRemoveUnnecessaryImportsService.Rewriter`)
 // =============================================================================
 
-fn can_delete_whole_lines(
-    source: &str,
-    line_index: &csfmt_syntax::LineIndex,
-    start_line: usize,
-    end_line: usize,
-    range: TextRange,
-) -> bool {
-    let Some(first_range) = line_index.line_range(start_line) else {
-        return false;
-    };
-    let Some(last_range) = line_index.line_range(end_line) else {
-        return false;
-    };
-
-    // Prefix on `start_line` before `range.start` must be only horizontal whitespace (and optional BOM).
-    let prefix = &source[first_range.start..range.start];
-    if !prefix
-        .chars()
-        .all(|c| c == '\u{FEFF}' || (c.is_whitespace() && c != '\n' && c != '\r'))
-    {
-        return false;
-    }
-
-    // Suffix on `end_line` after `range.end` (before EOL) must be only whitespace and optional trailing comment.
-    let raw_suffix = &source[range.end..last_range.end];
-    let suffix_no_eol = raw_suffix.trim_end_matches(['\r', '\n']);
-    let trimmed = suffix_no_eol.trim();
-    if trimmed.is_empty() || trimmed.starts_with("//") {
-        return true;
-    }
-    if let Some(rest) = trimmed.strip_prefix("/*")
-        && let Some(end_idx) = rest.find("*/")
-    {
-        return rest[end_idx + 2..].trim().is_empty();
-    }
-    false
+/// Another `using` directive is on a line of `directive`. Roslyn formats what is left of such a
+/// line; csfmt leaves it alone.
+fn shares_line(file: &SourceFile, directive: &UsingDirectiveInfo) -> bool {
+    let line = |offset: usize| file.line_index.line_col(offset).line;
+    file.usings.iter().any(|other| {
+        other.range != directive.range
+            && line(other.range.start) <= line(directive.range.end)
+            && line(directive.range.start) <= line(other.range.end)
+    })
 }
 
-fn is_blank_line(source: &str, line_index: &csfmt_syntax::LineIndex, line_idx: usize) -> bool {
-    let Some(r) = line_index.line_range(line_idx) else {
-        return false;
-    };
-    if r.is_empty() {
-        return false;
-    }
-    source[r.start..r.end]
-        .chars()
-        .all(|c| c == '\u{FEFF}' || c.is_whitespace())
+fn is_end_of_line(trivia: &SyntaxTrivia) -> bool {
+    trivia.kind == SyntaxKind::EndOfLine
 }
 
-fn line_trimmed_text<'a>(
-    source: &'a str,
-    line_index: &csfmt_syntax::LineIndex,
-    line_idx: usize,
-) -> &'a str {
-    let Some(r) = line_index.line_range(line_idx) else {
-        return "";
-    };
-    source[r.start..r.end].trim()
+/// `ShouldPreserveTrivia`: there is more than white space.
+fn should_preserve(trivia: &[SyntaxTrivia]) -> bool {
+    trivia.iter().any(|t| !matches!(t.kind, SyntaxKind::Whitespace | SyntaxKind::EndOfLine) && t.text != "\u{feff}")
 }
 
-fn cleanup_adjacent_blank_lines(
-    source: &str,
-    line_index: &csfmt_syntax::LineIndex,
-    total_lines: usize,
-    deleted_lines: &mut HashSet<usize>,
-) {
-    // Effective last real line (skip trailing empty EOF sentinel if source ends with newline).
-    let effective_lines = if total_lines > 0
-        && line_index
-            .line_range(total_lines - 1)
-            .is_some_and(TextRange::is_empty)
+/// `WithoutLeadingBlankLines`: drops the lines that are only white space at the start.
+fn without_leading_blank_lines(trivia: &mut Vec<SyntaxTrivia>) {
+    while let Some(eol) = trivia.iter().position(|t| t.kind != SyntaxKind::Whitespace)
+        && is_end_of_line(&trivia[eol])
     {
-        total_lines - 1
-    } else {
-        total_lines
-    };
+        trivia.drain(..=eol);
+    }
+}
 
-    let mut sorted: Vec<usize> = deleted_lines.iter().copied().collect();
-    sorted.sort_unstable();
+/// Puts `moved`, the leading trivia of a removed directive, before `trivia`. It ends with the
+/// directive's indentation: Roslyn then formats the directives, which leaves it only once, and not
+/// on a blank line.
+fn prepend(mut moved: Vec<SyntaxTrivia>, trivia: &mut Vec<SyntaxTrivia>) {
+    if moved.last().is_some_and(|t| t.kind == SyntaxKind::Whitespace)
+        && trivia.first().is_some_and(|t| matches!(t.kind, SyntaxKind::Whitespace | SyntaxKind::EndOfLine))
+    {
+        moved.pop();
+    }
+    trivia.splice(0..0, moved);
+}
 
-    // Group into contiguous deleted runs `[run_start..=run_end]`.
-    let mut runs: Vec<(usize, usize)> = Vec::new();
-    for line_idx in sorted {
-        if let Some(last) = runs.last_mut()
-            && line_idx == last.1 + 1
-        {
-            last.1 = line_idx;
-        } else {
-            runs.push((line_idx, line_idx));
+/// `RemoveUnnecessaryImportsHelpers.StripNewLines`.
+fn strip_new_lines(trivia: &mut Vec<SyntaxTrivia>) {
+    let first = trivia.iter().position(|t| !is_end_of_line(t)).unwrap_or(trivia.len());
+    trivia.drain(..first);
+    while trivia.len() >= 3 && trivia[trivia.len() - 3..].iter().all(is_end_of_line) {
+        trivia.pop();
+    }
+}
+
+/// Adds the edits that remove the `unused` directives of the compilation unit or namespace `node`
+/// and of the namespaces inside it.
+fn rewrite_usings(node: &SyntaxNode, source: &str, unused: &HashSet<TextRange>, edits: &mut Vec<(TextRange, String)>) {
+    for child in node.child_nodes() {
+        if matches!(child.kind(), SyntaxKind::NamespaceDeclaration | SyntaxKind::FileScopedNamespaceDeclaration) {
+            rewrite_usings(child, source, unused, edits);
         }
     }
+    let usings: Vec<&SyntaxNode> = node.children_by_kind(SyntaxKind::UsingDirective).collect();
+    let removed: Vec<bool> = usings.iter().map(|u| unused.contains(&u.trimmed_range())).collect();
+    let Some(last) = usings.last().filter(|_| removed.contains(&true)).and_then(|u| u.last_token()) else {
+        return;
+    };
+    // The token after the directives.
+    let index = node.children().iter().rposition(|c| c.as_node().is_some_and(|n| n.kind() == SyntaxKind::UsingDirective));
+    let next = index.and_then(|i| node.children()[i + 1..].iter().find_map(|c| match c {
+        SyntaxElement::Token(token) => Some(token),
+        SyntaxElement::Node(node) => node.first_token(),
+    }));
 
-    for (run_start, run_end) in runs {
-        let has_non_blank_before = (0..run_start)
-            .any(|l| !deleted_lines.contains(&l) && !is_blank_line(source, line_index, l));
+    let mut leading: Vec<Vec<SyntaxTrivia>> =
+        usings.iter().map(|u| u.first_token().map(|t| t.leading_trivia.clone()).unwrap_or_default()).collect();
+    let start = leading[0].first().map_or(usings[0].trimmed_range().start, |t| t.range.start);
+    let has_bom = leading[0].first().is_some_and(|t| t.text == "\u{feff}");
+    if has_bom {
+        leading[0].remove(0);
+    }
 
-        let prev_surviving = (0..run_start)
-            .rev()
-            .find(|l| !deleted_lines.contains(l));
-        let next_surviving = ((run_end + 1)..effective_lines)
-            .find(|l| !deleted_lines.contains(l));
-
-        if !has_non_blank_before {
-            // Deleted from the very top of the file: trim leading blank lines immediately below.
-            if let Some(mut cur) = next_surviving {
-                while cur < effective_lines
-                    && !deleted_lines.contains(&cur)
-                    && is_blank_line(source, line_index, cur)
-                {
-                    deleted_lines.insert(cur);
-                    cur += 1;
+    // `ProcessUsings`.
+    let mut final_trivia = Vec::new();
+    let mut first_kept = true;
+    let mut passed_trivia = false;
+    for i in 0..usings.len() {
+        if removed[i] {
+            let trivia = std::mem::take(&mut leading[i]);
+            let is_first_in_file_scoped = i == 0 && node.kind() == SyntaxKind::FileScopedNamespaceDeclaration;
+            if should_preserve(&trivia) || is_first_in_file_scoped {
+                if i + 1 < usings.len() {
+                    if should_preserve(&leading[i + 1]) {
+                        prepend(trivia, &mut leading[i + 1]);
+                    } else {
+                        leading[i + 1] = trivia;
+                    }
+                    passed_trivia = true;
+                } else {
+                    final_trivia = trivia;
                 }
             }
-            continue;
-        }
-
-        let Some(prev) = prev_surviving else {
-            continue;
-        };
-        let Some(next) = next_surviving else {
-            continue;
-        };
-
-        if is_blank_line(source, line_index, prev) && is_blank_line(source, line_index, next) {
-            // Two blank lines became adjacent across the removed block -> collapse to one.
-            let mut cur = next;
-            while cur < effective_lines
-                && !deleted_lines.contains(&cur)
-                && is_blank_line(source, line_index, cur)
-            {
-                deleted_lines.insert(cur);
-                cur += 1;
+        } else if first_kept {
+            if i > 0 && !passed_trivia {
+                without_leading_blank_lines(&mut leading[i]);
             }
-        } else if line_trimmed_text(source, line_index, prev).ends_with('{')
-            && is_blank_line(source, line_index, next)
-        {
-            // Removed namespace-scoped usings immediately after `{` -> remove orphaned separator blank line.
-            deleted_lines.insert(next);
+            first_kept = false;
         }
     }
+
+    let mut out = String::from(if has_bom { "\u{feff}" } else { "" });
+    let push = |out: &mut String, trivia: &[SyntaxTrivia]| trivia.iter().for_each(|t| out.push_str(&t.text));
+    for ((directive, leading), _) in usings.iter().zip(&leading).zip(&removed).filter(|(_, removed)| !**removed) {
+        push(&mut out, leading);
+        let range = directive.trimmed_range();
+        out.push_str(&source[range.start..range.end]);
+        if let Some(token) = directive.last_token() {
+            push(&mut out, &token.trailing_trivia);
+        }
+    }
+    let mut end = last.trailing_trivia.last().map_or(last.range.end, |t| t.range.end);
+    if let Some(next) = next {
+        let mut trivia = next.leading_trivia.clone();
+        let all_removed = !removed.contains(&false);
+        if all_removed && trivia.first().is_some_and(is_end_of_line) {
+            trivia.remove(0);
+        }
+        prepend(final_trivia, &mut trivia);
+        let has_externs = node.first_child_by_kind(SyntaxKind::ExternAliasDirective).is_some();
+        if all_removed && !has_externs && !matches!(next.kind, SyntaxKind::Eof | SyntaxKind::CloseBrace) {
+            strip_new_lines(&mut trivia);
+        }
+        push(&mut out, &trivia);
+        end = next.range.start;
+    }
+    edits.push((TextRange::new(start, end), out));
 }
 
 // =============================================================================
@@ -475,6 +507,13 @@ fn directive_dedup_key(d: &UsingDirectiveInfo) -> String {
 fn is_identifier_used(name: &str, usages: &FileUsages) -> bool {
     let clean = strip_verbatim_prefix(name);
     usages.standalone_identifiers.contains(clean) || usages.attribute_names.contains(clean)
+}
+
+fn is_extension_used(name: &str, usages: &FileUsages) -> bool {
+    let clean = strip_verbatim_prefix(name);
+    clean == EXTENSION_OPERATOR
+        || usages.member_access_names.contains(clean)
+        || usages.implicit_calls.contains(clean)
 }
 
 fn is_type_name_used(type_name: &str, usages: &FileUsages) -> bool {
@@ -497,8 +536,95 @@ fn collect_file_usages(file: &SourceFile) -> FileUsages {
     let mut usages = FileUsages::default();
     let root = file.parse.syntax();
     visit_node_for_usages(root, &declared_ranges, &mut usages, 0);
+    collect_implicit_calls(root, &mut usages);
+    collect_type_names(root, &mut usages);
     collect_xml_doc_usages(root, &mut usages);
     usages
+}
+
+/// Records the extension methods that constructs of the file can call. Which of them a construct
+/// needs depends on types, so any that it could call counts.
+fn collect_implicit_calls(root: &SyntaxNode, usages: &mut FileUsages) {
+    for node in root.descendants() {
+        match node.kind() {
+            SyntaxKind::ForEachStatement => {
+                usages.implicit_calls.extend(["GetEnumerator", "GetAsyncEnumerator"]);
+            }
+            SyntaxKind::CollectionExpression => {
+                usages.implicit_calls.extend(["Add", "GetEnumerator"]);
+            }
+            SyntaxKind::InitializerExpression => {
+                usages.implicit_calls.insert("Add");
+            }
+            // `(a, b) = x`, `var (a, b) = x`; an arm's pattern can be positional.
+            SyntaxKind::TupleExpression | SyntaxKind::SwitchExpression => {
+                usages.implicit_calls.insert("Deconstruct");
+            }
+            _ => {}
+        }
+    }
+    let mut in_pattern = false;
+    for token in root.tokens() {
+        // `is (1, 2)`, `case Point(1, 2)`: a parenthesis in what can be a pattern.
+        in_pattern = match token.text.as_str() {
+            "is" | "case" | "and" | "or" | "not" => true,
+            "(" if in_pattern => {
+                usages.implicit_calls.insert("Deconstruct");
+                true
+            }
+            "{" | ":" | "," | "." | "<" | ">" | "[" | "]" => in_pattern,
+            _ => in_pattern && is_ident_like_token(token),
+        };
+        match token.text.as_str() {
+            "await" => usages.implicit_calls.extend(["GetAwaiter", "GetAsyncEnumerator"]),
+            "fixed" => usages.implicit_calls.extend(["GetPinnableReference"]),
+            "foreach" => usages.implicit_calls.extend(["GetEnumerator", "GetAsyncEnumerator"]),
+            _ => {}
+        }
+    }
+}
+
+/// Records the simple names used where only a type (or an alias) can be.
+fn collect_type_names(node: &SyntaxNode, usages: &mut FileUsages) {
+    if node.kind() == SyntaxKind::UsingDirective {
+        return;
+    }
+    let children = node.children();
+    let mut after_new = false;
+    for (i, child) in children.iter().enumerate() {
+        let next = children.get(i + 1);
+        let is_type = match node.kind() {
+            SyntaxKind::BaseList | SyntaxKind::TypeArgumentList | SyntaxKind::TypeOfExpression => true,
+            SyntaxKind::ObjectCreationExpression => std::mem::take(&mut after_new),
+            // `Foo x`: contextual keywords are not identifiers here.
+            _ => {
+                let previous = i.checked_sub(1).map(|p| &children[p]);
+                matches!(next, Some(SyntaxElement::Token(t)) if t.kind == SyntaxKind::Identifier)
+                    && !matches!(previous, Some(SyntaxElement::Token(t)) if t.kind == SyntaxKind::Dot || t.text == "::")
+            }
+        };
+        after_new |= matches!(child, SyntaxElement::Token(t) if t.is_keyword("new"));
+        if is_type && let Some(token) = simple_name(child) {
+            usages.type_names.insert(strip_verbatim_prefix(&token.text).to_string());
+        }
+        if let SyntaxElement::Node(child) = child {
+            collect_type_names(child, usages);
+        }
+    }
+}
+
+/// The identifier of `Foo` or `Foo<T>`.
+fn simple_name(element: &SyntaxElement) -> Option<&SyntaxToken> {
+    match element {
+        SyntaxElement::Token(token) => (token.kind == SyntaxKind::Identifier).then_some(token),
+        SyntaxElement::Node(node) if node.kind() == SyntaxKind::GenericName => {
+            node.child_tokens().find(|t| t.kind == SyntaxKind::Identifier)
+        }
+        SyntaxElement::Node(node) if matches!(node.kind(), SyntaxKind::NullableType | SyntaxKind::ArrayType) => {
+            node.children().first().and_then(simple_name)
+        }
+        SyntaxElement::Node(_) => None,
+    }
 }
 
 fn visit_node_for_usages(
@@ -656,28 +782,24 @@ fn visit_node_for_usages(
             return;
         }
 
-        // Object initializer `{ Prop = value }` -> skip simple LHS property identifier.
+        // Object initializer `{ Prop = value }`: `Prop` is a member, maybe an extension property.
         SyntaxKind::InitializerExpression => {
             for child in node.children() {
                 if let SyntaxElement::Node(assign) = child
                     && assign.kind() == SyntaxKind::AssignmentExpression
-                    && assign.children().len() >= 3
-                    && matches!(&assign.children()[0], SyntaxElement::Token(t) if is_ident_like_token(t))
-                    && matches!(&assign.children()[1], SyntaxElement::Token(t) if t.text == "=")
+                    && let [SyntaxElement::Token(name), SyntaxElement::Token(eq), values @ ..] = assign.children()
+                    && is_ident_like_token(name)
+                    && eq.text == "="
                 {
-                    for rhs in &assign.children()[2..] {
-                        visit_element_for_usages(rhs, declared_ranges, usages, interp_depth);
+                    usages.member_access_names.insert(strip_verbatim_prefix(&name.text).to_string());
+                    for value in values {
+                        visit_element_for_usages(value, declared_ranges, usages, interp_depth);
                     }
                     continue;
                 }
                 visit_element_for_usages(child, declared_ranges, usages, interp_depth);
             }
             return;
-        }
-
-        // `await expr` lowers to `expr.GetAwaiter()`, which may be an extension method!
-        SyntaxKind::AwaitExpression => {
-            usages.member_access_names.insert("GetAwaiter".to_string());
         }
 
         // LINQ query expression (`from x in items where ... select ...`) uses System.Linq extension methods.
@@ -695,14 +817,21 @@ fn visit_node_for_usages(
                 "GroupJoin",
                 "Cast",
             ] {
-                usages.member_access_names.insert(linq_method.to_string());
+                usages.implicit_calls.insert(linq_method);
             }
         }
 
         _ => {}
     }
 
-    for child in node.children() {
+    for (i, child) in node.children().iter().enumerate() {
+        // `is { Prop: 1 }`: the member of a property pattern, maybe an extension property.
+        if let SyntaxElement::Token(name) = child
+            && name.kind == SyntaxKind::Identifier
+            && matches!(node.children().get(i + 1), Some(SyntaxElement::Token(t)) if t.kind == SyntaxKind::Colon)
+        {
+            usages.member_access_names.insert(strip_verbatim_prefix(&name.text).to_string());
+        }
         visit_element_for_usages(child, declared_ranges, usages, interp_depth);
     }
 }
@@ -758,6 +887,9 @@ fn visit_element_for_usages(
                 if !clean.is_empty() {
                     usages.standalone_identifiers.insert(clean.to_string());
                 }
+            } else if tok.kind == SyntaxKind::ContextualKeyword {
+                // `var` can be an alias.
+                usages.contextual_keywords.insert(tok.text.clone());
             } else if tok.kind == SyntaxKind::StringLiteral
                 && interp_depth < MAX_INTERPOLATION_PARSE_DEPTH
                 && is_interpolated_string_literal(&tok.text)
