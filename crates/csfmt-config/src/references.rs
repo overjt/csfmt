@@ -8,7 +8,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use crate::project::{WorkspaceDiscovery, normalize_path, parse_csproj};
+use crate::project::{ProjectInfo, WorkspaceDiscovery, normalize_path, parse_csproj};
 
 /// Aggregated `.dll` references and `.NET` SDK locations discovered for a project
 /// or workspace.
@@ -172,6 +172,57 @@ pub(crate) fn discover_project_references_with_roots(
     result.assets_files.sort();
     result.assets_files.dedup();
     result
+}
+
+/// What a restored project compiles against.
+#[derive(Debug, Clone, Default)]
+pub struct RestoredReferences {
+    /// The assemblies of its packages and of the .NET reference packs.
+    pub assemblies: Vec<PathBuf>,
+    /// The projects it references, directly or not.
+    pub projects: Vec<PathBuf>,
+}
+
+/// The references of `project` from its `project.assets.json`, `None` when it is not restored
+/// or the .NET reference assemblies are not installed.
+pub fn restored_references(project: &ProjectInfo) -> Option<RestoredReferences> {
+    // `Godot.NET.Sdk` moves `obj` in its own props.
+    let assets = [project.extensions_dir().to_path_buf(), project.dir.join(".godot/mono/temp/obj")]
+        .into_iter()
+        .map(|dir| dir.join("project.assets.json"))
+        .find(|path| path.is_file())?;
+    let document = parse_assets_document(&std::fs::read_to_string(assets).ok()?)?;
+    let roots = candidate_dotnet_roots();
+    let framework = select_best_target_framework(&project.target_frameworks, &roots);
+    let sdk = discover_sdk_in_roots(&roots, framework);
+    let mut assemblies = resolve_assets_dlls(&document);
+    assemblies.extend(sibling_pack_dlls(sdk.ref_pack_dir.as_ref()?));
+    assemblies.extend(sdk.dll_paths);
+    let projects = document
+        .library_paths
+        .values()
+        .filter(|path| path.to_ascii_lowercase().ends_with("proj"))
+        .map(|path| normalize_path(&project.dir.join(path.replace('\\', "/"))))
+        .collect();
+    Some(RestoredReferences { assemblies, projects })
+}
+
+/// The assemblies of the other shared frameworks (ASP.NET Core, Windows Desktop), beside
+/// `packs/Microsoft.NETCore.App.Ref/<version>/ref/<framework>`.
+fn sibling_pack_dlls(pack: &Path) -> Vec<PathBuf> {
+    let children = |dir: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(dir).map(|entries| entries.flatten().map(|e| e.path()).collect()).unwrap_or_default()
+    };
+    let (Some(framework), Some(packs)) = (pack.file_name(), pack.ancestors().nth(4)) else {
+        return Vec::new();
+    };
+    children(packs)
+        .into_iter()
+        .filter(|p| p.to_string_lossy().ends_with(".App.Ref") && !pack.starts_with(p))
+        .flat_map(|p| children(&p))
+        .flat_map(|version| children(&version.join("ref").join(framework)))
+        .filter(|f| f.extension().is_some_and(|e| e == "dll"))
+        .collect()
 }
 
 fn load_project_assets_for_csproj(csproj_path: &Path) -> Option<(PathBuf, Vec<PathBuf>)> {

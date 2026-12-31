@@ -52,6 +52,7 @@ pub use roslyn_rules::{ROSLYN_RULES, RoslynRule};
 pub use references::{
     ReferenceDiscovery, discover_dotnet_sdk_dlls, discover_project_references,
     discover_workspace_references, find_dotnet_sdk_root, is_managed_dll, parse_project_assets_json,
+    RestoredReferences, restored_references,
 };
 
 /// Parsed representation of a single `.editorconfig` or `.globalconfig` file.
@@ -2047,19 +2048,19 @@ EndProject
             build_files(&tmp.0, &proj.builds[1].files),
             [
                 "A/DbpRemoved.cs",
-                "A/Later.cs",
                 "A/Plain.cs",
-                "A/ReAdded.cs",
-                "A/ReRemoved.cs",
                 "A/RemovedFirst.cs",
+                "A/ReRemoved.cs",
+                "A/Later.cs",
+                "A/ReAdded.cs",
                 "Shared/Linked.cs"
             ]
         );
         assert!(proj.builds[0].preprocessor_symbols.iter().any(|s| s == "NET8_0"));
         assert!(proj.builds[1].preprocessor_symbols.iter().any(|s| s == "NET10_0"));
         assert_eq!(
-            build_files(&tmp.0, &discovery.files),
-            build_files(&tmp.0, &proj.builds[1].files)
+            discovery.files.iter().collect::<std::collections::BTreeSet<_>>(),
+            proj.builds[1].files.iter().collect::<std::collections::BTreeSet<_>>()
         );
     }
 

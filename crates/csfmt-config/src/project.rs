@@ -114,6 +114,13 @@ pub struct ProjectInfo {
     pub files: Vec<PathBuf>,
 }
 
+impl ProjectInfo {
+    /// The folder `dotnet restore` writes to.
+    pub fn extensions_dir(&self) -> &Path {
+        &self.extensions_dir
+    }
+}
+
 /// Result of discovering a `.sln`, `.slnx`, `.csproj`, or folder workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceDiscovery {
@@ -980,6 +987,8 @@ fn resolve_project_files_with(
         Include(Vec<PathBuf>),
         Remove(Vec<PathMatcher>),
     }
+    sort_like_msbuild(&mut default_files);
+
     let mut resolved = Vec::with_capacity(project.compile_steps.len());
     for step in &project.compile_steps {
         resolved.push(match &step.operation {
@@ -999,13 +1008,13 @@ fn resolve_project_files_with(
     for build in &mut project.builds {
         let from_packages =
             package_items(&project.path, &project.extensions_dir, project.sdk_style, &build.props, package_xml);
-        let mut files = BTreeSet::new();
+        let mut files = CompileItems::default();
         let mut package_files = BTreeSet::new();
         // The packages' items can go after the last step.
         for (i, step) in project.compile_steps.iter().map(Some).chain([None]).enumerate() {
             if i == project.default_items_at {
                 apply_package_items(&project.dir, &from_packages.props, &mut package_files)?;
-                files.extend(default_files.iter().cloned());
+                files.include(&default_files);
             }
             if i == project.package_targets_at {
                 apply_package_items(&project.dir, &from_packages.targets, &mut package_files)?;
@@ -1019,10 +1028,10 @@ fn resolve_project_files_with(
                 continue;
             }
             match &resolved[i] {
-                Resolved::Include(found) => files.extend(found.iter().cloned()),
+                Resolved::Include(found) => files.include(found),
                 Resolved::Remove(matchers) => {
                     if !matchers.is_empty() {
-                        files.retain(|f| !matchers.iter().any(|m| m.matches(f)));
+                        files.remove(|f| matchers.iter().any(|m| m.matches(f)));
                     }
                     if let CompileOperation::Remove(pattern) = &step.operation
                         && !package_files.is_empty()
@@ -1035,13 +1044,40 @@ fn resolve_project_files_with(
                 }
             }
         }
-        all_files.extend(files.iter().cloned());
-        build.package_files = package_files.difference(&files).cloned().collect();
-        build.files = files.into_iter().collect();
+        all_files.extend(files.set.iter().cloned());
+        build.package_files = package_files.difference(&files.set).cloned().collect();
+        build.files = files.order;
     }
 
     project.files = all_files.into_iter().collect();
     Ok(())
+}
+
+/// The `Compile` items of a build, in the order the compiler gets them.
+#[derive(Default)]
+struct CompileItems {
+    order: Vec<PathBuf>,
+    set: BTreeSet<PathBuf>,
+}
+
+impl CompileItems {
+    fn include(&mut self, files: &[PathBuf]) {
+        for file in files {
+            if self.set.insert(file.clone()) {
+                self.order.push(file.clone());
+            }
+        }
+    }
+
+    fn remove(&mut self, matches: impl Fn(&Path) -> bool) {
+        self.order.retain(|f| !matches(f));
+        self.set.retain(|f| !matches(f));
+    }
+}
+
+/// MSBuild returns the matches of a pattern sorted, ignoring case.
+fn sort_like_msbuild(files: &mut [PathBuf]) {
+    files.sort_by_cached_key(|f| f.to_string_lossy().to_uppercase());
 }
 
 /// Applies the `<Compile>` items of NuGet packages to `files`.
@@ -1095,6 +1131,7 @@ fn resolve_compile_include(dir: &Path, item: &CompileItem) -> Result<Vec<PathBuf
                 && base_dir.is_dir()
             {
                 let mut candidates = Vec::new();
+                let first = files.len();
                 collect_files_for_glob(&base_dir, &mut candidates)?;
                 for cand in candidates {
                     let norm = normalize_path(&cand);
@@ -1107,6 +1144,7 @@ fn resolve_compile_include(dir: &Path, item: &CompileItem) -> Result<Vec<PathBuf
                         files.push(norm);
                     }
                 }
+                sort_like_msbuild(&mut files[first..]);
             }
         } else {
             let candidate = join_normalized(dir, &expanded);
