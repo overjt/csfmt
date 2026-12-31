@@ -3,15 +3,15 @@
 //!
 //! Zero external dependencies and `#![forbid(unsafe_code)]`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use crate::project::{WorkspaceDiscovery, normalize_path, parse_csproj};
+use crate::compilation::{self, Compilation};
+use crate::project::{ProjectInfo, WorkspaceDiscovery, discover_single_csproj, normalize_path};
 
-/// Aggregated `.dll` references and `.NET` SDK locations discovered for a project
-/// or workspace.
+/// What the compilations of a project or workspace see besides the workspace's sources.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReferenceDiscovery {
     /// Deduplicated, deterministically sorted list of resolved `.dll` paths.
@@ -22,27 +22,33 @@ pub struct ReferenceDiscovery {
     pub ref_pack_dir: Option<PathBuf>,
     /// Deduplicated, deterministically sorted `obj/project.assets.json` files loaded.
     pub assets_files: Vec<PathBuf>,
+    /// The projects csfmt does not know every reference of, and why.
+    pub unresolved_projects: BTreeMap<PathBuf, String>,
+    /// The files of those projects: nothing can be concluded from a name they do not use.
+    pub unresolved_files: BTreeSet<PathBuf>,
+    /// The files of projects with Razor files, which also use the project's `global using`s.
+    pub razor_project_files: BTreeSet<PathBuf>,
+    /// Namespace and name of the classes generated from `.razor` files.
+    pub razor_components: BTreeSet<(String, String)>,
+    /// Sources of referenced projects outside the workspace.
+    pub referenced_sources: BTreeSet<PathBuf>,
+    /// Namespaces imported by `<ImplicitUsings>` and `<Using>` items.
+    pub global_usings: BTreeSet<String>,
 }
 
-/// Discovers `.NET` SDK and NuGet compile-time `.dll` references for a single `.csproj`.
-///
-/// Looks for `obj/project.assets.json` beside the `.csproj`, parses its `packageFolders`
-/// and `targets` compile references, and pairs them with the best matching installed
-/// `.NET` reference assembly pack (falling back to the shared runtime when needed).
+/// Discovers the references of a single `.csproj`.
 pub fn discover_project_references(csproj_path: &Path) -> ReferenceDiscovery {
-    let tfms = std::fs::read_to_string(csproj_path)
-        .ok()
-        .and_then(|content| parse_csproj(csproj_path, &content).ok())
-        .map(|info| info.target_frameworks);
     let roots = candidate_dotnet_roots();
-    discover_project_references_with_roots(csproj_path, tfms.as_deref(), &roots)
+    match discover_single_csproj(csproj_path) {
+        Ok(discovery) => discover_workspace_references_with_roots(&discovery, &roots),
+        Err(_) => discover_sdk_in_roots(&roots, None),
+    }
 }
 
-/// Discovers and aggregates `.NET` SDK and NuGet `.dll` references across an entire
-/// [`WorkspaceDiscovery`] (`.sln`, `.slnx`, `.csproj`, or folder mode).
+/// Discovers the references of every project of a [`WorkspaceDiscovery`].
 ///
-/// In folder mode (`discovery.projects.is_empty()`), automatically falls back to
-/// discovering the installed `.NET` SDK reference assemblies.
+/// In folder mode (`discovery.projects.is_empty()`), only the installed `.NET` SDK's reference
+/// assemblies are known.
 pub fn discover_workspace_references(discovery: &WorkspaceDiscovery) -> ReferenceDiscovery {
     let roots = candidate_dotnet_roots();
     discover_workspace_references_with_roots(discovery, &roots)
@@ -59,15 +65,6 @@ pub fn discover_dotnet_sdk_dlls(target_framework: Option<&str>) -> Vec<PathBuf> 
 pub fn find_dotnet_sdk_root() -> Option<PathBuf> {
     let roots = candidate_dotnet_roots();
     find_first_valid_dotnet_root(&roots)
-}
-
-/// Parses a NuGet `obj/project.assets.json` document and returns the deduplicated,
-/// sorted list of existing compile-time `.dll` paths resolved inside `packageFolders`.
-pub fn parse_project_assets_json(content: &str) -> Vec<PathBuf> {
-    let Some(parsed) = parse_assets_document(content) else {
-        return Vec::new();
-    };
-    resolve_assets_dlls(&parsed)
 }
 
 /// Returns `true` if `path` is an existing PE binary containing a non-empty .NET CLR
@@ -111,78 +108,91 @@ pub(crate) fn discover_workspace_references_with_roots(
         return discover_sdk_in_roots(roots, None);
     }
 
+    let mut out = ReferenceDiscovery::default();
     let mut dlls = BTreeSet::new();
-    let mut assets = BTreeSet::new();
-    let mut sdk_root: Option<PathBuf> = None;
-    let mut ref_pack_dir: Option<PathBuf> = None;
-    let mut sdk_cache: HashMap<Option<String>, ReferenceDiscovery> = HashMap::new();
+    let in_workspace: BTreeSet<&PathBuf> = discovery.projects.iter().map(|p| &p.path).collect();
+
+    // The projects, then those they reference that are not in the workspace.
+    let mut compilations: BTreeMap<PathBuf, Compilation> = BTreeMap::new();
+    let mut pending: Vec<PathBuf> = Vec::new();
+    let mut add = |project: &ProjectInfo, pending: &mut Vec<PathBuf>| {
+        let compilation = compilation::resolve(project, roots);
+        pending.extend(compilation.projects.iter().cloned());
+        let razor = compilation::razor_files(project);
+        if razor.any {
+            out.razor_project_files.extend(project.files.iter().cloned());
+        }
+        out.razor_components.extend(razor.components);
+        if !in_workspace.contains(&project.path) {
+            out.referenced_sources.extend(project.files.iter().cloned());
+        }
+        compilations.insert(project.path.clone(), compilation);
+    };
+    for project in &discovery.projects {
+        add(project, &mut pending);
+    }
+    let mut unloadable: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut seen: BTreeSet<PathBuf> = discovery.projects.iter().map(|p| p.path.clone()).collect();
+    while let Some(path) = pending.pop() {
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let is_csharp = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("csproj"));
+        match discover_single_csproj(&path).ok().and_then(|d| d.projects.into_iter().next()) {
+            Some(project) if is_csharp => add(&project, &mut pending),
+            _ => {
+                unloadable.insert(path);
+            }
+        }
+    }
 
     for project in &discovery.projects {
-        let selected_tfm =
-            select_best_target_framework(&project.target_frameworks, roots).map(str::to_string);
-        let sdk = sdk_cache
-            .entry(selected_tfm.clone())
-            .or_insert_with(|| discover_sdk_in_roots(roots, selected_tfm.as_deref()));
-
-        if sdk_root.is_none() {
-            sdk_root = sdk.sdk_root.clone();
+        // A restore lists what the referenced projects bring; without one, theirs must be known too.
+        let mut reason = None;
+        let mut stack = vec![&project.path];
+        let mut visited = BTreeSet::new();
+        while let Some(path) = stack.pop()
+            && reason.is_none()
+        {
+            if !visited.insert(path) {
+                continue;
+            }
+            if unloadable.contains(path) {
+                reason = Some(format!("the sources of {} are unknown", path.display()));
+            } else if let Some(compilation) = compilations.get(path) {
+                if path == &project.path || compilation.assets_file.is_none() {
+                    reason = compilation.unresolved.clone();
+                }
+                stack.extend(&compilation.projects);
+            }
         }
-        if ref_pack_dir.is_none() {
-            ref_pack_dir = sdk.ref_pack_dir.clone();
-        }
-        dlls.extend(sdk.dll_paths.iter().cloned());
-
-        if let Some((assets_path, pkg_dlls)) = load_project_assets_for_csproj(&project.path) {
-            assets.insert(assets_path);
-            dlls.extend(pkg_dlls);
+        if let Some(reason) = reason {
+            out.unresolved_files.extend(project.files.iter().cloned());
+            out.unresolved_files.extend(project.builds.iter().flat_map(|b| b.package_files.iter().cloned()));
+            out.unresolved_projects.insert(project.path.clone(), reason);
         }
     }
 
-    if sdk_root.is_none() {
-        let fallback = discover_sdk_in_roots(roots, None);
-        sdk_root = fallback.sdk_root;
-        ref_pack_dir = fallback.ref_pack_dir;
-        dlls.extend(fallback.dll_paths);
+    let mut assets = BTreeSet::new();
+    for compilation in compilations.into_values() {
+        dlls.extend(compilation.dlls);
+        assets.extend(compilation.assets_file);
+        out.global_usings.extend(compilation.global_usings);
+        if out.ref_pack_dir.is_none() {
+            out.ref_pack_dir = compilation.core_pack_dir;
+        }
     }
-
-    ReferenceDiscovery {
-        dll_paths: dlls.into_iter().collect(),
-        sdk_root,
-        ref_pack_dir,
-        assets_files: assets.into_iter().collect(),
+    out.sdk_root = find_first_valid_dotnet_root(roots).map(|root| normalize_path(&root));
+    if out.ref_pack_dir.is_none() {
+        // No project's own framework is installed: the nearest one still describes most types.
+        let tfm = discovery.projects.iter().find_map(|p| select_best_target_framework(&p.target_frameworks, roots));
+        let sdk = discover_sdk_in_roots(roots, tfm);
+        out.ref_pack_dir = sdk.ref_pack_dir;
+        dlls.extend(sdk.dll_paths);
     }
-}
-
-pub(crate) fn discover_project_references_with_roots(
-    csproj_path: &Path,
-    target_frameworks: Option<&[String]>,
-    roots: &[PathBuf],
-) -> ReferenceDiscovery {
-    let selected_tfm =
-        target_frameworks.and_then(|tfms| select_best_target_framework(tfms, roots));
-    let mut result = discover_sdk_in_roots(roots, selected_tfm);
-    let mut dlls: BTreeSet<PathBuf> = result.dll_paths.into_iter().collect();
-
-    if let Some((assets_path, pkg_dlls)) = load_project_assets_for_csproj(csproj_path) {
-        result.assets_files.push(assets_path);
-        dlls.extend(pkg_dlls);
-    }
-
-    result.dll_paths = dlls.into_iter().collect();
-    result.assets_files.sort();
-    result.assets_files.dedup();
-    result
-}
-
-fn load_project_assets_for_csproj(csproj_path: &Path) -> Option<(PathBuf, Vec<PathBuf>)> {
-    let project_dir = csproj_path.parent()?;
-    let assets_path = normalize_path(&project_dir.join("obj").join("project.assets.json"));
-    if !assets_path.is_file() {
-        return None;
-    }
-    let content = std::fs::read_to_string(&assets_path).ok()?;
-    let dlls = parse_project_assets_json(&content);
-    Some((assets_path, dlls))
+    out.dll_paths = dlls.into_iter().collect();
+    out.assets_files = assets.into_iter().collect();
+    out
 }
 
 fn candidate_dotnet_roots() -> Vec<PathBuf> {
@@ -204,6 +214,7 @@ fn candidate_dotnet_roots() -> Vec<PathBuf> {
 
     candidates.push(PathBuf::from("/usr/local/share/dotnet"));
     candidates.push(PathBuf::from("/usr/share/dotnet"));
+    candidates.push(PathBuf::from("/usr/lib/dotnet"));
     candidates.push(PathBuf::from(r"C:\Program Files\dotnet"));
 
     let mut deduped = Vec::with_capacity(candidates.len());
@@ -296,7 +307,7 @@ pub(crate) fn discover_sdk_in_roots(
             dll_paths: dlls,
             sdk_root: Some(normalize_path(&sdk_root)),
             ref_pack_dir: Some(normalize_path(&ref_dir)),
-            assets_files: Vec::new(),
+            ..ReferenceDiscovery::default()
         };
     }
 
@@ -306,20 +317,19 @@ pub(crate) fn discover_sdk_in_roots(
             dll_paths: dlls,
             sdk_root: Some(normalize_path(&sdk_root)),
             ref_pack_dir: Some(normalize_path(&shared_dir)),
-            assets_files: Vec::new(),
+            ..ReferenceDiscovery::default()
         };
     }
 
     ReferenceDiscovery {
         dll_paths: Vec::new(),
         sdk_root: Some(normalize_path(&sdk_root)),
-        ref_pack_dir: None,
-        assets_files: Vec::new(),
+        ..ReferenceDiscovery::default()
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct PackVersion {
+pub(crate) struct PackVersion {
     major: u32,
     minor: u32,
     patch: u32,
@@ -327,7 +337,7 @@ struct PackVersion {
     prerelease: String,
 }
 
-fn parse_pack_version(name: &str) -> Option<PackVersion> {
+pub(crate) fn parse_pack_version(name: &str) -> Option<PackVersion> {
     let (core, pre) = match name.split_once('-') {
         Some((c, p)) => (c, Some(p)),
         None => (name, None),
@@ -504,7 +514,7 @@ fn find_shared_runtime_dlls(
     Some((dir, dlls))
 }
 
-fn collect_dlls_in_dir(dir: &Path, managed_only: bool) -> Vec<PathBuf> {
+pub(crate) fn collect_dlls_in_dir(dir: &Path, managed_only: bool) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -590,67 +600,7 @@ fn has_clr_header_at_pe_start(pe: &[u8]) -> bool {
     clr_rva != 0 && clr_size != 0
 }
 
-// =============================================================================
-// Lightweight zero-dependency `project.assets.json` parser & resolver
-// =============================================================================
-
-#[derive(Debug, Default)]
-struct AssetsDocument {
-    package_folders: Vec<String>,
-    library_paths: HashMap<String, String>,
-    /// Pairs of `(package_key, relative_dll_path)` extracted from `targets`.
-    compile_entries: Vec<(String, String)>,
-}
-
-fn resolve_assets_dlls(doc: &AssetsDocument) -> Vec<PathBuf> {
-    let mut resolved = BTreeSet::new();
-    let normalized_folders: Vec<PathBuf> = doc
-        .package_folders
-        .iter()
-        .map(|f| normalize_package_folder(f))
-        .collect();
-
-    for (pkg_key, rel_dll) in &doc.compile_entries {
-        let dll_norm = rel_dll.replace('\\', "/");
-        let dll_rel = dll_norm.trim_start_matches('/');
-        if !dll_rel.to_ascii_lowercase().ends_with(".dll") {
-            continue;
-        }
-
-        let mut pkg_rel_candidates: Vec<String> = Vec::with_capacity(3);
-        if let Some(lib_path) = doc.library_paths.get(pkg_key) {
-            let norm = lib_path.replace('\\', "/");
-            let trimmed = norm.trim_matches('/').to_string();
-            if !trimmed.is_empty() {
-                pkg_rel_candidates.push(trimmed);
-            }
-        }
-        let lower_key = pkg_key.replace('\\', "/").to_ascii_lowercase();
-        let lower_trimmed = lower_key.trim_matches('/').to_string();
-        if !lower_trimmed.is_empty() && !pkg_rel_candidates.contains(&lower_trimmed) {
-            pkg_rel_candidates.push(lower_trimmed);
-        }
-        let orig_key = pkg_key.replace('\\', "/");
-        let orig_trimmed = orig_key.trim_matches('/').to_string();
-        if !orig_trimmed.is_empty() && !pkg_rel_candidates.contains(&orig_trimmed) {
-            pkg_rel_candidates.push(orig_trimmed);
-        }
-
-        'search: for folder in &normalized_folders {
-            for pkg_rel in &pkg_rel_candidates {
-                let candidate = normalize_path(&folder.join(pkg_rel).join(dll_rel));
-                if candidate.is_file() {
-                    resolved.insert(candidate);
-                    break 'search;
-                }
-            }
-        }
-    }
-
-    resolved.into_iter().collect()
-}
-
-fn normalize_package_folder(raw: &str) -> PathBuf {
+pub(crate) fn normalize_package_folder(raw: &str) -> PathBuf {
     let trimmed = raw.trim();
     if trimmed.starts_with(r"\\?\") {
         let stripped = trimmed.trim_end_matches(['\\', '/']);
@@ -662,453 +612,5 @@ fn normalize_package_folder(raw: &str) -> PathBuf {
         PathBuf::from("/")
     } else {
         normalize_path(Path::new(stripped))
-    }
-}
-
-fn parse_assets_document(input: &str) -> Option<AssetsDocument> {
-    let s = input.strip_prefix('\u{feff}').unwrap_or(input);
-    let mut parser = JsonScanner::new(s);
-    parser.skip_ws();
-    if !parser.eat_byte(b'{') {
-        return None;
-    }
-
-    let mut doc = AssetsDocument::default();
-
-    loop {
-        parser.skip_ws();
-        if parser.eat_byte(b'}') {
-            break;
-        }
-        let key = parser.parse_string()?;
-        parser.skip_ws();
-        if !parser.eat_byte(b':') {
-            return None;
-        }
-        parser.skip_ws();
-
-        match key.as_str() {
-            "packageFolders" => {
-                parser.parse_package_folders(&mut doc.package_folders)?;
-            }
-            "libraries" => {
-                parser.parse_libraries(&mut doc.library_paths)?;
-            }
-            "targets" => {
-                parser.parse_targets(&mut doc.compile_entries)?;
-            }
-            _ => {
-                parser.skip_value()?;
-            }
-        }
-
-        parser.skip_ws();
-        if parser.eat_byte(b',') {
-            continue;
-        }
-        if parser.eat_byte(b'}') {
-            break;
-        }
-        return None;
-    }
-
-    Some(doc)
-}
-
-struct JsonScanner<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> JsonScanner<'a> {
-    fn new(input: &'a str) -> Self {
-        Self {
-            bytes: input.as_bytes(),
-            pos: 0,
-        }
-    }
-
-    fn skip_ws(&mut self) {
-        while self.pos < self.bytes.len() {
-            match self.bytes[self.pos] {
-                b' ' | b'\t' | b'\r' | b'\n' => self.pos += 1,
-                _ => break,
-            }
-        }
-    }
-
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
-    }
-
-    fn eat_byte(&mut self, expected: u8) -> bool {
-        if self.peek() == Some(expected) {
-            self.pos += 1;
-            true
-        } else {
-            false
-        }
-    }
-
-    fn parse_package_folders(&mut self, out: &mut Vec<String>) -> Option<()> {
-        if !self.eat_byte(b'{') {
-            self.skip_value()?;
-            return Some(());
-        }
-        loop {
-            self.skip_ws();
-            if self.eat_byte(b'}') {
-                return Some(());
-            }
-            let folder_key = self.parse_string()?;
-            self.skip_ws();
-            if !self.eat_byte(b':') {
-                return None;
-            }
-            self.skip_ws();
-            self.skip_value()?;
-            out.push(folder_key);
-
-            self.skip_ws();
-            if self.eat_byte(b',') {
-                continue;
-            }
-            if self.eat_byte(b'}') {
-                return Some(());
-            }
-            return None;
-        }
-    }
-
-    fn parse_libraries(&mut self, out: &mut HashMap<String, String>) -> Option<()> {
-        if !self.eat_byte(b'{') {
-            self.skip_value()?;
-            return Some(());
-        }
-        loop {
-            self.skip_ws();
-            if self.eat_byte(b'}') {
-                return Some(());
-            }
-            let pkg_key = self.parse_string()?;
-            self.skip_ws();
-            if !self.eat_byte(b':') {
-                return None;
-            }
-            self.skip_ws();
-            if self.eat_byte(b'{') {
-                loop {
-                    self.skip_ws();
-                    if self.eat_byte(b'}') {
-                        break;
-                    }
-                    let field = self.parse_string()?;
-                    self.skip_ws();
-                    if !self.eat_byte(b':') {
-                        return None;
-                    }
-                    self.skip_ws();
-                    if field == "path" && self.peek() == Some(b'"') {
-                        let path_val = self.parse_string()?;
-                        out.insert(pkg_key.clone(), path_val);
-                    } else {
-                        self.skip_value()?;
-                    }
-                    self.skip_ws();
-                    if self.eat_byte(b',') {
-                        continue;
-                    }
-                    if self.eat_byte(b'}') {
-                        break;
-                    }
-                    return None;
-                }
-            } else {
-                self.skip_value()?;
-            }
-
-            self.skip_ws();
-            if self.eat_byte(b',') {
-                continue;
-            }
-            if self.eat_byte(b'}') {
-                return Some(());
-            }
-            return None;
-        }
-    }
-
-    fn parse_targets(&mut self, out: &mut Vec<(String, String)>) -> Option<()> {
-        if !self.eat_byte(b'{') {
-            self.skip_value()?;
-            return Some(());
-        }
-        loop {
-            self.skip_ws();
-            if self.eat_byte(b'}') {
-                return Some(());
-            }
-            let _target_name = self.parse_string()?;
-            self.skip_ws();
-            if !self.eat_byte(b':') {
-                return None;
-            }
-            self.skip_ws();
-            self.parse_target_packages(out)?;
-
-            self.skip_ws();
-            if self.eat_byte(b',') {
-                continue;
-            }
-            if self.eat_byte(b'}') {
-                return Some(());
-            }
-            return None;
-        }
-    }
-
-    fn parse_target_packages(&mut self, out: &mut Vec<(String, String)>) -> Option<()> {
-        if !self.eat_byte(b'{') {
-            self.skip_value()?;
-            return Some(());
-        }
-        loop {
-            self.skip_ws();
-            if self.eat_byte(b'}') {
-                return Some(());
-            }
-            let pkg_key = self.parse_string()?;
-            self.skip_ws();
-            if !self.eat_byte(b':') {
-                return None;
-            }
-            self.skip_ws();
-            self.parse_package_entry(&pkg_key, out)?;
-
-            self.skip_ws();
-            if self.eat_byte(b',') {
-                continue;
-            }
-            if self.eat_byte(b'}') {
-                return Some(());
-            }
-            return None;
-        }
-    }
-
-    fn parse_package_entry(
-        &mut self,
-        pkg_key: &str,
-        out: &mut Vec<(String, String)>,
-    ) -> Option<()> {
-        if !self.eat_byte(b'{') {
-            self.skip_value()?;
-            return Some(());
-        }
-        loop {
-            self.skip_ws();
-            if self.eat_byte(b'}') {
-                return Some(());
-            }
-            let field = self.parse_string()?;
-            self.skip_ws();
-            if !self.eat_byte(b':') {
-                return None;
-            }
-            self.skip_ws();
-            if field == "compile" || field == "ref" {
-                self.parse_dll_map(pkg_key, out)?;
-            } else {
-                self.skip_value()?;
-            }
-
-            self.skip_ws();
-            if self.eat_byte(b',') {
-                continue;
-            }
-            if self.eat_byte(b'}') {
-                return Some(());
-            }
-            return None;
-        }
-    }
-
-    fn parse_dll_map(&mut self, pkg_key: &str, out: &mut Vec<(String, String)>) -> Option<()> {
-        if !self.eat_byte(b'{') {
-            self.skip_value()?;
-            return Some(());
-        }
-        loop {
-            self.skip_ws();
-            if self.eat_byte(b'}') {
-                return Some(());
-            }
-            let rel_path = self.parse_string()?;
-            self.skip_ws();
-            if !self.eat_byte(b':') {
-                return None;
-            }
-            self.skip_ws();
-            self.skip_value()?;
-
-            if rel_path.to_ascii_lowercase().ends_with(".dll") {
-                out.push((pkg_key.to_string(), rel_path));
-            }
-
-            self.skip_ws();
-            if self.eat_byte(b',') {
-                continue;
-            }
-            if self.eat_byte(b'}') {
-                return Some(());
-            }
-            return None;
-        }
-    }
-
-    fn parse_string(&mut self) -> Option<String> {
-        if !self.eat_byte(b'"') {
-            return None;
-        }
-        let mut out = String::new();
-        while self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
-            if b == b'"' {
-                self.pos += 1;
-                return Some(out);
-            }
-            if b == b'\\' {
-                self.pos += 1;
-                let esc = *self.bytes.get(self.pos)?;
-                self.pos += 1;
-                match esc {
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    b'/' => out.push('/'),
-                    b'b' => out.push('\u{0008}'),
-                    b'f' => out.push('\u{000C}'),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'u' => {
-                        let code = self.parse_hex4()?;
-                        if (0xD800..=0xDBFF).contains(&code)
-                            && self.bytes.get(self.pos) == Some(&b'\\')
-                            && self.bytes.get(self.pos + 1) == Some(&b'u')
-                        {
-                            self.pos += 2;
-                            let low = self.parse_hex4()?;
-                            if (0xDC00..=0xDFFF).contains(&low) {
-                                let cp = 0x10000
-                                    + (((code as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
-                                if let Some(ch) = char::from_u32(cp) {
-                                    out.push(ch);
-                                }
-                            }
-                        } else if let Some(ch) = char::from_u32(code as u32) {
-                            out.push(ch);
-                        }
-                    }
-                    _ => return None,
-                }
-            } else if b < 0x80 {
-                out.push(b as char);
-                self.pos += 1;
-            } else {
-                // Multi-byte UTF-8 sequence inside valid `&str`.
-                let start = self.pos;
-                self.pos += 1;
-                while self.pos < self.bytes.len() && (self.bytes[self.pos] & 0xC0) == 0x80 {
-                    self.pos += 1;
-                }
-                let s = std::str::from_utf8(&self.bytes[start..self.pos]).ok()?;
-                out.push_str(s);
-            }
-        }
-        None
-    }
-
-    fn parse_hex4(&mut self) -> Option<u16> {
-        let slice = self.bytes.get(self.pos..self.pos + 4)?;
-        let s = std::str::from_utf8(slice).ok()?;
-        let val = u16::from_str_radix(s, 16).ok()?;
-        self.pos += 4;
-        Some(val)
-    }
-
-    fn skip_value(&mut self) -> Option<()> {
-        self.skip_ws();
-        let b = self.peek()?;
-        match b {
-            b'"' => {
-                let _ = self.parse_string()?;
-                Some(())
-            }
-            b'{' => {
-                self.pos += 1;
-                loop {
-                    self.skip_ws();
-                    if self.eat_byte(b'}') {
-                        return Some(());
-                    }
-                    let _ = self.parse_string()?;
-                    self.skip_ws();
-                    if !self.eat_byte(b':') {
-                        return None;
-                    }
-                    self.skip_value()?;
-                    self.skip_ws();
-                    if self.eat_byte(b',') {
-                        continue;
-                    }
-                    if self.eat_byte(b'}') {
-                        return Some(());
-                    }
-                    return None;
-                }
-            }
-            b'[' => {
-                self.pos += 1;
-                loop {
-                    self.skip_ws();
-                    if self.eat_byte(b']') {
-                        return Some(());
-                    }
-                    self.skip_value()?;
-                    self.skip_ws();
-                    if self.eat_byte(b',') {
-                        continue;
-                    }
-                    if self.eat_byte(b']') {
-                        return Some(());
-                    }
-                    return None;
-                }
-            }
-            b't' => self.eat_literal(b"true"),
-            b'f' => self.eat_literal(b"false"),
-            b'n' => self.eat_literal(b"null"),
-            b'-' | b'0'..=b'9' => {
-                self.pos += 1;
-                while let Some(c) = self.peek() {
-                    if c.is_ascii_digit() || matches!(c, b'.' | b'e' | b'E' | b'+' | b'-') {
-                        self.pos += 1;
-                    } else {
-                        break;
-                    }
-                }
-                Some(())
-            }
-            _ => None,
-        }
-    }
-
-    fn eat_literal(&mut self, lit: &[u8]) -> Option<()> {
-        if self.bytes.get(self.pos..self.pos + lit.len()) == Some(lit) {
-            self.pos += lit.len();
-            Some(())
-        } else {
-            None
-        }
     }
 }
