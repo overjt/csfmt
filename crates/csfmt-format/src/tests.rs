@@ -17039,3 +17039,83 @@ fn declaration_statements_ignore_keeps_braces_no_option_puts_on_a_new_line() {
         &options,
     );
 }
+
+/// The braces of a collection initializer whose `new` is on the first line of a switch expression
+/// arm stay where they are: the arm gets a line operation, so no anchor moved the line of `new`.
+/// An array's `{` still moves with its anchor, and only an `ArrayCreationExpression`'s `}` with it.
+/// Verified with `dotnet format whitespace` (SDK 10.0.401).
+#[test]
+fn collection_initializer_braces_in_a_switch_arm_stay() {
+    let mut options = test_options();
+    options.indent_size = 2;
+    options.indent_braces = true;
+    assert_ws(
+        r#"class C
+{
+    static T Tags(I c) => c switch
+    {
+        S s => new TagList
+        {
+            { A, 1 },
+        },
+        { A: 1 } => new List<int>()
+        {
+            1,
+        },
+        X => new[]
+        {
+            1,
+        },
+        Y => new int[]
+        {
+            1,
+        },
+        Z => stackalloc int[]
+        {
+            1,
+        },
+        W =>
+            new List<int>
+            {
+                1,
+            },
+        _ => new TagList()
+    };
+}
+"#,
+        r#"class C
+  {
+  static T Tags(I c) => c switch
+    {
+      S s => new TagList
+        {
+            { A, 1 },
+        },
+        { A: 1 } => new List<int>()
+        {
+            1,
+        },
+      X => new[]
+      {
+            1,
+        },
+      Y => new int[]
+      {
+            1,
+      },
+      Z => stackalloc int[]
+      {
+            1,
+        },
+      W =>
+          new List<int>
+          {
+                1,
+          },
+      _ => new TagList()
+      };
+  }
+"#,
+        &options,
+    );
+}

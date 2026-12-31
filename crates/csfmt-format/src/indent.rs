@@ -2073,8 +2073,15 @@ impl<'a> IndentCtx<'a, '_> {
                 })
                 .map(|_| new_line),
             SyntaxKind::ArrayCreationExpression => Some(new_line),
+            // (Nor when it starts a switch expression arm, which `TokenBasedFormattingRule`
+            // gives a line operation too: it is placed in the first pass, no anchor moves it,
+            // and `ApplyBaseTokenIndentationChangesFromTo` finds no change to pass on.)
             SyntaxKind::ObjectCreationExpression => self.first_tok_on_line[new_line]
-                .filter(|&first| !item_line(first) && !follows_member_attributes(cst, first))
+                .filter(|&first| {
+                    !item_line(first)
+                        && !starts_switch_arm(cst, first)
+                        && !follows_member_attributes(cst, first)
+                })
                 .and_then(|first| self.continued_construct_start_line(first))
                 .map(|_| new_line),
             _ => None,
@@ -5602,6 +5609,14 @@ pub(crate) fn is_lambda_body_block(cst: &CstIndex<'_>, node_id: usize) -> bool {
                     .direct_child_tokens_iter(p)
                     .any(|t| cst.tokens[t].token.is_keyword("delegate"))
         })
+}
+
+/// Whether `tok` is the first token of a switch expression arm.
+fn starts_switch_arm(cst: &CstIndex<'_>, tok: usize) -> bool {
+    tok.checked_sub(1).is_some_and(|prev| {
+        matches!(cst.tokens[prev].token.kind, SyntaxKind::OpenBrace | SyntaxKind::Comma)
+            && cst.nodes[cst.tokens[prev].parent].kind == SyntaxKind::SwitchExpression
+    })
 }
 
 /// Whether token `tok` is the first token of a statement or member (which gets a line
