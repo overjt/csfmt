@@ -29,6 +29,7 @@ use crate::dotnet_fallback;
 /// not configured.
 const PLATFORM_NEWLINE: &str = if cfg!(windows) { "\r\n" } else { "\n" };
 
+use crate::naming_projects::NamingProjects;
 use crate::parallel::{catch_panic, effective_jobs, parallel_map};
 use crate::source_io::{SourceText, encode, read_source, target_encoding, write_atomic};
 use crate::util::{absolutize_for_config, discover_auto_refs, load_assemblies};
@@ -149,6 +150,7 @@ struct FileSettings {
     define: Vec<String>,
     /// The project path shown for documents outside any project (folder mode).
     workspace_display: String,
+    naming_projects: NamingProjects,
 }
 
 struct WorkItem {
@@ -386,6 +388,7 @@ pub fn run(mut args: FormatArgs) -> ExitCode {
         exclude_diagnostics: args.exclude_diagnostics.clone(),
         define: args.define.clone(),
         workspace_display: workspace.display.clone(),
+        naming_projects: NamingProjects::new(jobs),
     };
 
     // Optional semantic index for unused using removal.
@@ -876,7 +879,7 @@ fn run_stdin(args: &FormatArgs, mode: FormatMode, whitespace_first: bool) -> Exi
         && !result.skipped_auto_generated
         && !args.verbosity.is_quiet()
     {
-        for diag in filter_naming_diags(lint_naming(&final_text, &options), args.severity) {
+        for diag in filter_naming_diags(lint_naming(&final_text, &options, None), args.severity) {
             eprintln!(
                 "{}:{}:{}: {} [{}] {}",
                 target_path.display(),
@@ -1133,7 +1136,9 @@ fn process_file(
     let changed = final_text != original_source || output_encoding != original_encoding;
 
     let naming_diagnostics = if !is_razor && style_like {
-        filter_naming_diags(lint_naming(&final_text, &options), severity_filter)
+        let symbols = options.preprocessor_symbols.as_deref().unwrap_or_default();
+        let project = settings.naming_projects.file(&item.file, symbols);
+        filter_naming_diags(lint_naming(&final_text, &options, Some((file, &project))), severity_filter)
     } else {
         Vec::new()
     };
@@ -1231,7 +1236,10 @@ fn process_file(
                         let target_result = format_str_with_mode(style_input, &target, FormatMode::CodeStyle);
                         rule_diagnostics(&target_result.changes, &target, &mut diagnostics);
                     }
-                    let naming = filter_naming_diags(lint_naming(&final_text, &target), severity_filter);
+                    let symbols = target.preprocessor_symbols.as_deref().unwrap_or_default();
+                    let project = settings.naming_projects.file(&item.file, symbols);
+                    let naming =
+                        filter_naming_diags(lint_naming(&final_text, &target, Some((file, &project))), severity_filter);
                     naming_issues(&naming, &mut diagnostics);
                 }
             }
