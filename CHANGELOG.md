@@ -14,6 +14,10 @@
 - **`IDE0065`** also moves `using`s out of a namespace when they name something another file, project,
   package or framework declares, with its full name (`using Configuration;` -> `using
   App.Configuration;`). When the project has a reference csfmt does not know, they stay.
+- **IDE0011** leaves exactly one blank line after a new `}` where the source had more, like `dotnet
+  format`, and keeps the line endings of the gaps next to new braces that need no change.
+- **IDE0074** (`if (x == null) x = y;` -> `x ??= y;`) also applies in top-level statements, to nullable
+  tuples, structs, `decimal?` and `Nullable<T>`, and when another scope declares the same name.
 
 ## 0.1.4 — 2026-12-27
 

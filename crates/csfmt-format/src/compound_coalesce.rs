@@ -396,6 +396,12 @@ fn is_type_declaration(kind: SyntaxKind) -> bool {
     )
 }
 
+/// A child of the compilation unit that is a top-level statement (or a local function of
+/// them, which parses as a method).
+fn is_top_level_statement(kind: SyntaxKind) -> bool {
+    kind.is_statement() || kind == SyntaxKind::MethodDeclaration
+}
+
 /// Predefined type keywords.
 fn is_predefined_type(text: &str) -> bool {
     matches!(
@@ -468,8 +474,8 @@ impl<'c, 'a> Binder<'c, 'a> {
         self.cst.tokens.get(idx).map(|t| t.token)
     }
 
-    /// The member declaration (a direct member of a type, or a global statement) that
-    /// contains node `id`.
+    /// The member declaration (a direct member of a type) that contains node `id`, or the
+    /// compilation unit for a node in the top-level statements (the program's `Main`).
     fn top_member(&self, id: usize) -> Option<usize> {
         let mut cur = id;
         loop {
@@ -477,11 +483,10 @@ impl<'c, 'a> Binder<'c, 'a> {
             if is_type_declaration(self.cst.nodes[parent].kind) {
                 return Some(cur);
             }
-            if matches!(
-                self.cst.nodes[parent].kind,
-                SyntaxKind::CompilationUnit | SyntaxKind::NamespaceDeclaration | SyntaxKind::FileScopedNamespaceDeclaration
-            ) {
-                return None;
+            match self.cst.nodes[parent].kind {
+                SyntaxKind::CompilationUnit => return is_top_level_statement(self.cst.nodes[cur].kind).then_some(parent),
+                SyntaxKind::NamespaceDeclaration | SyntaxKind::FileScopedNamespaceDeclaration => return None,
+                _ => {}
             }
             cur = parent;
         }
@@ -607,7 +612,7 @@ impl<'c, 'a> Binder<'c, 'a> {
     /// enclosing member, else a member of an enclosing type.
     fn resolve_name(&self, name: &str, use_start: usize, use_id: usize) -> Option<Resolved<'a>> {
         let member = self.top_member(use_id)?;
-        let mut locals = Vec::new();
+        let mut in_scope: Vec<(usize, usize, Resolved<'a>)> = Vec::new();
         let info = &self.cst.nodes[member];
         for idx in info.first_tok..info.last_tok {
             let tok = self.cst.tokens[idx].token;
@@ -615,22 +620,27 @@ impl<'c, 'a> Binder<'c, 'a> {
                 && tok.text == name
                 && tok.range.start != use_start
                 && let Some(decl) = self.local_declaration(idx, member)
+                && self.contains(decl.0, use_start)
             {
-                locals.push(decl);
+                in_scope.push(decl);
             }
         }
-        match locals.as_slice() {
-            [] => self.resolve_member_in_enclosing_types(name, use_id),
-            [(scope, decl_start, resolved)] => {
-                if self.contains(*scope, use_start) && *decl_start < use_start {
-                    Some(*resolved)
-                } else if self.contains(*scope, use_start) {
-                    None
-                } else {
-                    // A local of another scope: the name is a member.
-                    self.resolve_member_in_enclosing_types(name, use_id)
-                }
+        // The innermost scope wins (a lambda or static local function may shadow the outer
+        // ones); a local of a scope that does not hold the use is another variable.
+        let width = |scope: usize| {
+            let r = self.node(scope).trimmed_range();
+            r.end - r.start
+        };
+        let Some(innermost) = in_scope.iter().map(|d| width(d.0)).min() else {
+            // `args` in top-level statements: the program's `string[]` parameter.
+            if name == "args" && self.cst.nodes[member].kind == SyntaxKind::CompilationUnit {
+                return Some(Resolved { kind: SymbolKind::Parameter, ty: Some(TypeRef::Array) });
             }
+            return self.resolve_member_in_enclosing_types(name, use_id);
+        };
+        let mut nearest = in_scope.iter().filter(|d| width(d.0) == innermost);
+        match (nearest.next(), nearest.next()) {
+            (Some((_, decl_start, resolved)), None) if *decl_start < use_start => Some(*resolved),
             _ => None,
         }
     }
@@ -1113,16 +1123,20 @@ impl<'c, 'a> Binder<'c, 'a> {
             "]" => return true,
             "*" | ")" => return false,
             "?" => {
-                // `int?`: lifted built-in `==`; `decimal?`: lifted user-defined.
+                // `int?`, `decimal?`: lifted built-in `==`.
                 if let [keyword] = inner
                     && is_predefined_type(keyword)
                 {
-                    return *keyword != "decimal";
+                    return true;
+                }
+                // `(int, string)?`: `System.ValueTuple` declares no `==`.
+                if inner.last() == Some(&")") {
+                    return true;
                 }
                 if let [name] = inner {
                     let decls = self.type_declarations_named(name);
                     if let [id] = decls.as_slice()
-                        && self.cst.nodes[*id].kind == SyntaxKind::EnumDeclaration
+                        && self.compares_to_null_as_nullable(*id)
                     {
                         return true;
                     }
@@ -1136,6 +1150,13 @@ impl<'c, 'a> Binder<'c, 'a> {
             && is_predefined_type(keyword)
         {
             return matches!(*keyword, "object" | "string" | "dynamic");
+        }
+        // `Nullable<T>` is `T?`.
+        if let ["Nullable", "<", inner @ .., ">"] = texts
+            && self.type_declarations_named("Nullable").is_empty()
+        {
+            let nullable: Vec<&str> = inner.iter().copied().chain(["?"]).collect();
+            return self.type_has_built_in_equality(&nullable, scope);
         }
         // `System.X`, `global::System.X`, `X`, `X<...>`.
         let (name, arity) = simple_name_and_arity(texts);
@@ -1155,6 +1176,23 @@ impl<'c, 'a> Binder<'c, 'a> {
         known_type_has_built_in_equality(name, arity)
     }
 
+    /// `S? == null` for a value type of the file: an enum, or a struct that declares no `==`
+    /// (without one, C# still allows the comparison with `null`, by `HasValue`). The parts of
+    /// a partial struct may be elsewhere, and a record struct has a synthesized `==`.
+    fn compares_to_null_as_nullable(&self, id: usize) -> bool {
+        match self.cst.nodes[id].kind {
+            SyntaxKind::EnumDeclaration => true,
+            SyntaxKind::StructDeclaration => !self.is_partial(id) && !self.declares_equality_operator(id),
+            _ => false,
+        }
+    }
+
+    fn declares_equality_operator(&self, id: usize) -> bool {
+        self.node(id).child_nodes().any(|m| {
+            m.kind() == SyntaxKind::OperatorDeclaration && m.child_tokens().any(|t| t.text == "==")
+        })
+    }
+
     /// A type declared in the file: interfaces and delegates compare by reference; a
     /// class does unless it, or a base class, declares `operator ==`; records synthesize it;
     /// structs and enums are not nullable without `?`.
@@ -1166,10 +1204,7 @@ impl<'c, 'a> Binder<'c, 'a> {
                 if self.is_partial(id) || self.node(id).child_tokens().any(|t| t.text == "record") {
                     return false;
                 }
-                let declares_operator = self.node(id).child_nodes().any(|m| {
-                    m.kind() == SyntaxKind::OperatorDeclaration && m.child_tokens().any(|t| t.text == "==")
-                });
-                if declares_operator {
+                if self.declares_equality_operator(id) {
                     return false;
                 }
                 match self.node(id).child_nodes().find(|n| n.kind() == SyntaxKind::BaseList) {

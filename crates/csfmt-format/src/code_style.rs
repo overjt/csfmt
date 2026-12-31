@@ -131,7 +131,8 @@ pub(crate) fn has_elastic_marks(text: &str) -> bool {
 /// A formatted gap is written with Roslyn's newline ([`fallback_newline`]); after a `}`
 /// with elastic trailing trivia that ends a line, `ElasticTriviaFormattingRule` adds a blank
 /// line before what follows (`LineBreaksAfterCloseBrace`), unless that is `}`, `else`,
-/// `catch`, `finally`, the `while` of a `do` or the end of the file.
+/// `catch`, `finally`, the `while` of a `do` or the end of the file; blank lines beyond that
+/// go (the operation is `ForceLines`).
 ///
 /// The gap before the first token at or after each `pinned` offset (of `marked`) keeps the
 /// line breaks and comments the fix wrote (it lays them out as the cleanup does), with the
@@ -297,8 +298,11 @@ fn write_formatted_gaps(
                     // `LineBreaksAfterCloseBrace`: one line break before the `while` of a
                     // `do` (no user option covers it).
                     gap = ensure_line_break(&gap, newline, line_indentation(&out));
-                } else if !matches!(next, None | Some("}" | "else" | "catch" | "finally")) {
-                    gap = ensure_blank_line(&gap, newline);
+                    gap = with_line_breaks(gap, 1, newline);
+                } else if matches!(next, Some("}" | "else" | "catch" | "finally")) {
+                    gap = with_line_breaks(gap, 1, newline);
+                } else if next.is_some() {
+                    gap = with_line_breaks(ensure_blank_line(&gap, newline), 2, newline);
                 }
             }
             out.push_str(&gap);
@@ -584,6 +588,20 @@ fn ensure_line_break(gap: &str, newline: &str, indentation: &str) -> String {
         return gap.to_string();
     }
     format!("{newline}{indentation}")
+}
+
+/// A gap whose first trivia after its line breaks is a documentation comment, or that holds
+/// nothing but whitespace, gets at most `lines` line breaks there: the operation
+/// `ElasticTriviaFormattingRule` makes of `LineBreaksAfterCloseBrace` is `ForceLines`, which
+/// drops the blank lines beyond it. (Another comment or a directive keeps its lines.)
+fn with_line_breaks(gap: String, lines: usize, newline: &str) -> String {
+    let content = gap.find(|c: char| !c.is_whitespace()).unwrap_or(gap.len());
+    let (lead, rest) = gap.split_at(content);
+    let doc = is_doc_comment_line(rest) || rest.starts_with("/**") && !rest.starts_with("/**/");
+    if !rest.is_empty() && !doc || lead.matches(newline).count() <= lines {
+        return gap;
+    }
+    format!("{}{}{rest}", newline.repeat(lines), line_indentation(lead))
 }
 
 /// The indentation of the last line of `text`.
