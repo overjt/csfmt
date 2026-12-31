@@ -16,7 +16,7 @@
 //! when it had a line break.
 
 use csfmt_config::{FormatOptions, PreferBraces};
-use csfmt_syntax::{SyntaxKind, SyntaxToken, TextRange};
+use csfmt_syntax::{SyntaxKind, SyntaxToken, SyntaxTrivia, TextRange};
 
 use crate::TextEdit;
 use crate::code_style::new_token;
@@ -24,16 +24,17 @@ use crate::cst::{CstIndex, apply_edits, overlaps_any_error, target_eol};
 
 /// Adds the braces IDE0011 asks for. Returns the new text with elastic marks around the new
 /// braces ([`crate::code_style::format_fix`]), but in the gaps where Roslyn suppresses
-/// wrapping: their whitespace is final.
+/// wrapping: their whitespace is final. Also returns the `pinned` offsets of that text: the
+/// gaps next to a new brace whose line breaks are already the ones the cleanup gives them.
 ///
 /// The new `{` goes before the embedded statement's leading trivia, as `Block(statement)`
 /// does, so a comment line before the statement moves into the block, and wrapping
 /// suppression applies.
-pub(crate) fn add_braces(source: &str, options: &FormatOptions) -> String {
+pub(crate) fn add_braces(source: &str, options: &FormatOptions) -> (String, Vec<usize>) {
     if options.prefer_braces == PreferBraces::False
         || options.is_rule_disabled("IDE0011", Some("csharp_prefer_braces"))
     {
-        return source.to_string();
+        return (source.to_string(), Vec::new());
     }
 
     let parse = crate::parse_source(source, options);
@@ -84,7 +85,7 @@ pub(crate) fn add_braces(source: &str, options: &FormatOptions) -> String {
         targets.push(body_id);
     }
     if targets.is_empty() {
-        return source.to_string();
+        return (source.to_string(), Vec::new());
     }
 
     // Gaps (by the index of the token after them) that get new braces.
@@ -107,6 +108,9 @@ pub(crate) fn add_braces(source: &str, options: &FormatOptions) -> String {
     gaps.sort_unstable();
     gaps.dedup();
     let mut edits: Vec<TextEdit> = Vec::new();
+    // The pinned gaps: the index of an edit (they go in document order) and an offset in its
+    // text before the token that ends the gap.
+    let mut pins: Vec<(usize, usize)> = Vec::new();
     for gap in gaps {
         let n_open = opens.iter().filter(|&&g| g == gap).count();
         let n_close = closes.iter().filter(|&&g| g == gap).count();
@@ -137,16 +141,88 @@ pub(crate) fn add_braces(source: &str, options: &FormatOptions) -> String {
             edits.push(TextEdit { range, replacement: text });
             continue;
         }
+        if n_close > 0
+            && n_open == 0
+            && let Some(after) = gap_after_close(&cst, options, gap)
+        {
+            let start = trailing_inline_end(prev);
+            let mut replacement = close.repeat(n_close);
+            if let Some(line_end) = line_end_after(prev) {
+                // The gap before the (first) `}` is the statement's own line break.
+                replacement.replace_range(..eol.len(), line_end);
+                pins.push((edits.len(), line_end.len()));
+            }
+            replacement.push_str(&after);
+            pins.push((edits.len(), replacement.len()));
+            edits.push(TextEdit { range: TextRange::new(start, next.range.start), replacement });
+            continue;
+        }
         if n_close > 0 {
             let pos = trailing_inline_end(prev);
             edits.push(TextEdit { range: TextRange::new(pos, pos), replacement: close.repeat(n_close) });
         }
         if n_open > 0 {
-            edits.push(open_brace_edit(&cst, options, gap, eol));
+            let (edit, edit_pins) = open_brace_edit(&cst, options, gap, eol);
+            pins.extend(edit_pins.into_iter().map(|p| (edits.len(), p)));
+            edits.push(edit);
         }
     }
 
-    apply_edits(source, edits)
+    let mut pinned = Vec::new();
+    let mut delta: isize = 0;
+    for (i, edit) in edits.iter().enumerate() {
+        let start = (edit.range.start as isize + delta) as usize;
+        pinned.extend(pins.iter().filter(|p| p.0 == i).map(|p| start + p.1));
+        delta += edit.replacement.len() as isize - (edit.range.end - edit.range.start) as isize;
+    }
+    (apply_edits(source, edits), pinned)
+}
+
+/// The whitespace between a new `}` and token `gap`, with the line breaks the cleanup gives
+/// it; `None` when it holds a comment or directive, or `else` goes on the line of the `}`.
+///
+/// `Block(statement)` leaves the statement's trailing trivia, with its line break, before the
+/// `}`: the gap is the elastic trivia of the `}` and the next token's leading trivia.
+/// - Before `else`, `NewLineUserSettingFormattingRule` asks for one line break with
+///   `PreserveLines`: the blank lines stay.
+/// - Elsewhere `ElasticTriviaFormattingRule` forces the count of `LineBreaksAfterCloseBrace`
+///   (`ForceLines`): one before `}` and the `while` of a `do`, else two, however many
+///   there were.
+///
+/// A gap that already has them keeps its text, line endings included.
+fn gap_after_close(cst: &CstIndex<'_>, options: &FormatOptions, gap: usize) -> Option<String> {
+    let next = cst.tokens[gap].token;
+    let whitespace = |t: &SyntaxTrivia| matches!(t.kind, SyntaxKind::Whitespace | SyntaxKind::EndOfLine);
+    if !next.leading_trivia.iter().all(whitespace) {
+        return None;
+    }
+    let breaks = next.leading_trivia.iter().filter(|t| t.kind == SyntaxKind::EndOfLine).count();
+    let wanted = match next.text.as_str() {
+        "else" if !options.new_line_before_else => return None,
+        "else" => breaks.max(1),
+        "}" => 1,
+        "while" if cst.nodes[cst.tokens[gap].parent].kind == SyntaxKind::DoStatement => 1,
+        _ => 2,
+    };
+    if breaks == wanted && !has_blank_line_whitespace(&next.leading_trivia) {
+        return Some(next.leading_trivia.iter().map(|t| t.text.as_str()).collect());
+    }
+    // The next token's own indentation: the formatter moves what follows by its change.
+    let indentation = next.leading_trivia.last().filter(|t| t.kind == SyntaxKind::Whitespace);
+    let line_breaks = crate::code_style::fallback_newline(options).repeat(wanted);
+    Some(line_breaks + indentation.map_or("", |t| t.text.as_str()))
+}
+
+/// Whitespace at the end of a line of `trivia`: the formatter removes it, rewriting the gap.
+fn has_blank_line_whitespace(trivia: &[SyntaxTrivia]) -> bool {
+    trivia.windows(2).any(|w| w[0].kind == SyntaxKind::Whitespace && w[1].kind == SyntaxKind::EndOfLine)
+}
+
+/// The line break that ends the line of `tok`, when only a comment may stand between them
+/// and no whitespace ends the line.
+fn line_end_after(tok: &SyntaxToken) -> Option<&str> {
+    let last = tok.trailing_trivia.last().filter(|t| t.kind == SyntaxKind::EndOfLine)?;
+    (!has_blank_line_whitespace(&tok.trailing_trivia)).then_some(last.text.as_str())
 }
 
 /// The text of a gap where wrapping is suppressed: its comments and the new braces, separated
@@ -154,7 +230,7 @@ pub(crate) fn add_braces(source: &str, options: &FormatOptions) -> String {
 /// line break).
 fn one_line_gap(prev: &SyntaxToken, next: &SyntaxToken, n_open: usize, n_close: usize) -> Option<String> {
     let mut text = String::new();
-    let push_comments = |trivia: &[csfmt_syntax::SyntaxTrivia], text: &mut String| -> Option<()> {
+    let push_comments = |trivia: &[SyntaxTrivia], text: &mut String| -> Option<()> {
         for t in trivia {
             match t.kind {
                 SyntaxKind::Whitespace | SyntaxKind::EndOfLine => {}
@@ -180,12 +256,14 @@ fn one_line_gap(prev: &SyntaxToken, next: &SyntaxToken, n_open: usize, n_close: 
 /// With no line break before a control block's `{`
 /// (`csharp_new_line_before_open_brace` without `control_blocks`), the `{` goes at the end of
 /// the previous token's line (the elastic gap gets a space), unless a line comment ends it.
+///
+/// Also returns the offsets, in the edit's text, of the pinned gaps ([`add_braces`]).
 fn open_brace_edit(
     cst: &CstIndex<'_>,
     options: &FormatOptions,
     gap: usize,
     eol: &str,
-) -> TextEdit {
+) -> (TextEdit, Vec<usize>) {
     let prev_tok = cst.tokens[gap - 1].token;
     let first_tok = cst.tokens[gap].token;
     let open_pos = first_tok.range.start;
@@ -207,7 +285,7 @@ fn open_brace_edit(
             (false, true) => (prev_tok.range.end, format!("{eol}{open}{eol}")),
             (false, false) => (prev_tok.range.end, format!(" {open}{eol}")),
         };
-        return TextEdit { range: TextRange::new(start, open_pos), replacement: text };
+        return (TextEdit { range: TextRange::new(start, open_pos), replacement: text }, Vec::new());
     }
     // Before the leading trivia, less its blank lines: the gap after the new `{` is elastic,
     // and the formatter gives it one line break.
@@ -225,8 +303,25 @@ fn open_brace_edit(
         Some(ws) if ws.kind == SyntaxKind::Whitespace => ws.range.start,
         _ => lead.get(j).map_or(open_pos, |t| t.range.start),
     };
-    let text = if brace_on_own_line { format!("{open}{eol}") } else { format!(" {open}{eol}") };
-    TextEdit { range: TextRange::new(start, line_start), replacement: text }
+    let mut pins = Vec::new();
+    let mut text = String::new();
+    if !brace_on_own_line {
+        text.push(' ');
+    } else if options.new_line_before_open_brace.control_blocks && line_end_after(prev_tok).is_some() {
+        pins.push(0);
+    }
+    text.push_str(&open);
+    // One line break before the statement (one blank line in the source): it stays.
+    match lead.as_slice() {
+        [line_end] | [line_end, SyntaxTrivia { kind: SyntaxKind::Whitespace, .. }]
+            if line_end.kind == SyntaxKind::EndOfLine =>
+        {
+            text.push_str(&line_end.text);
+            pins.push(text.len());
+        }
+        _ => text.push_str(eol),
+    }
+    (TextEdit { range: TextRange::new(start, line_start), replacement: text }, pins)
 }
 
 /// Whether the cleanup keeps the gap before token `gap` on one line: some suppress operation

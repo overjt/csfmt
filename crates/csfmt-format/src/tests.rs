@@ -16887,3 +16887,39 @@ fn code_style_tab_comment_gaps_inside_an_initializer_are_left_as_written() {
         "indent_style = tab\nend_of_line = crlf\ncsharp_style_expression_bodied_methods = false:warning",
     );
 }
+
+#[test]
+fn code_style_new_close_brace_takes_the_line_breaks_of_the_elastic_rule() {
+    // After a new `}`: exactly one line break before `}` and the `while` of a `do`, exactly
+    // one blank line before anything else (`LineBreaksAfterCloseBrace` with `ForceLines`),
+    // but the blank lines before `else` stay (`PreserveLines`).
+    // Verified with `dotnet format style` (SDK 10.0.401).
+    assert_code_style(
+        "using System;\nclass C\n{\n    int M(bool a, int b)\n    {\n        if (a)\n            return 1;\n\n        if (a)\n            return 2;\n\n\n        if (a)\n            b++;\n\n\n        else\n            b--;\n\n\n\n        do\n            b++;\n\n        while (a);\n        while (a)\n            b++;\n          \n          \n        for (; ; )\n\n            b++;\n\n\n        /// d\n        while (a)\n\n\n            throw new Exception();\n\n    }\n}\n",
+        "using System;\nclass C\n{\n    int M(bool a, int b)\n    {\n        if (a)\n        {\n            return 1;\n        }\n\n        if (a)\n        {\n            return 2;\n        }\n\n        if (a)\n        {\n            b++;\n        }\n\n        else\n        {\n            b--;\n        }\n\n        do\n        {\n            b++;\n        }\n        while (a);\n        while (a)\n        {\n            b++;\n        }\n\n        for (; ; )\n        {\n            b++;\n        }\n\n        /// d\n        while (a)\n        {\n            throw new Exception();\n        }\n    }\n}\n",
+        "csharp_prefer_braces = true:warning\ndotnet_diagnostic.IDE0011.severity = warning\nend_of_line = lf",
+    );
+}
+
+#[test]
+fn code_style_gaps_of_new_braces_that_are_right_keep_their_line_ends() {
+    // A gap next to a new brace is rewritten with end_of_line only when it changes: here the
+    // ones that already have the right line breaks stay LF.
+    // Verified with `dotnet format style` (SDK 10.0.401).
+    assert_code_style(
+        "using System;\nclass C\n{\n    int M(bool a, int b)\n    {\n        if (a)\n            return 1;\n\n        if (a)\n            return 2;\n\n\n        if (a)\n            b++;\n\n\n        else\n            b--;\n\n\n\n        do\n            b++;\n\n        while (a);\n        while (a)\n            b++;\n          \n          \n        for (; ; )\n\n            b++;\n\n\n        /// d\n        while (a)\n\n\n            throw new Exception();\n\n    }\n}\n",
+        "using System;\nclass C\n{\n    int M(bool a, int b)\n    {\n        if (a)\r\n        {\r\n            return 1;\r\n        }\r\n\r\n        if (a)\r\n        {\r\n            return 2;\r\n        }\n\n        if (a)\r\n        {\r\n            b++;\r\n        }\n\n        else\r\n        {\r\n            b--;\r\n        }\r\n\r\n        do\r\n        {\r\n            b++;\r\n        }\n        while (a);\n        while (a)\r\n        {\r\n            b++;\r\n        }\r\n\r\n        for (; ; )\r\n        {\n            b++;\r\n        }\r\n\r\n        /// d\n        while (a)\r\n        {\r\n            throw new Exception();\r\n        }\n    }\n}\n",
+        "csharp_prefer_braces = true:warning\ndotnet_diagnostic.IDE0011.severity = warning\nend_of_line = crlf",
+    );
+}
+
+#[test]
+fn code_style_new_braces_of_top_level_statements_keep_the_line_ends_around_them() {
+    // At column 0 the gaps before the new braces need no indentation: they stay LF.
+    // Verified with `dotnet format style` (SDK 10.0.401).
+    assert_code_style(
+        "int b = args.Length;\nif (b == 1)\n    b++;\n\nif (b == 2)\n\n    b--;\n\n\nb++;\n",
+        "int b = args.Length;\nif (b == 1)\n{\r\n    b++;\n}\r\n\r\nif (b == 2)\n{\n    b--;\n}\n\nb++;\n",
+        "csharp_prefer_braces = true:warning\ndotnet_diagnostic.IDE0011.severity = warning\nend_of_line = crlf",
+    );
+}
