@@ -237,6 +237,7 @@ pub(crate) fn format_newlines_with_cst(
 
     let frozen = FrozenInitializers::build(cst);
     let skipped = SkippedTokens::build(cst, source, errors);
+    let declarations = crate::spacing::suppressed_declaration_gaps(cst, options, false);
     // With either preserve option off, follow Roslyn's suppress operations exactly: a gap
     // inside one that was on one line is never broken. `RoslynLineBreak` gaps always follow them.
     let suppression = (exact
@@ -306,7 +307,11 @@ pub(crate) fn format_newlines_with_cst(
                 }
             }
             GapDirective::RemoveNewline => {
-                if !cst.tokens_on_same_line(prev_idx, next_idx)
+                // Every join is a space operation in Roslyn (`AdjustSpacesOption.ForceSpaces`,
+                // with no line operation for the pair), so
+                // `ApplySpaceAndWrappingOperationsBody` skips it where spacing is suppressed.
+                if !declarations[next_idx]
+                    && !cst.tokens_on_same_line(prev_idx, next_idx)
                     && !cst.has_comment_or_directive_between(prev_idx, next_idx)
                 {
                     edits.push(TextEdit {

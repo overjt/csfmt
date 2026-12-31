@@ -16887,3 +16887,155 @@ fn code_style_tab_comment_gaps_inside_an_initializer_are_left_as_written() {
         "indent_style = tab\nend_of_line = crlf\ncsharp_style_expression_bodied_methods = false:warning",
     );
 }
+
+/// `csharp_space_around_declaration_statements = ignore`: a `{` (or `else`, `..`) that an option
+/// would join to the line before stays on its own line inside a declaration, as the join is a
+/// space operation (`ForceSpaces`) and `SuppressVariableDeclaration` suppresses spacing there. It
+/// keeps its column; an initializer's contents go one level past the line of `new`. Statements
+/// that are no declarations still join. Comments of a collection expression stay as written.
+/// Verified with `dotnet format whitespace` (SDK 10.0.401).
+#[test]
+fn declaration_statements_ignore_keeps_braces_no_option_puts_on_a_new_line() {
+    let mut options = test_options();
+    options.indent_size = 2;
+    options.space_around_declaration_statements = DeclarationStatementSpacing::Ignore;
+    options.new_line_before_open_brace = NewLineBeforeOpenBrace {
+        types: true,
+        methods: true,
+        properties: true,
+        ..NewLineBeforeOpenBrace::none()
+    };
+    assert_ws(
+        r#"class C
+{
+    P f = new P
+    {
+        A = 1,
+    };
+    event Action E = delegate
+      {
+          N();
+      };
+    static readonly HashSet<string> S =
+    [
+        // first
+        "a",
+    ];
+
+    void M()
+    {
+        var p = new P
+          {
+            A = 1,
+              B = new Q
+              {
+                  C = 2,
+              },
+          };
+        var b = new
+        {
+            X = 1,
+        };
+        Action l = () =>
+          {
+              if (x)
+              {
+                  N( 1,2 );
+              }
+              else
+              {
+                  p = new P
+                  {
+                      A = 1,
+                  };
+              }
+          };
+        var s = (x as A)?[1] switch
+        {
+            1 => 2,
+        };
+        var ok = p is
+          {
+              A: 1,
+          };
+        var r = a
+            ..
+            b;
+        p = new P
+        {
+            A = 1,
+        };
+        F(new P
+        {
+            A = 1,
+        });
+    }
+}
+"#,
+        r#"class C
+{
+  P f = new P
+    {
+    A = 1,
+  };
+  event Action E = delegate
+      {
+        N();
+      };
+  static readonly HashSet<string> S =
+    [
+        // first
+        "a",
+    ];
+
+  void M()
+  {
+    var p = new P
+          {
+      A = 1,
+      B = new Q
+              {
+        C = 2,
+      },
+    };
+    var b = new
+        {
+      X = 1,
+    };
+    Action l = () =>
+          {
+            if (x)
+              {
+              N( 1,2 );
+            }
+            else
+              {
+              p = new P
+                  {
+                A = 1,
+              };
+            }
+          };
+    var s = (x as A)?[1] switch
+        {
+          1 => 2,
+        };
+    var ok = p is
+          {
+            A: 1,
+          };
+    var r = a
+            ..
+            b;
+    p = new P {
+      A = 1,
+    };
+    F(new P {
+      A = 1,
+    });
+  }
+}
+"#,
+        &options,
+    );
+}

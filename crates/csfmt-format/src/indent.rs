@@ -502,9 +502,10 @@ pub(crate) fn format_indent_with_cst<'a>(
                 }
                 // The comments before the first element or the `]` of a frozen collection
                 // expression get its new indentation when its anchor moves (Roslyn rewrites
-                // the trivia of that unsuppressed pair).
-                let delta = frozen
-                    .is_collection_expression_edge(cst, *owner)
+                // the trivia of that unsuppressed pair). (In a declaration under
+                // `csharp_space_around_declaration_statements = ignore` no anchor moves it.)
+                let delta = (!declaration_pairs[*owner]
+                    && frozen.is_collection_expression_edge(cst, *owner))
                     .then(|| ctx.anchor_line(*owner))
                     .flatten()
                     .map(|anchor| {
@@ -1614,6 +1615,27 @@ impl<'a> IndentCtx<'a, '_> {
             && cst.brace_pair(node).is_some_and(|(o, _)| o == open)
             && crate::newlines::brace_newline_setting(cst, node, self.options) == Some(false)
             && self.starts_line_now_and_before(open)
+    }
+
+    /// Whether `tok`, inside a declaration whose spacing
+    /// `csharp_space_around_declaration_statements = ignore` suppresses, starts a line that a
+    /// `csharp_new_line_before_*` option would join to the one before:
+    /// `NewLineUserSettingFormattingRule` gives the pair only a space operation, which the
+    /// suppression skips, and no line operation, so nothing places the token and it keeps
+    /// its column (anchors skip suppressed pairs too).
+    fn unjoined_in_declaration(&self, tok: usize) -> bool {
+        let cst = self.cst;
+        let node = cst.tokens[tok].parent;
+        let line = self.line_map.line_of(cst.tokens[tok].token.range.start);
+        // (The original layout is unknown when the spacing pass split a token, `?[` into
+        // `? [`; no pass moves such a token to its own line.)
+        self.first_tok_on_line[line] == Some(tok)
+            && self.original.starts_line(tok, cst.tokens.len()) != Some(false)
+            && (self.kr_anchored_clause_keyword(tok)
+                || self.kr_anchored_pattern_brace(tok)
+                || (cst.tokens[tok].token.kind == SyntaxKind::OpenBrace
+                    && cst.brace_pair(node).is_some_and(|(open, _)| open == tok)
+                    && crate::newlines::brace_newline_setting(cst, node, self.options) == Some(false)))
     }
 
     /// Whether `tok` is an `else`, `catch` or `finally` after a `}` that
@@ -3395,6 +3417,10 @@ impl<'a> IndentCtx<'a, '_> {
             return (orig_tok_cols as isize + delta).max(0) as usize;
         }
 
+        if self.suppress_deltas.get() && self.unjoined_in_declaration(tok_idx) {
+            return orig_tok_cols;
+        }
+
         if (self.kr_anchored_brace(tok_idx)
             || self.kr_anchored_clause_keyword(tok_idx)
             || self.kr_anchored_pattern_brace(tok_idx))
@@ -3468,8 +3494,15 @@ impl<'a> IndentCtx<'a, '_> {
             {
                 let open_line = line_map.line_of(cst.tokens[open_idx].token.range.start);
                 // (A `{` left to its anchor does not place its block's contents or `}`.)
+                // (Nor does one kept on its own line in a declaration under `ignore`, when the
+                // contents and `}` are relative to the line of `new`: they go where that
+                // line's alignment block puts them.)
                 let open_starts_line = self.first_tok_on_line[open_line] == Some(open_idx)
-                    && !self.kr_anchored_brace(open_idx);
+                    && !self.kr_anchored_brace(open_idx)
+                    && !(self.declaration_pairs[open_idx]
+                        && (kind == SyntaxKind::AnonymousObjectCreationExpression
+                            || self.initializer_alignment_base(node_id).is_some())
+                        && self.unjoined_in_declaration(open_idx));
                 let lambda_body = kind == SyntaxKind::Block
                     && cst.parent_kind(node_id) == Some(SyntaxKind::LambdaExpression);
 
