@@ -252,10 +252,11 @@ pub fn load_project_names(
 
     let options =
         FormatOptions { preprocessor_symbols: Some(preprocessor_symbols.to_vec()), ..FormatOptions::default() };
+    let referenced_sources: BTreeSet<&PathBuf> = found.referenced_projects.iter().flat_map(|p| &p.files).collect();
     let sources: Vec<(&PathBuf, bool)> = own_sources
         .iter()
         .map(|path| (path, true))
-        .chain(found.referenced_sources.iter().map(|path| (path, false)))
+        .chain(referenced_sources.into_iter().map(|path| (path, false)))
         .collect();
     let mut names = ProjectNames::default();
     for part in parallel_map(&sources, jobs, |(path, own)| {
