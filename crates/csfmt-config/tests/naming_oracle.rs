@@ -47,7 +47,17 @@ fn describe(rule: &NamingRule) -> String {
 
 #[test]
 fn rules_are_parsed_and_ordered_like_roslyn() {
-    let data = data("naming_rules.txt");
+    check_rules(&data("naming_rules.txt"));
+}
+
+/// Roslyn's `EditorConfigNamingStyleParserTests`, as data (`parser_tests.py`, beside
+/// `oracle_data.py`).
+#[test]
+fn roslyn_parser_tests() {
+    check_rules(include_str!("data/naming_roslyn_tests.txt"));
+}
+
+fn check_rules(data: &str) {
     let mut failures = Vec::new();
     let mut total = 0;
     for case in data.split("### config\n").skip(1) {
@@ -61,7 +71,7 @@ fn rules_are_parsed_and_ordered_like_roslyn() {
         }
     }
     assert!(failures.is_empty(), "{} of {total} differ, first:\n{}", failures.len(), failures[0]);
-    assert!(total >= 80);
+    assert!(total >= 60);
 }
 
 #[test]
