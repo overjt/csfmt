@@ -118,6 +118,12 @@ namespace App.Unused
 {
     public class Ghost { }
 }
+
+namespace App
+{
+    public struct DateTime { public static DateTime Now; public static DateTime UtcNow; }
+    public class Exception { public override string ToString() => ""; }
+}
 "#;
 
         let program_uri = "file:///workspace/Program.cs";
@@ -948,6 +954,11 @@ dotnet_naming_rule.private_fields_underscore.style = private_field_style
         let unused_path = temp_dir.join("Unused.cs");
         std::fs::write(&unused_path, "namespace App.Unused;\npublic class Ghost {}\n")
             .expect("write Unused.cs");
+        std::fs::write(
+            temp_dir.join("DateTime.cs"),
+            "namespace App;\npublic struct DateTime { public static DateTime Now; }\n",
+        )
+        .expect("write DateTime.cs");
 
         let sample_path = temp_dir.join("Sample.cs");
         let sample_src = r#"using App.Unused;
@@ -1081,6 +1092,12 @@ public class Worker
 namespace App.Unused
 {
     public class Ghost { }
+}
+
+namespace App
+{
+    public struct DateTime { public static DateTime Now; public static DateTime UtcNow; }
+    public class Exception { public override string ToString() => ""; }
 }
 "#;
 

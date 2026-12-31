@@ -1,15 +1,15 @@
 //! `csfmt check-sema` subcommand implementation (Block 4b workspace semantic analysis).
 
-use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use csfmt_sema::{UnusedUsing, VarTypeHint, WorkspaceIndex};
+use csfmt_sema::{UnusedUsing, VarTypeHint};
 
 use crate::args::CheckSemaArgs;
 use crate::parallel::{effective_jobs, parallel_map};
-use crate::util::{discover_auto_refs, load_assemblies};
+use crate::source_io::read_source;
+use crate::util::{IndexOptions, build_index};
 use crate::walker::discover_workspace_files;
 
 pub fn run(args: CheckSemaArgs) -> ExitCode {
@@ -36,50 +36,31 @@ pub fn run(args: CheckSemaArgs) -> ExitCode {
     let files: Vec<PathBuf> = scan.files.into_iter().map(|f| f.path).collect();
     let jobs = effective_jobs(args.jobs);
 
-    let auto_dlls = if args.auto_refs {
-        discover_auto_refs(&scan.discoveries, &args.paths, args.verbosity).dll_paths
-    } else {
-        Vec::new()
-    };
-
-    let loaded = match load_assemblies(
-        &args.refs,
-        &args.ref_dirs,
-        &auto_dlls,
+    let mut sources = Vec::with_capacity(files.len());
+    for (path, res) in files.iter().zip(parallel_map(&files, jobs, |path| read_source(path))) {
+        match res {
+            Ok(source) => sources.push((path.clone(), source.text)),
+            Err(err) => {
+                eprintln!("error: {}: {err}", path.display());
+                return ExitCode::from(1);
+            }
+        }
+    }
+    let options = IndexOptions {
+        refs: &args.refs,
+        ref_dirs: &args.ref_dirs,
+        auto_refs: args.auto_refs,
         jobs,
-        args.verbosity,
-    ) {
-        Ok(l) => l,
+        verbosity: args.verbosity,
+    };
+    let (index, skipped_native_dlls) = match build_index(sources, &scan.discoveries, &options) {
+        Ok(built) => built,
         Err(err) => {
             eprintln!("error: {err}");
             return ExitCode::from(1);
         }
     };
-    let skipped_native_dlls = loaded.skipped_native_dlls;
-
-    let mut index = WorkspaceIndex::new();
-    for meta in loaded.assemblies {
-        index.add_assembly(meta);
-    }
-
-    // Read all `.cs` source files in parallel, then index into `WorkspaceIndex`.
-    let loaded_sources: Vec<(PathBuf, Result<String, std::io::Error>)> =
-        parallel_map(&files, jobs, |path| (path.clone(), fs::read_to_string(path)));
-
-    let mut indexed_uris = Vec::with_capacity(files.len());
-    for (path, res) in loaded_sources {
-        match res {
-            Ok(source) => {
-                let uri = path.to_string_lossy().to_string();
-                index.add_source_file(uri.clone(), source);
-                indexed_uris.push(uri);
-            }
-            Err(err) => {
-                eprintln!("error: failed to read {}: {err}", path.display());
-                return ExitCode::from(1);
-            }
-        }
-    }
+    let indexed_uris: Vec<String> = files.iter().map(|path| path.to_string_lossy().to_string()).collect();
 
     let stats = index.stats();
     let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;

@@ -4,12 +4,11 @@
 //! then no project is read a second time.
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::hash::Hash;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use csfmt_config::{WorkspaceTarget, restored_references};
+use csfmt_config::{ProjectInfo, discover_project_references};
 use csfmt_lint::{InterfaceMember, InterfaceName, NamingFacts, NamingProject, NamingWorkspace};
 use csfmt_metadata::AssemblyMetadata;
 
@@ -79,7 +78,7 @@ pub struct NamingProjects {
     /// The interfaces outside a project; `None` when its references are not known.
     external: Memo<PathBuf, Option<Arc<Interfaces>>>,
     assemblies: Memo<PathBuf, Arc<Interfaces>>,
-    referenced: Memo<PathBuf, Option<Arc<Interfaces>>>,
+    referenced: Memo<PathBuf, Arc<Interfaces>>,
 }
 
 impl NamingProjects {
@@ -107,18 +106,16 @@ impl NamingProjects {
 
     fn external_interfaces(&self, project: &Path) -> Option<Arc<Interfaces>> {
         self.external.get(project.to_path_buf(), || {
-            // Assemblies referenced by path are not in the restore graph.
-            if fs::read_to_string(project).ok()?.contains("<HintPath") {
+            let references = discover_project_references(project);
+            if !references.unresolved_projects.is_empty() || references.dll_paths.is_empty() {
                 return None;
             }
-            let discovery = WorkspaceTarget::discover(project).ok()?;
-            let references = restored_references(discovery.projects.first()?)?;
             let mut interfaces = Interfaces::default();
-            for assembly in parallel_map(&references.assemblies, self.jobs, |dll| self.assembly(dll)) {
+            for assembly in parallel_map(&references.dll_paths, self.jobs, |dll| self.assembly(dll)) {
                 interfaces.extend(&assembly);
             }
-            for reference in &references.projects {
-                interfaces.extend(&*self.referenced_project(reference)?);
+            for reference in &references.referenced_projects {
+                interfaces.extend(&self.referenced_project(reference));
             }
             Some(Arc::new(interfaces))
         })
@@ -144,22 +141,17 @@ impl NamingProjects {
         })
     }
 
-    fn referenced_project(&self, project: &Path) -> Option<Arc<Interfaces>> {
-        self.referenced.get(project.to_path_buf(), || {
-            let discovery = WorkspaceTarget::discover(project).ok()?;
-            let builds: Vec<_> = discovery.projects.iter().flat_map(|p| &p.builds).collect();
-            if builds.is_empty() {
-                return None;
-            }
+    fn referenced_project(&self, project: &ProjectInfo) -> Arc<Interfaces> {
+        self.referenced.get(project.path.clone(), || {
             let mut interfaces = Interfaces::default();
-            for build in builds {
+            for build in &project.builds {
                 for facts in parallel_map(&build.files, self.jobs, |path| facts(path, &build.preprocessor_symbols)) {
                     for (name, members, bases) in facts.interfaces() {
                         interfaces.add(name, members, bases);
                     }
                 }
             }
-            Some(Arc::new(interfaces))
+            Arc::new(interfaces)
         })
     }
 }

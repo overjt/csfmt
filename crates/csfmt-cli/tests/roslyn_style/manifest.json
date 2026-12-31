@@ -2940,6 +2940,419 @@
    "helper": "CheckAsync",
    "source": "src/Workspaces/CSharpTest/OrganizeImports/OrganizeUsingsTests.cs::OrganizeUsingsTests.UsingStaticsBetweenUsingsAndAliases"
   },
+  "remove_unnecessary_imports/DoNotTouchInnerNamespaceWithoutUsings": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.DoNotTouchInnerNamespaceWithoutUsings"
+  },
+  "remove_unnecessary_imports/TestAliasInUse": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestAliasInUse"
+  },
+  "remove_unnecessary_imports/TestAliasQualifiedAliasReference": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestAliasQualifiedAliasReference"
+  },
+  "remove_unnecessary_imports/TestAttribute": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestAttribute"
+  },
+  "remove_unnecessary_imports/TestAttributeArgument": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestAttributeArgument"
+  },
+  "remove_unnecessary_imports/TestBrokenCode": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestBrokenCode"
+  },
+  "remove_unnecessary_imports/TestCasesWithLambdas1": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestCasesWithLambdas1"
+  },
+  "remove_unnecessary_imports/TestCasesWithLambdas2": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestCasesWithLambdas2"
+  },
+  "remove_unnecessary_imports/TestComments": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestComments"
+  },
+  "remove_unnecessary_imports/TestComments8718": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestComments8718"
+  },
+  "remove_unnecessary_imports/TestExtensionMethodLinq": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestExtensionMethodLinq"
+  },
+  "remove_unnecessary_imports/TestExtensionMethodReference": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestExtensionMethodReference"
+  },
+  "remove_unnecessary_imports/TestGeneratedCode": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestGeneratedCode"
+  },
+  "remove_unnecessary_imports/TestGenericReferenceInTypeContext": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestGenericReferenceInTypeContext"
+  },
+  "remove_unnecessary_imports/TestIdentifierReferenceInTypeContext": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestIdentifierReferenceInTypeContext"
+  },
+  "remove_unnecessary_imports/TestImportedTypeUsedAsGenericTypeArgument": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestImportedTypeUsedAsGenericTypeArgument"
+  },
+  "remove_unnecessary_imports/TestLeadingNewlines1": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestLeadingNewlines1"
+  },
+  "remove_unnecessary_imports/TestMissingOnAliasedVar": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestMissingOnAliasedVar"
+  },
+  "remove_unnecessary_imports/TestMissingWhenErrorsWouldBeGenerated": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestMissingWhenErrorsWouldBeGenerated"
+  },
+  "remove_unnecessary_imports/TestMissingWhenMeaningWouldChangeInLambda": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestMissingWhenMeaningWouldChangeInLambda"
+  },
+  "remove_unnecessary_imports/TestMultipleReferences": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestMultipleReferences"
+  },
+  "remove_unnecessary_imports/TestNestedUnusedUsings": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestNestedUnusedUsings"
+  },
+  "remove_unnecessary_imports/TestNestedUnusedUsings_FileScopedNamespace": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestNestedUnusedUsings_FileScopedNamespace"
+  },
+  "remove_unnecessary_imports/TestNestedUsedUsings": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestNestedUsedUsings"
+  },
+  "remove_unnecessary_imports/TestNestedUsedUsings2": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestNestedUsedUsings2"
+  },
+  "remove_unnecessary_imports/TestNestedUsedUsings2_FileScopedNamespace": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestNestedUsedUsings2_FileScopedNamespace"
+  },
+  "remove_unnecessary_imports/TestNoReferences": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestNoReferences"
+  },
+  "remove_unnecessary_imports/TestNoReferencesWithCopyright": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestNoReferencesWithCopyright"
+  },
+  "remove_unnecessary_imports/TestQualifiedAliasReference": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestQualifiedAliasReference"
+  },
+  "remove_unnecessary_imports/TestReferenceInCref": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestReferenceInCref"
+  },
+  "remove_unnecessary_imports/TestReferencesWithCopyrightAndGroupings": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestReferencesWithCopyrightAndGroupings"
+  },
+  "remove_unnecessary_imports/TestReferencesWithCopyrightAndPreservableTrivia": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestReferencesWithCopyrightAndPreservableTrivia"
+  },
+  "remove_unnecessary_imports/TestRemoveAllWithSurroundingPreprocessor": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestRemoveAllWithSurroundingPreprocessor"
+  },
+  "remove_unnecessary_imports/TestRemoveAllWithSurroundingPreprocessor2": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestRemoveAllWithSurroundingPreprocessor2"
+  },
+  "remove_unnecessary_imports/TestRemoveCorrectUsing1": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestRemoveCorrectUsing1"
+  },
+  "remove_unnecessary_imports/TestRemoveCorrectUsing2": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestRemoveCorrectUsing2"
+  },
+  "remove_unnecessary_imports/TestRemoveFirstWithSurroundingPreprocessor": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestRemoveFirstWithSurroundingPreprocessor"
+  },
+  "remove_unnecessary_imports/TestRemoveLeadingNewLines2": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestRemoveLeadingNewLines2"
+  },
+  "remove_unnecessary_imports/TestRemoveOneWithSurroundingPreprocessor2": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestRemoveOneWithSurroundingPreprocessor2"
+  },
+  "remove_unnecessary_imports/TestRemoveTrailingComment": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestRemoveTrailingComment"
+  },
+  "remove_unnecessary_imports/TestRemoveUnboundUsing": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestRemoveUnboundUsing"
+  },
+  "remove_unnecessary_imports/TestRemovingUnbindableUsing": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestRemovingUnbindableUsing"
+  },
+  "remove_unnecessary_imports/TestSimpleQuery": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestSimpleQuery"
+  },
+  "remove_unnecessary_imports/TestSpan": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestSpan"
+  },
+  "remove_unnecessary_imports/TestUnusedTypeImportIsRemoved1": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestUnusedTypeImportIsRemoved1"
+  },
+  "remove_unnecessary_imports/TestUnusedTypeImportIsRemoved2": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestUnusedTypeImportIsRemoved2"
+  },
+  "remove_unnecessary_imports/TestUnusedUsing": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestUnusedUsing"
+  },
+  "remove_unnecessary_imports/TestUnusedUsingOverLinq": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestUnusedUsingOverLinq"
+  },
+  "remove_unnecessary_imports/TestUsingGroups_AllLastGroupIsDeleted": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestUsingGroups_AllLastGroupIsDeleted"
+  },
+  "remove_unnecessary_imports/TestUsingGroups_DeleteLeadingBlankLinesIfFirstGroupWasDeleted_MultipleUsings": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestUsingGroups_DeleteLeadingBlankLinesIfFirstGroupWasDeleted_MultipleUsings"
+  },
+  "remove_unnecessary_imports/TestUsingGroups_DeleteLeadingBlankLinesIfFirstGroupWasDeleted_SingleUsing": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestUsingGroups_DeleteLeadingBlankLinesIfFirstGroupWasDeleted_SingleUsing"
+  },
+  "remove_unnecessary_imports/TestUsingGroups_NotAllFirstGroupIsDeleted": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestUsingGroups_NotAllFirstGroupIsDeleted"
+  },
+  "remove_unnecessary_imports/TestUsingStaticClassAccessField1": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestUsingStaticClassAccessField1"
+  },
+  "remove_unnecessary_imports/TestUsingStaticClassAccessField2": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestUsingStaticClassAccessField2"
+  },
+  "remove_unnecessary_imports/TestUsingStaticClassAccessMethod1": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestUsingStaticClassAccessMethod1"
+  },
+  "remove_unnecessary_imports/TestUsingStaticClassAccessMethod2": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestUsingStaticClassAccessMethod2"
+  },
+  "remove_unnecessary_imports/TestUsingsInPPRegionWithoutOtherMembers": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestUsingsInPPRegionWithoutOtherMembers"
+  },
+  "remove_unnecessary_imports/TestWarningLevel": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestWarningLevel"
+  },
+  "remove_unnecessary_imports/TestWhitespaceBeforeUnusedUsings_FileScopedNamespace": {
+   "diagnostics": [
+    "IDE0005"
+   ],
+   "helper": "VerifyCodeFixAsync",
+   "source": "src/Analyzers/CSharp/Tests/RemoveUnnecessaryImports/RemoveUnnecessaryImportsTests.cs::RemoveUnnecessaryImportsTests.TestWhitespaceBeforeUnusedUsings_FileScopedNamespace"
+  },
   "use_compound_assignment/TestAddExpression": {
    "diagnostics": [
     "IDE0054"
@@ -5336,5 +5749,14 @@
   "several documents (workspace markup)": 4
  },
  "roslyn_commit": "f7797ed513e3035983346552ac2d9ca2281bc2ec",
- "sdk": "10.0.401"
+ "sdk": "10.0.401",
+ "skipped_remove_unnecessary_imports": {
+  "TestFixAllInContainingMember_NotApplicable": "Fix All over several documents of a test workspace; dotnet format fixes whole projects",
+  "TestFixAllInContainingType_NotApplicable": "Fix All over several documents of a test workspace; dotnet format fixes whole projects",
+  "TestFixAllInDocument": "Fix All over several documents of a test workspace; dotnet format fixes whole projects",
+  "TestFixAllInProject": "Fix All over several documents of a test workspace; dotnet format fixes whole projects",
+  "TestFixAllInProjectSkipsGeneratedCode": "Fix All over several documents of a test workspace; dotnet format fixes whole projects",
+  "TestFixAllInSolution": "Fix All over several documents of a test workspace; dotnet format fixes whole projects",
+  "TestRazorGeneratedCode": "checks the diagnostics of a source generator's output, not a fix"
+ }
 }

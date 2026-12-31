@@ -5501,6 +5501,16 @@ dotnet_naming_rule.a.style = a_t
 dotnet_naming_style.a_t.capitalization = all_lower
 dotnet_naming_symbols.a_s.applicable_kinds = *
 dotnet_naming_style.a_t.required_prefix = zz
+--- case.csproj
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <LangVersion>preview</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup><Reference Include="Missing" /></ItemGroup>
+</Project>
 --- A.cs
 class A : System.IDisposable { public void Dispose() { } public void Dispose(int q) { } public void Other() { } }
 class B : A { public new void Dispose() { } }

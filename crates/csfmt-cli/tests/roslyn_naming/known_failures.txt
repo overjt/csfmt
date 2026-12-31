@@ -1,8 +1,8 @@
 # Cases where csfmt reports less than dotnet format, on purpose: it cannot tell whether the
 # diagnostic is right, and does not report what may be wrong.
 
-# The test projects are not restored, so the members of System.IDisposable and
-# System.IComparable<T> are unknown: every public member may implement one.
+# A reference of the project is missing, so every public member may implement a member of an
+# interface that csfmt does not know.
 probe_rules_iface_ext
 
 # The target of a [SuppressMessage] names an overload with other parameter types; csfmt
