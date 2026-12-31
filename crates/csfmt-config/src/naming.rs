@@ -2,6 +2,7 @@
 //! `dotnet_naming_symbols.*`, `dotnet_naming_style.*`) with matcher and
 //! identifier suggestion helpers.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use crate::options::Severity;
@@ -9,66 +10,89 @@ use crate::options::Severity;
 /// Symbol kind targeted by `dotnet_naming_symbols.<group>.applicable_kinds`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SymbolKind {
+    Namespace,
     Class,
     Struct,
     Interface,
     Enum,
     Property,
     Method,
+    LocalFunction,
     Field,
     Event,
     Delegate,
     Parameter,
     TypeParameter,
     Local,
-    LocalFunction,
-    Namespace,
-    All,
 }
 
 impl SymbolKind {
-    pub fn parse(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
+    /// What `*` (or no `applicable_kinds` at all) stands for.
+    pub const ALL: [Self; 14] = [
+        Self::Namespace,
+        Self::Class,
+        Self::Struct,
+        Self::Interface,
+        Self::Enum,
+        Self::Property,
+        Self::Method,
+        Self::LocalFunction,
+        Self::Field,
+        Self::Event,
+        Self::Delegate,
+        Self::Parameter,
+        Self::TypeParameter,
+        Self::Local,
+    ];
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "namespace" => Some(Self::Namespace),
             "class" => Some(Self::Class),
             "struct" => Some(Self::Struct),
             "interface" => Some(Self::Interface),
             "enum" => Some(Self::Enum),
             "property" => Some(Self::Property),
             "method" => Some(Self::Method),
+            "local_function" => Some(Self::LocalFunction),
             "field" => Some(Self::Field),
             "event" => Some(Self::Event),
             "delegate" => Some(Self::Delegate),
             "parameter" => Some(Self::Parameter),
             "type_parameter" => Some(Self::TypeParameter),
             "local" => Some(Self::Local),
-            "local_function" => Some(Self::LocalFunction),
-            "namespace" => Some(Self::Namespace),
-            "*" => Some(Self::All),
             _ => None,
         }
-    }
-
-    pub fn matches(self, actual: Self) -> bool {
-        self == Self::All || self == actual
     }
 }
 
 /// Accessibility targeted by `dotnet_naming_symbols.<group>.applicable_accessibilities`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SymbolAccessibility {
+    /// Roslyn's `NotApplicable`: locals, local functions and their parameters.
+    Local,
     Public,
     Internal,
     Private,
     Protected,
-    ProtectedInternal,
     PrivateProtected,
-    Local,
-    All,
+    ProtectedInternal,
 }
 
 impl SymbolAccessibility {
-    pub fn parse(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
+    /// What `*` (or no `applicable_accessibilities` at all) stands for.
+    pub const ALL: [Self; 7] = [
+        Self::Local,
+        Self::Public,
+        Self::Internal,
+        Self::Private,
+        Self::Protected,
+        Self::PrivateProtected,
+        Self::ProtectedInternal,
+    ];
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
             "public" => Some(Self::Public),
             "internal" | "friend" => Some(Self::Internal),
             "private" => Some(Self::Private),
@@ -76,13 +100,8 @@ impl SymbolAccessibility {
             "protected_internal" | "protected_friend" => Some(Self::ProtectedInternal),
             "private_protected" => Some(Self::PrivateProtected),
             "local" => Some(Self::Local),
-            "*" => Some(Self::All),
             _ => None,
         }
-    }
-
-    pub fn matches(self, actual: Self) -> bool {
-        self == Self::All || self == actual
     }
 }
 
@@ -94,18 +113,19 @@ pub enum SymbolModifier {
     Const,
     ReadOnly,
     Static,
-    All,
 }
 
 impl SymbolModifier {
-    pub fn parse(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
+    /// What `*` stands for: a symbol must have every one of them.
+    pub const ALL: [Self; 5] = [Self::Abstract, Self::Async, Self::Const, Self::ReadOnly, Self::Static];
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
             "abstract" | "must_inherit" => Some(Self::Abstract),
             "async" => Some(Self::Async),
             "const" => Some(Self::Const),
             "readonly" => Some(Self::ReadOnly),
             "static" | "shared" => Some(Self::Static),
-            "*" => Some(Self::All),
             _ => None,
         }
     }
@@ -122,14 +142,14 @@ pub enum Capitalization {
 }
 
 impl Capitalization {
-    pub fn parse(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "pascal_case" => Some(Self::PascalCase),
-            "camel_case" => Some(Self::CamelCase),
-            "first_word_upper" => Some(Self::FirstWordUpper),
-            "all_upper" => Some(Self::AllUpper),
-            "all_lower" => Some(Self::AllLower),
-            _ => None,
+    /// Roslyn reads any unknown value (also an empty one) as `pascal_case`.
+    fn parse(value: &str) -> Self {
+        match value {
+            "camel_case" => Self::CamelCase,
+            "first_word_upper" => Self::FirstWordUpper,
+            "all_upper" => Self::AllUpper,
+            "all_lower" => Self::AllLower,
+            _ => Self::PascalCase,
         }
     }
 }
@@ -138,7 +158,9 @@ impl Capitalization {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NamingSymbolSpec {
     pub name: String,
+    /// The kinds the rule applies to: none when the list is empty.
     pub applicable_kinds: Vec<SymbolKind>,
+    /// The accessibilities the rule applies to: none when the list is empty.
     pub applicable_accessibilities: Vec<SymbolAccessibility>,
     pub required_modifiers: Vec<SymbolModifier>,
 }
@@ -152,24 +174,9 @@ impl NamingSymbolSpec {
         accessibility: SymbolAccessibility,
         modifiers: &[SymbolModifier],
     ) -> bool {
-        let kind_ok = self.applicable_kinds.is_empty()
-            || self.applicable_kinds.iter().any(|k| k.matches(kind));
-        if !kind_ok {
-            return false;
-        }
-
-        let acc_ok = self.applicable_accessibilities.is_empty()
-            || self
-                .applicable_accessibilities
-                .iter()
-                .any(|a| a.matches(accessibility));
-        if !acc_ok {
-            return false;
-        }
-
-        self.required_modifiers
-            .iter()
-            .all(|req| *req == SymbolModifier::All || modifiers.contains(req))
+        self.applicable_kinds.contains(&kind)
+            && self.applicable_accessibilities.contains(&accessibility)
+            && self.required_modifiers.iter().all(|m| modifiers.contains(m))
     }
 }
 
@@ -184,71 +191,6 @@ pub struct NamingStyle {
 }
 
 impl NamingStyle {
-    /// Returns `true` if `ident` conforms to this naming style's prefix,
-    /// suffix, word separator, and capitalization rules.
-    pub fn matches(&self, ident: &str) -> bool {
-        let ident = strip_verbatim_at(ident, &self.required_prefix);
-
-        let Some(after_prefix) = ident.strip_prefix(&self.required_prefix) else {
-            return false;
-        };
-        let Some(core) = after_prefix.strip_suffix(&self.required_suffix) else {
-            return false;
-        };
-        if core.is_empty() {
-            return false;
-        }
-
-        let words: Vec<&str> = if self.word_separator.is_empty() {
-            vec![core]
-        } else {
-            if core.starts_with(&self.word_separator) || core.ends_with(&self.word_separator) {
-                return false;
-            }
-            let parts: Vec<&str> = core.split(&self.word_separator).collect();
-            if parts.iter().any(|w| w.is_empty()) {
-                return false;
-            }
-            parts
-        };
-
-        match self.capitalization {
-            Capitalization::PascalCase => words
-                .iter()
-                .all(|w| w.chars().next().is_some_and(char::is_uppercase)),
-            Capitalization::CamelCase => {
-                let first_ok = words[0].chars().next().is_some_and(char::is_lowercase);
-                let rest_ok = words[1..]
-                    .iter()
-                    .all(|w| w.chars().next().is_some_and(char::is_uppercase));
-                first_ok && rest_ok
-            }
-            Capitalization::FirstWordUpper => {
-                let mut first_chars = words[0].chars();
-                let first_ok = first_chars.next().is_some_and(char::is_uppercase)
-                    && first_chars.all(|c| !c.is_uppercase());
-                let rest_ok = words[1..].iter().all(|w| {
-                    let mut chars = w.chars();
-                    chars.next().is_some_and(char::is_lowercase)
-                        && chars.all(|c| !c.is_uppercase())
-                });
-                first_ok && rest_ok
-            }
-            Capitalization::AllUpper => words.iter().all(|w| {
-                w.chars()
-                    .next()
-                    .is_some_and(|c| c.is_uppercase() || c.is_ascii_digit())
-                    && w.chars().all(|c| !c.is_lowercase())
-            }),
-            Capitalization::AllLower => words.iter().all(|w| {
-                w.chars()
-                    .next()
-                    .is_some_and(|c| c.is_lowercase() || c.is_ascii_digit())
-                    && w.chars().all(|c| !c.is_uppercase())
-            }),
-        }
-    }
-
     /// Why `ident` breaks this style, in Roslyn's words (`NamingStyle.IsNameCompliant`, the
     /// text of IDE1006's "Naming rule violation: {0}"). `None` when Roslyn finds no fault.
     pub fn failure_reason(&self, ident: &str) -> Option<String> {
@@ -273,12 +215,7 @@ impl NamingStyle {
             });
         }
         let base = rest.strip_suffix(suffix).unwrap_or(rest);
-        let words: Vec<&str> = if self.word_separator.is_empty() {
-            vec![base]
-        } else {
-            base.split(self.word_separator.as_str()).filter(|w| !w.is_empty()).collect()
-        };
-        let has_casing = |c: char| c.to_lowercase().ne(c.to_uppercase());
+        let words = words(rest, base.len(), &self.word_separator);
         let first_lower = |w: &str| w.chars().next().is_none_or(|c| !has_casing(c) || c.is_lowercase());
         let first_upper = |w: &str| w.chars().next().is_none_or(|c| !has_casing(c) || c.is_uppercase());
         let all_upper = |w: &str| w.chars().all(|c| !has_casing(c) || c.is_uppercase());
@@ -322,10 +259,10 @@ impl NamingStyle {
     }
 
     /// Produces a compliant identifier suggestion for `ident` according to this
-    /// naming style. Returns `ident` unchanged if it already matches.
+    /// naming style. Returns `ident` unchanged if it already complies.
     pub fn suggest(&self, ident: &str) -> String {
         let stripped_at = strip_verbatim_at(ident, &self.required_prefix);
-        if self.matches(stripped_at) {
+        if self.failure_reason(stripped_at).is_none() {
             return stripped_at.to_string();
         }
 
@@ -417,238 +354,233 @@ pub struct NamingRule {
     pub style: NamingStyle,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct RawRuleSpec {
-    severity: Option<Severity>,
-    symbols: Option<String>,
-    style: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct RawSymbolSpec {
-    applicable_kinds: Option<Vec<SymbolKind>>,
-    applicable_accessibilities: Option<Vec<SymbolAccessibility>>,
-    required_modifiers: Option<Vec<SymbolModifier>>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct RawStyleSpec {
-    capitalization: Option<Capitalization>,
-    required_prefix: String,
-    required_suffix: String,
-    word_separator: String,
-}
-
-/// Accumulates raw `dotnet_naming_*` properties across hierarchical `.editorconfig`
-/// files and resolves them into ordered [`NamingRule`]s.
+/// The `dotnet_naming_*` properties that apply to a file, resolved into the [`NamingRule`]s
+/// Roslyn's `EditorConfigNamingStyleParser` reads from them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NamingConfig {
-    rule_order: Vec<String>,
-    rules: BTreeMap<String, RawRuleSpec>,
-    symbols: BTreeMap<String, RawSymbolSpec>,
-    styles: BTreeMap<String, RawStyleSpec>,
+    /// Values by lowercase key: keys (and so the names of rules, symbol groups and styles)
+    /// are case-insensitive, values are not.
+    entries: BTreeMap<String, String>,
 }
 
 impl NamingConfig {
-    /// Applies a raw `.editorconfig` naming property if the key belongs to
-    /// `dotnet_naming_rule.*`, `dotnet_naming_symbols.*`, or `dotnet_naming_style.*`.
-    ///
-    /// Returns `true` if the key was recognized as a naming property.
-    pub fn apply_property(&mut self, key: &str, value: &str) -> bool {
-        let key_lower = key.trim().to_ascii_lowercase();
-        let val = value.trim();
-
-        if let Some(rest) = key_lower.strip_prefix("dotnet_naming_rule.") {
-            let Some((rule_name, prop)) = rest.rsplit_once('.') else {
-                return false;
-            };
-            if rule_name.is_empty() {
-                return false;
-            }
-            if !self.rules.contains_key(rule_name) {
-                self.rule_order.push(rule_name.to_string());
-            }
-            let entry = self.rules.entry(rule_name.to_string()).or_default();
-            match prop {
-                "severity" => {
-                    if val.eq_ignore_ascii_case("unset") || val.eq_ignore_ascii_case("default") {
-                        entry.severity = None;
-                    } else if let Some(sev) = Severity::parse(val) {
-                        entry.severity = Some(sev);
-                    } else {
-                        return false;
-                    }
-                    true
-                }
-                "symbols" => {
-                    if val.is_empty() || val.eq_ignore_ascii_case("unset") {
-                        entry.symbols = None;
-                    } else {
-                        entry.symbols = Some(val.to_ascii_lowercase());
-                    }
-                    true
-                }
-                "style" => {
-                    if val.is_empty() || val.eq_ignore_ascii_case("unset") {
-                        entry.style = None;
-                    } else {
-                        entry.style = Some(val.to_ascii_lowercase());
-                    }
-                    true
-                }
-                _ => false,
-            }
-        } else if let Some(rest) = key_lower.strip_prefix("dotnet_naming_symbols.") {
-            let Some((group_name, prop)) = rest.rsplit_once('.') else {
-                return false;
-            };
-            if group_name.is_empty() {
-                return false;
-            }
-            let entry = self.symbols.entry(group_name.to_string()).or_default();
-            match prop {
-                "applicable_kinds" => {
-                    if val.eq_ignore_ascii_case("unset") {
-                        entry.applicable_kinds = None;
-                    } else {
-                        let parsed = parse_list(val, SymbolKind::parse);
-                        entry.applicable_kinds = Some(parsed);
-                    }
-                    true
-                }
-                "applicable_accessibilities" => {
-                    if val.eq_ignore_ascii_case("unset") {
-                        entry.applicable_accessibilities = None;
-                    } else {
-                        let parsed = parse_list(val, SymbolAccessibility::parse);
-                        entry.applicable_accessibilities = Some(parsed);
-                    }
-                    true
-                }
-                "required_modifiers" => {
-                    if val.eq_ignore_ascii_case("unset") {
-                        entry.required_modifiers = None;
-                    } else if val.is_empty() {
-                        entry.required_modifiers = Some(Vec::new());
-                    } else {
-                        let parsed = parse_list(val, SymbolModifier::parse);
-                        entry.required_modifiers = Some(parsed);
-                    }
-                    true
-                }
-                _ => false,
-            }
-        } else if let Some(rest) = key_lower.strip_prefix("dotnet_naming_style.") {
-            let Some((style_name, prop)) = rest.rsplit_once('.') else {
-                return false;
-            };
-            if style_name.is_empty() {
-                return false;
-            }
-            let entry = self.styles.entry(style_name.to_string()).or_default();
-            match prop {
-                "capitalization" => {
-                    if val.eq_ignore_ascii_case("unset") {
-                        entry.capitalization = None;
-                    } else if let Some(cap) = Capitalization::parse(val) {
-                        entry.capitalization = Some(cap);
-                    } else {
-                        return false;
-                    }
-                    true
-                }
-                "required_prefix" => {
-                    entry.required_prefix = if val.eq_ignore_ascii_case("unset") {
-                        String::new()
-                    } else {
-                        val.to_string()
-                    };
-                    true
-                }
-                "required_suffix" => {
-                    entry.required_suffix = if val.eq_ignore_ascii_case("unset") {
-                        String::new()
-                    } else {
-                        val.to_string()
-                    };
-                    true
-                }
-                "word_separator" => {
-                    entry.word_separator = if val.eq_ignore_ascii_case("unset") {
-                        String::new()
-                    } else {
-                        val.to_string()
-                    };
-                    true
-                }
-                _ => false,
-            }
-        } else {
-            false
-        }
+    /// Records a property whose key starts with `dotnet_naming_`; the last value wins.
+    pub(crate) fn apply_property(&mut self, key: &str, value: &str) {
+        self.entries.insert(key.to_lowercase(), value.trim().to_string());
     }
 
-    /// Assembles all complete naming rules in definition order by joining each
-    /// rule with its referenced symbol group and style.
-    pub fn resolve_rules(&self) -> Vec<NamingRule> {
-        let mut resolved = Vec::new();
-        for rule_name in &self.rule_order {
-            let Some(raw_rule) = self.rules.get(rule_name) else {
-                continue;
-            };
-            let Some(severity) = raw_rule.severity else {
-                continue;
-            };
-            let Some(symbols_key) = raw_rule.symbols.as_deref() else {
-                continue;
-            };
-            let Some(style_key) = raw_rule.style.as_deref() else {
-                continue;
-            };
-            let Some(raw_symbols) = self.symbols.get(symbols_key) else {
-                continue;
-            };
-            let Some(raw_style) = self.styles.get(style_key) else {
-                continue;
-            };
-            let Some(capitalization) = raw_style.capitalization else {
-                continue;
-            };
+    /// The naming rules in the order Roslyn evaluates them (the first one that applies to a
+    /// symbol decides). Without a single complete rule these are Roslyn's default rules.
+    pub(crate) fn resolve_rules(&self) -> Vec<NamingRule> {
+        let mut rules: Vec<PrioritizedRule> =
+            self.rule_titles().into_iter().filter_map(|title| self.resolve_rule(title)).collect();
+        if rules.is_empty() {
+            return default_rules();
+        }
+        crate::dotnet_sort::sort_by(&mut rules, compare_rules);
+        rules.into_iter().map(|r| r.rule).collect()
+    }
 
-            resolved.push(NamingRule {
-                name: rule_name.clone(),
+    /// The distinct titles of `dotnet_naming_rule.<title>.<property>` in the order Roslyn
+    /// meets them. That is the order of an `ImmutableDictionary`: by the hash of the key. It
+    /// only matters when [`compare_rules`] is cyclic.
+    fn rule_titles(&self) -> Vec<&str> {
+        let mut keys: Vec<(i32, &str)> = self
+            .entries
+            .keys()
+            .filter(|key| key.starts_with("dotnet_naming_rule."))
+            .filter_map(|key| {
+                let mut parts = key.split('.').skip(1);
+                let title = parts.next()?;
+                parts.next()?;
+                parts.next().is_none().then(|| (fnv_hash(key), title))
+            })
+            .collect();
+        keys.sort_by_key(|&(hash, _)| hash);
+        let mut titles = Vec::new();
+        for (_, title) in keys {
+            if !titles.contains(&title) {
+                titles.push(title);
+            }
+        }
+        titles
+    }
+
+    /// A rule needs its `symbols`, `style` and `severity` and the style's `capitalization`.
+    /// Anything else has a default, even the whole symbol group.
+    fn resolve_rule(&self, title: &str) -> Option<PrioritizedRule> {
+        let entry = |group: &str, name: &str, property: &str| {
+            self.entries
+                .get(&format!("{group}.{}.{property}", name.to_lowercase()))
+                .map(String::as_str)
+        };
+        let rule = |property| entry("dotnet_naming_rule", title, property);
+        let symbols_name = rule("symbols")?;
+        let style_name = rule("style")?;
+        let severity = match rule("severity")? {
+            "none" => Severity::None,
+            "suggestion" => Severity::Suggestion,
+            "warning" => Severity::Warning,
+            "error" => Severity::Error,
+            _ => Severity::Silent,
+        };
+        let priority = rule("priority").and_then(|p| p.parse().ok()).unwrap_or(0);
+        let symbols = |property| entry("dotnet_naming_symbols", symbols_name, property);
+        let style = |property| entry("dotnet_naming_style", style_name, property);
+        let affix = |property| style(property).unwrap_or_default().to_string();
+        Some(PrioritizedRule {
+            priority,
+            rule: NamingRule {
+                name: title.to_string(),
                 severity,
                 symbols: NamingSymbolSpec {
-                    name: symbols_key.to_string(),
-                    applicable_kinds: raw_symbols
-                        .applicable_kinds
-                        .clone()
-                        .unwrap_or_else(|| vec![SymbolKind::All]),
-                    applicable_accessibilities: raw_symbols
-                        .applicable_accessibilities
-                        .clone()
-                        .unwrap_or_else(|| vec![SymbolAccessibility::All]),
-                    required_modifiers: raw_symbols.required_modifiers.clone().unwrap_or_default(),
+                    name: symbols_name.to_string(),
+                    applicable_kinds: symbols("applicable_kinds")
+                        .map_or_else(|| SymbolKind::ALL.to_vec(), |v| parse_list(v, &SymbolKind::ALL, SymbolKind::parse)),
+                    applicable_accessibilities: symbols("applicable_accessibilities").map_or_else(
+                        || SymbolAccessibility::ALL.to_vec(),
+                        |v| parse_list(v, &SymbolAccessibility::ALL, SymbolAccessibility::parse),
+                    ),
+                    required_modifiers: symbols("required_modifiers")
+                        .map_or_else(Vec::new, |v| parse_list(v, &SymbolModifier::ALL, SymbolModifier::parse)),
                 },
                 style: NamingStyle {
-                    name: style_key.to_string(),
-                    capitalization,
-                    required_prefix: raw_style.required_prefix.clone(),
-                    required_suffix: raw_style.required_suffix.clone(),
-                    word_separator: raw_style.word_separator.clone(),
+                    name: style_name.to_string(),
+                    capitalization: Capitalization::parse(style("capitalization")?),
+                    required_prefix: affix("required_prefix"),
+                    required_suffix: affix("required_suffix"),
+                    word_separator: affix("word_separator"),
                 },
-            });
-        }
-        resolved
+            },
+        })
     }
 }
 
-fn parse_list<T>(val: &str, parser: fn(&str) -> Option<T>) -> Vec<T> {
-    val.split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .filter_map(parser)
-        .collect()
+struct PrioritizedRule {
+    priority: i32,
+    rule: NamingRule,
+}
+
+/// Roslyn's rule order: `priority`, then the rule that matches a subset of what the other
+/// matches, by modifiers, then accessibilities, then kinds; then the title. Two sets where
+/// neither contains the other compare as equal, so this is not a total order.
+fn compare_rules(x: &PrioritizedRule, y: &PrioritizedRule) -> Ordering {
+    let (xs, ys) = (&x.rule.symbols, &y.rule.symbols);
+    let (xt, yt) = (&x.rule.name, &y.rule.name);
+    let ignoring_case = |t: &str| -> Vec<u16> { t.to_uppercase().encode_utf16().collect() };
+    x.priority
+        .cmp(&y.priority)
+        .then_with(|| {
+            subset_order(
+                requires_all_of(&xs.required_modifiers, &ys.required_modifiers),
+                requires_all_of(&ys.required_modifiers, &xs.required_modifiers),
+            )
+        })
+        .then_with(|| compare_sets(&xs.applicable_accessibilities, &ys.applicable_accessibilities))
+        .then_with(|| compare_sets(&xs.applicable_kinds, &ys.applicable_kinds))
+        .then_with(|| ignoring_case(xt).cmp(&ignoring_case(yt)))
+        .then_with(|| xt.encode_utf16().cmp(yt.encode_utf16()))
+}
+
+fn compare_sets<T: PartialEq>(x: &[T], y: &[T]) -> Ordering {
+    let subset = |a: &[T], b: &[T]| a.iter().all(|item| b.contains(item));
+    subset_order(subset(x, y), subset(y, x))
+}
+
+fn subset_order(first_is_subset: bool, second_is_subset: bool) -> Ordering {
+    match (first_is_subset, second_is_subset) {
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+        _ => Ordering::Equal,
+    }
+}
+
+/// Every modifier in `other` is also required by `modifiers`, where `const` implies
+/// `readonly` and `static`.
+fn requires_all_of(modifiers: &[SymbolModifier], other: &[SymbolModifier]) -> bool {
+    other.iter().all(|m| {
+        modifiers.contains(m)
+            || (matches!(m, SymbolModifier::Static | SymbolModifier::ReadOnly)
+                && modifiers.contains(&SymbolModifier::Const))
+    })
+}
+
+/// `NamingStylePreferences.Default`: interfaces begin with `I`; types and members other than
+/// fields are in Pascal case.
+fn default_rules() -> Vec<NamingRule> {
+    let rule = |name: &str, kinds: &[SymbolKind], prefix: &str| NamingRule {
+        name: name.to_string(),
+        severity: Severity::Suggestion,
+        symbols: NamingSymbolSpec {
+            name: name.to_string(),
+            applicable_kinds: kinds.to_vec(),
+            applicable_accessibilities: SymbolAccessibility::ALL
+                .into_iter()
+                .filter(|&a| a != SymbolAccessibility::Local)
+                .collect(),
+            required_modifiers: Vec::new(),
+        },
+        style: NamingStyle {
+            name: "Pascal Case".to_string(),
+            capitalization: Capitalization::PascalCase,
+            required_prefix: prefix.to_string(),
+            required_suffix: String::new(),
+            word_separator: String::new(),
+        },
+    };
+    vec![
+        rule("Interface", &[SymbolKind::Interface], "I"),
+        rule("Types", &[SymbolKind::Class, SymbolKind::Struct, SymbolKind::Interface, SymbolKind::Enum], ""),
+        rule("Non-Field Members", &[SymbolKind::Property, SymbolKind::Event, SymbolKind::Method], ""),
+    ]
+}
+
+/// A comma-separated list, unknown entries dropped; `*` only means `all` on its own.
+fn parse_list<T: Copy>(value: &str, all: &[T], parse: fn(&str) -> Option<T>) -> Vec<T> {
+    if value == "*" {
+        return all.to_vec();
+    }
+    value.split(',').filter_map(|item| parse(item.trim())).collect()
+}
+
+/// The hash of a lowercase string in Roslyn's case-insensitive dictionaries (FNV-1a over
+/// UTF-16 units).
+fn fnv_hash(text: &str) -> i32 {
+    text.encode_utf16()
+        .fold(0x811C_9DC5_u32, |hash, unit| (hash ^ u32::from(unit)).wrapping_mul(16_777_619))
+        .cast_signed()
+}
+
+/// The words of the first `end` bytes of `name` (Roslyn's `WordSpanEnumerator`). A separator
+/// is also searched in the suffix that follows them.
+fn words<'a>(name: &'a str, end: usize, separator: &str) -> Vec<&'a str> {
+    if separator.is_empty() {
+        return vec![&name[..end]];
+    }
+    let mut words = Vec::new();
+    let mut position = 0;
+    loop {
+        let next = name[position..].find(separator).map(|i| position + i);
+        if next == Some(position) {
+            position += separator.len();
+            continue;
+        }
+        let word_end = next.map_or(end, |n| n.min(end));
+        if position >= word_end {
+            return words;
+        }
+        words.push(&name[position..word_end]);
+        position = word_end;
+    }
+}
+
+/// `char.ToLower(c) != char.ToUpper(c)` over UTF-16 units: no surrogate pair has casing, and
+/// neither has a letter whose only mapping has several characters (`ß`), except `İ`.
+fn has_casing(c: char) -> bool {
+    fn simple(mut mapped: impl ExactSizeIterator<Item = char>, c: char) -> char {
+        if mapped.len() == 1 { mapped.next().unwrap_or(c) } else { c }
+    }
+    c == 'İ' || c <= '\u{FFFF}' && simple(c.to_lowercase(), c) != simple(c.to_uppercase(), c)
 }
 
 /// Roslyn's `NamingStyle.StripCommonPrefixes`: leading `m_`, `s_`, `t_` and `_` (not before

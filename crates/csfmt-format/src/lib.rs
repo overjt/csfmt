@@ -35,7 +35,7 @@ mod style;
 
 use std::rc::Rc;
 
-use csfmt_config::{BinaryOperatorSpacing, EndOfLine, FormatOptions};
+use csfmt_config::{BinaryOperatorSpacing, EndOfLine, FormatOptions, ProjectNames};
 use csfmt_syntax::{SyntaxError, SyntaxKind, SyntaxNode, TextRange};
 
 pub use changes::{FormatChange, whitespace_text_changes};
@@ -102,6 +102,18 @@ pub fn format_str_with_mode(
 /// a project ([`FormatOptions::partial_type_accessibility`]).
 pub fn declared_partial_type_accessibilities(source: &str, options: &FormatOptions) -> Vec<(String, String)> {
     style::declared_partial_type_accessibilities(source, options)
+}
+
+/// Whether IDE0065's fix needs what the rest of the project declares to move the `using`s of
+/// `source` ([`FormatOptions::project_names`]).
+pub fn needs_project_names(source: &str, options: &FormatOptions) -> bool {
+    misplaced_usings::needs_project_names(source, &options.with_roslyn_style_defaults())
+}
+
+/// Adds the namespaces and namespace-level types `source` declares to `names`: as the project's
+/// `own`, or as those of a project it references. `None` when the source has syntax errors.
+pub fn add_declared_names(source: &str, options: &FormatOptions, own: bool, names: &mut ProjectNames) -> Option<()> {
+    misplaced_usings::add_declared_names(source, options, own, names)
 }
 
 /// The fixes of `dotnet format style`'s code-style analyzers alone, without organizing

@@ -233,4 +233,14 @@ public sealed class Greeter(string name)
             assert_eq!(parsed.syntax().text(), src);
         }
     }
+
+    /// `var (b, c)` inside the tuple is a designation no tuple type can hold.
+    #[test]
+    fn foreach_deconstructs_nested_var() {
+        for header in ["(int a, var (b, c))", "(var (a, b), int c)", "(int a, (int b, var c))", "(int, int) a"] {
+            let source = format!("class C {{ void M() {{ foreach ({header} in x) {{ }} }} }}");
+            let parsed = parse(&source);
+            assert!(parsed.ok(), "{header}: {:?}", parsed.errors());
+        }
+    }
 }

@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use csfmt_config::{
-    ReferenceDiscovery, WorkspaceDiscovery, WorkspaceKind, WorkspaceTarget, discover_project_references,
+    FormatOptions, ProjectInfo, ProjectNames, ReferenceDiscovery, WorkspaceDiscovery, WorkspaceKind, WorkspaceTarget, discover_project_references,
     discover_workspace_references, normalize_path,
 };
 use csfmt_metadata::{AssemblyMetadata, MetadataError};
@@ -75,7 +75,7 @@ pub fn discover_auto_refs(
     let mut unresolved_projects = BTreeMap::new();
     let mut absorb = |found: ReferenceDiscovery, out: &mut AutoDiscoveredRefs| {
         out.dll_paths.extend(found.dll_paths);
-        out.other_sources.extend(found.referenced_sources);
+        out.other_sources.extend(found.referenced_projects.into_iter().flat_map(|p| p.files));
         out.unresolved_files.extend(found.unresolved_files);
         out.razor_project_files.extend(found.razor_project_files);
         out.razor_components.extend(found.razor_components);
@@ -219,6 +219,73 @@ fn find_single_csproj_in_dir(dir: &Path) -> Option<PathBuf> {
     });
     let found = projects.next()?;
     projects.next().is_none().then_some(found)
+}
+
+/// The names the compilation of `project` (one of its builds alone) declares: `own_sources`, and
+/// what it references. `None` when a reference is not known or a source cannot be read.
+pub fn load_project_names(
+    project: ProjectInfo,
+    own_sources: &[PathBuf],
+    preprocessor_symbols: &[String],
+    jobs: usize,
+    verbosity: Verbosity,
+) -> Option<ProjectNames> {
+    let path = project.path.clone();
+    let found = discover_workspace_references(&WorkspaceDiscovery {
+        kind: WorkspaceKind::Project,
+        root: path.clone(),
+        files: project.files.clone(),
+        projects: vec![project],
+        global_configs: Vec::new(),
+        warnings: Vec::new(),
+    });
+    if let Some(reason) = found.unresolved_projects.values().next() {
+        if verbosity.is_detailed() {
+            eprintln!("misplaced usings of {} may stay: {reason}", path.display());
+        }
+        return None;
+    }
+    let loaded = load_assemblies(&[], &[], &found.dll_paths, jobs, verbosity).ok()?;
+    if loaded.incomplete {
+        return None;
+    }
+
+    let options =
+        FormatOptions { preprocessor_symbols: Some(preprocessor_symbols.to_vec()), ..FormatOptions::default() };
+    let referenced_sources: BTreeSet<&PathBuf> = found.referenced_projects.iter().flat_map(|p| &p.files).collect();
+    let sources: Vec<(&PathBuf, bool)> = own_sources
+        .iter()
+        .map(|path| (path, true))
+        .chain(referenced_sources.into_iter().map(|path| (path, false)))
+        .collect();
+    let mut names = ProjectNames::default();
+    for part in parallel_map(&sources, jobs, |(path, own)| {
+        let mut part = ProjectNames::default();
+        csfmt_format::add_declared_names(&read_source(path).ok()?.text, &options, *own, &mut part)?;
+        Some(part)
+    }) {
+        let part = part?;
+        names.own.extend(part.own);
+        names.referenced.extend(part.referenced);
+        names.uncertain.extend(part.uncertain);
+    }
+
+    let mut namespaces: BTreeSet<String> = found.razor_components.iter().map(|(ns, _)| ns.clone()).collect();
+    names.referenced.extend(found.razor_components.iter().map(|(ns, name)| format!("{ns}.{name}")));
+    for assembly in loaded.assemblies {
+        namespaces.extend(assembly.namespaces);
+        for ty in assembly.types.into_iter().filter(|ty| !ty.is_nested) {
+            let certain = ty.is_public && ty.generic_arity == 0;
+            if certain { &mut names.referenced } else { &mut names.uncertain }.insert(ty.full_name);
+        }
+    }
+    for namespace in namespaces {
+        let mut prefix = namespace.as_str();
+        while !prefix.is_empty() && names.referenced.insert(prefix.to_string()) {
+            prefix = prefix.rfind('.').map_or("", |dot| &prefix[..dot]);
+        }
+    }
+    Some(names)
 }
 
 /// Result of loading explicit (`--ref`, `--ref-dir`) and auto-discovered `.NET` assemblies.

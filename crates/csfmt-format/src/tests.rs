@@ -14082,6 +14082,48 @@ fn code_style_blank_line_after_a_new_close_brace_goes_before_a_documentation_com
 }
 
 #[test]
+fn code_style_usings_move_out_before_the_namespace_becomes_file_scoped() {
+    // IDE0065 with IDE0161, as `dotnet format style` writes them: only usings inside, a banner and
+    // comments, no blank line after the usings, usings on both sides (CRLF), a duplicate, two
+    // namespaces (IDE0161 does not apply), an alias that stays.
+    assert_code_style(
+        "namespace App.Sub\n{\n    using System.Text;\n    using System;\n\n    public class C\n    {\n        StringBuilder s;\n    }\n}\n",
+        "using System.Text;\nusing System;\n\r\nnamespace App.Sub;\n\npublic class C\n{\n    StringBuilder s;\n}\n",
+        "end_of_line = lf\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning\ncsharp_style_namespace_declarations = file_scoped:warning\ndotnet_diagnostic.IDE0161.severity = warning",
+    );
+    assert_code_style(
+        "// Copyright\n// Two\n\nnamespace App.Sub\n{\n    // why\n    using System.Text;\n    using System; // tail\n\n    /// <summary>x</summary>\n    public class C\n    {\n        StringBuilder s;\n    }\n}\n",
+        "// Copyright\n// Two\n\n// why\nusing System.Text;\nusing System; // tail\n\r\nnamespace App.Sub;\n\n/// <summary>x</summary>\npublic class C\n{\n    StringBuilder s;\n}\n",
+        "end_of_line = lf\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning\ncsharp_style_namespace_declarations = file_scoped:warning\ndotnet_diagnostic.IDE0161.severity = warning",
+    );
+    assert_code_style(
+        "namespace App.Sub {\n    using System.Text;\n    public class C\n    {\n        StringBuilder s;\n    }\n}\n",
+        "using System.Text;\n\r\nnamespace App.Sub; \npublic class C\n{\n    StringBuilder s;\n}\n",
+        "end_of_line = lf\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning\ncsharp_style_namespace_declarations = file_scoped:warning\ndotnet_diagnostic.IDE0161.severity = warning",
+    );
+    assert_code_style(
+        "using System;\r\n\r\nnamespace App.Sub\r\n{\r\n    using System.Text;\r\n\r\n    public class C\r\n    {\r\n        StringBuilder s;\r\n    }\r\n}\r\n",
+        "using System;\r\nusing System.Text;\r\n\r\nnamespace App.Sub;\r\n\r\npublic class C\r\n{\r\n    StringBuilder s;\r\n}\r\n",
+        "end_of_line = crlf\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning\ncsharp_style_namespace_declarations = file_scoped:warning\ndotnet_diagnostic.IDE0161.severity = warning",
+    );
+    assert_code_style(
+        "using System;\n\nnamespace App.Sub\n{\n    using System;\n    using System.Text;\n\n    public class C\n    {\n        StringBuilder s;\n    }\n}\n",
+        "using System;\nusing System.Text;\n\nnamespace App.Sub;\n\npublic class C\n{\n    StringBuilder s;\n}\n",
+        "end_of_line = lf\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning\ncsharp_style_namespace_declarations = file_scoped:warning\ndotnet_diagnostic.IDE0161.severity = warning",
+    );
+    assert_code_style(
+        "namespace App.One\n{\n    using System;\n    class A { }\n}\n\nnamespace App.Two\n{\n    using System.Text;\n    class B { }\n}\n",
+        "using System;\nusing System.Text;\n\r\nnamespace App.One\n{\n    class A { }\n}\n\nnamespace App.Two\n{\n    class B { }\n}\n",
+        "end_of_line = lf\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning\ncsharp_style_namespace_declarations = file_scoped:warning\ndotnet_diagnostic.IDE0161.severity = warning",
+    );
+    assert_code_style(
+        "namespace App.Sub\n{\n    using System;\n    using T = System.Text.StringBuilder;\n\n    class A { T t; }\n}\n",
+        "using System;\n\r\nnamespace App.Sub;\n\nusing T = System.Text.StringBuilder;\n\nclass A { T t; }\n",
+        "end_of_line = lf\ncsharp_using_directive_placement = outside_namespace_ignoring_aliases:warning\ndotnet_diagnostic.IDE0065.severity = warning\ncsharp_style_namespace_declarations = file_scoped:warning\ndotnet_diagnostic.IDE0161.severity = warning",
+    );
+}
+
+#[test]
 fn code_style_moved_usings_end_with_roslyn_separator_line() {
     // `MisplacedUsingDirectivesCodeFixProvider`: the line break of the last using, a hard
     // `\r\n` when the first member's leading trivia (without the file banner) does not start

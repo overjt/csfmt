@@ -30,8 +30,8 @@ pub struct ReferenceDiscovery {
     pub razor_project_files: BTreeSet<PathBuf>,
     /// Namespace and name of the classes generated from `.razor` files.
     pub razor_components: BTreeSet<(String, String)>,
-    /// Sources of referenced projects outside the workspace.
-    pub referenced_sources: BTreeSet<PathBuf>,
+    /// The projects outside the workspace that its projects reference, directly or not.
+    pub referenced_projects: Vec<ProjectInfo>,
     /// Namespaces imported by `<ImplicitUsings>` and `<Using>` items.
     pub global_usings: BTreeSet<String>,
 }
@@ -124,7 +124,7 @@ pub(crate) fn discover_workspace_references_with_roots(
         }
         out.razor_components.extend(razor.components);
         if !in_workspace.contains(&project.path) {
-            out.referenced_sources.extend(project.files.iter().cloned());
+            out.referenced_projects.push(project.clone());
         }
         compilations.insert(project.path.clone(), compilation);
     };

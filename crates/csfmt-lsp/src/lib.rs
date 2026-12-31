@@ -1471,8 +1471,10 @@ dotnet_naming_rule.iface_rule.style = iface_style
             "expected 2-space indent in phase 1:\n{fmt1}"
         );
 
-        // Modify `.editorconfig` on disk (indent_size = 4, remove naming rule) WITHOUT sending didSave yet.
-        let updated_editorconfig = "root = true\n\n[*.cs]\nindent_size = 4\n";
+        // Modify `.editorconfig` on disk (indent_size = 4, IDE1006 off: without naming
+        // rules Roslyn's default ones apply) WITHOUT sending didSave yet.
+        let updated_editorconfig =
+            "root = true\n\n[*.cs]\nindent_size = 4\ndotnet_diagnostic.IDE1006.severity = none\n";
         std::fs::write(&editorconfig_path, updated_editorconfig)
             .expect("write updated .editorconfig");
 

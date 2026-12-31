@@ -351,7 +351,7 @@ impl LspServer {
         for file in &references.razor_project_files {
             self.workspace.mark_hidden_global_usages(path_to_file_uri(file));
         }
-        let outside = references.referenced_sources.iter().filter_map(|path| {
+        let outside = references.referenced_projects.iter().flat_map(|p| &p.files).filter_map(|path| {
             let uri = path_to_file_uri(path);
             (self.workspace.source_text(&uri).is_none()).then_some((uri, fs::read_to_string(path).ok()?))
         });

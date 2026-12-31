@@ -772,6 +772,26 @@ impl<'a> TablesStream<'a> {
             enclosing_class,
         })
     }
+
+    pub fn read_interface_impl(&self, row: u32) -> Option<InterfaceImplRow> {
+        let s = self.row_slice(TableId::InterfaceImpl, row)?;
+        let td_sz = self.table_index_size(TableId::TypeDef);
+        let class = read_index(s, 0, td_sz);
+        let interface = read_index(s, td_sz, self.coded_index_size(CodedIndex::TypeDefOrRef));
+        Some(InterfaceImplRow { class, interface })
+    }
+
+    /// The signature blob of a `TypeSpec` row.
+    pub fn read_type_spec(&self, row: u32) -> Option<u32> {
+        let s = self.row_slice(TableId::TypeSpec, row)?;
+        Some(read_index(s, 0, self.blob_index_size()))
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct InterfaceImplRow {
+    pub class: u32,
+    pub interface: u32,
 }
 
 #[derive(Debug, Clone, Copy)]

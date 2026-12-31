@@ -11,6 +11,9 @@
 - `IDE0005` counts extension methods the compiler calls by itself (`foreach`, `await`,
   deconstruction, collection initializers, `fixed`) and the members of C# 14 `extension` blocks.
 - `IDE0005` keeps comments and blank lines around removed `using`s like `dotnet format`.
+- **`IDE0065`** also moves `using`s out of a namespace when they name something another file, project,
+  package or framework declares, with its full name (`using Configuration;` -> `using
+  App.Configuration;`). When the project has a reference csfmt does not know, they stay.
 - **IDE0011** leaves exactly one blank line after a new `}` where the source had more, like `dotnet
   format`, and keeps the line endings of the gaps next to new braces that need no change.
 - **IDE0074** (`if (x == null) x = y;` -> `x ??= y;`) also applies in top-level statements, to nullable

@@ -4,6 +4,7 @@
 mod args;
 mod commands;
 mod dotnet_fallback;
+mod naming_projects;
 mod parallel;
 mod source_io;
 mod util;

@@ -2061,6 +2061,67 @@ fn ide0005_reads_the_sources_of_projects_outside_the_workspace() {
     assert_eq!(after, "using Lib;\n\nnamespace App;\n\npublic class A\n{\n    public Thing X;\n}\n");
 }
 
+/// Runs IDE0065 on `App/Test.cs`, beside `own` and with a reference to `Lib`.
+fn move_usings_outside(tfm: &str, items: &str, own: &str, test: &str) -> String {
+    let dir = TempDir::new("ide0065_names");
+    dir.write(
+        ".editorconfig",
+        "root = true\n[*.cs]\nend_of_line = lf\ncsharp_using_directive_placement = outside_namespace:warning\ndotnet_diagnostic.IDE0065.severity = warning\n",
+    );
+    dir.write("Lib/Lib.csproj", &sdk_project("Microsoft.NET.Sdk", tfm, ""));
+    dir.write("Lib/Lib.cs", "namespace FluentLib { public class Api { } }\nnamespace App.Remote { public class R { } }\nnamespace App.Shared { public class S { } }\nnamespace App { internal class Hidden { } public class Gen<T> { } }\nnamespace Hidden { public class H { } }\nnamespace Gen { public class G { } }\n");
+    let reference = "<ProjectReference Include=\"../Lib/Lib.csproj\" />";
+    dir.write("App/App.csproj", &sdk_project("Microsoft.NET.Sdk", tfm, &format!("{reference}{items}")));
+    dir.write("App/Own.cs", own);
+    let file = dir.write("App/Test.cs", test);
+    let project = dir.path().join("App/App.csproj");
+    let out = run_csfmt(&["style", project.to_str().unwrap(), "--no-restore"]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    fs::read_to_string(file).unwrap()
+}
+
+#[test]
+fn ide0065_writes_the_names_the_project_declares_and_references() {
+    let Some(tfm) = framework_with_aspnetcore_pack() else {
+        return;
+    };
+    let conf = "namespace App.Configuration;\npublic class Conf { }\npublic static class Help { public static void F() { } }\n";
+    let shared = "namespace Shared { public class Other { } }\nnamespace App.Shared { public class Mine { } }\n";
+    // Expected texts: `dotnet format style`.
+    let cases = [
+        ("file-scoped", conf, "\nnamespace App.Sub.Deep;\n\nusing Configuration;\n\npublic class C : Conf { }\n", "\nusing App.Configuration;\n\nnamespace App.Sub.Deep;\npublic class C : Conf { }\n"),
+        ("block", conf, "namespace App.Sub\n{\n    using Configuration;\n    using System;\n\n    public class C : Conf { }\n}\n", "using App.Configuration;\nusing System;\n\r\nnamespace App.Sub\n{\n    public class C : Conf { }\n}\n"),
+        ("static and alias", conf, "namespace App.Sub\n{\n    using static Configuration.Help;\n    using K = Configuration.Conf;\n\n    public class C : K { void M() => F(); }\n}\n", "using static App.Configuration.Help;\nusing K = App.Configuration.Conf;\n\r\nnamespace App.Sub\n{\n    public class C : K { void M() => F(); }\n}\n"),
+        ("referenced project", "", "namespace App.Sub\n{\n    using FluentLib;\n    using Remote;\n\n    public class C : Api { R r; }\n}\n", "using FluentLib;\nusing App.Remote;\n\r\nnamespace App.Sub\n{\n    public class C : Api { R r; }\n}\n"),
+        ("usings on both sides", "", "using System;\nnamespace App.Sub;\nusing FluentLib;\nusing System;\n\npublic class C : Api { }\n", "using System;\nusing FluentLib;\n\r\nnamespace App.Sub;\npublic class C : Api { }\n"),
+        ("framework", "", "namespace System.Mine\n{\n    using Text;\n\n    public class C { StringBuilder s; }\n}\n", "using System.Text;\n\r\nnamespace System.Mine\n{\n    public class C { StringBuilder s; }\n}\n"),
+        ("inner namespace first", shared, "namespace App.Sub\n{\n    using Shared;\n\n    public class C : Mine { }\n}\n", "using App.Shared;\n\r\nnamespace App.Sub\n{\n    public class C : Mine { }\n}\n"),
+    ];
+    for (name, own, source, expected) in cases {
+        assert_eq!(move_usings_outside(&tfm, "", own, source), expected, "{name}");
+    }
+}
+
+#[test]
+fn ide0065_keeps_usings_it_cannot_bind() {
+    let Some(tfm) = framework_with_aspnetcore_pack() else {
+        return;
+    };
+    let package = "<PackageReference Include=\"Some.Package\" Version=\"1.0.0\" />";
+    let conf = "namespace App.Configuration;\npublic class Conf { }\npublic static class Help { public static void F() { } }\n";
+    let cases = [
+        ("unknown reference", package, conf, "\nnamespace App.Sub.Deep;\n\nusing Configuration;\n\npublic class C : Conf { }\n"),
+        ("declared nowhere", "", "", "namespace App.Sub\n{\n    using Nowhere;\n\n    public class C { }\n}\n"),
+        ("internal type of another assembly", "", "", "namespace App.Sub\n{\n    using Hidden;\n\n    public class C : H { }\n}\n"),
+        ("generic type", "", "", "namespace App.Sub\n{\n    using Gen;\n\n    public class C : G { }\n}\n"),
+        ("name inside a type argument", "", conf, "namespace App.Sub\n{\n    using L = System.Collections.Generic.List<Configuration.Conf>;\n\n    public class C : L { }\n}\n"),
+        ("two candidates", "", "namespace Shared { public class Other { } }\n", "namespace App.Sub\n{\n    using Shared;\n\n    public class C : S { }\n}\n"),
+    ];
+    for (name, items, own, source) in cases {
+        assert_eq!(move_usings_outside(&tfm, items, own, source), source, "{name}");
+    }
+}
+
 #[test]
 fn ide0005_keeps_usings_of_implicitly_called_extension_methods() {
     let cases = [
@@ -2086,4 +2147,44 @@ fn ide0005_keeps_usings_of_implicitly_called_extension_methods() {
         assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(fs::read_to_string(&file).unwrap(), source, "{statement}");
     }
+}
+
+/// The members of an interface decide whether IDE1006 looks at a public member: one in the .NET
+/// reference assemblies, and one in a referenced project under its own `#if` symbols.
+#[test]
+fn ide1006_reads_the_interfaces_of_the_project_references() {
+    let Some(tfm) = framework_with_aspnetcore_pack() else {
+        return;
+    };
+    let dir = TempDir::new("ide1006_interfaces");
+    dir.write(
+        ".editorconfig",
+        "root = true\n[*.cs]\n\
+         dotnet_naming_rule.r.severity = warning\ndotnet_naming_rule.r.symbols = s\ndotnet_naming_rule.r.style = t\n\
+         dotnet_naming_symbols.s.applicable_kinds = method\ndotnet_naming_style.t.capitalization = all_lower\n",
+    );
+    dir.write("Lib/Lib.csproj", &sdk_project("Microsoft.NET.Sdk", &tfm, ""));
+    dir.write("Lib/I.cs", "#if NET\npublic interface IThing { void One(int a); }\n#endif\n");
+    dir.write(
+        "App/App.csproj",
+        &sdk_project("Microsoft.NET.Sdk", &tfm, "<ProjectReference Include=\"../Lib/Lib.csproj\" />"),
+    );
+    dir.write(
+        "App/A.cs",
+        "class A : System.IDisposable, IThing\n{\n    public void Dispose() { }\n    public void Dispose(int a) { }\n    \
+         public void One(int a) { }\n    public void Two() { }\n}\n",
+    );
+    let output = csfmt_cmd()
+        .args(["style", "App/App.csproj", "--verify-no-changes", "--diagnostics", "IDE1006"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr);
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|l| l.contains("IDE1006:"))
+        .filter_map(|l| l.split_once("A.cs(")?.1.split_once(','))
+        .map(|(line, _)| line)
+        .collect();
+    assert_eq!(lines, ["4", "6"], "{text}");
 }
