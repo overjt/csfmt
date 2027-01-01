@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.1.5 — 2027-01-01
+
+This release fixes most of the differences from `dotnet format` reported in
+[#13](https://github.com/overjt/csfmt/issues/13), from a test of v0.1.4 on 20 outside repositories.
+
+### Code style
 
 - **`IDE0005` no longer removes `using`s that are needed.** csfmt now reads what the compiler sees:
   the framework references of the project's SDK, packages and `<FrameworkReference>`s
@@ -18,6 +23,40 @@
   format`, and keeps the line endings of the gaps next to new braces that need no change.
 - **IDE0074** (`if (x == null) x = y;` -> `x ??= y;`) also applies in top-level statements, to nullable
   tuples, structs, `decimal?` and `Nullable<T>`, and when another scope declares the same name.
+
+### Naming rules
+
+- **`IDE1006` no longer reports names `dotnet format` accepts:** overrides, interface
+  implementations, and partial members that a source generator implements. When an interface cannot
+  be found, the members that may implement it are not reported.
+- Naming rules are read and ordered like Roslyn: between equally specific rules the rule's name
+  decides, not its place in the file, and an empty `applicable_kinds` matches nothing.
+- `IDE1006` honors `[SuppressMessage]`, `GlobalSuppressions.cs` and `[GeneratedCode]`. `silent` rules
+  are not reported, and `dotnet_diagnostic.IDE1006.severity` replaces a rule's severity, except
+  `none`.
+- Without a complete naming rule, Roslyn's default rules apply at `info`; `csfmt lint` and the
+  language server show them too.
+
+### Whitespace
+
+- With `csharp_space_around_declaration_statements = ignore`, a `{` on its own line inside a
+  declaration stays there when `csharp_new_line_before_open_brace` would join it
+  (`var p = new P`).
+- When indentation changes (`indent_size = 2` on a file indented with 4, for example), collection
+  initializer braces in a switch expression arm, and a collection expression after a closing
+  delimiter that moved (`}, items: [`), are indented like Roslyn. So are the members of a joined
+  initializer (`: new P {`) in a lambda body that moved.
+- With `csharp_preserve_single_line_blocks = false`, a one-line initializer assigned to a member or
+  a declaration (`Converters = { new J() }`) is not split.
+
+### Projects and parser
+
+- `Godot.NET.Sdk` projects: the restore in `.godot/mono/temp/obj` is found.
+- `foreach ((int a, var (b, c)) in x)` is no longer a syntax error.
+
+### Website
+
+- csfmt has a website: <https://csfmt.overjt.com>.
 
 ## 0.1.4 — 2026-12-27
 
